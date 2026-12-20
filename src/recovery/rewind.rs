@@ -54,6 +54,69 @@ pub(crate) struct RewoundSession {
     pub(crate) message: String,
 }
 
+/// Read-only preview. Applying the rewind still repeats all guards under the
+/// workspace lock, including checks for edits made after this preview.
+pub(crate) async fn preview_rewind(
+    storage: &Storage,
+    session: SessionId,
+    id: i64,
+    root: &Path,
+    transcript_len: usize,
+    trust: crate::workspace_trust::WorkspaceTrust,
+    mode: RewindMode,
+) -> Result<String> {
+    let checkpoints = storage.load_turn_checkpoints_from(session, id).await?;
+    let first = checkpoints
+        .first()
+        .filter(|checkpoint| checkpoint.id == id)
+        .context("This checkpoint is no longer available")?;
+    let messages = if mode == RewindMode::Code {
+        0
+    } else {
+        transcript_len
+            .checked_sub(first.transcript_position)
+            .context("The checkpoint's transcript position is no longer available")?
+    };
+    let files = if mode.restores_code() {
+        ensure!(
+            trust == crate::workspace_trust::WorkspaceTrust::Trusted,
+            "Code rewind requires a trusted workspace. After granting trust, restart Bonsai and resume this session."
+        );
+        ensure!(
+            checkpoints
+                .iter()
+                .all(|checkpoint| checkpoint.workspace == root),
+            "These checkpoints belong to a different worktree"
+        );
+        require_worktree(root).await?;
+        let root = root.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let journals = checkpoints
+                .into_iter()
+                .map(|checkpoint| {
+                    checkpoint
+                        .workspace_journal
+                        .context("A later turn did not finish saving its code checkpoint")
+                })
+                .collect::<Result<Vec<_>>>()?;
+            WorkspaceJournal::range_rollback(&journals)?.preview_count(&root)
+        })
+        .await??
+    } else {
+        0
+    };
+    let scope = match mode {
+        RewindMode::Code => "Code only",
+        RewindMode::Conversation => "Conversation only",
+        RewindMode::Both => "Code and conversation",
+    };
+    let entries = if messages == 1 { "entry" } else { "entries" };
+    Ok(format!(
+        "{scope} · {messages} transcript {entries} · {files} {}",
+        file_noun(files)
+    ))
+}
+
 pub(crate) async fn rewind_session(
     storage: &Storage,
     session: SessionId,
@@ -85,7 +148,7 @@ pub(crate) async fn rewind_session(
     let restored_paths = if mode.restores_code() {
         ensure!(
             trust == crate::workspace_trust::WorkspaceTrust::Trusted,
-            "Code rewind requires a trusted workspace"
+            "Code rewind requires a trusted workspace. After granting trust, restart Bonsai and resume this session."
         );
         ensure!(
             checkpoints
@@ -130,12 +193,22 @@ pub(crate) async fn rewind_session(
         message,
     })
 }
+fn file_noun(count: usize) -> &'static str {
+    if count == 1 { "file" } else { "files" }
+}
+
 fn rewind_summary(restored_paths: Option<usize>, conversation_restored: bool) -> String {
     match restored_paths {
         Some(paths) if conversation_restored => {
-            format!("Rewound conversation and restored {paths} worktree file(s).")
+            format!(
+                "Rewound conversation and restored {paths} worktree {}.",
+                file_noun(paths)
+            )
         }
-        Some(paths) => format!("Rewound code and restored {paths} worktree file(s)."),
+        Some(paths) => format!(
+            "Rewound code and restored {paths} worktree {}.",
+            file_noun(paths)
+        ),
         None => "Rewound the conversation.".into(),
     }
 }
@@ -476,6 +549,22 @@ pub(crate) struct WorkspaceRollback<'a> {
 }
 
 impl WorkspaceRollback<'_> {
+    fn preview_count(&self, root: &Path) -> Result<usize> {
+        let mut count = 0;
+        for (path, change) in &self.changes {
+            let live = read_image(root, path, MAX_SNAPSHOT_BYTES)?;
+            if live.as_ref() == change.before {
+                continue;
+            }
+            ensure!(
+                live.as_ref() == change.after,
+                "Rewind conflicts with newer edits in {path}. No code was restored."
+            );
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// Restore the selected files as one Git patch, leaving the index untouched.
     ///
     /// # Errors
@@ -651,6 +740,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rewind_counts_files_in_singular_and_plural() {
+        assert!(rewind_summary(Some(1), true).ends_with("1 worktree file."));
+        assert!(rewind_summary(Some(0), false).ends_with("0 worktree files."));
+        assert!(rewind_summary(Some(2), false).ends_with("2 worktree files."));
+    }
+
     #[tokio::test]
     async fn rewind_preserves_dirty_baseline_unrelated_edits_and_index() {
         let project = tempfile::tempdir().unwrap();
@@ -670,6 +766,9 @@ mod tests {
         std::fs::write(root.join("untouched.txt"), "newer user edit\n").unwrap();
 
         let plan = before.rollback_from(&after, ["tracked.txt", "draft.bin", "created.rs"]);
+        assert_eq!(plan.preview_count(root).unwrap(), 3);
+        assert!(root.join("created.rs").exists());
+        assert!(!root.join("draft.bin").exists());
         assert_eq!(plan.apply(root).await.unwrap(), 3);
         assert_eq!(
             std::fs::read(root.join("tracked.txt")).unwrap(),
@@ -707,6 +806,12 @@ mod tests {
         let after = WorkspaceCheckpoint::capture(root).await.unwrap();
         std::fs::write(root.join("second.txt"), "user\n").unwrap();
         let plan = before.rollback_from(&after, ["first.txt", "second.txt"]);
+        assert!(
+            plan.preview_count(root)
+                .unwrap_err()
+                .to_string()
+                .contains("second.txt")
+        );
         let error = plan.apply(root).await.unwrap_err();
         assert!(error.to_string().contains("second.txt"), "{error:#}");
         assert_eq!(std::fs::read(root.join("first.txt")).unwrap(), b"agent\n");

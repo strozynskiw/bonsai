@@ -78,6 +78,7 @@ impl ExtensionGate {
         capabilities: &DeclaredCapabilities,
         args_preview: &str,
     ) -> anyhow::Result<()> {
+        let _guard = self.interaction.approval_lock(grant_key).await;
         let permission = self.permissions.check_one_detailed(grant_key);
         let tier = capabilities.risk_tier();
         let level = self.yolo.level();
@@ -175,17 +176,23 @@ impl ExtensionGate {
                 ("user allowed for session", Ok(()))
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowForProject)) => {
-                if let Err(err) = self.permissions.allow_for_project(grant_key).await {
-                    tracing::warn!(display_id, %err, "failed to persist project mcp rule");
-                }
-                ("user allowed for project", Ok(()))
+                let saved = self.permissions.allow_for_project(grant_key).await;
+                let reason = AuthorizationLedger::saved_reason(
+                    &self.permissions,
+                    saved,
+                    "user allowed for project",
+                );
+                (reason, Ok(()))
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::DenyForProject)) => {
-                if let Err(err) = self.permissions.deny_for_project(grant_key).await {
-                    tracing::warn!(display_id, %err, "failed to persist project mcp deny rule");
-                }
-                (
+                let saved = self.permissions.deny_for_project(grant_key).await;
+                let reason = AuthorizationLedger::saved_reason(
+                    &self.permissions,
+                    saved,
                     "user denied for project",
+                );
+                (
+                    reason,
                     Err(anyhow::anyhow!(
                         "Permission denied by user for '{display_id}'."
                     )),

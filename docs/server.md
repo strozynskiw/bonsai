@@ -463,9 +463,32 @@ submit a separate message to start work and cannot set completion or usage.
 A pending prompt exposes its kind and allowed decisions. Permission/web/extension/
 hook prompts use `{"kind":"permission","decision":"allow_once"}` or `deny`;
 other permission decisions are allowed only as advertised. Sandbox prompts use
-`{"kind":"sandbox","decision":"allow_once"}` (or allow_for_session/deny).
+`{"kind":"sandbox","decision":"allow_once"}` or `deny`. Use `allow_for_session`
+only when advertised. It is omitted for a combined destructive confirmation.
 Questions use `{"kind":"question","choices":[0]}`; null cancels. There is no
 HTTP approve-all. Unknown/stale/wrong-run/wrong-type answers cannot grant authority.
+
+A permission prompt can include `scope`. For `command_family`, display the
+`family` description alongside the command and offer `allow_similar` only
+when advertised. It covers the named variations in this directory and
+session. `allow_matching` retains exact-command semantics, as do the
+project choices.
+
+On eligible prompts, `recommended_decision` names the suggested button.
+The client must still submit a user decision. Never promote `allow_once`.
+A sandbox prompt offering `allow_similar` includes the permitted variations
+in `family` and their additional access in `similar_access`. The value
+`network` means process network access with filesystem confinement.
+`outside` means a full escape for the displayed Docker inspection variants.
+Both apply only in the same working directory and conversation. The
+`allow_once` and `allow_for_session` actions for a sandbox prompt still
+approve an exact full escape. A combined prompt never offers `allow_similar`.
+
+For `files`, saved answers cover the
+displayed targets and effects. For `https_read`, `allow_matching` covers the
+displayed resource within this session and no project option is available.
+For `once`, only `allow_once` and `deny` are valid. Clients must use the
+advertised `decisions` for each request. The controller rejects broader answers.
 
 ## Curl and Python example
 

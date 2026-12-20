@@ -360,11 +360,17 @@ fn sandbox_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
         )));
     }
     lines.push(Line::from(""));
-    lines.push(choice_line(
-        cursor == 0,
-        "Sandbox, no network",
-        "recommended — network egress blocked",
-    ));
+    let detail = match &app.sandbox {
+        Some(sandbox) if !sandbox.backend().supports_network_deny() => "network block unavailable",
+        Some(sandbox)
+            if sandbox.network_mode() == crate::sandbox::NetworkMode::Deny
+                || !sandbox.auto_https_available() =>
+        {
+            "network exceptions require approval"
+        }
+        _ => "selected public HTTPS at higher autonomy",
+    };
+    lines.push(choice_line(cursor == 0, "Sandbox, limited net", detail));
     lines.push(choice_line(
         cursor == 1,
         "Sandbox with network",
@@ -378,7 +384,7 @@ fn sandbox_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     lines.push(Line::from(""));
     lines.push(hint_line(
         "/sandbox",
-        "change anytime; /sandbox net on|off for egress",
+        "change anytime with /sandbox net auto|deny|allow",
     ));
     lines
 }
@@ -578,7 +584,7 @@ mod tests {
     #[test]
     fn sandbox_step_offers_three_postures_and_the_command() {
         let text = rendered(FirstRunStep::Sandbox, 1);
-        assert!(text.contains("Sandbox, no network"));
+        assert!(text.contains("Sandbox, limited net    selected public HTTPS"));
         assert!(text.contains("> Sandbox with network"));
         assert!(text.contains("No sandbox"));
         assert!(text.contains("/sandbox net"));

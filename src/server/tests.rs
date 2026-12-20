@@ -895,6 +895,7 @@ async fn approval_is_responsive_correlated_and_consumed_once() {
     let waiter = tokio::spawn(async move {
         interaction
             .request(|request_id| InteractionRequest::Permission {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id,
                 command: "test command".into(),
                 origin: None,
@@ -1644,6 +1645,7 @@ async fn bridge_forwards_every_interaction_and_interrupt_denies_pending_requests
     let interaction = f.factory.handles.lock().await.interaction.clone().unwrap();
     let requests = [
         R::Permission {
+            scope: crate::interaction::ApprovalScope::ExactCommand,
             request_id: 0,
             command: "command".into(),
             origin: None,

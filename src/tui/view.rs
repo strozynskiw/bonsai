@@ -416,21 +416,34 @@ pub(crate) fn status_dot_spans(app: &AppState) -> Vec<Span<'static>> {
 }
 
 /// Status color for the approval level: red for `yolo` (no guardrails), amber
-/// for every other shown level (the levels above the quiet `ask` default).
+/// for elevated levels and neutral text for interactive approval.
 fn approval_color(level: crate::tool::ApprovalLevel) -> ratatui::style::Color {
     match level {
         crate::tool::ApprovalLevel::Yolo => theme::palette().error,
+        crate::tool::ApprovalLevel::Ask => theme::palette().text,
         _ => theme::palette().todo,
     }
 }
 
-/// Composer meta-line marker for the current approval level. Only rendered above
-/// `ask` (callers gate on `!is_ask()`), so the default stays quiet while higher
-/// autonomy levels are always visible.
-pub(crate) fn approval_marker_span(level: crate::tool::ApprovalLevel) -> Span<'static> {
+/// Composer meta-line marker for the current approval level.
+fn approval_marker_label(app: &AppState) -> &'static str {
+    let level = app.modes.approval_level;
+    if app
+        .sandbox
+        .as_ref()
+        .is_some_and(|s| level.for_bash(s.is_active()) != level)
+    {
+        "auto-accept · Bash → balanced"
+    } else {
+        level.label()
+    }
+}
+
+pub(crate) fn approval_marker_span(app: &AppState) -> Span<'static> {
     Span::styled(
-        level.label(),
-        theme::body(approval_color(level)).add_modifier(ratatui::style::Modifier::BOLD),
+        approval_marker_label(app),
+        theme::body(approval_color(app.modes.approval_level))
+            .add_modifier(ratatui::style::Modifier::BOLD),
     )
 }
 
@@ -474,17 +487,19 @@ fn serenity_status_pill() -> Span<'static> {
 
 /// Header-fallback pill for a non-`ask` approval level — the deviation worth
 /// flagging on a compact header.
-fn approval_status_pill(level: crate::tool::ApprovalLevel) -> Span<'static> {
+fn approval_status_pill(app: &AppState) -> Span<'static> {
     Span::styled(
-        format!(" {} ", level.label()),
-        theme::pill(approval_color(level)),
+        format!(" {} ", approval_marker_label(app)),
+        theme::pill(approval_color(app.modes.approval_level)),
     )
 }
 
 /// Compact label for the OS sandbox posture.
 fn sandbox_label(sandbox: &crate::sandbox::CommandSandbox) -> &'static str {
-    if sandbox.is_active() && sandbox.deny_network() {
+    if sandbox.process_network_denied() {
         "sandbox no-net"
+    } else if sandbox.is_active() && sandbox.deny_network() {
+        "sandbox net unenforced"
     } else if sandbox.is_active() {
         "sandbox on"
     } else if !sandbox.backend().is_available() {
@@ -568,7 +583,7 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
     }
     if !app.modes.approval_level.is_ask() {
         spans.push(Span::styled("  ", theme::base()));
-        spans.push(approval_status_pill(app.modes.approval_level));
+        spans.push(approval_status_pill(app));
     }
     if app.modes.smol_mode {
         spans.push(Span::styled("  ", theme::base()));
@@ -748,6 +763,7 @@ mod tests {
         app.task_state = crate::tui::event::TaskState::Running;
         app.modal = Some(crate::tui::event::ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 1,
                 command: "cargo test".to_string(),
                 origin: None,

@@ -148,12 +148,18 @@ fn tag_spans(row: &PermissionRuleRow) -> Vec<Span<'static>> {
 
 fn rule_counts_line(rows: &[PermissionRuleRow]) -> Line<'static> {
     let bash = rows.iter().filter(|r| r.lane == RuleLane::Bash).count();
-    let domain = rows.len().saturating_sub(bash);
+    let domain = rows.iter().filter(|r| r.lane == RuleLane::Domain).count();
+    let extensions = rows.len().saturating_sub(bash + domain);
+    let extra = if extensions > 0 {
+        format!(" · {extensions} MCP/hooks")
+    } else {
+        String::new()
+    };
     let persisted = rows.iter().filter(|r| r.id.is_some()).count();
     let session = rows.len().saturating_sub(persisted);
     Line::from(Span::styled(
         format!(
-            "{} command · {} domain · {} persisted · {} session",
+            "{} command · {} domain{extra} · {} persisted · {} session",
             bash, domain, persisted, session
         ),
         theme::dim(),

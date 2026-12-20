@@ -614,3 +614,56 @@ fn validate_mcp_server_rejects_blank_required_fields() {
     };
     assert!(validate::validate_mcp_server(&blank_scope).is_err());
 }
+
+#[test]
+fn automatic_https_hosts_are_global_only_and_fail_closed_on_invalid_lists() {
+    let layers = Layers::new();
+    layers.write_project(
+        r#"[sandbox]
+auto_https_hosts = ["project.example"]"#,
+    );
+    let load = layers.load();
+    assert_eq!(load.sandbox.auto_https_hosts, None);
+    assert!(
+        load.diagnostics
+            .iter()
+            .any(|d| d.scope.contains("auto_https_hosts"))
+    );
+    layers.write_global(
+        r#"[sandbox]
+auto_https_hosts = ["DOCS.example"]"#,
+    );
+    assert_eq!(
+        layers.load().sandbox.auto_https_hosts,
+        Some(vec!["docs.example".to_string()])
+    );
+    for list in [r#"["*.example"]"#, "[]", "true", r#"["user@host.example"]"#] {
+        layers.write_global(format!(
+            "[sandbox]\ndeny_network = true\nauto_https_hosts = {list}"
+        ));
+        let load = layers.load();
+        assert_eq!(load.sandbox.deny_network, Some(true));
+        assert_eq!(load.sandbox.auto_https_hosts, Some(vec![]));
+    }
+}
+
+#[test]
+fn automatic_https_requires_workspace_trust_and_a_valid_network_policy() {
+    let layers = Layers::new();
+    let restricted = load_with_env_override_and_project_trust(
+        layers.project_root.path(),
+        layers.bonsai_home.path(),
+        None,
+        false,
+    );
+    assert_eq!(restricted.sandbox.auto_https_hosts, Some(vec![]));
+    for contents in [
+        "[sandbox",
+        "[sandbox]\ndeny_network = 42",
+        r#"[sandbox]
+auto_https_hosts = ["127.0.0.1"]"#,
+    ] {
+        layers.write_global(contents);
+        assert_eq!(layers.load().sandbox.auto_https_hosts, Some(vec![]));
+    }
+}

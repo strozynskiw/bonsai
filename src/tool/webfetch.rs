@@ -302,6 +302,8 @@ impl WebFetchTool {
             return Ok(());
         }
         let _gate = self.prompt_gate.lock().await;
+        let level = self.yolo_mode.level();
+        self.ensure_sandbox_network(action, action, url).await?;
         // Re-check under the gate: a concurrent fetch may have just added a rule,
         // or approved this same host once.
         let Some(permission) = self
@@ -496,20 +498,26 @@ impl WebFetchTool {
                 Ok(())
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowForProject)) => {
-                if let Err(err) = self.domain_permissions.allow_for_project(host).await {
-                    tracing::warn!(host, %err, "failed to persist project domain rule");
-                }
+                let saved = self.domain_permissions.allow_for_project(host).await;
+                let reason = AuthorizationLedger::saved_reason(
+                    &self.domain_permissions,
+                    saved,
+                    "user allowed for project",
+                );
                 self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed for project")
+                    .record(plan, permission, level, "allow", reason)
                     .await;
                 Ok(())
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::DenyForProject)) => {
-                if let Err(err) = self.domain_permissions.deny_for_project(host).await {
-                    tracing::warn!(host, %err, "failed to persist project domain deny rule");
-                }
+                let saved = self.domain_permissions.deny_for_project(host).await;
+                let reason = AuthorizationLedger::saved_reason(
+                    &self.domain_permissions,
+                    saved,
+                    "user denied for project",
+                );
                 self.authorization_ledger
-                    .record(plan, permission, level, "deny", "user denied for project")
+                    .record(plan, permission, level, "deny", reason)
                     .await;
                 anyhow::bail!("Permission denied by user to fetch from '{host}'.")
             }
@@ -611,6 +619,17 @@ impl WebFetchTool {
         deadline: Instant,
         cancellation: Option<&CancellationToken>,
     ) -> Result<()> {
+        self.robots_for_read(url, deadline, cancellation, None)
+            .await
+    }
+
+    async fn robots_for_read(
+        &self,
+        url: &Url,
+        deadline: Instant,
+        cancellation: Option<&CancellationToken>,
+        direct: Option<&Client>,
+    ) -> Result<()> {
         let origin = url.origin().ascii_serialization();
         let cached = self
             .robots
@@ -621,7 +640,7 @@ impl WebFetchTool {
         let robots = match cached {
             Some(robots) => robots,
             None => {
-                let robots = self.fetch_robots(url, deadline, cancellation).await;
+                let robots = self.fetch_robots(url, deadline, cancellation, direct).await;
                 self.robots
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -648,12 +667,25 @@ impl WebFetchTool {
         url: &Url,
         deadline: Instant,
         cancellation: Option<&CancellationToken>,
+        direct: Option<&Client>,
     ) -> super::robots::Robots {
         use super::robots::Robots;
         let Ok(robots_url) = url.join("/robots.txt") else {
             return Robots::allow_all();
         };
-        match self.send(&robots_url, deadline, cancellation).await {
+        let response = if let Some(client) = direct {
+            let Ok(remaining) = remaining_until(deadline) else {
+                return Robots::allow_all();
+            };
+            let Ok(response) = tokio::time::timeout(remaining, client.get(robots_url).send()).await
+            else {
+                return Robots::allow_all();
+            };
+            response.map_err(anyhow::Error::from)
+        } else {
+            self.send(&robots_url, deadline, cancellation).await
+        };
+        match response {
             Ok(response) if response.status().is_success() => {
                 match self.read_body(response, deadline, cancellation).await {
                     Ok((bytes, _)) => Robots::parse(&String::from_utf8_lossy(&bytes)),
@@ -668,7 +700,7 @@ impl WebFetchTool {
     /// client to the approved address set. A fresh client is intentional: a
     /// cached resolver result would let a later DNS rebinding change the peer
     /// after validation.
-    async fn client_for(&self, url: &Url) -> Result<Client> {
+    async fn client_builder(&self, url: &Url) -> Result<reqwest::ClientBuilder> {
         let host = url.host_str().context("URL has no host")?;
         let port = url
             .port_or_known_default()
@@ -693,9 +725,112 @@ impl WebFetchTool {
             // Pin a DNS host to precisely the addresses we just validated.
             builder.resolve_to_addrs(host, &addresses)
         };
-        builder
+        Ok(builder)
+    }
+
+    async fn client_for(&self, url: &Url) -> Result<Client> {
+        self.client_builder(url)
+            .await?
             .build()
             .context("failed to build the WebFetch HTTP client")
+    }
+
+    pub(super) fn scoped_permission(&self, url: &Url) -> PermissionMatch {
+        self.domain_permissions
+            .check_one_detailed(url.host_str().unwrap_or_default())
+    }
+
+    /// One public API or registry response. Never decode partial JSON or
+    /// treat an error page as a dependency archive. Recheck before each send.
+    pub(super) async fn public_bytes(
+        &self,
+        url: &Url,
+        validate: &impl Fn() -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        anyhow::ensure!(
+            url.scheme() == "https"
+                && url.port().is_none()
+                && url.domain().is_some()
+                && url.username().is_empty()
+                && url.password().is_none(),
+            "Expected an anonymous HTTPS endpoint"
+        );
+        let deadline = Instant::now() + self.limits.total_timeout;
+        validate()?;
+        let client = self.client_builder(url).await?.no_proxy().build()?;
+        validate()?;
+        self.robots_for_read(url, deadline, None, Some(&client))
+            .await?;
+        validate()?;
+        let response =
+            tokio::time::timeout(remaining_until(deadline)?, client.get(url.clone()).send())
+                .await??;
+        check_public_status(response.status(), response.headers(), url)?;
+        let (bytes, truncated) = self.read_body(response, deadline, None).await?;
+        anyhow::ensure!(!truncated, "Public response exceeds the download limit");
+        Ok(bytes)
+    }
+
+    /// The caller holds a read-specific approval. No proxy environment, shell
+    /// configuration, credentials, cookies, redirect following or file output.
+    pub(super) async fn anonymous_read(
+        &self,
+        url: &Url,
+        method: reqwest::Method,
+        cap: usize,
+        validate: impl Fn() -> Result<()>,
+    ) -> Result<ToolOutput> {
+        let (mut body, truncated) = self.anonymous_text(url, method.clone(), validate).await?;
+        if truncated {
+            body.push_str("\n[Response truncated]");
+        }
+        let text = cap_text(body, cap, "Request a smaller page.");
+        Ok(ToolOutput::untrusted_context(
+            format!("Bonsai anonymous HTTPS {method} · {url}"),
+            &text,
+        ))
+    }
+
+    /// Fetch text before presentation capping and untrusted-content framing.
+    /// Pipelines must reject truncated input before running any filter.
+    pub(super) async fn anonymous_text(
+        &self,
+        url: &Url,
+        method: reqwest::Method,
+        validate: impl Fn() -> Result<()>,
+    ) -> Result<(String, bool)> {
+        let deadline = Instant::now() + self.limits.total_timeout;
+        validate()?;
+        let client = self.client_builder(url).await?.no_proxy().build()?;
+        validate()?;
+        self.robots_for_read(url, deadline, None, Some(&client))
+            .await?;
+        validate()?;
+        let response = tokio::time::timeout(
+            remaining_until(deadline)?,
+            client.request(method.clone(), url.clone()).send(),
+        )
+        .await??;
+        anyhow::ensure!(
+            !response.status().is_redirection(),
+            "HTTPS redirect stopped. Review the new URL separately."
+        );
+        if method == reqwest::Method::HEAD {
+            let mut headers = format!("{:?} {}\n", response.version(), response.status());
+            for (name, value) in response.headers() {
+                if name == reqwest::header::SET_COOKIE {
+                    continue;
+                }
+                headers.push_str(&format!(
+                    "{name}: {}\n",
+                    value.to_str().unwrap_or("[binary]")
+                ));
+            }
+            Ok((headers, false))
+        } else {
+            let (bytes, truncated) = self.read_body(response, deadline, None).await?;
+            Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+        }
     }
 
     /// Drain the response body, enforcing the byte cap incrementally and the same
@@ -785,6 +920,42 @@ impl Tool for WebFetchTool {
     }
 }
 
+/// A public API can reject a lookup without requiring authentication.
+/// Keep the distinction visible without forwarding arbitrary error bodies.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Anonymous request limit reached on {host} (HTTP {status}). Wait for the limit to reset. No credentials were sent."
+)]
+pub(super) struct PublicRateLimit {
+    host: String,
+    status: u16,
+}
+
+fn check_public_status(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    url: &Url,
+) -> Result<()> {
+    use reqwest::StatusCode;
+    if status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN
+            && headers
+                .get("x-ratelimit-remaining")
+                .is_some_and(|value| value == "0"))
+    {
+        return Err(PublicRateLimit {
+            host: url.host_str().unwrap_or_default().to_owned(),
+            status: status.as_u16(),
+        }
+        .into());
+    }
+    anyhow::ensure!(
+        status == StatusCode::OK,
+        "Anonymous public request returned {status}. Redirects and credentials are disabled."
+    );
+    Ok(())
+}
+
 /// Time left until `deadline`, or an error when it has already passed.
 fn remaining_until(deadline: Instant) -> Result<Duration> {
     deadline
@@ -793,7 +964,7 @@ fn remaining_until(deadline: Instant) -> Result<Duration> {
         .context("web fetch timed out")
 }
 
-fn parse_and_validate_url(raw: &str) -> Result<Url> {
+pub(super) fn parse_and_validate_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).with_context(|| format!("invalid URL: {raw}"))?;
     validate_url(url)
 }
@@ -1019,6 +1190,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn public_service_limits_are_distinct_from_access_denials() {
+        use reqwest::{StatusCode, header::HeaderMap};
+        let url = Url::parse("https://api.github.com/repos/example/project/pulls/42").unwrap();
+        let mut headers = HeaderMap::new();
+        for status in [
+            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FOUND,
+            StatusCode::NOT_FOUND,
+        ] {
+            let error = check_public_status(status, &headers, &url).unwrap_err();
+            assert!(!error.is::<PublicRateLimit>());
+        }
+        let error = check_public_status(StatusCode::TOO_MANY_REQUESTS, &headers, &url).unwrap_err();
+        assert!(error.is::<PublicRateLimit>());
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        check_public_status(StatusCode::OK, &headers, &url).unwrap();
+        let error = check_public_status(StatusCode::FORBIDDEN, &headers, &url).unwrap_err();
+        assert!(error.is::<PublicRateLimit>());
+        assert!(error.to_string().contains("api.github.com"));
+        assert!(!error.to_string().contains("project"));
+    }
+
+    #[test]
     fn fetched_source_notes_the_original_only_after_redirects() {
         let original = Url::parse("https://a.example/x").unwrap();
         let current = Url::parse("https://b.example/y").unwrap();
@@ -1036,6 +1231,54 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn anonymous_executor_returns_untrusted_text_and_stops_before_redirect() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/doc"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("raw document"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/redirect"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/other"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/other"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let tool = WebFetchTool::testing_allow_private_addresses(
+            PermissionManager::memory_only_domains(),
+            Arc::new(InteractionService::noninteractive()),
+            YoloMode::new(),
+            CommandSandbox::disabled(),
+        );
+        let url = Url::parse(&format!("{}/doc", server.uri())).unwrap();
+        let body = tool
+            .anonymous_read(&url, reqwest::Method::GET, 1000, || Ok(()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(body, ToolOutput::UntrustedContext {content,..} if content.contains("raw document"))
+        );
+        let redirect = url.join("/redirect").unwrap();
+        assert!(
+            tool.anonymous_read(&redirect, reqwest::Method::GET, 1000, || Ok(()))
+                .await
+                .is_err()
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|r| !r.headers.contains_key("authorization")
+                    && !r.headers.contains_key("cookie"))
+        );
+    }
 
     fn tiny_limits() -> FetchLimits {
         FetchLimits {

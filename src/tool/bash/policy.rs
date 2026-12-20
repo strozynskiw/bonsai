@@ -13,7 +13,7 @@ use super::command::CommandAnalysis;
 use super::planning::{PlanningCommand, PlanningCommandKind};
 use super::session::EscapeApproval;
 use crate::interaction::{
-    EscalationDecision, InteractionOutcome, InteractionStatus, PermissionDecision,
+    EscalationDecision, InteractionOutcome, InteractionStatus, PermissionDecision, SandboxAccess,
     SandboxEscalationKind,
 };
 use crate::permissions::{Permission, PermissionMatch, PermissionMatchSource};
@@ -21,7 +21,8 @@ use crate::tool::risk::{
     ApprovalLevel, RiskTier, classify_bash, segment_structural_tier, segment_tier,
 };
 use crate::tool::{
-    ActionEffect, ActionPlan, AuthorizationVerdict, ToolExecutionContext, authorization_verdict,
+    ActionEffect, ActionPlan, AuthorizationLedger, AuthorizationVerdict, ToolExecutionContext,
+    authorization_verdict,
 };
 
 /// Bash's name for the central authorization outcome.
@@ -29,9 +30,15 @@ pub(super) type GateVerdict = AuthorizationVerdict;
 
 /// Whether the ordinary command gate should absorb a sandbox-escalation prompt
 /// into the same user decision.
-pub(super) enum CommandApprovalRequest {
-    CommandOnly,
+pub(super) enum CommandApprovalRequest<'a> {
+    CommandOnly(Option<&'a super::family::Family>),
     CommandAndSandbox,
+}
+
+#[derive(Debug)]
+pub(super) enum CommandDecision {
+    Standard(EscapeApproval),
+    Similar(String),
 }
 
 /// Decide how the permission/risk gate treats a command, purely from the
@@ -163,7 +170,7 @@ struct PromptContext<'a> {
 impl BashTool {
     /// The permission/risk gate: refuse a denied command, run an approved or
     /// under-ceiling one, prompt for the rest. The verdict itself is the pure
-    /// [`permission_gate`]; this wrapper owns the yolo bypass, the threshold
+    /// [`permission_gate`]; this wrapper owns the threshold
     /// log line, and the interactive prompt.
     pub(super) async fn authorize_command(
         &self,
@@ -171,34 +178,13 @@ impl BashTool {
         command: &str,
         analysis: &CommandAnalysis,
         origin: Option<&str>,
-        request: CommandApprovalRequest,
-    ) -> Result<EscapeApproval> {
+        request: CommandApprovalRequest<'_>,
+    ) -> Result<CommandDecision> {
         let tier = classify_bash(analysis);
         let plan =
             ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
         let configured_level = self.yolo_mode.level();
-        if self.yolo_mode.is_enabled() {
-            let permission = self
-                .permissions
-                .check_all_detailed(analysis.permission_commands());
-            self.authorization_ledger
-                .record(&plan, permission, configured_level, "allow", "yolo bypass")
-                .await;
-            return Ok(EscapeApproval::None);
-        }
-        let level = if configured_level == ApprovalLevel::AutoAccept && !self.sandbox.is_active() {
-            // AutoAccept's high-risk tier is only meaningful with an actual OS
-            // confinement boundary. Without one, retain Balanced's routine
-            // build/verify loop but force high-risk effects back through a
-            // prompt instead of running them unconfined.
-            tracing::warn!(
-                command = analysis.permission_command(),
-                "sandbox unavailable; lowering auto-accept command ceiling to balanced"
-            );
-            ApprovalLevel::Balanced
-        } else {
-            configured_level
-        };
+        let level = configured_level.for_bash(self.sandbox.is_active());
         let (permission, verdict) = match self.permissions.check_command_detailed(
             cwd,
             command,
@@ -222,10 +208,10 @@ impl BashTool {
     async fn apply_gate_verdict(
         &self,
         analysis: &CommandAnalysis,
-        request: CommandApprovalRequest,
+        request: CommandApprovalRequest<'_>,
         prompt: PromptContext<'_>,
         verdict: GateVerdict,
-    ) -> Result<EscapeApproval> {
+    ) -> Result<CommandDecision> {
         let PromptContext {
             plan,
             permission,
@@ -245,7 +231,7 @@ impl BashTool {
                 matched_allow_rule,
             } => {
                 tracing::info!(
-                    command = analysis.permission_command(),
+                    effective_level = level.label(),
                     tier = tier.label(),
                     reason = if matched_allow_rule {
                         "matching allow rule"
@@ -267,16 +253,36 @@ impl BashTool {
                         },
                     )
                     .await;
-                Ok(EscapeApproval::None)
+                Ok(CommandDecision::Standard(EscapeApproval::None))
             }
             GateVerdict::NeedsPrompt => match request {
-                CommandApprovalRequest::CommandOnly => {
-                    self.prompt_for_permission(prompt, analysis).await?;
-                    Ok(EscapeApproval::None)
+                CommandApprovalRequest::CommandOnly(family) => {
+                    let family =
+                        family.filter(|_| self.family_rules_permit(prompt.cwd, command, analysis));
+                    if let Some(family) = family
+                        && self.permissions.has_exception(&family.key)
+                    {
+                        let matched = PermissionMatch {
+                            permission: Permission::Allow,
+                            source: PermissionMatchSource::Session,
+                        };
+                        self.authorization_ledger
+                            .record(
+                                plan,
+                                matched,
+                                level,
+                                "allow",
+                                "similar commands in this session",
+                            )
+                            .await;
+                        return Ok(CommandDecision::Similar(family.key.clone()));
+                    }
+                    self.prompt_for_permission(prompt, analysis, family).await
                 }
-                CommandApprovalRequest::CommandAndSandbox => {
-                    self.prompt_for_command_and_escape(prompt).await
-                }
+                CommandApprovalRequest::CommandAndSandbox => self
+                    .prompt_for_command_and_escape(prompt, analysis)
+                    .await
+                    .map(CommandDecision::Standard),
             },
         }
     }
@@ -293,9 +299,9 @@ impl BashTool {
         planning: &PlanningCommand,
         origin: Option<&str>,
     ) -> Result<()> {
-        let permission = self
-            .permissions
-            .check_all_detailed(analysis.permission_commands());
+        let permission =
+            self.permissions
+                .check_command_denials(cwd, command, analysis.permission_commands());
         if permission.permission == Permission::Deny {
             let plan = planning_action_plan(command, planning);
             self.authorization_ledger
@@ -315,7 +321,7 @@ impl BashTool {
                 command,
                 analysis,
                 origin,
-                CommandApprovalRequest::CommandOnly,
+                CommandApprovalRequest::CommandOnly(None),
             )
             .await?;
             return Ok(());
@@ -333,15 +339,14 @@ impl BashTool {
         Ok(())
     }
 
-    /// Prompt the user to approve a command the rules marked `Ask` (and that the
-    /// level didn't auto-approve, including a destructive command an allow rule
-    /// would otherwise have run). Returns `Ok(())` when the command may proceed
-    /// and an error when the user — or noninteractive mode — declines.
+    /// Prompt the user to approve a command above the current threshold. Keep a family decision distinct through
+    /// dispatch so revocation and path changes can stop it after hooks.
     async fn prompt_for_permission(
         &self,
         prompt: PromptContext<'_>,
         analysis: &CommandAnalysis,
-    ) -> Result<()> {
+        family: Option<&super::family::Family>,
+    ) -> Result<CommandDecision> {
         let PromptContext {
             cwd,
             command,
@@ -350,12 +355,43 @@ impl BashTool {
             permission,
             level,
         } = prompt;
-        let request_command = command.to_string();
+        let request_command = if plan.tier() == RiskTier::Destructive {
+            let segments = super::command::split_command_segments(command);
+            let detail = segments
+                .iter()
+                .enumerate()
+                .find(|(_, part)| segment_tier(part) == RiskTier::Destructive)
+                .map_or_else(
+                    || crate::tool::risk::floor_reason(analysis.permission_command()).to_owned(),
+                    |(idx, part)| {
+                        format!(
+                            "segment {} · {}",
+                            idx + 1,
+                            crate::tool::risk::floor_reason(part)
+                        )
+                    },
+                );
+            format!("{command}\nAlways ask · {detail}")
+        } else {
+            command.to_owned()
+        };
+        let scope = if plan.tier() == RiskTier::Destructive {
+            crate::interaction::ApprovalScope::Once
+        } else if let Some(family) = family {
+            if level.prefers_variants() {
+                crate::interaction::ApprovalScope::SuggestedFamily(family.detail)
+            } else {
+                crate::interaction::ApprovalScope::CommandFamily(family.detail)
+            }
+        } else {
+            crate::interaction::ApprovalScope::ExactCommand
+        };
         let origin = origin.map(str::to_string);
         let outcome = self
             .interaction
             .request(
                 move |id| crate::interaction::InteractionRequest::Permission {
+                    scope,
                     request_id: id,
                     command: request_command,
                     origin,
@@ -363,61 +399,103 @@ impl BashTool {
             )
             .await;
         let answer = PermissionAnswer::from_outcome(&outcome);
-        self.remember_permission_answer(cwd, command, analysis, answer)
-            .await;
+        if matches!(
+            answer,
+            PermissionAnswer::Once | PermissionAnswer::Session | PermissionAnswer::Project
+        ) {
+            self.ensure_not_denied(cwd, command, analysis)?;
+        }
         let (decision, reason) = answer.ledger_entry();
+        if answer == PermissionAnswer::Similar {
+            let Some(family) = family else {
+                anyhow::bail!("No matching command family was offered")
+            };
+            anyhow::ensure!(
+                self.family_rules_permit(cwd, command, analysis),
+                "Similar-command permission is no longer available"
+            );
+            self.permissions.remember_exception(
+                &family.key,
+                None,
+                &self.sandbox,
+                &self.yolo_mode,
+            )?;
+            self.authorization_ledger
+                .record(plan, permission, level, decision, reason)
+                .await;
+            return Ok(CommandDecision::Similar(family.key.clone()));
+        }
+        let reason = match answer {
+            PermissionAnswer::Session
+                if self
+                    .permissions
+                    .allow_command_for_session(cwd, command)
+                    .is_err() =>
+            {
+                "current decision only · saving session rule failed"
+            }
+            PermissionAnswer::Project => AuthorizationLedger::saved_reason(
+                &self.permissions,
+                self.permissions
+                    .allow_command_for_project(cwd, command)
+                    .await,
+                reason,
+            ),
+            PermissionAnswer::DenyProject => AuthorizationLedger::saved_reason(
+                &self.permissions,
+                self.permissions
+                    .set_command_for_project(cwd, command, Permission::Deny)
+                    .await,
+                reason,
+            ),
+            _ => reason,
+        };
         self.authorization_ledger
             .record(plan, permission, level, decision, reason)
             .await;
         match answer.refusal(command) {
             Some(refusal) => Err(anyhow::anyhow!(refusal)),
-            None => Ok(()),
+            None => Ok(CommandDecision::Standard(EscapeApproval::None)),
         }
     }
 
-    /// Persists the rule a session/project answer asks for. A failure to
-    /// remember is logged, never fatal: the answer for this run still stands.
-    async fn remember_permission_answer(
+    pub(super) fn ensure_not_denied(
         &self,
         cwd: &Path,
         command: &str,
         analysis: &CommandAnalysis,
-        answer: PermissionAnswer,
-    ) {
-        match answer {
-            PermissionAnswer::Session => {
-                if let Err(error) = self.permissions.allow_command_for_session(cwd, command) {
-                    tracing::warn!(%error, "command approved once but session approval could not be remembered");
-                }
-            }
-            PermissionAnswer::Project => {
-                if let Err(err) = self
-                    .permissions
-                    .allow_command_for_project(cwd, command)
-                    .await
-                {
-                    tracing::warn!(
-                        command = analysis.permission_command(),
-                        %err,
-                        "failed to persist project permission rule"
-                    );
-                }
-            }
-            PermissionAnswer::DenyProject => {
-                if let Err(err) = self
-                    .permissions
-                    .deny_for_project(analysis.permission_command())
-                    .await
-                {
-                    tracing::warn!(
-                        command = analysis.permission_command(),
-                        %err,
-                        "failed to persist project deny rule"
-                    );
-                }
-            }
-            _ => {}
-        }
+    ) -> Result<()> {
+        let permission =
+            self.permissions
+                .check_command_denials(cwd, command, analysis.permission_commands());
+        anyhow::ensure!(
+            permission.permission != Permission::Deny,
+            "Command permission was revoked"
+        );
+        Ok(())
+    }
+
+    pub(super) fn exception_key(&self, cwd: &Path, resource: &str, description: &str) -> String {
+        let id = crate::permissions::fingerprint(
+            cwd,
+            &format!(
+                "{}:{}:{}:{resource}",
+                self.sandbox.revision(),
+                self.yolo_mode.revision(),
+                self.interaction.conversation_revision()
+            ),
+        );
+        let label = format!("{description} in {cwd:?}");
+        let clean = crate::util::ansi::strip_terminal_controls(&label);
+        format!("bonsai-exception-v1:{id}:{}", crate::redact::redact(&clean))
+    }
+
+    pub(super) fn escape_key(&self, cwd: &Path, command: &str) -> String {
+        self.exception_key(
+            cwd,
+            &format!("escape:{command}"),
+            &format!("sandbox escape · {command:?}"),
+        )
     }
 
     /// Ask once for both command authorization and a sandbox bypass. The
@@ -426,6 +504,7 @@ impl BashTool {
     async fn prompt_for_command_and_escape(
         &self,
         prompt: PromptContext<'_>,
+        analysis: &CommandAnalysis,
     ) -> Result<EscapeApproval> {
         let PromptContext {
             cwd,
@@ -435,7 +514,13 @@ impl BashTool {
             permission,
             level,
         } = prompt;
+        let key = self.escape_key(cwd, command);
         let escape_plan = escape_action_plan(cwd, command);
+        let kind = if command_plan.tier() == RiskTier::Destructive {
+            SandboxEscalationKind::DestructiveCommandAndSandbox
+        } else {
+            SandboxEscalationKind::CommandAndSandbox
+        };
         let request_command = command.to_string();
         let origin = origin.map(str::to_string);
         let outcome = self
@@ -445,17 +530,27 @@ impl BashTool {
                     request_id: id,
                     command: request_command,
                     origin,
-                    kind: SandboxEscalationKind::CommandAndSandbox,
+                    kind,
                 },
             )
             .await;
         let answer = EscapeAnswer::from_outcome(&outcome);
+        anyhow::ensure!(
+            key == self.escape_key(cwd, command),
+            "Policy changed during sandbox approval"
+        );
         let approval = answer.approval();
+        if approval.is_some() {
+            self.ensure_not_denied(cwd, command, analysis)?;
+        }
         if approval == Some(EscapeApproval::Session) {
-            if let Err(error) = self.permissions.allow_command_for_session(cwd, command) {
-                tracing::warn!(%error, "command approved once but session approval could not be remembered");
-            }
-            self.escape_grants.grant(cwd, command);
+            self.permissions.allow_command_for_session(cwd, command)?;
+            self.permissions.remember_exception(
+                &key,
+                Some((cwd, command)),
+                &self.sandbox,
+                &self.yolo_mode,
+            )?;
         }
         let (decision, reason) = answer.ledger_entry();
         self.authorization_ledger
@@ -472,46 +567,46 @@ impl BashTool {
         }
     }
 
-    /// Whether an escape still needs a user prompt. Automatic approval is
-    /// narrower than ordinary command auto-approval: the exact command must
-    /// already have failed under confinement, the session must be interactive,
-    /// the action must be no riskier than medium, and the user must have
-    /// selected an explicitly auto-accepting autonomy level.
-    pub(super) fn escape_requires_prompt(
-        &self,
-        cwd: &Path,
-        command: &str,
-        analysis: &CommandAnalysis,
-    ) -> bool {
-        if self.escape_grants.is_granted(cwd, command) {
-            return false;
-        }
-        let level = self.yolo_mode.level();
-        let auto_accepts_safe_retry =
-            matches!(level, ApprovalLevel::AutoAccept | ApprovalLevel::Yolo)
-                && classify_bash(analysis) <= RiskTier::Medium
-                && self.confined_failures.contains(cwd, command)
-                && !self.interaction.is_noninteractive();
-        !auto_accepts_safe_retry
+    /// Process output can justify asking, never silently leaving confinement.
+    pub(super) fn escape_requires_prompt(&self, cwd: &Path, command: &str) -> bool {
+        !self
+            .permissions
+            .has_exception(&self.escape_key(cwd, command))
     }
 
-    /// Prompt the user to run `command` (resolved to run in `cwd`) OUTSIDE the
-    /// active sandbox. Mirrors [`prompt_for_permission`](Self::prompt_for_permission):
-    /// fail-closed, and a `Deny` aborts the command rather than silently running
-    /// confined (which the model expects to fail). A prior session grant for the
-    /// exact `(cwd, command)` pair skips the prompt and reports
-    /// [`EscapeApproval::Cached`].
+    /// An exact escape and an approved group of variants have distinct keys.
+    /// Queued requests recheck both after the user answers the first prompt.
     pub(super) async fn authorize_escape(
         &self,
-        cwd: &Path,
-        command: &str,
-        analysis: &CommandAnalysis,
+        prepared: &super::PreparedCommand,
         origin: Option<&str>,
     ) -> Result<EscapeApproval> {
+        let cwd = &prepared.cwd;
+        let command = &prepared.command;
+        let key = self.escape_key(cwd, command);
+        let mut family = self.sandbox_family(prepared).await;
+        if family
+            .as_ref()
+            .is_some_and(|f| f.access == SandboxAccess::Network)
+            && self
+                .confined_failures
+                .take(cwd, &format!("network-only:{key}"))
+        {
+            // A restricted retry still failed. Let the user consider an
+            // exact escape without silently broadening the network grant.
+            family = None;
+        }
+        let lock_key = family.as_ref().map_or(&key, |f| &f.grant.key);
+        let _guard = self.interaction.approval_lock(lock_key).await;
+        anyhow::ensure!(
+            key == self.escape_key(cwd, command),
+            "Sandbox policy changed while waiting for approval"
+        );
+        self.ensure_not_denied(cwd, command, &prepared.analysis)?;
         let plan = escape_action_plan(cwd, command);
         let permission = fallback_permission();
         let level = self.yolo_mode.level();
-        if self.escape_grants.is_granted(cwd, command) {
+        if self.permissions.has_exception(&key) {
             self.authorization_ledger
                 .record(
                     &plan,
@@ -523,18 +618,24 @@ impl BashTool {
                 .await;
             return Ok(EscapeApproval::Cached);
         }
-        if !self.escape_requires_prompt(cwd, command, analysis) {
-            self.authorization_ledger
-                .record(
-                    &plan,
-                    permission,
-                    level,
-                    "allow",
-                    "automatic safe sandbox retry",
-                )
-                .await;
-            return Ok(EscapeApproval::Automatic);
-        }
+        let kind = if let Some(family) = &family {
+            self.check_sandbox_family(prepared, family).await?;
+            if self.permissions.has_exception(&family.grant.key) {
+                return self
+                    .record_sandbox_family(
+                        prepared,
+                        family.access,
+                        "matching sandbox variants in this session",
+                    )
+                    .await;
+            }
+            SandboxEscalationKind::Family {
+                access: family.access,
+                detail: family.grant.detail,
+            }
+        } else {
+            SandboxEscalationKind::SandboxOnly
+        };
         let request_command = command.to_string();
         let origin = origin.map(str::to_string);
         let outcome = self
@@ -544,19 +645,87 @@ impl BashTool {
                     request_id: id,
                     command: request_command,
                     origin,
-                    kind: SandboxEscalationKind::SandboxOnly,
+                    kind,
                 },
             )
             .await;
         let answer = EscapeAnswer::from_outcome(&outcome);
+        anyhow::ensure!(
+            key == self.escape_key(cwd, command),
+            "Policy changed during sandbox approval"
+        );
+        if matches!(
+            outcome,
+            Ok(InteractionOutcome::SandboxEscalation(
+                EscalationDecision::AllowSimilar
+            ))
+        ) {
+            let Some(family) = family else {
+                anyhow::bail!("Sandbox variants were not offered");
+            };
+            self.check_sandbox_family(prepared, &family).await?;
+            self.permissions.remember_exception(
+                &family.grant.key,
+                None,
+                &self.sandbox,
+                &self.yolo_mode,
+            )?;
+            return self
+                .record_sandbox_family(
+                    prepared,
+                    family.access,
+                    "user allowed sandbox variants for session",
+                )
+                .await;
+        }
         if answer == EscapeAnswer::Session {
-            self.escape_grants.grant(cwd, command);
+            self.ensure_not_denied(cwd, command, &prepared.analysis)?;
+            self.permissions
+                .remember_exception(&key, None, &self.sandbox, &self.yolo_mode)?;
         }
         let (decision, reason) = answer.sandbox_ledger_entry();
         self.authorization_ledger
             .record(&plan, permission, level, decision, reason)
             .await;
         answer.sandbox_result(command)
+    }
+
+    async fn check_sandbox_family(
+        &self,
+        prepared: &super::PreparedCommand,
+        expected: &super::family::SandboxFamily,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.sandbox_family(prepared)
+                .await
+                .is_some_and(|f| f.grant.key == expected.grant.key),
+            "Sandbox variant changed during approval"
+        );
+        Ok(())
+    }
+
+    async fn record_sandbox_family(
+        &self,
+        prepared: &super::PreparedCommand,
+        access: SandboxAccess,
+        reason: &'static str,
+    ) -> Result<EscapeApproval> {
+        let plan = match access {
+            SandboxAccess::Outside => escape_action_plan(&prepared.cwd, &prepared.command),
+            SandboxAccess::Network => {
+                ActionPlan::new("bash.network", &prepared.command, [ActionEffect::Network])
+            }
+        };
+        self.authorization_ledger
+            .record(
+                &plan,
+                fallback_permission(),
+                self.yolo_mode.level(),
+                "allow",
+                reason,
+            )
+            .await;
+        Ok(EscapeApproval::Similar(access))
     }
 }
 
@@ -591,6 +760,7 @@ fn planning_action_plan(command: &str, planning: &PlanningCommand) -> ActionPlan
 enum PermissionAnswer {
     Once,
     Session,
+    Similar,
     Project,
     DenyProject,
     Deny,
@@ -605,6 +775,7 @@ impl PermissionAnswer {
             Ok(InteractionOutcome::Permission(decision)) => match decision {
                 PermissionDecision::AllowOnce => Self::Once,
                 PermissionDecision::AllowMatching => Self::Session,
+                PermissionDecision::AllowSimilar => Self::Similar,
                 PermissionDecision::AllowForProject => Self::Project,
                 PermissionDecision::DenyForProject => Self::DenyProject,
                 PermissionDecision::Deny => Self::Deny,
@@ -620,6 +791,7 @@ impl PermissionAnswer {
         match self {
             Self::Once => ("allow", "user allowed once"),
             Self::Session => ("allow", "user allowed for session"),
+            Self::Similar => ("allow", "user allowed similar commands for session"),
             Self::Project => ("allow", "user allowed for project"),
             Self::DenyProject => ("deny", "user denied for project"),
             Self::Deny => ("deny", "user denied"),
@@ -632,7 +804,7 @@ impl PermissionAnswer {
     /// The error shown to the model when the command may not run.
     fn refusal(self, command: &str) -> Option<String> {
         match self {
-            Self::Once | Self::Session | Self::Project => None,
+            Self::Once | Self::Session | Self::Similar | Self::Project => None,
             Self::DenyProject | Self::Deny | Self::Cancelled => {
                 Some(format!("Permission denied by user for command: {command}"))
             }
@@ -663,6 +835,8 @@ impl EscapeAnswer {
             Ok(InteractionOutcome::SandboxEscalation(decision)) => match decision {
                 EscalationDecision::AllowOnce => Self::Once,
                 EscalationDecision::AllowForSession => Self::Session,
+                // Only the dedicated sandbox family gate can consume this.
+                EscalationDecision::AllowSimilar => Self::Unexpected,
                 EscalationDecision::Deny => Self::Deny,
             },
             Err(InteractionStatus::Noninteractive) => Self::Unavailable,

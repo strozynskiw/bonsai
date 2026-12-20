@@ -1,0 +1,356 @@
+# Bonsai — audyt uprawnień, autonomii i sandboxa
+
+19 grudnia 2026 · `code-audit` · wersja 0.8.1 · drzewo robocze oparte na `acbc128f`
+
+## Stan po wdrożeniu w drzewie roboczym
+
+Poniższy audyt opisuje punkt wyjścia. Bieżące działanie opisują [uprawnienia](../docs/autonomy-and-permissions.md#narrow-approvals) i [sandbox](../docs/sandbox.md).
+
+1. **Poziomy i widoczność.** Pozostało pięć poziomów. Test [40 poleceń](../src/tool/approval_baseline.txt) utrwala 200 decyzji przy braku reguł użytkownika. Pasek, opis dla modelu i `/autonomy status` rozróżniają wybrany poziom oraz faktyczny próg Basha. Przy wyłączonej izolacji `auto-accept` nadal oznacza dla Basha `balanced`. Dostępne są `/sandbox net allow`, `/sandbox net deny` oraz opcja `--temporary`. Przy operacjach wymagających każdorazowego potwierdzenia nie ma opcji zapamiętania.
+2. **Zakres i cofanie.** Oczekujące żądania o tym samym zakresie ponownie sprawdzają reguły. Dla Basha P i N obejmują identyczny tekst oraz rozwiązany katalog. Zgoda na pliki obejmuje narzędzie, komplet rozwiązanych celów i skutki. Okno pokazuje podgląd zmian. Istniejące reguły operatora zachowują swoje znaczenie. Zmiana rozmowy czyści reguły sesyjne, także przy powrocie do poprzedniej rozmowy. Usunięcie komendy usuwa powiązaną zgodę na wyjście. Widok `/permissions` obejmuje też MCP i hooki. Usunięcie zaufania do już wczytanej definicji hooka wymaga ponownego uruchomienia programu, aby ją wyładować.
+3. **HTTPS i eskalacja.** Dla trzech wariantów `curl` w [teście decyzji](../src/tool/bash/http_read.rs) przy aktywnej blokadzie sieci każdy z pięciu poziomów daje **1 pytanie po S, 3 po A**. Jest to test bez połączenia z internetem. Wbudowany klient obsługuje anonimowe GET/HEAD na tej samej ścieżce HTTPS, z opcjonalnym numerycznym `page`. Zmiana hosta, portu, ścieżki lub katalogu nie dziedziczy zgody. Pozostałe polecenia nadal podlegają własnej ocenie. Sam komunikat błędu nie wystarcza do wyjścia z sandboxa. Jawne zakazy Basha i modyfikacji plików działają też w `yolo`.
+
+4. **Podobne polecenia.** Opcja F w [oknie zgody](../docs/autonomy-and-permissions.md#similar-commands) obejmuje wskazane warianty operacji w bieżącym katalogu i rozmowie. Przykładowo można zmienić frazę w wyszukiwaniu, filtr testów lub liczbę wyświetlanych wpisów. Zmiana pakietu, repozytorium lub rodzaju operacji wymaga ponownej oceny. Zwykła zgoda na polecenie nie zezwala na wyjście z sandboxa. Anonimowy odczyt HTTPS może też obsłużyć `wget` z jawnym wyjściem na stdout.
+
+5. **Domyślna decyzja.** Od `balanced` Enter akceptuje pokazany zakres zwykłych wariantów. Dla wyjątków sandboxa ten próg to `auto-accept`. Odczyty lokalne mogą pozostać w izolacji bez pytania. Dla wybranych testów i narzędzi sieciowych zgoda dotyczy tylko sieci procesu, a dla inspekcji Dockera może objąć wyjście z sandboxa w pokazanym zakresie. Pierwsze rozszerzenie uprawnień oryginalnego polecenia wymaga decyzji. Odpowiedź jednorazowa nie tworzy reguły.
+
+6. **Pierwszy odczyt przez sieć.** Tryb [`/sandbox net auto`](../docs/sandbox.md#first-network-request) pozwala od `auto-accept` automatycznie obsłużyć wybrane anonimowe odczyty dokumentacji we wbudowanym kliencie. Każde żądanie przechodzi kontrolę osobno. [Lista hostów](../src/sandbox/mod.rs) jest ustalana globalnie. Zapisane `deny` i jawne reguły poleceń oraz domen pozostają w mocy. Ten mechanizm nie uruchamia procesu z siecią, więc testy, skrypty i komendy używające poświadczeń nadal wymagają osobnej decyzji przy pierwszej eskalacji.
+
+7. **Publiczne źródła dla programistów.** W trybie `net auto` dwa najwyższe poziomy rozpoznają [wybrane warianty poleceń](../docs/sandbox.md#public-developer-services). Bonsai sprawdza każdą operację osobno. Odczyty `gh pr view`, `gh issue view`, `gh repo view`, `gh release view` i `npm view` są anonimowe. Aliasy npm respektują też reguły `npm view`. Polecenie `git ls-remote` odczytuje referencje w izolacji, bez aktualizacji repozytorium. Przy `git fetch` osobny proces pobiera dane do katalogu tymczasowego. Przy `cargo fetch` Bonsai porównuje sumy kontrolne z plikiem blokady i lokalnym indeksem crates.io. Import Gita i końcowa weryfikacja Cargo przebiegają bez sieci. Żadna z tych operacji nie przyznaje uprawnień na całą sesję.
+
+8. **Łączenie odczytów.** Na dwóch najwyższych poziomach proste inspekcje połączone przez `&&` i filtry mogą pozostać w sandboxie. Z `net auto` jeden anonimowy odczyt może zasilić [potok](../docs/sandbox.md#read-pipelines). [Klasyfikator ryzyka](../src/tool/risk.rs) określa dopuszczalny kształt argumentów filtra. [Wspólny wykonawca](../src/tool/bash/pipeline.rs) sprawdza wszystkie etapy przed pobraniem i przekazuje dane przez standardowe wejście, bez dostępu filtrów do sieci i zapisu w projekcie. Nowe połączenia znanych operacji nie wymagają osobnych reguł. Dowolny program nadal wymaga oceny, a zapisujące `git fetch` i `cargo fetch` zachowują własne ograniczenia.
+
+**Zakres pomiarów.** Zliczanie pytań dotyczy kontrolowanych prób. Czas oczekiwania na zgodę i blokadę jest dostępny w diagnostyce. Osobno pozostają pełne pomiary użytkowe z #153, rozdzielenie chwili wyświetlenia na każdym kliencie od czasu odpowiedzi, zbiorcze zatwierdzanie różnych działań oraz jednorazowe dodanie katalogu zapisu do sandboxa. Dla kilku plików w jednym `apply_patch` działa wspólna decyzja dla całego zestawu.
+
+### Weryfikacja publicznych źródeł
+
+- Po dodaniu potoków 20 grudnia na macOS przeszło 5386 testów jednostkowych w profilu `dev`, w tym 44 dotyczące wariantów poleceń, odczytów i filtrów. Clippy ze wszystkimi celami, funkcjami i `-D warnings` oraz kontrola formatowania zakończyły się powodzeniem. Linker zgłosił znane ostrzeżenie o rozmiarze sekcji `__eh_frame`. Spośród 11 domyślnie pomijanych testów uruchomiłem osobno [test czterech potoków](../src/tool/bash/http_read/public/tests.rs). Zapytania do dokumentacji Rust, npm i GitHuba oraz odczyt zdalnej gałęzi Gita zwróciły oczekiwane dane bez pytań. [Test izolacji](../src/tool/bash/pipeline.rs) potwierdził odmowę zapisu do projektu przez macOS, limit danych i zatrzymanie po cofnięciu uprawnienia.
+- 20 grudnia na macOS przeszło 5378 testów jednostkowych w profilu `dev`, 36 integracyjnych i Clippy ze wszystkimi celami, funkcjami i `-D warnings`. Wśród 10 domyślnie pomijanych testów były 4 próby sieciowe. Wszystkie cztery przeszły uruchomione osobno. Linker ponownie ostrzegł o rozmiarze sekcji `__eh_frame`. W logu testów pojawiły się też komunikaty schowka macOS `CFPasteboardGetItemCount` z kodem -6.
+- W rozszerzonych [testach usług](../src/tool/bash/http_read/public/tests.rs) przy `auto-accept` i `net auto` podgląd repozytorium, zgłoszenia i wydania w GitHubie oraz zapytania `npm show is-number versions --json` i `npm v is-number version license --json` przeszły bez pytania. Polecenie `git ls-remote --heads origin master` zwróciło zdalną gałąź bez utworzenia `FETCH_HEAD` i lokalnej referencji. Zwykłe `git fetch origin master` zaktualizowało ją w kolejnym kroku.
+
+- Na macOS w zaufanym środowisku testowym z `auto-accept` i `net auto` wywołania `npm view react@19.0.0 version`, `gh pr view 12025 --json number` oraz `git fetch origin master` dla publicznego repozytorium przeszły bez pytania. Po imporcie z lokalnej kopii test sprawdził `refs/remotes/origin/master`.
+- W oddzielnym katalogu `CARGO_HOME` z lokalnym wpisem indeksu i bez archiwów pierwsze `cargo fetch --locked` pobrało i sprawdziło paczkę `itoa`. Drugie wywołanie nie wymagało pobrania. Weryfikacja Cargo przebiegła przy zablokowanej sieci.
+- Powtórzenie odczytu GitHuba po wyczerpaniu anonimowego limitu zwróciło 403. Bonsai nie ponowiło próby z tokenem. [Test odpowiedzi](../src/tool/webfetch.rs) odróżnia odmowę dostępu od limitu zapytań. [Testy operacji](../src/tool/bash/http_read/public/tests.rs) sprawdzają też pięć poziomów, reguły użytkownika i wykluczenia. Próby z rzeczywistą siecią są uruchamiane osobno.
+- Po rozdzieleniu prób usług przeszły 5372 aktywne testy jednostkowe w profilu `dev`, 36 integracyjnych oraz Clippy dla wszystkich celów i funkcji z `-D warnings`. Standardowy przebieg pominął 10 testów. Wszystkie 4 próby sieciowe uruchomione osobno przeszły, w tym ponowny odczyt PR po odnowieniu limitu GitHuba. Linker macOS zgłosił ostrzeżenie o rozmiarze sekcji `__eh_frame` w programie testowym.
+
+### Weryfikacja pierwszego odczytu
+
+- Dla [siedmiu poleceń](../src/tool/bash/http_read.rs) pobierających dokumentację w trybie `net auto` liczba pytań dla kolejnych poziomów wyniosła 7, 7, 7, 0 i 0 przy jednorazowej odpowiedzi tam, gdzie pytanie się pojawiło. To test decyzji bez połączenia z internetem. Warianty obejmują `curl`, `wget`, HTTPie i xh.
+- W zaufanym projekcie testowym w przeglądarce przy `auto-accept` polecenie `curl -I https://doc.rust-lang.org/book/` z żądaniem eskalacji uzyskało zgodę bez pytania. Dziennik decyzji zawierał metodę i host bez ścieżki. W osobnym projekcie bez zaufania w TUI pojawiły się pytania przy tym samym żądaniu, przy nieznanym hoście i przy `make test`. Odmowa zatrzymała zadanie.
+- Na macOS w profilu `dev` przeszły 5354 testy jednostkowe (6 pominiętych), 36 integracyjnych, Clippy ze wszystkimi celami, funkcjami i `-D warnings`, kontrola formatowania i `git diff --check`. Linker ostrzegł o rozmiarze sekcji `__eh_frame` w nieoptymalizowanym programie testowym.
+
+### Weryfikacja automatycznego rozpoznawania
+
+- [Test pięciu poziomów](../src/tool/bash/family/automatic.rs) sprawdza liczbę pytań po wybraniu domyślnej odpowiedzi. Dwa warianty odczytu różnic PR przy otwartej sieci dają kolejno 2, 2, 1, 0 i 0 pytań. Dwa warianty `cargo test` z jawną prośbą o eskalację przy zablokowanej sieci dają 2, 2, 2, 1 i 1.
+- W TUI i w przeglądarce lokalna atrapa modelu zleciła `make test`, `make test -s` i `make check` na poziomie `auto-accept`. W obu interfejsach pierwsze potwierdzenie dostępu do sieci wystarczyło dla dwóch pierwszych poleceń. Zmiana zadania na `check` wywołała drugie pytanie, a odmowa zatrzymała wykonanie.
+- Po poprawce oddzielającej dostęp planera od zgody na sieć w sandboxie przeszło 5347 testów jednostkowych (6 pominiętych), 36 integracyjnych i 48 zestawów webowych na źródłach oraz zbudowanych zasobach. Przeszły też kontrole formatowania, różnic i Clippy ze wszystkimi celami, funkcjami i `-D warnings`. W profilu `dev` linker macOS ostrzegł o rozmiarze sekcji `__eh_frame` w programie testowym.
+
+### Weryfikacja podobnych poleceń
+
+- W trybie `ask` dla każdej z [51 par](../src/tool/bash/family/tests.rs) po wybraniu F pojawiło się jedno pytanie zamiast dwóch. Próba obejmuje przygotowanie polecenia i decyzję o zgodzie. Nie wymaga instalacji tych programów ani połączeń z usługami zewnętrznymi.
+- Osobne testy sprawdzają progi pięciu poziomów, równoległe żądania, odwołanie zgody, wyjście z sandboxa, zmianę celu, nieznane opcje i jawne reguły. Dla odczytów plików sprawdzono działanie na prawdziwych procesach i dowiązaniach.
+- W terminalu i przeglądarce lokalna atrapa modelu zleciła trzy operacje. Zgoda na warianty `git status --short` wystarczyła do uruchomienia `git status -sb`. Osobne pytanie o `git log -2` pozwoliło odmówić wykonania.
+- Na macOS w profilu `dev` przeszło 5328 testów jednostkowych przy 6 oznaczonych jako pomijane, 36 integracyjnych oraz 48 zestawów webowych. Przeszły też `cargo fmt --all -- --check`, `git diff --check` i Clippy ze wszystkimi celami, funkcjami i `-D warnings`. Przy łączeniu nieoptymalizowanej binarki testów linker ostrzegł o rozmiarze sekcji `__eh_frame`.
+
+### Weryfikacja przed rozszerzeniem o podobne polecenia
+
+- W izolowanym katalogu Cargo na macOS przeszło 5310 testów jednostkowych, 5 było oznaczonych jako pomijane. Użyto `cargo test --locked --profile dev --bin bonsai --no-run` i bezpośrednio uruchomiono uzyskany plik testowy z `RUST_MIN_STACK=16777216`, aby zapewnić stos dla nieoptymalizowanej kompilacji i odseparować zagnieżdżone procesy Cargo.
+- Przeszło 36 testów integracyjnych z rzeczywistym plikiem wykonywalnym, w tym 18 ACP, 5 serwera oraz 13 z `surface_smoke`. Przeszło 48 zestawów testów webowych na źródłach i na skompilowanych zasobach.
+- W terminalu sprawdzono zmianę faktycznego poziomu Basha i stanu sieci. W przeglądarce z lokalną atrapą modelu sprawdzono zakres przycisków i odmowę dla odczytu HTTPS, edycji pliku, interpretera oraz dwóch rodzajów eskalacji. Nie wysyłano próbnego żądania do zewnętrznej witryny.
+- Przeszły kontrole formatowania i różnic oraz `cargo clippy --locked --all-targets --all-features -- -D warnings`. W trakcie pracy drzewo zmieniało się równolegle. Końcowa kompilacja testów w profilu dev zgłosiła ostrzeżenia o nieużywanych elementach rozwijanego TUI i rozmiarze sekcji `__eh_frame` w linkerze macOS. Clippy sprawdzono przed ostatnią zmianą asercji TUI.
+
+## Wniosek
+
+Zostawiłbym pięć poziomów i obecne progi. Największą poprawę da jedna zrozumiała zgoda na serię podobnych odczytów, ponowna ocena pytań czekających w kolejce oraz pokazanie, które ograniczenie faktycznie zatrzymało pracę. Dla trzech wariantów prostego `curl` do dokumentacji celem jest **jedno pytanie zamiast trzech** po jawnym wyborze zgody sesyjnej, przy zachowaniu izolacji plików.
+
+## Skąd wrażenie, że poziomy są podobne
+
+W trybie Coding bonsai ocenia uprawnienia do wykonania akcji. Sandbox osobno ogranicza proces. Zezwolenie na uruchomienie procesu nie zapewnia mu sieci. Gdy Bash od razu prosi o wyjście z sandboxa, wszystkie poziomy mogą wyświetlić dokładnie jedno okno. Gdy sandbox jest wyłączony, Bash zrównuje `auto-accept` z `balanced`.
+
+**Pomiar kontrolowany.** W tymczasowym programie Rust sprawdziłem 40 tekstów komend na pięciu poziomach. Użyłem funkcji z bieżącego drzewa `analyze_command`, `classify_bash`, `permission_gate` i `authorization_verdict`, z wejściem `Fallback/Ask` dla każdej części komendy. To 200 decyzji bez uruchamiania poleceń, sieci, reguł użytkownika, przekształceń wykonawcy i eskalacji. Dobór przykładów celowo akcentuje inspekcje i HTTP. Pełny zestaw jest na końcu.
+
+| Poziom | Próg zwykłej akcji | Pytania w próbie 40 | Co powinien rozumieć użytkownik |
+| --- | --- | ---: | --- |
+| `ask` | brak | 40 | Bash i zmiany wymagają zgody. Natywne przeglądanie projektu jest dostępne. |
+| `conservative` | read-only | 16 | Rozpoznane inspekcje w Bashu przechodzą. Testy i edycje wymagają zgody. |
+| `balanced` | medium | 10 | Przechodzą też testy, build i zwykła edycja jednego pliku. |
+| `auto-accept` | high | 4 | Przy aktywnej izolacji przechodzą też komendy wysokiego ryzyka. Wyjątki sandboxa mają osobną decyzję. |
+| `yolo` | także destructive | 0 | Bash omija zwykłą autoryzację. Sandbox nadal obowiązuje. |
+
+**Dane z użycia.** Odczyt agregatów SQLite tylko dla bieżącego projektu, z okresu 18.10–16.12.2026 UTC. W 66 sesjach zachowało się 6270 decyzji, w tym 6240 z etykietą `yolo`. Wszystkie 33 wpisy Basha zaczynające się od `curl ` pochodzą z `yolo`. Dla `auto-accept` nie ma wpisów samego Basha pod tą etykietą. Przy obniżeniu progu do dziennika trafia już `balanced`. Nie da się na tej podstawie wyliczyć, jak często użytkownik widział pytania na poszczególnych poziomach.
+
+**Co można oszacować.** Spośród 3345 decyzji Basha w `yolo` było 1314 read-only, 504 low, 134 medium, 432 high i 961 destructive. Przykładając wyłącznie progi do zapisanych klas, ponad limitem znalazłoby się 2031 działań w `conservative` (60,7%), 1393 w `balanced` (41,6%) i 961 w `auto-accept` z aktywnym sandboxem (28,7%). Wszystkie 432 wpisy high miały jednak wyłączony sandbox. Zachowanie ich ustawień usuwa całą różnicę między ostatnimi dwoma progami dla tej próbki. To symulacja na historycznych klasach, bez ponownego odtworzenia reguł, wersji klasyfikatora, odpowiedzi ani prób po odmowie.
+
+Źródła — `src/tool/risk.rs:53–113,164–173`, `src/tool/bash/policy.rs:168–219`, `src/tool/action_policy.rs:327–395,450–477`, `src/storage/authorization.rs:10–24,83–97`. Dziennik przechowuje do 500 decyzji na sesję. Jedno zaakceptowane okno łączone daje dwa wpisy.
+
+### Ile pytań zobaczy użytkownik
+
+Założenia obejmują interaktywny tryb Coding, zaufany projekt, brak wcześniejszych reguł i dodatkowych hooków. Liczby oznaczają pytania przy pierwszym wykonaniu. „Blokada” oznacza odmowę przed wykonaniem. Dla ponowienia zakładam zgodę na pierwszą próbę, błąd spowodowany blokadą sieci i drugie wywołanie z żądaniem wyjścia.
+
+| Działanie | ask | conservative | balanced | auto-accept | yolo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Natywny `read`, `grep`, `git` do inspekcji | 0 | 0 | 0 | 0 | 0 |
+| Bash `git status` | 1 | 0 | 0 | 0 | 0 |
+| `cargo test` lub zwykłe `edit` po odczycie | 1 | 1 | 0 | 0 | 0 |
+| Jeden `apply_patch` zmieniający dwa zwykłe pliki | 1 | 1 | 1 | 0 | 0 |
+| Usunięcie pliku przez `apply_patch` lub nierozpoznany skrypt | 1 | 1 | 1 | 1 | 0 |
+| `curl`, sandbox aktywny, sieć dozwolona | 1 | 1 | 1 | 0 | 0 |
+| `curl`, sandbox wyłączony lub niedostępny | 1 | 1 | 1 | 1 | 0 |
+| `curl`, sieć zablokowana, od razu żądanie wyjścia | 1 | 1 | 1 | 1 | 1 |
+| `curl`, sieć zablokowana, pierwsza próba + ponowienie z wyjściem | 2 | 2 | 2 | 1 | 1 |
+| WebFetch, nowy host, sieć dozwolona | 1 | 1 | 1 | 0 | 0 |
+| WebFetch, aktywny zakaz sieci | blokada | blokada | blokada | blokada | blokada |
+| MCP z deklaracją wyłącznie `read` | 1 | 1 | 0 | 0 | 0 |
+
+Macierz wynika z kodu i testów jednostkowych. Nie jest zapisem interaktywnego przebiegu. Natywne odczyty mają własną ścieżkę (`src/agent/run_loop/tools.rs:306–327`, `src/tool/read.rs:235–239`, `src/tool/grep.rs:239–241`, `src/tool/git.rs:196–198`). MCP klasyfikuje deklarację odczytu jako low (`src/extension/capabilities.rs:19–34`). Plan ma odrębną, ograniczoną ścieżkę poleceń (`src/tool/bash/policy.rs:284–334`).
+
+## Problemy krytyczne (0)
+
+W zakresie audytu UX nie potwierdziłem problemu wymagającego tej klasy. Poniższe priorytety dotyczą powtarzalności, zrozumiałości i kontroli zgód.
+
+## Wysoki priorytet (5)
+
+### H1. Zapamiętana zgoda Basha nie obejmuje kolejnej strony
+
+**Kod** — `src/permissions/command_approval.rs:21–30,65–73`, `src/permissions/implementation.rs:782–847`, `src/tool/bash/session.rs:50–76`, `src/tool/webfetch.rs:204–245,444–505`.
+
+**Kategoria** — zakres zgody · **Nakład** L
+
+Bash wiąże zgodę z dokładnym tekstem po przygotowaniu komendy i rozwiązanym katalogiem. Zmiana `page=1` na `page=2` albo `-s` na `-sS` daje inną komendę. WebFetch potrafi już zapamiętać host, ale używa osobnych reguł, a zakaz sieci sprawdza wcześniej.
+
+**Zmiana.** Dodać osobną, dobrowolną zgodę na publiczny odczyt HTTPS z jednego źródła. Stare zgody na komendę, host i wyjście z sandboxa zachowują swój zakres. Przykład i granice poniżej.
+
+### H2. Zwykły odczyt strony przy blokadzie sieci prowadzi do prośby o wyjście z całego sandboxa
+
+**Kod** — `src/tool/risk.rs:418–426`, `src/tool/bash.rs:919–948,1013–1027,1449–1464`, `src/tool/bash/policy.rs:423–495`, `src/sandbox/mod.rs:281–308`.
+
+**Kategoria** — wykonanie i ponowienia · **Nakład** L
+
+Gdy agent od razu żąda wyjścia, wspólne okno już działa. Dwa pytania pojawiają się przy dwóch próbach. Automatyczne ponowienie poza sandboxem wymaga m.in. poziomu `auto-accept` lub `yolo`, interakcji, identycznej wcześniejszej porażki i klasy najwyżej medium. Zwykły `curl` ma high.
+
+**Zmiana.** Dla obsługiwanych odczytów rozpoznać potrzebę sieci przed startem i pokazać jedną decyzję o odczycie. Zachować pełne wyjścia dla innych przypadków, dokładne i najwyżej sesyjne. Obecne `command_with_network` zezwala na sieć całemu procesowi, więc nie nadaje się do egzekwowania zgody na jeden serwis.
+
+### H3. Treść zgody na plik i zapisana reguła opisują różne rzeczy
+
+**Kod** — `src/tool/action_policy.rs:148–195,450–477,564–577,623–652`, `src/tool/apply_patch.rs:903–915,1110–1135`, `src/tui/widgets/modal/prompt.rs:106–123`, `src/tui/widgets/modal/hints.rs:102–115`.
+
+**Kategoria** — zakres i interfejs · **Nakład** M
+
+Okno mówi o dokładnej komendzie, pokazuje pierwszy plik i ewentualnie liczbę pozostałych. S/P/N dotyczą całego `mutation.edit` lub `mutation.apply_patch`. Po zapamiętaniu zgody na patch usuwający plik bonsai nadal zapyta o kolejne usunięcie poniżej `yolo`, ale może już automatycznie zatwierdzić zwykły patch w innych plikach. N może zablokować wszystkie patche. Dwie osobne zwykłe edycje przechodzą na `balanced`, jeden patch tych samych dwóch plików ma high.
+
+**Zmiana.** Pokazać typ zmiany, wszystkie cele i rozwijany diff. Domyślny zakres zapamiętywania ograniczyć do wskazanych kanonicznych ścieżek i zatwierdzonych efektów. Zakaz dla całego narzędzia wymaga osobnego, jasno nazwanego wyboru. Przy klasie wymagającej każdorazowej zgody ukryć nieskuteczne S/P. Nie zachęcać do dzielenia patchy.
+
+### H4. Cofnięcie wspólnej zgody nie usuwa zapamiętanego wyjścia
+
+**Kod** — `src/tool/bash/policy.rs:452–469,480–495,514–525`, `src/tool/bash/session.rs:50–106`, `src/tui/runtime_actions/permissions.rs:8–19,56–100`, `src/tui/run/persistence/restore.rs:322–342,416–428`, `src/agent/lifecycle.rs:66–100`.
+
+**Kategoria** — czas życia i odwołanie · **Nakład** M
+
+Po wspólnym S powstaje reguła komendy i osobny wpis w pamięci wyjątków. Usunięcie reguły komendy pozostawia wyjątek. Zwykła autoryzacja nadal obowiązuje. Przy zmianie rozmowy TUI przełącza identyfikator w istniejącym środowisku, a klucz wyjątku zawiera tylko katalog i komendę. Przejście A → B wymaga testu integracyjnego.
+
+**Zmiana.** Wspólny identyfikator decyzji, cofnięcie obu części jednym działaniem, osobny wiersz dla samego wyjścia. S wiązać z rozmową i projektem w pamięci. Zmiana rozmowy odłącza wpisy, powrót w tym samym procesie może je przywrócić. Restart usuwa S i wyjątki. Osobno unieważniać przesłanki do automatycznych ponowień po zmianie polityki.
+
+### H5. Wyświetlany poziom nie wyjaśnia faktycznej decyzji
+
+**Kod** — `src/tool/bash/policy.rs:179–207`, `src/tool/action_policy.rs:519–532`, `src/tool/webfetch.rs:294–305,444–448`, `src/extension/gate.rs:81–90`, `src/tui/view.rs:475–509`, `src/tui/widgets/modal/sandbox.rs:46–83`, `src/sandbox/linux.rs:113–116,130–147`.
+
+**Kategoria** — status · **Nakład** S–M
+
+Obniżenie progu `auto-accept` bez izolacji jest lokalne dla Basha. Narzędzia plikowe, MCP i WebFetch używają ustawionego poziomu. Pasek może podać `sandbox no-net` mimo braku egzekwowania blokady przez backend. Okno sandboxa może pokazać „blocked” przy wyłączonej izolacji.
+
+**Zmiana.** Jeden opis bieżącej polityki dla paska, `/autonomy status`, `/sandbox`, modelu i dziennika. Przykładowy skrót to `auto-accept · Bash → balanced (sandbox off)`. Rozróżnić żądaną i egzekwowaną blokadę procesów oraz politykę HTTP wbudowanych narzędzi. Wykorzystać istniejące rozróżnienie z `src/agent/policy_snapshot.rs:39–66`.
+
+## Średni priorytet (5)
+
+### M1. Pytanie czekające w kolejce może być już nieaktualne
+
+**Kod** — `src/agent/batching.rs:107–126,146–161,244–251`, `src/agent/run_loop/tools.rs:68–76`, `src/tool/action_policy.rs:519–579`, `src/interaction.rs:505–525`, `src/tui/run/event_loop.rs:2916–2956`, `src/tool/webfetch.rs:278–326`.
+
+**Kategoria** — współbieżność · **Nakład** M
+
+Dwie rozłączne edycje albo dwa równoległe wywołania Basha mogą sprawdzić reguły przed pierwszą odpowiedzią. TUI wyświetla kolejkę po jednej pozycji. Jeśli pierwsza odpowiedź S/P obejmuje drugą akcję, zakolejkowane pytanie nadal może się pojawić. To wniosek z przepływu sterowania, bez pomiaru częstości.
+
+**Zmiana.** W silniku koordynować oczekiwanie według zakresu decyzji. Po odpowiedzi ponownie sprawdzić reguły, stan sandboxa, pliki, poziom i ważność żądania. WebFetch ma już wzorzec drugiego sprawdzenia. „Raz” zużywa się na jednym wywołaniu. Dla grupy różnych działań oferować odrębne „Zatwierdź wymienione 3”, z pełną listą. Anulowanie nie udziela zgody.
+
+### M2. Klasa destructive nie podaje, co wymaga potwierdzenia
+
+**Kod** — `src/tool/bash/command.rs:157–200`, `src/tool/risk.rs:196–209,308–315,371–381,495–498,531–556`, `src/tool/bash/policy.rs:94–129,353–365`.
+
+**Kategoria** — klasyfikacja i wyjaśnienia · **Nakład** M
+
+Próba kontrolna dała tę samą klasę dla usunięcia gałęzi, nieznanego skryptu, interpretera Pythona i potoku z `awk`. W historycznych 961 decyzjach tej klasy 825 opisów zawierało znak potoku, podwójny ampersand lub średnik. To wskazówka do doboru testów. Obecność znaku nie dowodzi wykonania potoku ani błędu klasyfikacji.
+
+**Zmiana.** Zachować próg. Dołączyć do wyniku przyczynę i segment, np. „Fragment 2 uruchamia interpreter. Każde wykonanie wymaga zgody”. Dla zwykłych inspekcji preferować natywne narzędzia i ich filtry. Rozszerzać obsługę rozpoznawalnych form dopiero po zebraniu powtarzalnych przykładów. Nie uogólniać zgód według pierwszego słowa komendy.
+
+### M3. Diagnoza błędu sieci nie korzysta z informacji o procesie
+
+**Kod** — `src/sandbox/mod.rs:491–504`, `src/tool/bash/process.rs:273–306`, `src/tool/bash.rs:1124–1133,1450–1464,1614–1627`, `src/tool/bash/policy.rs:480–495`.
+
+**Kategoria** — ponowienia · **Nakład** S–M
+
+Po uruchomieniu pozostaje flaga `confined`, chociaż `SpawnDecision` zawiera też `network_denied`. Zwykła awaria DNS przy dozwolonej sieci może skutkować sugestią wyjścia i wpisem w pamięci porażek.
+
+**Zmiana.** Zachować rzeczywiste parametry uruchomienia. Jeśli sieć była otwarta, diagnozować DNS lub połączenie. Jeśli zabrakło zapisu, wskazać katalog roboczy albo prywatny katalog tymczasowy. Tekst błędu może pomóc w diagnozie, sam nie powinien uzasadniać automatycznego rozszerzenia uprawnień. Dla automatycznej powtórki wymagać zgodnego, potwierdzonego ograniczenia, tej samej komendy i katalogu, krótkiego terminu i pojedynczego użycia.
+
+### M4. „Na projekt” i „Nigdy” nie zachowują się symetrycznie
+
+**Kod** — `src/tool/bash/policy.rs:365–421,618–628`, `src/tool/bash/command.rs:157–168`, `src/permissions/implementation.rs:105–116,311–330,838–847,916–945`, `docs/autonomy-and-permissions.md:114–129`.
+
+**Kategoria** — zapis reguł · **Nakład** M
+
+P zapisuje odcisk komendy i katalogu. N przekazuje znormalizowany tekst jako wzorzec glob bez katalogu. Ponadto awaria zapisu może trafić tylko do logu, a dziennik wciąż opisze wybór „na projekt”. Bez bazy zgoda może zostać wyłącznie w pamięci.
+
+**Zmiana.** Dla nowych odpowiedzi P/N pokazać i zapisać ten sam jawny zakres. Zachować istniejące wzorce operatora. Oddzielić wynik bieżącej decyzji od wyniku zapisu, np. „Zezwolono raz. Nie udało się zapisać reguły”. Tę samą obsługę zastosować do plików, HTTP i MCP.
+
+### M5. „Nigdy” i `yolo` mają różne znaczenie zależnie od narzędzia
+
+**Kod** — `src/tool/bash/policy.rs:176–188`, `src/tool/action_policy.rs:450–477,519–532`, `src/tool/webfetch.rs:339–346`, `src/extension/gate.rs:28–34,81–95`, `src/agent/policy_snapshot.rs:26–30`, `src/tool/bash.rs:2085–2101,4780–4807`.
+
+**Kategoria** — kontrakt poziomów · **Nakład** M
+
+W Coding `yolo` kończy zwykłą autoryzację Basha i mutacji przed wspólną funkcją decyzji. WebFetch i MCP przekazują odmowę do tej funkcji. Opis dla modelu obiecuje aktywne twarde zakazy. Test samej funkcji potwierdza priorytet odmowy, a test pełnego wywołania Basha potwierdza pominięcie odmowy sesyjnej.
+
+**Zmiana.** W pierwszym wydaniu pokazać rzeczywiste działanie w statusie i uzupełnić testy pełnych wywołań o wszystkie narzędzia. Rekomenduję, by jawne „Nigdy” oraz twarde zakazy obowiązywały spójnie we wszystkich narzędziach, również w `yolo`. To osobna decyzja o kompatybilności, bo zmienia dzisiejsze zachowanie. Nie jest wymagana do poprawy odczytów HTTP.
+
+## Niższy priorytet (2)
+
+### L1. „net on” ma dwa przeciwne znaczenia
+
+**Kod** — `src/commands/sandbox.rs:20–28`, `src/sandbox/mod.rs:561–569`, `src/tui/run/commands.rs:278–306`, `src/tui/widgets/modal/sandbox.rs:4–10`, `src/storage/providers.rs:17–41`, `src/runtime.rs:92–122,626–642`.
+
+**Kategoria** — nazwy i trwałość · **Nakład** S
+
+`/sandbox net on` włącza blokadę, `BONSAI_SANDBOX_NETWORK=on` dopuszcza sieć. TUI zapisuje przełączniki mimo opisu „for this session”. TUI i serwer odtwarzają preferencje z uwzględnieniem konfiguracji, headless korzysta z konfiguracji i środowiska.
+
+**Zmiana.** Wprowadzić `/sandbox net allow` i `/sandbox net deny`, zachować stare aliasy bez zmiany znaczenia. Po zmianie pokazać skutek, źródło i trwałość. Dodać jawny wariant tymczasowy.
+
+### L2. Lista reguł nie obejmuje wszystkich decyzji
+
+**Kod** — `src/tui/permissions_manager.rs:12–27`, `src/tui/run/commands.rs:623–674`, `src/tool/registry_assembly.rs:354–375,519–532`, `src/extension/gate.rs:169–192`, `src/hooks/trust.rs:99–150`, `src/hooks/mod.rs:378–428`.
+
+**Kategoria** — zarządzanie · **Nakład** M
+
+Lista pokazuje komendy i domeny. Reguły plikowe dzielą przestrzeń z Bashem, brakuje oddzielnych wpisów MCP i hooków. Dla hooka projektowego „raz” i „sesja” zatwierdzają załadowanie definicji, która może zadziałać wielokrotnie.
+
+**Zmiana.** Jeden widok z typem, zakresem, ważnością i możliwością odwołania. Dla hooka nazwać wprost okres aktywności definicji. Przy cofnięciu odświeżyć właściwe narzędzie i wskazać, jeśli zmiana wymaga przeładowania. Zaufanie do projektu prowadzić osobno.
+
+## Proponowany przebieg dla `curl`
+
+Przyjmuję, że użytkownik zatwierdza żądanie agenta w bonsai. Ręczne wykonanie polecenia w zewnętrznym terminalu ani samo wklejenie adresu do rozmowy nie ustanawia zgody. Wariant minimalny obejmuje paginację jednego zasobu. Odczyt wszystkich ścieżek serwisu może być później osobnym, szerszym wyborem.
+
+```text
+Odczyt HTTPS · docs.example.org
+GET /guide?page=1
+Sieć zablokowana · wymagany wyjątek dla odczytu. Pliki pozostają izolowane.
+
+> A  Tylko ten odczyt
+  S  W tej rozmowie    GET/HEAD  /guide  ·  page = numer
+  D  Odmów
+```
+
+Wzór przedstawia propozycję dla aktywnej blokady dopuszczającej jawny wyjątek. Enter nadal oznacza raz. W starszym oknie Basha S dalej zatwierdza wyłącznie konkretną komendę. Nowe S ma własny opis i typ odpowiedzi. Jeżeli polityka wyklucza wyjątki, pokazać przyczynę blokady i nie oferować zgody. Przy dozwolonej sieci i wystarczającym progu nie dodawać pytania.
+
+| Następny krok | Oczekiwany efekt |
+| --- | --- |
+| Druga strona `/guide?page=2`, zmiana kolejności obsługiwanych flag wyjścia, `-s` → `-sS` | Bez pytania, jeśli wykonawca obsługuje dokładnie tę formę |
+| Ten sam adres po wyborze A | Zwykła ocena od początku, bez dziedziczenia A |
+| Inna ścieżka, nowy parametr, inny host, port, protokół lub przekierowanie poza zakres | Nowa ocena celu i uprawnień przed połączeniem |
+| Nagłówek uwierzytelniający, cookies, POST, upload, zapis do pliku, potok, skrypt, kilka adresów | Brak dopasowania do zgody odczytu. Każdy efekt przechodzi własną ocenę |
+| Cofnięcie, nowa rozmowa, zmiana projektu lub ostrzejsza polityka | Poprzedni wyjątek nie upoważnia do działania w nowych warunkach |
+
+**Jak to wykonać**
+
+1. Zbudować typowany plan odczytu dla małej, zamkniętej listy prostych wywołań. Klucz zawiera projekt, rozmowę, znormalizowane źródło HTTPS (schemat, host i port), dokładną ścieżkę, dozwolone metody, ograniczone parametry i brak dodatkowych efektów. W przykładzie może zmieniać się tylko numer strony w parametrze `page`. Sam GET może przekazywać dane w URL. [RFC 9110 §4.3.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.3.1) i [§17.9](https://www.rfc-editor.org/rfc/rfc9110.html#section-17.9).
+2. Wykonać odczyt w kontrolowanym kliencie HTTP. Bazą są walidacja URL, kontrola adresów, przypięcie DNS, ręczne przekierowania, limity, robots i opakowanie wyniku jako niezaufanego w `src/tool/webfetch.rs:225–274,583–613,667–699,801–842`. Każdy kolejny cel i bieżące uprawnienia sprawdzić przed połączeniem. Dla tej ścieżki wykluczyć dziedziczenie konfiguracji powłoki, uwierzytelnienia i niekontrolowanego proxy.
+3. Jawnie pokazać wykonawcę. WebFetch dziś zwraca przetworzony tekst. Gdy wymagane są surowe dane, nagłówki albo zachowanie konkretnego programu, użyć nowego wykonawcy tylko przy zachowanej semantyce lub po świadomym wyborze alternatywy. W pozostałych przypadkach zachować zwykłą ścieżkę Basha. Odmowa lub błąd nie uruchamia samoczynnie szerszej ścieżki.
+4. Najpierw respektować ograniczenia źródłowej komendy, domeny i projektu. W szczególności zachować efektywny próg Basha po rozpoznaniu odczytu. Wyjątek sieciowy musi być jawny, najwyżej sesyjny, odwoływalny i audytowany. Nie przełączać globalnie sieci. Nie przenosić reguł do WebSearch, którego dostawca może wysyłać uwierzytelniony POST (`src/tool/websearch.rs:289–314,513–525`).
+
+### Jak ograniczyć pytania poza HTTP
+
+| Sytuacja | Proponowana reakcja |
+| --- | --- |
+| Inspekcja projektu na `ask` lub `conservative` | Gdy do zadania wystarczą natywne `git`, `read` lub `grep`, podpowiadać je agentowi od razu. Zachować Bash, jeśli użytkownik zlecił wykonanie konkretnej komendy. |
+| Kilka powiązanych plików na `balanced` | Jedna decyzja dla kompletnego zestawu zwykłych edycji. Po zapamiętaniu zakresu kolejne edycje tych samych plików o tych samych skutkach przechodzą bez pytania. Po dodaniu nowego pliku pokazać, o który plik poszerza się zakres. |
+| Budowanie projektu, brak zapisu do cache | Najpierw wykorzystać istniejące katalogi tymczasowe i cache. Jeśli backend potrafi ograniczyć wyjątek, zaproponować dodatkowy katalog na jedno uruchomienie przy zachowaniu blokady sieci. Nie rozszerzać ścieżek na podstawie samego komunikatu błędu. |
+| Polecenie wymagające uprawnień, których nie daje wyjście z sandboxa | Powiedzieć, dlaczego ponowienie nie pomoże. Zachować istniejące rozpoznawanie takich przypadków i nie powtarzać pytania. |
+
+Punkty odniesienia — `src/sandbox/policy.rs:17–49,86–109`, `src/tool/bash.rs:1439–1454,1638–1654`, `src/tool/action_policy.rs:741–790`. Zgoda na dodatkowy katalog byłaby nową funkcją. Dzisiejsza lista miejsc zapisu obejmuje też katalogi tymczasowe, zasoby Git i wybrane cache.
+
+### Pozostałe warstwy
+
+Silnik powinien zwracać opis decyzji z przyczyną, efektem, celem, efektywnym poziomem, zmianą względem poprzedniej zgody i dozwolonymi odpowiedziami. TUI i web wyświetlają tę samą listę. Serwer przyjmuje wyłącznie wybór oferowany dla danego żądania. ACP zachowuje limit sesji i pułap operatora. Headless nadal odmawia, gdy zabraknie odpowiedzi, wskazując dokładny powód. Zmiany protokołu wymagają aktualizacji kontraktów i testów klientów.
+
+Podstawa — `src/server/contract.rs:34–65,100–122`, `src/server/controller.rs:123–133`, `src/acp/permission.rs:24–44,108–132`, `src/acp/session.rs:191–205`, `src/headless/mod.rs:834–849`, `src/interaction.rs:496–516`.
+
+## Powiązane prace
+
+- [1.0, zadanie #153](https://github.com/strozynskiw/bonsai/issues/153) już wymaga macierzy decyzji, pomiaru oczekiwania, powtórek, odmów, wznowień i dowodów wykonania. Przed zmianą zachowania `balanced` trzeba opublikować wyniki bazowe i ustalić progi. Powyższa próba sprawdza klasyfikację i nie zamyka zadania.
+- [1.1, zadanie #17](https://github.com/strozynskiw/bonsai/issues/17) planuje dodatkowy backend Linux. Poprawę statusu i zakresów można dostarczyć niezależnie.
+- `plans/tui-review/README.md:41–54` i `plans/tui-plan-claude/README.md:146–148` obejmują już treść i położenie okna. Tu dochodzą zakres zapisanej decyzji, odwołanie i liczba pytań.
+
+## Zalecana kolejność
+
+1. **Uwidocznić decyzję i zmierzyć punkt wyjścia.** H5, M2, L1 oraz część prezentacyjna H3. Wykorzystać obecne identyfikatory żądań i pomiar oczekiwania (`src/interaction.rs:281–310,505–557`). Rozdzielić kolejkę, wyświetlenie, odpowiedź, zapis i wykonanie. Dwa wpisy z jednego okna muszą mieć wspólny identyfikator.
+2. **Usunąć powtórki i naprawić zakresy.** H3, H4, M1, M4. Centralna obsługa zapisu, cofania i ponownej oceny. Istniejące reguły oznaczyć ich rzeczywistym zakresem. Zaproponować zawężenie szerokich reguł, bez automatycznego rozszerzania pozostałych.
+3. **Dostarczyć wąski odczyt HTTPS.** H1, H2, M3. Zacząć od jawnego wyboru w jednej rozmowie i porównać wyniki z dotychczasową ścieżką. Dla dokładnego wykonania powłoki zachować obecną semantykę. Następnie uzupełnić widok reguł L2 i osobno rozstrzygnąć M5.
+
+### Kryteria odbioru
+
+- Trzy różne, obsługiwane odczyty jednego zasobu przy wymaganej zgodzie dają **1 pytanie po S**, **3 po A**, zero pełnych wyjść i zero prób skazanych na blokadę. Zmiana źródła lub efektu wymusza nową ocenę. Cofnięcie przywraca pytanie, gdy próg go wymaga.
+- Jeden aktywny monit dla identycznego zakresu. Po S/P kolejka ponownie sprawdza uprawnienia. Testy obejmują dwa narzędzia równolegle, odmowę, anulowanie, restart, A → B → A, cofnięcie oraz nieudany zapis. Brak odpowiedzi nigdy nie udziela zgody.
+- Dla każdej kombinacji pięciu poziomów, dozwolonej i zablokowanej sieci, wyłączonego i niedostępnego backendu oraz nieegzekwowanej blokady sprawdzić osobno decyzję, rzeczywiste wykonanie i liczbę wyświetlonych pytań. Uwzględnić chronione ścieżki, aliasy, brak wcześniejszego odczytu i odmowy. Powtórzyć na TUI, serwerze, ACP i headless w zakresie obsługiwanych odpowiedzi.
+- Proponowane cele dla stałego zestawu z #153 — zero błędnych zezwoleń na destrukcję i zewnętrzny zapis wysokiego ryzyka, 100% wykonanych działań high/destructive z dowodem pozbawionym sekretów, zero wzrostu błędnych blokad, przynajmniej 50% mniej powtórnych pytań w zadaniach ze zgodą sesyjną. Porównywać także czas od wyświetlenia do odpowiedzi (mediana i p95), czas oczekiwania na zadanie, liczbę pełnych wyjść i odsetek ukończonych zadań po odmowie. Bez surowych URL-i, argumentów i zawartości plików w metrykach.
+
+## Załącznik — wejścia do próby progów
+
+Każdy wiersz to osobny tekst przekazany klasyfikatorowi. Znaki od lewej odpowiadają `ask`, `conservative`, `balanced`, `auto-accept` i `yolo`. Znak `?` oznacza potrzebę potwierdzenia, `a` oznacza zgodę automatyczną. Należy przekazać je jako dane bezpośrednio do funkcji testowej.
+
+```text
+?aaaa read-only    git status
+?aaaa read-only    rg -n TODO src
+??aaa low          cargo test
+??aaa medium       cargo build --release
+??aaa medium       git commit -m docs
+???aa high         curl -s 'https://docs.example.org/guide?page=1'
+???aa high         curl -s 'https://docs.example.org/guide?page=2'
+???aa high         curl -sS 'https://docs.example.org/guide?page=2'
+???aa high         curl -I https://docs.example.org/api
+???aa high         curl -s https://docs.example.org/api | jq .
+?aaaa read-only    git status && git diff --stat
+?aaaa read-only    git diff --stat | head -40
+?aaaa read-only    git status --short | wc -l
+?aaaa read-only    git diff --stat | sed -n '1,10p'
+??aaa low          cargo test --locked && git status
+??aaa low          cargo test --locked 2>&1 | tail -20
+?aaaa read-only    git log -3 --oneline
+?aaaa read-only    git log -3 --oneline | head
+?aaaa read-only    rg -n TODO src | sort | uniq
+????a destructive  rg -n TODO src | awk '{print $1}'
+????a destructive  python3 -c 'print(1)'
+????a destructive  git branch -D unused-test-branch
+????a destructive  ./scripts/check.sh
+?aaaa read-only    git diff --check
+??aaa low          cargo fmt --all -- --check
+?aaaa read-only    jq . Cargo.toml
+?aaaa read-only    jq . docs/server-contract.json
+?aaaa read-only    wc -l README.md
+?aaaa read-only    git diff --stat && git diff --check
+?aaaa read-only    sed -n '1,10p' README.md
+?aaaa read-only    cd src && rg -n TODO .
+?aaaa read-only    head -20 README.md
+?aaaa read-only    git log -1 --format=%s
+???aa high         curl -s 'https://docs.example.org/guide?page=1&lang=pl'
+?aaaa read-only    git log --oneline -10 | cut -c1-8
+?aaaa read-only    git status --short | sort
+?aaaa read-only    git diff --name-only | xargs wc -l
+?aaaa read-only    git diff --name-only | grep rs
+?aaaa read-only    git log -3 --oneline | cat
+?aaaa read-only    git status --short | head -10
+```
+
+### Zakres weryfikacji
+
+- 142 wybrane testy zakończyły się powodzeniem w istniejącym lokalnym programie testowym z 19 grudnia. Objęły m.in. reguły, zmianę katalogu, sandbox, łączone okno, WebFetch, hooki, MCP i ACP. Pliki źródłowe badanych modułów nie były nowsze od programu testowego.
+- Z bieżących źródeł osobno skompilowałem próbę progów. Wszystkie 41 testów klasyfikatora przeszło również w tej izolowanej kompilacji, podobnie jak sprawdzenie jej przez `clippy-driver -D warnings`. Tych 41 testów nie należy dodawać do 142.
+- Pełne `cargo clippy` i ponowną kompilację wybranych testów przez `cargo test --locked` przerwałem podczas oczekiwania na blokadę katalogu kompilacji zajętego przez inną pracę.
+- Sprawdziłem logikę przykładu dla 30 kombinacji poziomu, sandboxa i odpowiedzi. Nie wykonywałem poleceń z próby, nie mierzyłem sesji z żywym modelem ani czasu reakcji użytkowników.

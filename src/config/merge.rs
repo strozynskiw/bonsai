@@ -130,5 +130,6 @@ fn merge_sandbox(global: &ConfigFile, project: &ConfigFile) -> SandboxConfig {
     SandboxConfig {
         writable_roots,
         deny_network: project.sandbox.deny_network.or(global.sandbox.deny_network),
+        auto_https_hosts: global.sandbox.auto_https_hosts.clone(),
     }
 }

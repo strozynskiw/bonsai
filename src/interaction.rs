@@ -28,9 +28,60 @@ impl QuestionOption {
     }
 }
 
+/// Scope offered by the engine. A session answer never implies a project rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalScope {
+    ExactCommand,
+    /// Optional, separately selected session grant. S/P/N stay exact.
+    CommandFamily(&'static str),
+    /// The prompt explicitly recommends reusing this family on Enter.
+    SuggestedFamily(&'static str),
+    Files,
+    Once,
+    HttpsRead,
+    /// The recommended answer covers this resource for the conversation.
+    SuggestedHttpsRead,
+}
+
+impl ApprovalScope {
+    pub(crate) fn family(self) -> Option<&'static str> {
+        match self {
+            Self::CommandFamily(detail) | Self::SuggestedFamily(detail) => Some(detail),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn recommends_reuse(self) -> bool {
+        matches!(self, Self::SuggestedFamily(_) | Self::SuggestedHttpsRead)
+    }
+
+    pub(crate) fn session(self) -> bool {
+        self != Self::Once
+    }
+
+    pub(crate) fn project(self) -> bool {
+        matches!(
+            self,
+            Self::ExactCommand | Self::CommandFamily(_) | Self::SuggestedFamily(_) | Self::Files
+        )
+    }
+
+    pub(crate) fn accepts(self, decision: &PermissionDecision) -> bool {
+        match decision {
+            PermissionDecision::AllowOnce | PermissionDecision::Deny => true,
+            PermissionDecision::AllowMatching => self.session(),
+            PermissionDecision::AllowSimilar => self.family().is_some(),
+            PermissionDecision::AllowForProject | PermissionDecision::DenyForProject => {
+                self.project()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum InteractionRequest {
     Permission {
+        scope: ApprovalScope,
         request_id: u64,
         command: String,
         origin: Option<String>,
@@ -96,13 +147,51 @@ pub enum InteractionRequest {
     },
 }
 
+/// Maximum extra access allowed by a classified sandbox session grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SandboxAccess {
+    /// Lift only the process network restriction and retain the write boundary.
+    Network,
+    /// Run the approved inspection outside the sandbox.
+    Outside,
+}
+
 /// Whether a sandbox-escalation prompt approves only the confinement bypass or
 /// also replaces an ordinary command-permission prompt that would otherwise
 /// appear immediately before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxEscalationKind {
     SandboxOnly,
+    /// Ordinary command authorization already succeeded. Only the displayed
+    /// variants can reuse this specific additional capability.
+    Family {
+        access: SandboxAccess,
+        detail: &'static str,
+    },
     CommandAndSandbox,
+    /// Destructive actions cannot inherit a session-wide approval.
+    DestructiveCommandAndSandbox,
+}
+
+impl SandboxEscalationKind {
+    pub(crate) fn session(self) -> bool {
+        self != Self::DestructiveCommandAndSandbox
+    }
+
+    pub(crate) fn combined(self) -> bool {
+        matches!(
+            self,
+            Self::CommandAndSandbox | Self::DestructiveCommandAndSandbox
+        )
+    }
+
+    pub(crate) fn accepts(self, decision: &EscalationDecision) -> bool {
+        match decision {
+            EscalationDecision::AllowSimilar => matches!(self, Self::Family { .. }),
+            EscalationDecision::AllowForSession => self.session(),
+            EscalationDecision::AllowOnce | EscalationDecision::Deny => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +200,8 @@ pub enum PermissionDecision {
     AllowOnce,
     /// "Always for session" — add an in-memory rule for matching commands.
     AllowMatching,
+    /// Approve variants only within the concrete command family offered.
+    AllowSimilar,
     /// "Always for project" — persist a rule for matching commands so it
     /// survives restarts.
     AllowForProject,
@@ -132,6 +223,8 @@ pub enum EscalationDecision {
     /// Run it and remember this exact command for the rest of the session, so
     /// an identical escape does not re-prompt.
     AllowForSession,
+    /// Apply only the additional access named by an offered family prompt.
+    AllowSimilar,
     /// Refuse; the command is aborted.
     Deny,
 }
@@ -182,6 +275,9 @@ pub enum InteractionStatus {
 
 #[derive(Clone)]
 pub struct InteractionService {
+    conversation_revision: Arc<AtomicU64>,
+    session_rules: Arc<std::sync::OnceLock<[crate::permissions::PermissionManager; 2]>>,
+    approval_locks: Arc<Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>>,
     question_results: Arc<Mutex<QuestionResults>>,
     question_changed: Arc<Notify>,
     goal_question_timeout: Arc<AtomicU64>,
@@ -233,10 +329,53 @@ impl PendingState {
 }
 
 impl InteractionService {
+    pub(crate) fn bind_rules(&self, managers: [crate::permissions::PermissionManager; 2]) {
+        let _ = self.session_rules.set(managers);
+    }
+
+    pub(crate) fn conversation_revision(&self) -> u64 {
+        self.conversation_revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_session_rules(&self) {
+        self.conversation_revision.fetch_add(1, Ordering::Release);
+        if let Some(managers) = self.session_rules.get() {
+            for manager in managers {
+                manager.clear_session();
+            }
+        }
+    }
+
+    /// Serialize only identical decisions. Callers must evaluate the current
+    /// policy after acquiring this guard and release it before executing.
+    pub(crate) async fn approval_lock(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let mut locks = self.approval_locks.lock().await;
+        locks.retain(|_, entry| entry.strong_count() > 0);
+        let gate = locks
+            .get(key)
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_else(|| {
+                let gate = Arc::new(Mutex::new(()));
+                locks.insert(key.to_owned(), Arc::downgrade(&gate));
+                gate
+            });
+        drop(locks);
+        let started = std::time::Instant::now();
+        let guard = gate.lock_owned().await;
+        tracing::debug!(
+            queue_ms = started.elapsed().as_millis(),
+            "approval gate acquired"
+        );
+        guard
+    }
+
     pub fn new() -> (Self, mpsc::UnboundedReceiver<InteractionRequest>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (
             Self {
+                conversation_revision: Arc::default(),
+                session_rules: Arc::default(),
+                approval_locks: Arc::default(),
                 question_results: Arc::new(Mutex::new(QuestionResults::default())),
                 question_changed: Arc::new(Notify::new()),
                 goal_question_timeout: Arc::new(AtomicU64::new(0)),
@@ -252,6 +391,9 @@ impl InteractionService {
     pub fn noninteractive() -> Self {
         let (tx, _rx) = mpsc::unbounded_channel();
         Self {
+            conversation_revision: Arc::default(),
+            session_rules: Arc::default(),
+            approval_locks: Arc::default(),
             question_results: Arc::new(Mutex::new(QuestionResults::default())),
             question_changed: Arc::new(Notify::new()),
             goal_question_timeout: Arc::new(AtomicU64::new(0)),
@@ -281,9 +423,20 @@ impl InteractionService {
     /// Category and bounded labels for one prompt's wait interval.
     fn wait_labels(request: &InteractionRequest) -> (TimingCategory, &'static str, &str) {
         match request {
-            InteractionRequest::Permission { command, .. }
-            | InteractionRequest::SandboxEscalation { command, .. } => {
-                (TimingCategory::PermissionWait, "permission", command)
+            InteractionRequest::Permission { scope, .. } => {
+                let label = match scope {
+                    ApprovalScope::HttpsRead | ApprovalScope::SuggestedHttpsRead => "HTTPS read",
+                    ApprovalScope::Files => "file change",
+                    ApprovalScope::Once => "one-time approval",
+                    ApprovalScope::ExactCommand => "permission",
+                    ApprovalScope::CommandFamily(_) | ApprovalScope::SuggestedFamily(_) => {
+                        "command with session variants"
+                    }
+                };
+                (TimingCategory::PermissionWait, label, "")
+            }
+            InteractionRequest::SandboxEscalation { .. } => {
+                (TimingCategory::PermissionWait, "sandbox escape", "")
             }
             InteractionRequest::WebDomain { host, .. } => {
                 (TimingCategory::PermissionWait, "web domain", host)
@@ -502,6 +655,7 @@ impl InteractionService {
         if self.noninteractive {
             return Err(InteractionStatus::Noninteractive);
         }
+        let conversation = self.conversation_revision();
         let (tx, rx) = oneshot::channel();
         let mut pending = self.pending.lock().await;
         let request_id = pending.next_request_id();
@@ -520,9 +674,15 @@ impl InteractionService {
         // answer, cancel, or the prompt dies with the UI. That whole stretch is
         // one wait interval, attributed to the prompt rather than to the tool
         // call that asked for it.
+        let started = std::time::Instant::now();
+        let (scope, escalation) = match &request {
+            InteractionRequest::Permission { scope, .. } => (Some(*scope), None),
+            InteractionRequest::SandboxEscalation { kind, .. } => (None, Some(*kind)),
+            _ => (None, None),
+        };
         let wait = record_wait.then(|| self.begin_wait(&request)).flatten();
         let permission_subject = Self::permission_subject(&request);
-        let outcome = if self.sender.send(request).is_err() {
+        let mut outcome = if self.sender.send(request).is_err() {
             self.remove_pending(request_id).await;
             Err(InteractionStatus::Cancelled)
         } else {
@@ -554,6 +714,27 @@ impl InteractionService {
             }
         };
         self.remove_pending(request_id).await;
+        if conversation != self.conversation_revision() {
+            outcome = Err(InteractionStatus::Cancelled);
+        }
+        if let Ok(InteractionOutcome::Permission(answer)) = &outcome
+            && !scope.unwrap_or(ApprovalScope::ExactCommand).accepts(answer)
+        {
+            outcome = Err(InteractionStatus::Cancelled);
+        }
+        if let (Some(kind), Ok(InteractionOutcome::SandboxEscalation(answer))) =
+            (escalation, &outcome)
+            && !kind.accepts(answer)
+        {
+            outcome = Err(InteractionStatus::Cancelled);
+        }
+        tracing::debug!(
+            request_id,
+            ?scope,
+            ?escalation,
+            wait_ms = started.elapsed().as_millis(),
+            "interaction resolved"
+        );
         drop(wait);
         if matches!(
             outcome,
@@ -569,9 +750,11 @@ impl InteractionService {
     fn permission_subject(request: &InteractionRequest) -> Option<String> {
         USER_PERMISSION_DENIALS
             .try_with(|_| {
-                let subject = match request {
-                    InteractionRequest::Permission { command, .. }
-                    | InteractionRequest::SandboxEscalation { command, .. } => command,
+                let subject: &str = match request {
+                    InteractionRequest::Permission { command, .. } => command
+                        .split_once("\n\n[Diff preview]")
+                        .map_or(command.as_str(), |(subject, _)| subject),
+                    InteractionRequest::SandboxEscalation { command, .. } => command,
                     InteractionRequest::WebDomain { host, .. } => host,
                     InteractionRequest::ExtensionTool { id, .. } => id,
                     InteractionRequest::HookTrust { name, .. } => name,
@@ -658,6 +841,32 @@ mod tests {
             .await;
     }
 
+    #[tokio::test]
+    async fn a_late_approval_cannot_cross_a_conversation_switch() {
+        let (service, mut rx) = InteractionService::new();
+        let request = service.request(|request_id| InteractionRequest::Permission {
+            request_id,
+            command: "echo old".into(),
+            origin: None,
+            scope: ApprovalScope::ExactCommand,
+        });
+        let answer = async {
+            let Some(InteractionRequest::Permission { request_id, .. }) = rx.recv().await else {
+                panic!("expected approval")
+            };
+            service.clear_session_rules();
+            service
+                .respond(
+                    request_id,
+                    InteractionOutcome::Permission(PermissionDecision::AllowMatching),
+                )
+                .await
+                .unwrap();
+        };
+        let (response, ()) = tokio::join!(request, answer);
+        assert!(matches!(response, Err(InteractionStatus::Cancelled)));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn goal_timeout_never_answers_permission_or_sandbox_requests() {
         let (service, mut rx) = InteractionService::new();
@@ -680,6 +889,7 @@ mod tests {
                                     }
                                 } else {
                                     InteractionRequest::Permission {
+                                        scope: crate::interaction::ApprovalScope::ExactCommand,
                                         request_id,
                                         command: "deploy".into(),
                                         origin: None,
@@ -718,6 +928,7 @@ mod tests {
             async move {
                 service
                     .request(|id| InteractionRequest::Permission {
+                        scope: crate::interaction::ApprovalScope::ExactCommand,
                         request_id: id,
                         command: "rm -rf /tmp/x".to_string(),
                         origin: None,
@@ -762,6 +973,7 @@ mod tests {
             async move {
                 service
                     .request(|id| InteractionRequest::Permission {
+                        scope: crate::interaction::ApprovalScope::ExactCommand,
                         request_id: id,
                         command: "rm -rf /tmp/x".to_string(),
                         origin: None,
@@ -908,6 +1120,7 @@ mod tests {
             async move {
                 service
                     .request(|id| InteractionRequest::Permission {
+                        scope: crate::interaction::ApprovalScope::ExactCommand,
                         request_id: id,
                         command: "sleep 1".to_string(),
                         origin: None,
@@ -920,6 +1133,7 @@ mod tests {
             async move {
                 service
                     .request(|id| InteractionRequest::Permission {
+                        scope: crate::interaction::ApprovalScope::ExactCommand,
                         request_id: id,
                         command: "sleep 2".to_string(),
                         origin: None,

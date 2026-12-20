@@ -159,8 +159,11 @@ fn render_wizard(item: &WizardModal, f: &mut Frame, modal: Rect, app: &AppState)
 fn confirmation(item: &DetailModal) -> Option<ConfirmPrompt> {
     match item {
         DetailModal::PermissionPrompt {
-            command, origin, ..
-        } => Some(permission_prompt(command, origin.as_deref())),
+            command,
+            origin,
+            scope,
+            ..
+        } => Some(permission_prompt(command, origin.as_deref(), *scope)),
         DetailModal::SandboxEscalationPrompt {
             command,
             origin,
@@ -314,6 +317,22 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
             cursor,
         } => {
             let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
+            #[cfg(unix)]
+            let layout =
+                if let Some(crate::tui::event::PendingConfirmation::Rewind { summary, .. }) =
+                    &app.modal_ui.confirmation
+                {
+                    (
+                        vec![modal_heading(summary)],
+                        layout.1,
+                        vec![footer_hint_line(&[
+                            ("Y", "confirm rewind"),
+                            ("Esc", "back"),
+                        ])],
+                    )
+                } else {
+                    layout
+                };
             render_decision_popup(f, modal, app, "Rewind", layout);
         }
         PickerModal::ThemePicker { cursor, .. } => render_theme_picker(f, modal, *cursor),

@@ -1917,9 +1917,9 @@ fn deny(request: &InteractionRequest) -> InteractionOutcome {
 fn validate_answer(request: &InteractionRequest, answer: &InteractionOutcome) -> Result<()> {
     let valid = match (request, answer) {
         (
-            InteractionRequest::SandboxEscalation { .. },
-            InteractionOutcome::SandboxEscalation(_),
-        ) => true,
+            InteractionRequest::SandboxEscalation { kind, .. },
+            InteractionOutcome::SandboxEscalation(answer),
+        ) => kind.accepts(answer),
         (
             InteractionRequest::Question {
                 options, multiple, ..
@@ -1938,13 +1938,15 @@ fn validate_answer(request: &InteractionRequest, answer: &InteractionOutcome) ->
                     == indices.len()
         }
         (InteractionRequest::Question { .. }, InteractionOutcome::Question(None)) => true,
+        (InteractionRequest::Permission { scope, .. }, InteractionOutcome::Permission(answer)) => {
+            scope.accepts(answer)
+        }
         (
-            InteractionRequest::Permission { .. }
-            | InteractionRequest::WebDomain { .. }
+            InteractionRequest::WebDomain { .. }
             | InteractionRequest::ExtensionTool { .. }
             | InteractionRequest::HookTrust { .. },
-            InteractionOutcome::Permission(_),
-        ) => true,
+            InteractionOutcome::Permission(answer),
+        ) => !matches!(answer, crate::interaction::PermissionDecision::AllowSimilar),
         _ => false,
     };
     anyhow::ensure!(valid, "Response does not match interaction");

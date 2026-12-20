@@ -2,12 +2,13 @@ use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::*;
 
 /// The subtitle every sandbox popup carries.
-const SANDBOX_SUBTITLE: &str = "OS-level confinement for this session, independent of approvals.";
+const SANDBOX_SUBTITLE: &str = "Toggles save preferences. Use --temporary until exit.";
 /// What the file-system toggle does.
 const SANDBOX_DESC: &str =
     "OS kernel blocks writes outside the paths below, independent of approvals.";
 /// What the network toggle does.
-const SANDBOX_NETWORK_DESC: &str = "Blocks outbound internet connections.";
+const SANDBOX_NETWORK_DESC: &str =
+    "Auto allows selected HTTPS reads and isolated public downloads.";
 
 pub(super) fn render_sandbox_status(f: &mut Frame, area: Rect, app: &AppState, cursor: usize) {
     let Some((header, body, footer)) = sandbox_lines(app, cursor) else {
@@ -48,7 +49,7 @@ pub(super) fn sandbox_lines(
     let backend_available = sandbox.backend().is_available();
     let is_enabled = sandbox.is_enabled();
     let deny_network = sandbox.deny_network();
-    let net_unenforced = deny_network && !sandbox.backend().supports_network_deny();
+    let net_unenforced = deny_network && !sandbox.process_network_denied();
     let policy = sandbox.policy();
 
     let backend_style = if backend_available {
@@ -76,11 +77,22 @@ pub(super) fn sandbox_lines(
         row_value_line(
             cursor == 1,
             "Network ",
-            if deny_network { "blocked" } else { "allowed" },
+            if sandbox.process_network_denied()
+                && sandbox.network_mode() == crate::sandbox::NetworkMode::Auto
+            {
+                "auto"
+            } else if sandbox.process_network_denied() {
+                "blocked"
+            } else if deny_network {
+                "deny requested"
+            } else {
+                "allowed"
+            },
             if deny_network { p.error } else { p.success },
             net_unenforced.then_some("unenforced"),
         ),
         sandbox_description(SANDBOX_NETWORK_DESC),
+        sandbox_description(sandbox.network_summary()),
         Line::from(""),
         section_header("Writable paths"),
     ];
@@ -118,11 +130,12 @@ pub(super) fn sandbox_status_rows(area: Rect) -> u16 {
         row_value_line(
             false,
             "Network ",
-            "blocked",
+            "deny requested",
             palette.error,
             Some("unenforced"),
         ),
         sandbox_description(SANDBOX_NETWORK_DESC),
+        sandbox_description("project network blocked · selected HTTPS at high autonomy"),
         Line::from(""),
         section_header("Writable paths"),
         Line::from(vec![

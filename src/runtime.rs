@@ -260,7 +260,7 @@ impl RuntimeBuilder {
         };
 
         let project_id = storage.ensure_project(&session_project_root).await?;
-        let permissions = PermissionManager::load(storage.clone(), project_id).await?;
+        let mut permissions = PermissionManager::load(storage.clone(), project_id).await?;
         let domain_permissions =
             PermissionManager::load_domains(storage.clone(), project_id).await?;
         let workspace_trusted = matches!(
@@ -382,7 +382,7 @@ impl RuntimeBuilder {
         startup.record("project_context");
         let extensions = Arc::new(crate::extension::status::ExtensionRegistry::new());
         let extension_gate = Arc::new(crate::extension::gate::ExtensionGate::new(
-            mcp_permissions,
+            mcp_permissions.clone(),
             interaction.clone(),
             yolo_mode.clone(),
             authorization_ledger.clone(),
@@ -403,6 +403,8 @@ impl RuntimeBuilder {
         startup.record("mcp");
 
         let hook_permissions = PermissionManager::load_hooks(storage.clone(), project_id).await?;
+        permissions.attach_extensions(mcp_permissions, hook_permissions.clone());
+        interaction.bind_rules([permissions.clone(), domain_permissions.clone()]);
         let hook_llm_provider: Arc<dyn crate::provider::Provider> = {
             let session_store = session_store.lock().await;
             Arc::from(crate::model_resolution::build_provider_for_optional_model(
@@ -635,9 +637,9 @@ async fn restore_interactive_sandbox_preferences(
     }
     if std::env::var_os("BONSAI_SANDBOX_NETWORK").is_none()
         && config.sandbox.deny_network.is_none()
-        && let Ok(Some(deny_network)) = storage.sandbox_deny_network().await
+        && let Ok(Some(mode)) = storage.sandbox_network_mode().await
     {
-        sandbox.set_deny_network(deny_network);
+        sandbox.set_network_mode(mode);
     }
 }
 

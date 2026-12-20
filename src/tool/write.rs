@@ -90,7 +90,7 @@ impl Tool for WriteTool {
             effects,
         );
         let diff = build_file_diff(args.path.clone(), old_content_opt.as_deref(), &args.content);
-        guard.authorize(&plan).await?;
+        guard.authorize(&plan, Some(&diff)).await?;
 
         let write = FileWriteRequest::new(
             &resolved_path.path,

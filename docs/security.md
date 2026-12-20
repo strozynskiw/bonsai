@@ -87,7 +87,17 @@ The regression test for this boundary is `src/agent/tests/web_injection.rs`.
   pinned HTTP client that rejects embedded credentials and cross-origin
   redirects. See [MCP servers](mcp.md#oauth).
 - Sandbox network denial applies to bonsai's own outbound calls (web tools,
-  HTTP hooks), not just spawned commands.
+  HTTP hooks) and spawned commands. In [network auto mode](sandbox.md#first-network-request)
+  the two highest autonomy levels can authorize individual anonymous HTTPS
+  requests and [public developer downloads](sandbox.md#public-developer-services).
+  Only the isolated Git process for fetches and remote reference lookups
+  can use a networked process automatically.
+  Its OS sandbox limits writes to staging. The destination is constrained by
+  Git arguments and configuration. Project imports and Cargo run offline.
+  [Read pipelines](sandbox.md#read-pipelines) pass public data to validated
+  offline system filters via stdin. A filter receives no network grant or
+  writable project roots. The original pipeline never runs with the source's
+  access.
 
 ## Credentials
 

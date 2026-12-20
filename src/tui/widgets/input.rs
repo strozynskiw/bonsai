@@ -674,12 +674,8 @@ fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
         push_sep(left, " · ");
         left.push(view::select_mode_marker_span());
     }
-    // Only surface the approval level when it deviates from the quiet `ask`
-    // default (the agent label already names the active agent).
-    if !app.modes.approval_level.is_ask() {
-        push_sep(left, " · ");
-        left.push(view::approval_marker_span(app.modes.approval_level));
-    }
+    push_sep(left, " · ");
+    left.push(view::approval_marker_span(app));
     // The sandbox is an execution boundary, so show its posture even when it is
     // off or unavailable.
     if let Some(sandbox) = app.sandbox.as_ref() {

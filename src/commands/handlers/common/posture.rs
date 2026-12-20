@@ -10,9 +10,10 @@ pub(in crate::commands) fn autonomy<'a>(context: SharedCommandContext<'a>) -> Co
                 outcome.messages.push(status(autonomy_set_message(level)));
             }
             Ok(AutonomyCommandRequest::Status) => {
-                outcome
-                    .messages
-                    .push(status(autonomy_status_message(agent.approval_level())));
+                outcome.messages.push(status(autonomy_status_message(
+                    agent.approval_level(),
+                    Some(&agent.sandbox()),
+                )));
             }
             Err(message) => outcome.messages.push(error(message)),
         }
@@ -133,9 +134,10 @@ pub(in crate::commands) fn yolo<'a>(context: SharedCommandContext<'a>) -> Comman
                 outcome.messages.push(status(autonomy_set_message(level)));
             }
             Ok(YoloCommandRequest::Status) => {
-                outcome
-                    .messages
-                    .push(status(autonomy_status_message(agent.approval_level())));
+                outcome.messages.push(status(autonomy_status_message(
+                    agent.approval_level(),
+                    Some(&agent.sandbox()),
+                )));
             }
             Err(message) => outcome.messages.push(error(message)),
         }
@@ -159,12 +161,10 @@ pub(in crate::commands) fn sandbox<'a>(context: SharedCommandContext<'a>) -> Com
                         .push(status(sandbox_set_message(on, &sandbox)));
                 }
             }
-            Ok(SandboxCommandRequest::SetNet(on)) => {
+            Ok(SandboxCommandRequest::SetNet(mode)) => {
                 let sandbox = agent.sandbox();
-                sandbox.set_deny_network(on);
-                outcome
-                    .messages
-                    .push(status(sandbox_net_message(on, &sandbox)));
+                sandbox.set_network_mode(mode);
+                outcome.messages.push(status(sandbox_net_message(&sandbox)));
             }
             Ok(SandboxCommandRequest::Status) => {
                 outcome.modal = Some(CommandModalRequest::SandboxStatus);

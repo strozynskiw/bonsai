@@ -16,7 +16,7 @@ const AUTONOMY_VALUES: &[&str] = &["ask", "conservative", "balanced", "auto-acce
 const SELF_REVIEW_VALUES: &[&str] = &["auto", "off", "ask", "on"];
 const SMOL_VALUES: &[&str] = &["off", "on"];
 const TOGGLE_VALUES: &[&str] = &["off", "on"];
-const NETWORK_VALUES: &[&str] = &["allow", "deny"];
+const NETWORK_VALUES: &[&str] = crate::sandbox::NetworkMode::LABELS;
 const CREDENTIAL_VALUES: &[&str] = &["file", "keyring", "session"];
 const BUDGET_TURN_VALUES: &[&str] = &["off", "25", "50", "100", "250"];
 const BUDGET_RUN_TIME_VALUES: &[&str] = &["off", "5m", "15m", "30m", "60m"];
@@ -265,12 +265,15 @@ fn append_sandbox_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
         current: usize::from(confinement_on),
         note: sandbox_confinement_note(app),
     });
-    let deny_network = app.sandbox.as_ref().is_some_and(|s| s.deny_network());
+    let mode = app
+        .sandbox
+        .as_ref()
+        .map_or(crate::sandbox::NetworkMode::Allow, |s| s.network_mode());
     rows.push(SettingsRow::Choice {
         id: SettingId::SandboxNetwork,
         key: "network",
         values: NETWORK_VALUES,
-        current: usize::from(deny_network),
+        current: mode as usize,
         note: sandbox_network_note(app),
     });
 }
@@ -491,6 +494,9 @@ fn sandbox_network_note(app: &AppState) -> Option<String> {
             Some("unenforced".to_string())
         }
         Some(sandbox) if !sandbox.is_enabled() => Some("no effect while off".to_string()),
+        Some(sandbox) if sandbox.network_mode() == crate::sandbox::NetworkMode::Auto => {
+            Some("selected HTTPS reads and public downloads at auto-accept or yolo".to_string())
+        }
         _ => None,
     }
 }

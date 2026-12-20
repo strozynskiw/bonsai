@@ -1246,6 +1246,7 @@ fn permission_prompt_terminal_size_matrix_keeps_footer_and_tail_reachable() {
         let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 1,
                 command,
                 origin: Some("subagent explore with a deliberately long origin".to_string()),
@@ -1605,8 +1606,12 @@ fn plan_finding_detail_lines_render_header_and_sections() {
 #[test]
 fn confirm_prompt_specs_render_expected_content() {
     // Permission: offers the project scope; the command is the body.
-    let p = permission_prompt("ls -la", None);
-    assert!(p.scopes.project);
+    let p = permission_prompt(
+        "ls -la",
+        None,
+        crate::interaction::ApprovalScope::ExactCommand,
+    );
+    assert!(p.scopes.contains(&("P", "project")));
     assert_eq!(rendered_lines_text(&p.body), "ls -la");
     let footer = rendered_lines_text(&approval_footer(&p.scopes));
     assert!(
@@ -1623,13 +1628,46 @@ fn confirm_prompt_specs_render_expected_content() {
         "permission offers a per-project never: {footer}"
     );
 
+    let once = permission_prompt("delete", None, crate::interaction::ApprovalScope::Once);
+    let footer = rendered_lines_text(&approval_footer(&once.scopes));
+    assert!(!footer.contains("session") && !footer.contains("project"));
+    let read = permission_prompt(
+        "GET /doc",
+        None,
+        crate::interaction::ApprovalScope::HttpsRead,
+    );
+    let footer = rendered_lines_text(&approval_footer(&read.scopes));
+    assert!(footer.contains("session") && !footer.contains("project"));
+
+    let family = permission_prompt(
+        "gh pr diff 42 -R org/repo",
+        None,
+        crate::interaction::ApprovalScope::SuggestedFamily("Same PR"),
+    );
+    let footer = rendered_lines_text(&approval_footer(&family.scopes));
+    assert!(footer.contains("Enter/F similar") && footer.contains("A once"));
+    assert!(rendered_lines_text(&family.subtitle).contains("Same PR"));
+
+    let network = sandbox_escalation_prompt(
+        "cargo test one",
+        None,
+        crate::interaction::SandboxEscalationKind::Family {
+            access: crate::interaction::SandboxAccess::Network,
+            detail: "Same package",
+        },
+    );
+    let text = rendered_lines_text(&network.subtitle);
+    assert!(text.contains("Same package") && text.contains("Writes stay confined"));
+    let footer = rendered_lines_text(&approval_footer(&network.scopes));
+    assert!(footer.contains("Enter network for similar") && footer.contains("A escape once"));
+
     // Sandbox escalation: never offers project; subtitle warns about confinement.
     let s = sandbox_escalation_prompt(
         "rm -rf /",
         None,
         crate::interaction::SandboxEscalationKind::SandboxOnly,
     );
-    assert!(!s.scopes.project);
+    assert!(!s.scopes.contains(&("P", "project")));
     let s_footer = rendered_lines_text(&approval_footer(&s.scopes));
     assert!(
         !s_footer.contains("P project"),
@@ -1639,7 +1677,19 @@ fn confirm_prompt_specs_render_expected_content() {
         !s_footer.contains("N never"),
         "sandbox escape never offers a persistent per-project deny: {s_footer}"
     );
-    assert!(rendered_lines_text(&s.subtitle).contains("confinement"));
+    let subtitle = rendered_lines_text(&s.subtitle);
+    assert!(subtitle.contains("Bypasses file and network limits"));
+    assert!(subtitle.contains("exact command and directory"));
+    let destructive = sandbox_escalation_prompt(
+        "python3 -c 'print(1)'",
+        None,
+        crate::interaction::SandboxEscalationKind::DestructiveCommandAndSandbox,
+    );
+    let subtitle = rendered_lines_text(&destructive.subtitle);
+    assert!(subtitle.contains("one run only"));
+    assert!(subtitle.contains("both the command and its sandbox escape"));
+    let footer = rendered_lines_text(&approval_footer(&destructive.scopes));
+    assert!(!footer.contains("session") && !footer.contains("project"));
 
     // Web domain: the redirect subtitle appears only when redirected.
     let direct = web_domain_prompt("example.com", "https://example.com/x", None, None);

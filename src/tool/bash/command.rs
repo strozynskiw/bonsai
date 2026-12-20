@@ -224,7 +224,7 @@ fn permission_string(command: &str) -> Option<String> {
 /// `&&`, `||`, `|`, `&` (redirections stay within their segment), env-stripping
 /// each. Returns an empty vec when the command can't be tokenized (e.g.
 /// unbalanced quotes) — the caller still holds the whole-command string.
-fn split_command_segments(command: &str) -> Vec<String> {
+pub(super) fn split_command_segments(command: &str) -> Vec<String> {
     let Some(tokens) = tokenize_shell(command) else {
         return Vec::new();
     };

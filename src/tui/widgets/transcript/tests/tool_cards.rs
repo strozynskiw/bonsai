@@ -284,7 +284,8 @@ fn execution_group_summary_reports_running_count_only() {
         None,
     );
     let (summary, _, _) = execution_group_summary(&group);
-    assert_eq!(summary, "Inspect · 2 tools · 2 running");
+    // The pending bash call has no command yet. It cannot be classified as read-only.
+    assert_eq!(summary, "Run · 2 tools · 2 running");
 }
 
 #[test]
@@ -706,7 +707,7 @@ fn serenity_execution_group_collapses_nested_rows_by_default() {
     let rendered = rendered_text(transcript_lines(&app, 180)).join("\n");
 
     assert!(rendered.contains("Inspect · 3 tools"), "{rendered}");
-    assert!(rendered.contains("+3 more tools"), "{rendered}");
+    assert!(!rendered.contains("+3 more tools"), "{rendered}");
     assert!(
         !rendered.contains("✓ read"),
         "collapsed serenity group should hide nested rows: {rendered}"
@@ -1650,6 +1651,7 @@ fn running_bash_waiting_for_permission_uses_stable_pending_text() {
     let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
     app.modal = Some(crate::tui::event::ModalKind::Detail(
         crate::tui::event::DetailModal::PermissionPrompt {
+            scope: crate::interaction::ApprovalScope::ExactCommand,
             request_id: 1,
             command: "sleep 5".to_string(),
             origin: None,

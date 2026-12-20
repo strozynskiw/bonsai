@@ -3,7 +3,7 @@
 //! The client only ever carries the user's *decision* for one pending prompt.
 //! Every mapping here is at most as broad as the TUI's narrowest equivalent:
 //! "always" is session-scoped (never a persisted project rule), sandbox
-//! escalation stays per exact command, and anything unrecognized — an unknown
+//! escalation stays within its advertised scope, and anything unrecognized — an unknown
 //! option, a cancelled request, a transport failure — is a denial.
 
 use agent_client_protocol::v1::schema::{
@@ -12,12 +12,13 @@ use agent_client_protocol::v1::schema::{
 };
 
 use crate::interaction::{
-    EscalationDecision, InteractionAnswer, InteractionOutcome, InteractionRequest,
-    PermissionDecision,
+    ApprovalScope, EscalationDecision, InteractionAnswer, InteractionOutcome, InteractionRequest,
+    PermissionDecision, SandboxAccess, SandboxEscalationKind,
 };
 
 pub(crate) const ALLOW_ONCE: &str = "allow_once";
 pub(crate) const ALLOW_SESSION: &str = "allow_session";
+const ALLOW_SIMILAR: &str = "allow_similar";
 pub(crate) const REJECT: &str = "reject";
 const CHOICE_PREFIX: &str = "choice_";
 
@@ -32,16 +33,65 @@ pub(crate) fn options(request: &InteractionRequest) -> Option<Vec<PermissionOpti
         ]
     };
     match request {
-        InteractionRequest::Permission { .. }
-        | InteractionRequest::WebDomain { .. }
+        InteractionRequest::Permission { scope, .. } => {
+            let session = if matches!(
+                scope,
+                ApprovalScope::HttpsRead | ApprovalScope::SuggestedHttpsRead
+            ) {
+                "Allow anonymous reads of this resource in this session"
+            } else if scope.family().is_some() {
+                "Allow this exact command in this session"
+            } else {
+                "Allow this scope in this session"
+            };
+            let mut options = standard("Allow once", session);
+            if let Some(detail) = scope.family() {
+                options.insert(
+                    if scope.recommends_reuse() { 0 } else { 2 },
+                    PermissionOption::new(
+                        ALLOW_SIMILAR,
+                        format!("Similar in this directory for this session · {detail}"),
+                        PermissionOptionKind::AllowAlways,
+                    ),
+                );
+            }
+            if *scope == ApprovalScope::SuggestedHttpsRead {
+                options.swap(0, 1);
+            }
+            if !scope.session() {
+                options.remove(1);
+            }
+            Some(options)
+        }
+        InteractionRequest::WebDomain { .. }
         | InteractionRequest::ExtensionTool { .. }
         | InteractionRequest::HookTrust { .. } => {
             Some(standard("Allow once", "Always allow in this session"))
         }
-        InteractionRequest::SandboxEscalation { .. } => Some(standard(
-            "Run outside the sandbox once",
-            "Allow this exact command outside the sandbox for this session",
-        )),
+        InteractionRequest::SandboxEscalation { kind, .. } => {
+            let mut options = standard(
+                "Run outside the sandbox once",
+                "Allow this exact command outside the sandbox for this session",
+            );
+            if let SandboxEscalationKind::Family { access, detail } = kind {
+                let label = match access {
+                    SandboxAccess::Network => "Allow network only, keep writes confined",
+                    SandboxAccess::Outside => "Run outside the sandbox",
+                };
+                options.insert(
+                    0,
+                    PermissionOption::new(
+                        ALLOW_SIMILAR,
+                        format!("{label} for variants here this session · {detail}"),
+                        PermissionOptionKind::AllowAlways,
+                    ),
+                );
+            }
+            if !kind.session() {
+                options.remove(1);
+            }
+            Some(options)
+        }
         InteractionRequest::Question {
             options, multiple, ..
         } => (!multiple && !options.is_empty()).then(|| {
@@ -68,7 +118,26 @@ pub(crate) fn options(request: &InteractionRequest) -> Option<Vec<PermissionOpti
 /// Title and kind for the tool-call card the prompt is attached to.
 pub(crate) fn describe(request: &InteractionRequest) -> ToolCallUpdateFields {
     let (title, kind) = match request {
-        InteractionRequest::Permission { command, .. } => (command.clone(), ToolKind::Execute),
+        InteractionRequest::Permission { command, scope, .. } => {
+            let kind = match scope {
+                ApprovalScope::HttpsRead | ApprovalScope::SuggestedHttpsRead => ToolKind::Fetch,
+                crate::interaction::ApprovalScope::Files => ToolKind::Edit,
+                _ => ToolKind::Execute,
+            };
+            (command.clone(), kind)
+        }
+        InteractionRequest::SandboxEscalation {
+            command,
+            kind:
+                SandboxEscalationKind::Family {
+                    access: SandboxAccess::Network,
+                    ..
+                },
+            ..
+        } => (
+            format!("Allow network access or run outside the sandbox: {command}"),
+            ToolKind::Execute,
+        ),
         InteractionRequest::SandboxEscalation { command, .. } => (
             format!("Run outside the sandbox: {command}"),
             ToolKind::Execute,
@@ -114,7 +183,19 @@ pub(crate) fn outcome(
         Some(RequestPermissionOutcome::Selected(selected)) => selected.option_id.0.as_ref(),
         _ => return deny(request),
     };
+    if let InteractionRequest::Permission { scope, .. } = request
+        && selected == ALLOW_SESSION
+        && !scope.session()
+    {
+        return deny(request);
+    }
     match request {
+        InteractionRequest::Permission {
+            scope: ApprovalScope::CommandFamily(_) | ApprovalScope::SuggestedFamily(_),
+            ..
+        } if selected == ALLOW_SIMILAR => {
+            InteractionOutcome::Permission(PermissionDecision::AllowSimilar)
+        }
         InteractionRequest::Permission { .. }
         | InteractionRequest::WebDomain { .. }
         | InteractionRequest::ExtensionTool { .. }
@@ -123,9 +204,12 @@ pub(crate) fn outcome(
             ALLOW_SESSION => InteractionOutcome::Permission(PermissionDecision::AllowMatching),
             _ => deny(request),
         },
-        InteractionRequest::SandboxEscalation { .. } => match selected {
+        InteractionRequest::SandboxEscalation { kind, .. } => match selected {
+            ALLOW_SIMILAR if matches!(kind, SandboxEscalationKind::Family { .. }) => {
+                InteractionOutcome::SandboxEscalation(EscalationDecision::AllowSimilar)
+            }
             ALLOW_ONCE => InteractionOutcome::SandboxEscalation(EscalationDecision::AllowOnce),
-            ALLOW_SESSION => {
+            ALLOW_SESSION if kind.session() => {
                 InteractionOutcome::SandboxEscalation(EscalationDecision::AllowForSession)
             }
             _ => deny(request),
@@ -161,6 +245,7 @@ mod tests {
     fn all_requests() -> Vec<InteractionRequest> {
         vec![
             InteractionRequest::Permission {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 1,
                 command: "rm -rf build".into(),
                 origin: None,
@@ -212,6 +297,74 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn similar_is_distinct_from_exact_and_rejected_by_other_requests() {
+        for request in all_requests() {
+            assert!(is_denial(&outcome(&request, Some(&select(ALLOW_SIMILAR)))));
+        }
+        let request = InteractionRequest::Permission {
+            request_id: 1,
+            command: "git log".into(),
+            origin: None,
+            scope: crate::interaction::ApprovalScope::CommandFamily("Git log limits"),
+        };
+        assert_eq!(options(&request).unwrap().len(), 4);
+        assert!(matches!(
+            outcome(&request, Some(&select(ALLOW_SIMILAR))),
+            InteractionOutcome::Permission(PermissionDecision::AllowSimilar)
+        ));
+        assert!(matches!(
+            outcome(&request, Some(&select(ALLOW_SESSION))),
+            InteractionOutcome::Permission(PermissionDecision::AllowMatching)
+        ));
+    }
+
+    #[test]
+    fn sandbox_recommendation_is_scoped_to_the_advertised_access() {
+        for access in [SandboxAccess::Network, SandboxAccess::Outside] {
+            let request = InteractionRequest::SandboxEscalation {
+                request_id: 1,
+                command: "cmd".into(),
+                origin: None,
+                kind: SandboxEscalationKind::Family {
+                    access,
+                    detail: "same target",
+                },
+            };
+            let choices = options(&request).unwrap();
+            assert_eq!(choices[0].option_id.0.as_ref(), ALLOW_SIMILAR);
+            assert!(choices[0].name.contains("same target"));
+            assert!(matches!(
+                outcome(&request, Some(&select(ALLOW_SIMILAR))),
+                InteractionOutcome::SandboxEscalation(EscalationDecision::AllowSimilar)
+            ));
+            assert!(matches!(
+                outcome(&request, Some(&select(ALLOW_ONCE))),
+                InteractionOutcome::SandboxEscalation(EscalationDecision::AllowOnce)
+            ));
+        }
+    }
+
+    #[test]
+    fn one_time_approval_rejects_an_unoffered_session_answer() {
+        let request = InteractionRequest::Permission {
+            request_id: 1,
+            command: "change".into(),
+            origin: None,
+            scope: crate::interaction::ApprovalScope::Once,
+        };
+        assert_eq!(options(&request).unwrap().len(), 2);
+        assert!(is_denial(&outcome(&request, Some(&select(ALLOW_SESSION)))));
+        let request = InteractionRequest::SandboxEscalation {
+            request_id: 2,
+            command: "change".into(),
+            origin: None,
+            kind: crate::interaction::SandboxEscalationKind::DestructiveCommandAndSandbox,
+        };
+        assert_eq!(options(&request).unwrap().len(), 2);
+        assert!(is_denial(&outcome(&request, Some(&select(ALLOW_SESSION)))));
+    }
+
     fn is_denial(outcome: &InteractionOutcome) -> bool {
         matches!(
             outcome,
@@ -222,7 +375,7 @@ mod tests {
     }
 
     /// No answer an ACP client can send may persist a project rule, broaden a
-    /// sandbox escape beyond one exact command, or turn into anything but a
+    /// sandbox escape beyond the advertised scope, or turn into anything but a
     /// denial when it is cancelled, unknown, or forged.
     #[test]
     fn no_client_answer_escalates_beyond_the_narrowest_grant() {

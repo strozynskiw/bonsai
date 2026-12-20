@@ -41,11 +41,49 @@ pub(crate) fn interaction(request: &R) -> Value {
     ];
     match request {
         R::Permission {
+            scope,
             request_id,
             command,
             origin,
         } => {
-            json!({"kind":"permission","request_id":request_id,"command":command,"origin":origin,"decisions":permissions})
+            let permissions: &[&str] = if scope.family().is_some() {
+                &[
+                    "allow_once",
+                    "allow_matching",
+                    "allow_similar",
+                    "allow_for_project",
+                    "deny_for_project",
+                    "deny",
+                ]
+            } else if scope.project() {
+                &permissions
+            } else if scope.session() {
+                &["allow_once", "allow_matching", "deny"]
+            } else {
+                &["allow_once", "deny"]
+            };
+            let mut request = json!({"kind":"permission","request_id":request_id,"command":command,"origin":origin,"decisions":permissions});
+            use crate::interaction::ApprovalScope;
+            match scope {
+                ApprovalScope::HttpsRead | ApprovalScope::SuggestedHttpsRead => {
+                    request["scope"] = json!("https_read")
+                }
+                ApprovalScope::Files => request["scope"] = json!("files"),
+                ApprovalScope::Once => request["scope"] = json!("once"),
+                ApprovalScope::CommandFamily(detail) | ApprovalScope::SuggestedFamily(detail) => {
+                    request["scope"] = json!("command_family");
+                    request["family"] = json!(detail);
+                }
+                ApprovalScope::ExactCommand => {}
+            }
+            if scope.recommends_reuse() {
+                request["recommended_decision"] = json!(if scope.family().is_some() {
+                    "allow_similar"
+                } else {
+                    "allow_matching"
+                });
+            }
+            request
         }
         R::SandboxEscalation {
             request_id,
@@ -53,7 +91,23 @@ pub(crate) fn interaction(request: &R) -> Value {
             origin,
             kind,
         } => {
-            json!({"kind":"sandbox","request_id":request_id,"command":command,"origin":origin,"command_and_sandbox":matches!(kind,crate::interaction::SandboxEscalationKind::CommandAndSandbox),"decisions":["allow_once","allow_for_session","deny"]})
+            use crate::interaction::{SandboxAccess, SandboxEscalationKind};
+            if let SandboxEscalationKind::Family { access, detail } = kind {
+                let access = match access {
+                    SandboxAccess::Network => "network",
+                    SandboxAccess::Outside => "outside",
+                };
+                return json!({"kind":"sandbox","request_id":request_id,"command":command,"origin":origin,
+                    "command_and_sandbox":false, "family": detail, "similar_access":access,
+                    "recommended_decision":"allow_similar",
+                    "decisions":["allow_once","allow_for_session","allow_similar","deny"]});
+            }
+            let decisions: &[&str] = if kind.session() {
+                &["allow_once", "allow_for_session", "deny"]
+            } else {
+                &["allow_once", "deny"]
+            };
+            json!({"kind":"sandbox","request_id":request_id,"command":command,"origin":origin,"command_and_sandbox":kind.combined(),"decisions":decisions})
         }
         R::WebDomain {
             request_id,
@@ -107,6 +161,7 @@ impl Answer {
             Self::Permission { decision } => O::Permission(match decision.as_str() {
                 "allow_once" => P::AllowOnce,
                 "allow_matching" => P::AllowMatching,
+                "allow_similar" => P::AllowSimilar,
                 "allow_for_project" => P::AllowForProject,
                 "deny_for_project" => P::DenyForProject,
                 "deny" => P::Deny,
@@ -115,6 +170,7 @@ impl Answer {
             Self::Sandbox { decision } => O::SandboxEscalation(match decision.as_str() {
                 "allow_once" => E::AllowOnce,
                 "allow_for_session" => E::AllowForSession,
+                "allow_similar" => E::AllowSimilar,
                 "deny" => E::Deny,
                 _ => anyhow::bail!("Invalid decision"),
             }),
@@ -497,6 +553,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             interaction(&R::Permission {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 7,
                 command: "echo fixture".into(),
                 origin: None
@@ -509,6 +566,109 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn family_prompts_preserve_exact_scopes_and_advertise_variation() {
+        use crate::interaction::ApprovalScope;
+        let request = R::Permission {
+            request_id: 8,
+            command: "git log".into(),
+            origin: None,
+            scope: ApprovalScope::CommandFamily("Git log limits"),
+        };
+        let wire = interaction(&request);
+        assert_eq!(wire["family"], "Git log limits");
+        assert_eq!(wire["scope"], "command_family");
+        assert_eq!(
+            wire["decisions"],
+            json!([
+                "allow_once",
+                "allow_matching",
+                "allow_similar",
+                "allow_for_project",
+                "deny_for_project",
+                "deny"
+            ])
+        );
+        let answer = Answer::Permission {
+            decision: "allow_similar".into(),
+        }
+        .outcome()
+        .unwrap();
+        assert!(matches!(answer, O::Permission(P::AllowSimilar)));
+        for scope in [
+            ApprovalScope::ExactCommand,
+            ApprovalScope::Files,
+            ApprovalScope::Once,
+            ApprovalScope::HttpsRead,
+        ] {
+            assert!(!scope.accepts(&P::AllowSimilar));
+        }
+    }
+
+    #[test]
+    fn recommendations_advertise_the_actual_scope_and_do_not_change_once() {
+        use crate::interaction::{ApprovalScope, SandboxAccess, SandboxEscalationKind};
+        for (scope, expected) in [
+            (ApprovalScope::SuggestedFamily("Git"), "allow_similar"),
+            (ApprovalScope::SuggestedHttpsRead, "allow_matching"),
+        ] {
+            let wire = interaction(&R::Permission {
+                scope,
+                request_id: 1,
+                command: "cmd".into(),
+                origin: None,
+            });
+            assert_eq!(wire["recommended_decision"], expected);
+        }
+        for (access, label) in [
+            (SandboxAccess::Network, "network"),
+            (SandboxAccess::Outside, "outside"),
+        ] {
+            let kind = SandboxEscalationKind::Family {
+                access,
+                detail: "same target",
+            };
+            let wire = interaction(&R::SandboxEscalation {
+                kind,
+                request_id: 2,
+                command: "cmd".into(),
+                origin: None,
+            });
+            assert_eq!(wire["similar_access"], label);
+            assert_eq!(wire["recommended_decision"], "allow_similar");
+            assert_eq!(wire["command_and_sandbox"], false);
+            let answer = Answer::Sandbox {
+                decision: "allow_similar".into(),
+            }
+            .outcome()
+            .unwrap();
+            assert!(matches!(answer, O::SandboxEscalation(E::AllowSimilar)));
+            assert!(kind.accepts(&E::AllowSimilar));
+        }
+        for kind in [
+            SandboxEscalationKind::SandboxOnly,
+            SandboxEscalationKind::CommandAndSandbox,
+            SandboxEscalationKind::DestructiveCommandAndSandbox,
+        ] {
+            assert!(!kind.accepts(&E::AllowSimilar));
+        }
+    }
+
+    #[test]
+    fn scoped_read_never_offers_a_persistent_decision() {
+        let request = R::Permission {
+            request_id: 2,
+            command: "read".into(),
+            origin: None,
+            scope: crate::interaction::ApprovalScope::HttpsRead,
+        };
+        assert_eq!(
+            interaction(&request)["decisions"],
+            json!(["allow_once", "allow_matching", "deny"])
+        );
+        assert_eq!(interaction(&request)["scope"], "https_read");
     }
 
     /// One representative event per `SessionEvent` variant. This list, plus the
@@ -580,6 +740,7 @@ pub(crate) mod tests {
             ),
             SessionEvent::Error("private diagnostic must not cross wire".into()),
             SessionEvent::Interaction(R::Permission {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 7,
                 command: "echo fixture".into(),
                 origin: None,

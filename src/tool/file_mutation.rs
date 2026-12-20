@@ -90,8 +90,12 @@ impl<'a> FileMutationGuard<'a> {
     /// Check the complete mutation plan before the caller performs a write,
     /// delete, or rename. All file tools share this one authorization choke
     /// point through their guard.
-    pub(crate) async fn authorize(&self, plan: &ActionPlan) -> Result<()> {
-        self.policy.authorize(plan).await
+    pub(crate) async fn authorize(
+        &self,
+        plan: &ActionPlan,
+        diff: Option<&crate::diff::FileDiff>,
+    ) -> Result<()> {
+        self.policy.authorize_with_diff(plan, diff).await
     }
 
     pub(crate) fn resolve_path(&self, args_path: &str) -> Result<ResolvedMutationPath> {
@@ -330,7 +334,7 @@ impl<'a> FileMutationGuard<'a> {
             workspace_lock,
         })
         .await
-        .with_context(|| write_context.message(preflighted.args_path))?;
+        .map_err(|error| mutation_error(error, write_context.message(preflighted.args_path)))?;
         #[cfg(unix)]
         if let Some(rewind) = rewind {
             rewind.committed(Some(content.as_bytes()));
@@ -369,7 +373,12 @@ impl<'a> FileMutationGuard<'a> {
             workspace_lock,
         )
         .await
-        .with_context(|| format!("Failed to delete file: {}", preflighted.args_path))?;
+        .map_err(|error| {
+            mutation_error(
+                error,
+                format!("Failed to delete file: {}", preflighted.args_path),
+            )
+        })?;
         #[cfg(unix)]
         if let Some(rewind) = rewind {
             rewind.committed(None);
@@ -859,29 +868,50 @@ impl From<WritePrecondition<'_>> for OwnedWritePrecondition {
     }
 }
 
+/// Only a confirmed file conflict should trigger a reread suggestion.
+/// Permission, lease and filesystem failures keep their original diagnostics.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MutationConflict {
+    #[error("The file was created after the preview")]
+    Created,
+    #[error("The file changed after it was read")]
+    Changed,
+    #[error("The file was removed after it was read")]
+    Removed,
+}
+
+fn mutation_error(error: anyhow::Error, operation: String) -> anyhow::Error {
+    let Some(conflict) = error.downcast_ref::<MutationConflict>() else {
+        return error.context(operation);
+    };
+    let message = format!(
+        "{operation}. {conflict}. Read the current file and review the changes before retrying."
+    );
+    error.context(message)
+}
+
 async fn verify_precondition(path: &Path, precondition: WritePrecondition<'_>) -> Result<()> {
     match precondition {
         WritePrecondition::None => Ok(()),
         WritePrecondition::Absent => match fs::metadata(path).await {
-            Ok(_) => anyhow::bail!(
-                "File changed while preparing this mutation: {} was created. Read it and retry.",
-                path.display()
-            ),
+            Ok(_) => Err(MutationConflict::Created.into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error)
                 .with_context(|| format!("Failed to verify file precondition: {}", path.display())),
         },
         WritePrecondition::Exact(expected) => {
-            let current = fs::read_to_string(path).await.with_context(|| {
-                format!("Failed to verify file precondition: {}", path.display())
-            })?;
+            let current = match fs::read_to_string(path).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(MutationConflict::Removed.into());
+                }
+                result => result.with_context(|| {
+                    format!("Failed to verify file precondition: {}", path.display())
+                })?,
+            };
             if current == expected {
                 Ok(())
             } else {
-                anyhow::bail!(
-                    "File changed while preparing this mutation: {} no longer matches the content you read. Read it again and retry.",
-                    path.display()
-                )
+                Err(MutationConflict::Changed.into())
             }
         }
     }
@@ -1180,6 +1210,34 @@ mod tests {
             std::fs::read_to_string(&file_path).unwrap(),
             "#!/bin/sh\nexit 1\n"
         );
+    }
+
+    #[tokio::test]
+    async fn conflicting_file_keeps_its_content_and_returns_actionable_context() {
+        let fixture = TestFixture::new();
+        let path = fixture.create_file("example.txt", "new data");
+        let err = atomic_write(AtomicWriteRequest {
+            project_root: &fixture.project_root,
+            write_path: &path,
+            project_relative_path: Some(Path::new("example.txt")),
+            content: "replacement",
+            precondition: WritePrecondition::Exact("old data"),
+            parent_dirs: ParentDirs::Keep,
+            allow_external: false,
+            workspace_lock: None,
+        })
+        .await
+        .unwrap_err();
+        let err = mutation_error(err, WriteContentContext::WriteFile.message("example.txt"));
+        assert!(err.is::<MutationConflict>());
+        let reason = err.to_string();
+        assert!(
+            reason.contains("example.txt")
+                && reason.contains("changed")
+                && reason.contains("Read the current file"),
+            "{reason}"
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new data");
     }
 
     #[tokio::test]

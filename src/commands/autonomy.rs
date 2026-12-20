@@ -31,8 +31,32 @@ pub(crate) fn autonomy_set_message(level: ApprovalLevel) -> String {
     format!("Autonomy set to {}.", level.label())
 }
 
-pub(crate) fn autonomy_status_message(level: ApprovalLevel) -> String {
-    format!("Autonomy is {}.", level.label())
+pub(crate) fn autonomy_status_message(
+    level: ApprovalLevel,
+    sandbox: Option<&crate::sandbox::CommandSandbox>,
+) -> String {
+    let mut status = format!("Autonomy is {}.", level.label());
+    if let Some(sandbox) = sandbox {
+        status.push_str(&format!(
+            " Bash {} · {}",
+            level.for_bash(sandbox.is_active()).label(),
+            sandbox.network_summary()
+        ));
+        let effective = level.for_bash(sandbox.is_active());
+        if effective.prefers_sandbox_variants() && sandbox.is_active() {
+            if sandbox.auto_https_enabled() {
+                status.push_str(" · Selected anonymous HTTPS reads, GitHub and npm lookups, and remote Git references can feed offline filters. Isolated Git and locked Cargo fetches can run separately.");
+            } else if sandbox.auto_https_available()
+                && sandbox.network_mode() == crate::sandbox::NetworkMode::Deny
+            {
+                status.push_str(" · /sandbox net auto enables selected anonymous HTTPS reads.");
+            }
+            status.push_str(" · Enter reuses listed variants, including scoped sandbox exceptions. A allows once.");
+        } else if effective.prefers_variants() {
+            status.push_str(" · Enter reuses listed command variants. A allows once.");
+        }
+    }
+    status
 }
 
 #[cfg(test)]

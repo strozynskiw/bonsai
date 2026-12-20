@@ -57,7 +57,7 @@ fn mode_picker_current_label(app: &AppState, axis: ModeAxisId) -> &'static str {
             _ => "off",
         },
         ModeAxisId::SandboxNetwork => match app.sandbox.as_ref() {
-            Some(sandbox) if sandbox.deny_network() => "deny",
+            Some(sandbox) => sandbox.network_mode().label(),
             _ => "allow",
         },
     }

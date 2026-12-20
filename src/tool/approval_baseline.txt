@@ -1,0 +1,40 @@
+?aaaa read-only    git status
+?aaaa read-only    rg -n TODO src
+??aaa low          cargo test
+??aaa medium       cargo build --release
+??aaa medium       git commit -m docs
+???aa high         curl -s 'https://docs.example.org/guide?page=1'
+???aa high         curl -s 'https://docs.example.org/guide?page=2'
+???aa high         curl -sS 'https://docs.example.org/guide?page=2'
+???aa high         curl -I https://docs.example.org/api
+???aa high         curl -s https://docs.example.org/api | jq .
+?aaaa read-only    git status && git diff --stat
+?aaaa read-only    git diff --stat | head -40
+?aaaa read-only    git status --short | wc -l
+?aaaa read-only    git diff --stat | sed -n '1,10p'
+??aaa low          cargo test --locked && git status
+??aaa low          cargo test --locked 2>&1 | tail -20
+?aaaa read-only    git log -3 --oneline
+?aaaa read-only    git log -3 --oneline | head
+?aaaa read-only    rg -n TODO src | sort | uniq
+????a destructive  rg -n TODO src | awk '{print $1}'
+????a destructive  python3 -c 'print(1)'
+????a destructive  git branch -D unused-test-branch
+????a destructive  ./scripts/check.sh
+?aaaa read-only    git diff --check
+??aaa low          cargo fmt --all -- --check
+?aaaa read-only    jq . Cargo.toml
+?aaaa read-only    jq . docs/server-contract.json
+?aaaa read-only    wc -l README.md
+?aaaa read-only    git diff --stat && git diff --check
+?aaaa read-only    sed -n '1,10p' README.md
+?aaaa read-only    cd src && rg -n TODO .
+?aaaa read-only    head -20 README.md
+?aaaa read-only    git log -1 --format=%s
+???aa high         curl -s 'https://docs.example.org/guide?page=1&lang=pl'
+?aaaa read-only    git log --oneline -10 | cut -c1-8
+?aaaa read-only    git status --short | sort
+?aaaa read-only    git diff --name-only | xargs wc -l
+?aaaa read-only    git diff --name-only | grep rs
+?aaaa read-only    git log -3 --oneline | cat
+?aaaa read-only    git status --short | head -10

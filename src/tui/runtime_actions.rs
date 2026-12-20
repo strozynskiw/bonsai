@@ -766,8 +766,8 @@ mod tests {
         if available.backend().is_available() {
             assert!(available.deny_network());
             assert_eq!(
-                storage.storage.sandbox_deny_network().await.unwrap(),
-                Some(true)
+                storage.storage.sandbox_network_mode().await.unwrap(),
+                Some(crate::sandbox::NetworkMode::Deny)
             );
             apply_mode_picker_axis(
                 &mut app,
@@ -779,8 +779,8 @@ mod tests {
             .await;
             assert!(!available.deny_network());
             assert_eq!(
-                storage.storage.sandbox_deny_network().await.unwrap(),
-                Some(false)
+                storage.storage.sandbox_network_mode().await.unwrap(),
+                Some(crate::sandbox::NetworkMode::Allow)
             );
         }
     }

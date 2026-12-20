@@ -15,6 +15,8 @@ pub(crate) enum RuleLane {
     Bash,
     /// A WebFetch/WebSearch domain rule.
     Domain,
+    Mcp,
+    Hook,
 }
 
 impl RuleLane {
@@ -22,6 +24,8 @@ impl RuleLane {
         match self {
             Self::Bash => "command",
             Self::Domain => "domain",
+            Self::Mcp => "MCP",
+            Self::Hook => "hook",
         }
     }
 }
@@ -48,7 +52,7 @@ impl PermissionRuleRow {
             || crate::permissions::display_permission_pattern(&self.pattern)
                 .to_lowercase()
                 .contains(&query)
-            || self.lane.label().contains(&query)
+            || self.lane.label().to_lowercase().contains(&query)
             || self.source.label().contains(&query)
             || self.permission.as_db_str().contains(&query)
     }
@@ -66,7 +70,7 @@ pub(crate) fn permission_manager_rows(
     bash.chain(domain).collect()
 }
 
-fn row(lane: RuleLane, view: &RuleView) -> PermissionRuleRow {
+pub(super) fn row(lane: RuleLane, view: &RuleView) -> PermissionRuleRow {
     PermissionRuleRow {
         lane,
         source: view.source,

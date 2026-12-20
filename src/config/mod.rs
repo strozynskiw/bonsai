@@ -156,6 +156,8 @@ impl Config {
 pub(crate) struct SandboxConfig {
     pub writable_roots: Vec<PathBuf>,
     pub deny_network: Option<bool>,
+    /// Only the operator's global file can select automatic destinations.
+    pub auto_https_hosts: Option<Vec<String>>,
 }
 
 /// The merged `[update]` view consumed by the self-updater (`src/update.rs`).
@@ -225,8 +227,17 @@ fn load_with_env_override_and_project_trust(
         ConfigFile::default()
     };
 
-    let (mcp_servers, hooks, sandbox, verification, update) =
+    let (mcp_servers, hooks, mut sandbox, verification, update) =
         merge::merge(&global_file, &project_file, project_source);
+    // A broken policy file must not turn a strict network block or a custom
+    // list into the default automatic destinations. Keep manual approval.
+    if !trust_project_config
+        || diagnostics
+            .iter()
+            .any(|d| matches!(d.scope.as_str(), "<file>" | "sandbox"))
+    {
+        sandbox.auto_https_hosts = Some(Vec::new());
+    }
 
     Config {
         mcp_servers,
@@ -361,7 +372,36 @@ fn parse_config_file(
         });
     }
 
-    let sandbox = parse_section_lenient(&root, "sandbox", source, path, &mut diagnostics);
+    let mut sandbox: schema::SandboxSection =
+        parse_section_lenient(&root, "sandbox", source, path, &mut diagnostics);
+    // Parse the optional allowlist independently. A malformed entry must
+    // neither erase deny_network nor restore the built-in destinations.
+    if let Some(value) = root
+        .get("sandbox")
+        .and_then(|section| section.get("auto_https_hosts"))
+    {
+        let hosts = value.as_array().and_then(|array| {
+            array
+                .iter()
+                .map(automatic_https_host)
+                .collect::<Option<Vec<_>>>()
+        });
+        if source != ConfigSource::Global || hosts.is_none() {
+            diagnostics.push(ConfigDiagnostic {
+                source,
+                path: path.to_path_buf(),
+                scope: "[sandbox].auto_https_hosts".into(),
+                message: if source != ConfigSource::Global {
+                    "automatic HTTPS destinations are global only, ignoring this setting".into()
+                } else {
+                    "expected an array of exact hostnames, automatic HTTPS reads disabled".into()
+                },
+            });
+        }
+        if source == ConfigSource::Global {
+            sandbox.auto_https_hosts = Some(hosts.unwrap_or_default());
+        }
+    }
     let mcp_servers = parse_mcp_servers(&root, source, path, &mut diagnostics);
     let hooks = parse_hooks(&root, source, path, &mut diagnostics);
     let verification = parse_section_lenient(&root, "verification", source, path, &mut diagnostics);
@@ -403,6 +443,22 @@ fn parse_update(
         update.pin = None;
     }
     update
+}
+
+fn automatic_https_host(value: &toml::Value) -> Option<String> {
+    let host = value.as_str()?;
+    let valid = host.len() <= 253
+        && host.contains('.')
+        && host.parse::<std::net::IpAddr>().is_err()
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        });
+    valid.then(|| host.to_ascii_lowercase())
 }
 
 /// Deserialize `root[key]` into `T`, defaulting (with a diagnostic) on

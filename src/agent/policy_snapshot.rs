@@ -46,7 +46,12 @@ impl ExecutionPolicySnapshot {
         };
         let network = if !sandbox.deny_network() {
             "sandbox allows; runtime authorization still applies"
-        } else if sandbox.is_active() && sandbox.backend().supports_network_deny() {
+        } else if sandbox.auto_https_enabled()
+            && autonomy.prefers_sandbox_variants()
+            && interaction.is_some_and(|service| !service.is_noninteractive())
+        {
+            "denied by sandbox for project commands. Bonsai can handle anonymous HTTPS reads on selected hosts, gh pr/issue view NUMBER -R OWNER/REPO, gh repo view OWNER/REPO, gh release view, npm view PACKAGE and git ls-remote origin. A single literal read can feed offline filters such as grep, jq -r .field, sort, head and wc. Run git fetch origin and cargo fetch --locked separately for eligible public sources"
+        } else if sandbox.process_network_denied() {
             "denied by sandbox"
         } else {
             "denial requested but unenforced"
@@ -62,8 +67,11 @@ impl ExecutionPolicySnapshot {
                  - destructive actions: {destructive}\n\
                  - workspace trust: {workspace}\n\
                  - sandbox: requested={requested_sandbox}, active_backend={active_backend}\n\
-                 - network: {network}",
+                 - network: {network} ({})\n\
+                 - effective Bash autonomy: {}. Prefer native read, grep and git for routine inspection.",
                 autonomy.label(),
+                sandbox.network_summary(),
+                autonomy.for_bash(sandbox.is_active()).label(),
             ),
         }
     }

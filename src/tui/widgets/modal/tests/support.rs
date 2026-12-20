@@ -7,7 +7,17 @@ pub(super) fn render_to_buffer(area: Rect, command: &str, scroll: u16) -> ratatu
     let app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
     terminal
         .draw(|frame| {
-            render_confirm_prompt(frame, area, &app, &permission_prompt(command, None), scroll);
+            render_confirm_prompt(
+                frame,
+                area,
+                &app,
+                &permission_prompt(
+                    command,
+                    None,
+                    crate::interaction::ApprovalScope::ExactCommand,
+                ),
+                scroll,
+            );
         })
         .expect("permission prompt should render");
     terminal.backend().buffer().clone()

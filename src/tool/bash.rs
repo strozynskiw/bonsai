@@ -12,7 +12,7 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 
 use crate::background::BackgroundTaskRegistry;
-use crate::interaction::InteractionService;
+use crate::interaction::{InteractionService, SandboxAccess};
 use crate::permissions::PermissionManager;
 use crate::sandbox::CommandSandbox;
 use crate::terminal::TerminalRegistry;
@@ -37,13 +37,16 @@ pub(crate) use output::{BashOutputBudget, command_summary_footer_start};
 pub(crate) const COMMAND_SUMMARY_MARKER: &str = "[Command summary]";
 
 mod session;
-use session::{ConfinedFailures, EscapeApproval, SandboxEscapeGrants};
+use session::{ConfinedFailures, EscapeApproval};
 
 mod process;
-use process::{CommandResult, CommandRunSpec, CommandSummary, compact_summary_line};
+use process::{CommandResult, CommandRunSpec, CommandSummary, ProcessAccess, compact_summary_line};
 
+mod family;
+mod http_read;
+mod pipeline;
 mod policy;
-use policy::{CommandApprovalRequest, emit_hook_warnings};
+use policy::{CommandApprovalRequest, CommandDecision, emit_hook_warnings};
 
 #[derive(Deserialize)]
 struct BashArgs {
@@ -90,6 +93,7 @@ pub(crate) enum BashCapability {
 }
 
 pub struct BashTool {
+    scoped_http: Option<Arc<crate::tool::WebFetchTool>>,
     // Fields are visible to the whole `bash` module tree so the cohesive
     // `impl BashTool` blocks can live in sibling files (session/process/policy)
     // without widening the surface beyond this subsystem.
@@ -105,9 +109,6 @@ pub struct BashTool {
     pub(in crate::tool::bash) yolo_mode: YoloMode,
     pub(in crate::tool::bash) sandbox: CommandSandbox,
     pub(in crate::tool::bash) output_budget: BashOutputBudget,
-    /// Session-scoped sandbox-escape grants. In-memory only (escapes are never
-    /// persisted) and shared by normal/SMOL bash tools for one session.
-    pub(in crate::tool::bash) escape_grants: Arc<SandboxEscapeGrants>,
     /// Commands whose confined run failed with a sandbox-shaped denial; lifts
     /// the decline-unnecessary-escape shortcut so a retry can reach the prompt.
     pub(in crate::tool::bash) confined_failures: Arc<ConfinedFailures>,
@@ -327,6 +328,7 @@ impl BashTool {
         let shell = crate::util::shell::model_shell();
         Self {
             project_root,
+            scoped_http: None,
             canonical_project_root: canonical_project_root.clone(),
             permissions,
             read_tracker,
@@ -338,7 +340,6 @@ impl BashTool {
             yolo_mode,
             sandbox,
             output_budget: BashOutputBudget::normal(),
-            escape_grants: Arc::new(SandboxEscapeGrants::default()),
             confined_failures: Arc::new(ConfinedFailures::default()),
             hooks,
             authorization_ledger,
@@ -348,12 +349,18 @@ impl BashTool {
         }
     }
 
+    pub(crate) fn with_scoped_http(mut self, web: Arc<crate::tool::WebFetchTool>) -> Self {
+        self.scoped_http = Some(web);
+        self
+    }
+
     pub(crate) fn with_shared_session_and_output_budget(
         &self,
         output_budget: BashOutputBudget,
     ) -> Self {
         Self {
             project_root: self.project_root.clone(),
+            scoped_http: self.scoped_http.clone(),
             canonical_project_root: self.canonical_project_root.clone(),
             permissions: self.permissions.clone(),
             read_tracker: self.read_tracker.clone(),
@@ -365,7 +372,6 @@ impl BashTool {
             yolo_mode: self.yolo_mode.clone(),
             sandbox: self.sandbox.clone(),
             output_budget,
-            escape_grants: self.escape_grants.clone(),
             confined_failures: self.confined_failures.clone(),
             hooks: self.hooks.clone(),
             authorization_ledger: self.authorization_ledger.clone(),
@@ -715,7 +721,7 @@ struct PreparedCommand {
 
 #[derive(Debug)]
 struct CommandAuthorization {
-    combined_escape: EscapeApproval,
+    decision: CommandDecision,
     escape_needed: bool,
     escape_auto_declined: bool,
 }
@@ -723,6 +729,7 @@ struct CommandAuthorization {
 #[derive(Debug)]
 struct Confinement {
     confined: bool,
+    network_denied: bool,
     escape: EscapeApproval,
     escape_auto_declined: bool,
 }
@@ -738,7 +745,6 @@ impl BashTool {
         let PreparedCommand {
             ref command,
             ref cwd,
-            ref analysis,
             ref requested_command,
             parallel,
             escape_sandbox,
@@ -746,12 +752,22 @@ impl BashTool {
             ..
         } = prepared;
         let origin = context.as_ref().and_then(|ctx| ctx.origin());
+        if let Some(output) = self.try_https_read(&prepared, context.as_ref()).await? {
+            return Ok(output);
+        }
         let CommandAuthorization {
-            combined_escape,
+            decision,
             escape_needed,
             escape_auto_declined,
         } = self.authorize_prepared(&prepared, origin).await?;
         self.run_pre_bash_hook(command, context.as_ref()).await?;
+        let combined_escape = match &decision {
+            CommandDecision::Standard(escape) => *escape,
+            CommandDecision::Similar(key) => {
+                self.validate_family(&prepared, key).await?;
+                EscapeApproval::None
+            }
+        };
 
         if matches!(prepared.mode, RunMode::Foreground)
             && !escape_sandbox
@@ -775,17 +791,28 @@ impl BashTool {
         }
 
         // A command that needed both approvals already received them in the
-        // combined modal. Otherwise resolve cached, automatic safe-retry, or
+        // combined modal. Otherwise resolve cached or
         // standalone sandbox authorization now.
         let escape = if combined_escape.escaped() {
             combined_escape
         } else if escape_needed {
-            self.authorize_escape(cwd, command, analysis, origin)
-                .await?
+            self.authorize_escape(&prepared, origin).await?
         } else {
             EscapeApproval::None
         };
 
+        if escape.escaped() {
+            self.ensure_not_denied(cwd, command, &prepared.analysis)?;
+        }
+        if matches!(escape, EscapeApproval::Cached | EscapeApproval::Session) {
+            anyhow::ensure!(
+                !self.escape_requires_prompt(cwd, command),
+                "Sandbox escape revoked before execution"
+            );
+        }
+        if let CommandDecision::Similar(key) = &decision {
+            self.validate_family(&prepared, key).await?;
+        }
         self.dispatch_command(
             prepared,
             escape,
@@ -916,13 +943,34 @@ impl BashTool {
             ref planning_command,
             ..
         } = *prepared;
+        // Serialize related variants at the same scope as the offered grant.
+        // Keep the exact gate too, including for non-eligible execution modes.
+        let family = self.command_family(prepared).await;
+        let _family_guard = match &family {
+            Some(family) => Some(self.interaction.approval_lock(&family.key).await),
+            None => None,
+        };
+        let _exact_guard = self
+            .interaction
+            .approval_lock(&crate::permissions::fingerprint(cwd, command))
+            .await;
+        if let Some(family) = &family {
+            anyhow::ensure!(
+                self.command_family(prepared)
+                    .await
+                    .is_some_and(|current| current.key == family.key),
+                "Command scope changed while awaiting approval"
+            );
+        }
         // Resolve whether this call genuinely needs to leave confinement before
         // command authorization. When both gates would prompt, the command gate
         // absorbs the escape into one sandbox-warning decision.
         let escape_requested = escape_sandbox && self.sandbox.is_active();
         let escape_auto_declined = escape_requested
-            && escape_is_unnecessary(analysis)
-            && !self.confined_failures.contains(cwd, command);
+            && (escape_is_unnecessary(analysis) || self.confined_inspection(prepared))
+            && !self
+                .confined_failures
+                .take(cwd, &self.escape_key(cwd, command));
         if escape_auto_declined {
             tracing::debug!(
                 command = %command,
@@ -930,24 +978,24 @@ impl BashTool {
             );
         }
         let escape_needed = escape_requested && !escape_auto_declined;
-        let command_approval_request =
-            if escape_needed && self.escape_requires_prompt(cwd, command, analysis) {
-                CommandApprovalRequest::CommandAndSandbox
-            } else {
-                CommandApprovalRequest::CommandOnly
-            };
+        let command_approval_request = if escape_needed && self.escape_requires_prompt(cwd, command)
+        {
+            CommandApprovalRequest::CommandAndSandbox
+        } else {
+            CommandApprovalRequest::CommandOnly(family.as_ref())
+        };
 
-        let combined_escape = if let Some(planning_command) = planning_command {
+        let decision = if let Some(planning_command) = planning_command {
             self.authorize_planning_command(cwd, command, analysis, planning_command, origin)
                 .await?;
-            EscapeApproval::None
+            CommandDecision::Standard(EscapeApproval::None)
         } else {
             self.authorize_command(cwd, command, analysis, origin, command_approval_request)
                 .await?
         };
 
         Ok(CommandAuthorization {
-            combined_escape,
+            decision,
             escape_needed,
             escape_auto_declined,
         })
@@ -993,7 +1041,11 @@ impl BashTool {
         } = *prepared;
         // A recognized, single Cargo verification command may be coordinated
         // with other Bonsai processes; everything else keeps ordinary execution.
+        if let EscapeApproval::Similar(access) = escape {
+            self.validate_sandbox_family(prepared, access).await?;
+        }
         let schedulable = self.verification_scheduler.is_some()
+            && !matches!(escape, EscapeApproval::Similar(_))
             && planning_command.is_none()
             && canonical_check.is_none()
             && direct_verification.is_some();
@@ -1017,10 +1069,7 @@ impl BashTool {
                     command,
                     cwd,
                     timeout_secs,
-                    escape: escape.escaped(),
-                    allow_network: planning_command
-                        .as_ref()
-                        .is_some_and(|command| command.permits_network()),
+                    access: ProcessAccess::from_approval(escape, planning_command.as_ref()),
                     context,
                     cancellation: None,
                 })
@@ -1108,6 +1157,7 @@ impl BashTool {
             timed_out,
             summary,
             confined,
+            network_denied,
             cargo_output,
         } = result;
         if canonical_check.is_some() {
@@ -1127,9 +1177,14 @@ impl BashTool {
         if confined
             && !timed_out
             && matches!(exit_code, Some(code) if code != 0)
-            && failure_looks_sandbox_related(&body)
+            && failure_looks_sandbox_related(&body, network_denied)
         {
-            self.confined_failures.record(cwd, command);
+            let key = self.escape_key(cwd, command);
+            self.confined_failures.record(cwd, &key);
+            if escape == EscapeApproval::Similar(SandboxAccess::Network) {
+                self.confined_failures
+                    .record(cwd, &format!("network-only:{key}"));
+            }
         }
 
         let mut rendered = Self::finalize_foreground(
@@ -1139,6 +1194,7 @@ impl BashTool {
             timed_out,
             Confinement {
                 confined,
+                network_denied,
                 escape,
                 escape_auto_declined,
             },
@@ -1424,10 +1480,11 @@ impl BashTool {
         let Confinement {
             escape,
             confined,
+            network_denied,
             escape_auto_declined,
         } = confinement;
         match escape {
-            EscapeApproval::None => {
+            EscapeApproval::None | EscapeApproval::Similar(SandboxAccess::Network) => {
                 // Soft nudge: a confined command failed *because the sandbox
                 // blocked it*. Gated on a denial signature in the output, not on
                 // failure alone — otherwise every ordinary non-zero exit (a
@@ -1450,7 +1507,7 @@ impl BashTool {
                 } else if confined
                     && !timed_out
                     && matches!(exit_code, Some(code) if code != 0)
-                    && failure_looks_sandbox_related(body)
+                    && failure_looks_sandbox_related(body, network_denied)
                 {
                     // Two variants so the guidance is never a dead end: when the
                     // escape request was auto-declined (workspace-only git), say
@@ -1611,11 +1668,13 @@ const PRIVILEGE_ESCALATION_HINT: &str = "This failed while confined to the sandb
 /// read-only bind as EROFS ("read-only file system") and other blocks as EACCES
 /// ("permission denied"). The DNS/route strings catch denied network egress,
 /// which fails before any connection when resolution or routing is walled off.
-fn failure_looks_sandbox_related(body: &str) -> bool {
-    const SIGNATURES: &[&str] = &[
+fn failure_looks_sandbox_related(body: &str, network_denied: bool) -> bool {
+    const FILE: &[&str] = &[
         "operation not permitted",
         "read-only file system",
         "permission denied",
+    ];
+    const NETWORK: &[&str] = &[
         "could not resolve host",
         "couldn't resolve host",
         "temporary failure in name resolution",
@@ -1623,7 +1682,8 @@ fn failure_looks_sandbox_related(body: &str) -> bool {
         "no route to host",
     ];
     let lower = body.to_ascii_lowercase();
-    SIGNATURES.iter().any(|sig| lower.contains(sig))
+    FILE.iter().any(|sig| lower.contains(sig))
+        || (network_denied && NETWORK.iter().any(|sig| lower.contains(sig)))
 }
 
 /// Whether a confined failure came from a privileged command that can never
@@ -2217,7 +2277,7 @@ mod tests {
             "ping: connect: Network is unreachable",
         ] {
             assert!(
-                failure_looks_sandbox_related(body),
+                failure_looks_sandbox_related(body, true),
                 "should flag as sandbox-shaped: {body}"
             );
         }
@@ -2230,7 +2290,7 @@ mod tests {
             "clippy: unused variable `x`",
         ] {
             assert!(
-                !failure_looks_sandbox_related(body),
+                !failure_looks_sandbox_related(body, true),
                 "should NOT flag as sandbox-shaped: {body}"
             );
         }
@@ -2280,6 +2340,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2304,6 +2365,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2320,6 +2382,7 @@ mod tests {
             false,
             Confinement {
                 confined: false,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2340,6 +2403,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2358,6 +2422,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2377,6 +2442,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2391,6 +2457,7 @@ mod tests {
             false,
             Confinement {
                 confined: false,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2405,6 +2472,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::Once,
                 escape_auto_declined: false,
             },
@@ -2427,6 +2495,7 @@ mod tests {
             false,
             Confinement {
                 confined: true,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: true,
             },
@@ -2446,6 +2515,7 @@ mod tests {
             false,
             Confinement {
                 confined: false,
+                network_denied: true,
                 escape: EscapeApproval::None,
                 escape_auto_declined: false,
             },
@@ -2464,13 +2534,14 @@ mod tests {
         let failures = ConfinedFailures::default();
         let cwd = std::path::Path::new("/repo");
 
-        assert!(!failures.contains(cwd, "git commit -m x"));
+        assert!(!failures.take(cwd, "git commit -m x"));
         failures.record(cwd, "git commit -m x");
-        assert!(failures.contains(cwd, "git commit -m x"));
         // Exact-match scoping, mirroring escape grants: neither a different
         // command nor a different cwd inherits the lifted shortcut.
-        assert!(!failures.contains(cwd, "git commit -m y"));
-        assert!(!failures.contains(std::path::Path::new("/other"), "git commit -m x"));
+        assert!(!failures.take(cwd, "git commit -m y"));
+        assert!(!failures.take(std::path::Path::new("/other"), "git commit -m x"));
+        assert!(failures.take(cwd, "git commit -m x"));
+        assert!(!failures.take(cwd, "git commit -m x"));
     }
 
     #[derive(Default)]
@@ -2551,8 +2622,7 @@ mod tests {
                 command,
                 cwd: &fixture.project_root,
                 timeout_secs: 5,
-                escape: false,
-                allow_network: planning.permits_network(),
+                access: ProcessAccess::from_approval(EscapeApproval::None, Some(&planning)),
                 context: None,
                 cancellation: None,
             })
@@ -2561,6 +2631,26 @@ mod tests {
 
         assert_eq!(result.stdout, "planning-network-ok");
         assert!(!result.confined);
+
+        // A per-family network allowance has a stricter precondition than
+        // the planner's configured access. The same disabled backend must
+        // reject it before spawning.
+        let result = tool
+            .run_command(CommandRunSpec {
+                command,
+                cwd: &fixture.project_root,
+                timeout_secs: 5,
+                access: ProcessAccess::from_approval(
+                    EscapeApproval::Similar(SandboxAccess::Network),
+                    None,
+                ),
+                context: None,
+                cancellation: None,
+            })
+            .await;
+        assert!(
+            matches!(result, Err(e) if e.to_string().contains("without filesystem confinement"))
+        );
     }
 
     /// Spawn a background responder that replies `decision` to every sandbox-escape
@@ -2694,60 +2784,140 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_accept_escapes_only_an_evidenced_safe_retry() {
-        let fixture = TestFixture::new();
-        let (service, mut rx) = InteractionService::new();
-        let tool = BashTool::with_background_tasks_and_yolo_mode(
-            fixture.project_root.clone(),
-            fixture.permissions.clone(),
-            fixture.read_tracker.clone(),
-            Arc::new(service),
-            Arc::new(BackgroundTaskRegistry::new()),
-            YoloMode::with_level(ApprovalLevel::AutoAccept),
-            active_sandbox(&fixture.project_root),
-        );
-        let command = "echo automatic-safe-retry";
-        tool.confined_failures.record(
-            &fixture
-                .project_root
-                .canonicalize()
-                .expect("fixture root should canonicalize"),
-            command,
-        );
-
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            tool.execute(json!({
-                "command": command,
-                "escape_sandbox": true
-            })),
-        )
-        .await
-        .expect("safe retry should not wait for a prompt")
-        .expect("safe retry should run");
-        let rendered = rendered_command_output(output);
-        assert!(rendered.contains("automatic-safe-retry"));
-        assert!(
-            rx.try_recv().is_err(),
-            "an evidenced safe retry at auto-accept should not prompt"
-        );
-
-        let direct = analyze_command("echo first-attempt");
-        assert!(
-            tool.escape_requires_prompt(&fixture.project_root, "echo first-attempt", &direct),
-            "a first-attempt escape must still prompt"
-        );
-        let high_risk = analyze_command("curl https://example.com");
-        tool.confined_failures
-            .record(&fixture.project_root, "curl https://example.com");
-        assert!(
-            tool.escape_requires_prompt(
-                &fixture.project_root,
-                "curl https://example.com",
-                &high_risk
+    async fn combined_escape_rejects_an_unoffered_session_or_a_new_deny() {
+        use crate::interaction::{InteractionRequest, SandboxEscalationKind};
+        for (command, expected, decision) in [
+            (
+                "python3 -c 'print(1)'",
+                SandboxEscalationKind::DestructiveCommandAndSandbox,
+                EscalationDecision::AllowForSession,
             ),
-            "high-risk retries must still prompt"
+            (
+                "echo scoped",
+                SandboxEscalationKind::CommandAndSandbox,
+                EscalationDecision::AllowForSession,
+            ),
+        ] {
+            let f = TestFixture::new();
+            let (service, mut rx) = InteractionService::new();
+            let mut tool = BashTool::new(
+                f.project_root.clone(),
+                f.permissions.clone(),
+                f.read_tracker.clone(),
+                Arc::new(service),
+            );
+            tool.sandbox = active_sandbox(&f.project_root);
+            let args =
+                serde_json::from_value(json!({"command":command,"escape_sandbox":true})).unwrap();
+            let p = tool.prepare_command(&args).await.unwrap();
+            let reply = async {
+                let Some(InteractionRequest::SandboxEscalation {
+                    request_id, kind, ..
+                }) = rx.recv().await
+                else {
+                    panic!("expected a combined sandbox prompt")
+                };
+                assert_eq!(kind, expected);
+                if kind.session() {
+                    f.permissions
+                        .add_session_rule("echo *", crate::permissions::Permission::Deny);
+                }
+                tool.interaction
+                    .respond(request_id, InteractionOutcome::SandboxEscalation(decision))
+                    .await
+                    .unwrap();
+            };
+            let (result, ()) = tokio::join!(tool.authorize_prepared(&p, None), reply);
+            assert!(result.is_err());
+            assert!(tool.escape_requires_prompt(&p.cwd, command));
+            assert!(
+                f.permissions
+                    .user_rules()
+                    .iter()
+                    .all(|rule| rule.permission == crate::permissions::Permission::Deny)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn untrusted_errors_never_auto_approve_escape() {
+        for level in ApprovalLevel::ALL {
+            let fixture = TestFixture::new();
+            let (service, rx) = InteractionService::new();
+            let service = Arc::new(service);
+            let requests = spawn_escape_responder(&service, rx, EscalationDecision::Deny);
+            let tool = BashTool::with_background_tasks_and_yolo_mode(
+                fixture.project_root.clone(),
+                fixture.permissions.clone(),
+                fixture.read_tracker.clone(),
+                service,
+                Arc::new(BackgroundTaskRegistry::new()),
+                YoloMode::with_level(level),
+                active_sandbox(&fixture.project_root),
+            );
+            let command = "git commit -m example";
+            let cwd = fixture.project_root.canonicalize().unwrap();
+            tool.confined_failures
+                .record(&cwd, &tool.escape_key(&cwd, command));
+            let result = tool
+                .execute(json!({"command":command,"escape_sandbox":true}))
+                .await;
+            assert!(result.is_err(), "{level:?}");
+            assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn dns_failure_only_suggests_escape_under_enforced_network_block() {
+        let dns = "could not resolve host";
+        assert!(failure_looks_sandbox_related(dns, true));
+        assert!(!failure_looks_sandbox_related(dns, false));
+        assert!(failure_looks_sandbox_related(
+            "Read-only file system",
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn removing_combined_approval_revokes_escape_and_switching_conversations_clears_grants() {
+        let f = TestFixture::new();
+        let (service, rx) = InteractionService::new();
+        service.bind_rules([
+            f.permissions.clone(),
+            PermissionManager::memory_only_domains(),
+        ]);
+        let service = Arc::new(service);
+        let count = spawn_escape_responder(&service, rx, EscalationDecision::AllowForSession);
+        let mut tool = BashTool::new(
+            f.project_root.clone(),
+            f.permissions.clone(),
+            f.read_tracker.clone(),
+            service.clone(),
         );
+        tool.sandbox = active_sandbox(&f.project_root);
+        let args: super::BashArgs =
+            serde_json::from_value(json!({"command":"echo scoped","escape_sandbox":true})).unwrap();
+        let p = tool.prepare_command(&args).await.unwrap();
+        tool.authorize_prepared(&p, None).await.unwrap();
+        assert!(!tool.escape_requires_prompt(&p.cwd, &p.command));
+        let rule = f
+            .permissions
+            .user_rules()
+            .into_iter()
+            .find(|r| r.pattern.starts_with("bonsai-exact-command-"))
+            .unwrap();
+        assert!(f.permissions.remove_session_rule(&rule.pattern));
+        assert!(tool.escape_requires_prompt(&p.cwd, &p.command));
+        tool.authorize_prepared(&p, None).await.unwrap();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+        service.clear_session_rules();
+        assert!(tool.escape_requires_prompt(&p.cwd, &p.command));
+        assert!(f.permissions.user_rules().is_empty());
+        tool.authorize_prepared(&p, None).await.unwrap();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+        tool.sandbox.set_enabled(false);
+        tool.sandbox.set_enabled(true);
+        assert!(tool.escape_requires_prompt(&p.cwd, &p.command));
     }
 
     #[tokio::test]
@@ -4778,7 +4948,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn yolo_bash_allows_denied_command_without_prompt() {
+    async fn yolo_bash_respects_denied_command_without_prompt() {
         let fixture = TestFixture::new();
         fixture
             .permissions
@@ -4795,15 +4965,12 @@ mod tests {
             yolo_mode,
             CommandSandbox::disabled(),
         );
-        let output = rendered_command_output(
-            tool.execute(json!({
-                "command": "printf yolo-deny"
-            }))
-            .await
-            .unwrap(),
+        let result = tool.execute(json!({"command": "printf yolo-deny"})).await;
+        assert!(
+            result
+                .err()
+                .is_some_and(|e| e.to_string().contains("not allowed"))
         );
-
-        assert_eq!(command_body(&output).trim(), "yolo-deny");
     }
 
     #[tokio::test]

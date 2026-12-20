@@ -10,13 +10,14 @@
 //! cosmetic follow-up.)
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::tool::ApprovalLevel;
 
 #[derive(Clone, Debug)]
 pub(crate) struct YoloMode {
     level: Arc<AtomicU8>,
+    revision: Arc<AtomicU64>,
 }
 
 impl YoloMode {
@@ -26,6 +27,7 @@ impl YoloMode {
 
     pub(crate) fn with_level(level: ApprovalLevel) -> Self {
         Self {
+            revision: Arc::default(),
             level: Arc::new(AtomicU8::new(level.as_u8())),
         }
     }
@@ -35,7 +37,13 @@ impl YoloMode {
     }
 
     pub(crate) fn set_level(&self, level: ApprovalLevel) {
-        self.level.store(level.as_u8(), Ordering::Relaxed);
+        if self.level.swap(level.as_u8(), Ordering::AcqRel) != level.as_u8() {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     /// True only at the `Yolo` level — i.e. all guardrails removed. Kept under

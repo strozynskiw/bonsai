@@ -211,6 +211,7 @@ pub enum DetailModal {
         cursor: usize,
     },
     PermissionPrompt {
+        scope: crate::interaction::ApprovalScope,
         request_id: u64,
         command: String,
         origin: Option<String>,
@@ -317,11 +318,29 @@ impl PromptFamily {
 pub enum PromptDecision {
     AllowOnce,
     AllowSession,
+    AllowSimilar,
     AllowProject,
     /// Persist a per-project *deny* ("Never") so the request is refused
     /// automatically next time. Offered only by the project-scoped families.
     DenyProject,
     Deny,
+}
+
+/// A second, deliberate keypress is required before changing future permissions
+/// or rewinding a session. The underlying dialog remains open for inspection.
+#[derive(Debug)]
+pub(crate) enum PendingConfirmation {
+    Project {
+        family: PromptFamily,
+        decision: PromptDecision,
+        request: u64,
+    },
+    #[cfg(unix)]
+    Rewind {
+        id: i64,
+        mode: crate::recovery::rewind::RewindMode,
+        summary: String,
+    },
 }
 
 /// Tabs of the `/usage` dashboard, in display order.
@@ -491,7 +510,7 @@ pub(crate) const MODE_AXES: &[ModeAxisDef] = &[
             ModeValueDef {
                 key: "network",
                 axis: ModeAxisId::SandboxNetwork,
-                values: &["allow", "deny"],
+                values: crate::sandbox::NetworkMode::LABELS,
             },
         ],
     },
@@ -1596,6 +1615,7 @@ pub enum ModalAction {
 /// Runtime-only requests consumed before reduction.
 #[derive(Debug, Clone)]
 pub enum EffectAction {
+    AnswerConfirmation(bool),
     /// `/refresh` — open the live refresh-status modal and spawn the async
     /// driver. Runtime handler (`runtime_actions`) owns the spawn.
     StartRefresh,

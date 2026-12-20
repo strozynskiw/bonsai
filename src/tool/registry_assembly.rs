@@ -516,21 +516,24 @@ pub(crate) fn build_tool_registries(
         ))
     });
 
-    let bash_tool = Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
-        project_root.clone(),
-        permissions,
-        read_tracker.clone(),
-        interaction.clone(),
-        background_tasks.clone(),
-        terminals.clone(),
-        BashExecutionPolicy::new(
-            yolo_mode.clone(),
-            sandbox.clone(),
-            hooks.clone(),
-            authorization_ledger.clone(),
-        )
-        .with_verification_scheduler(verification_scheduler),
-    )));
+    let bash_tool = Arc::new(
+        BashTool::from_runtime(BashRuntimeDeps::new(
+            project_root.clone(),
+            permissions,
+            read_tracker.clone(),
+            interaction.clone(),
+            background_tasks.clone(),
+            terminals.clone(),
+            BashExecutionPolicy::new(
+                yolo_mode.clone(),
+                sandbox.clone(),
+                hooks.clone(),
+                authorization_ledger.clone(),
+            )
+            .with_verification_scheduler(verification_scheduler),
+        ))
+        .with_scoped_http(webfetch_tool.clone()),
+    );
     let mut coding_instances = ToolInstances::default();
     coding_instances.insert(ToolFactoryKey::Read, read_tool.clone());
     mutation_tools.insert(&mut coding_instances, &read_tracker);

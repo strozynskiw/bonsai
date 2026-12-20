@@ -175,7 +175,10 @@ a denial.
 | bonsai prompt | ACP options | mapping |
 | --- | --- | --- |
 | Command, web domain, extension tool, hook trust | `allow_once` (allow_once), `allow_session` (allow_always), `reject` (reject_once) | Allow once, allow matching **for this session only**, deny. |
-| Sandbox escalation | the same three | Run once outside the sandbox, allow **this exact command** for the session, deny. |
+| Command with supported variations | `allow_once`, `allow_session`, `allow_similar`, `reject` | `allow_session` stays exact. `allow_similar` covers the variations named in the option for this directory and session only. |
+| File or anonymous HTTPS read | `allow_once`, `allow_session`, `reject` | Session covers the displayed targets and effects or HTTPS resource only. |
+| One-time confirmation | `allow_once`, `reject` | A forged `allow_session` is refused. |
+| Sandbox escalation | `allow_once`, optional `allow_session` and `allow_similar`, `reject` | `allow_session` covers an exact escape. `allow_similar` covers only the additional access named in that option, which can be network only. Combined destructive confirmations are one-time only. |
 | Single-select question | one `choice_<n>` per option (allow_once), plus `reject` | The chosen option, or no answer. |
 | Multi-select question | not sent | Declined by bonsai. ACP v1 has no multi-select prompt. |
 

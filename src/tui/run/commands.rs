@@ -221,10 +221,9 @@ pub(in crate::tui::run) async fn apply_autonomy_command(
     use crate::tool::ApprovalLevel;
 
     let status_now = |app: &mut AppState| {
-        push_transient_notice(
-            app,
-            &crate::commands::autonomy_status_message(app.modes.approval_level),
-        );
+        let level = app.modes.approval_level;
+        let status = crate::commands::autonomy_status_message(level, app.sandbox.as_ref());
+        push_transient_notice(app, &status);
     };
 
     match input.split_whitespace().next() {
@@ -275,7 +274,8 @@ pub(in crate::tui::run) async fn apply_sandbox_command(
         return;
     };
 
-    match crate::commands::parse_sandbox_command(input) {
+    let temporary = input.split_whitespace().next_back() == Some("--temporary");
+    let save = match crate::commands::parse_sandbox_command(input) {
         Ok(SandboxCommandRequest::Set(on)) => {
             if on && !sandbox.backend().is_available() {
                 push_command_message(
@@ -286,30 +286,47 @@ pub(in crate::tui::run) async fn apply_sandbox_command(
                 return;
             }
             sandbox.set_enabled(on);
-            if let Err(error) = storage.set_sandbox_enabled(on).await {
-                push_command_message(
-                    app,
-                    CommandOutputKind::Error,
-                    &format!("Failed to save sandbox setting: {error:#}"),
-                );
+            if temporary {
+                Ok(())
+            } else {
+                storage.set_sandbox_enabled(on).await
             }
         }
-        Ok(SandboxCommandRequest::SetNet(on)) => {
-            sandbox.set_deny_network(on);
-            if let Err(error) = storage.set_sandbox_deny_network(on).await {
-                push_command_message(
-                    app,
-                    CommandOutputKind::Error,
-                    &format!("Failed to save sandbox network setting: {error:#}"),
-                );
+        Ok(SandboxCommandRequest::SetNet(mode)) => {
+            sandbox.set_network_mode(mode);
+            if temporary {
+                Ok(())
+            } else {
+                storage.set_sandbox_network_mode(mode).await
             }
         }
         Ok(SandboxCommandRequest::Status) => {
             app.reduce(AppAction::Modal(ModalAction::OpenModal(
                 ModalKind::Manager(crate::tui::event::ManagerModal::SandboxStatus { cursor: 0 }),
             )));
+            return;
         }
-        Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
+        Err(message) => {
+            push_command_message(app, CommandOutputKind::Error, &message);
+            return;
+        }
+    };
+    let state = if sandbox.is_active() { "on" } else { "off" };
+    let status = format!("Sandbox {state} · {}", sandbox.network_summary());
+    match save {
+        Err(err) => push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("{status} · failed to save preference: {err:#}"),
+        ),
+        Ok(()) => {
+            let duration = if temporary {
+                "until exit"
+            } else {
+                "preference saved"
+            };
+            push_transient_notice(app, &format!("{status} · {duration}"));
+        }
     }
 }
 
@@ -649,23 +666,45 @@ pub(in crate::tui::run) async fn apply_permissions_command(
                 }
                 None => Vec::new(),
             };
-            push_command_message(
-                app,
-                CommandOutputKind::Status,
-                &crate::commands::permissions::format_permission_rules(
-                    &rules,
-                    deny_floor,
-                    defaults,
-                    &domain_rules,
-                    &decisions,
-                ),
+            let mut list = crate::commands::permissions::format_permission_rules(
+                &rules,
+                deny_floor,
+                defaults,
+                &domain_rules,
+                &decisions,
             );
+            if let Some([mcp, hooks]) = permissions.extensions() {
+                for (title, manager) in [
+                    ("MCP", mcp),
+                    ("Hooks (restart to unload active definitions)", hooks),
+                ] {
+                    let rules = manager.user_rules();
+                    if !rules.is_empty() {
+                        list.push_str(&format!("\n{title}"));
+                        for rule in rules {
+                            crate::commands::permissions::append_rule_line(&mut list, &rule);
+                        }
+                    }
+                }
+            }
+            push_command_message(app, CommandOutputKind::Status, &list);
         }
         // `remove` deletes by id and is kind-agnostic at the storage layer, so a
         // domain rule can be pruned through the bash manager; refresh the domain
         // manager afterward so its cache drops the deleted row too.
         Ok(PermissionsCommandRequest::Remove(id)) => match permissions.remove(id).await {
             Ok(true) => {
+                if let Some(extensions) = permissions.extensions() {
+                    for manager in extensions {
+                        if let Err(err) = manager.refresh().await {
+                            push_command_message(
+                                app,
+                                CommandOutputKind::Error,
+                                &format!("Rule removed. Failed to refresh extension rules: {err}"),
+                            );
+                        }
+                    }
+                }
                 if let Err(err) = domain_permissions.refresh().await {
                     tracing::warn!(%err, "failed to refresh domain rules after remove");
                 }

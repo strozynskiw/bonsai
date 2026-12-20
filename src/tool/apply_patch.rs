@@ -1183,10 +1183,12 @@ impl Tool for ApplyPatchTool {
             summary: summary_lines,
         } = self.plan_patch(&ops, allow_fuzzy_edit_fallback).await?;
 
-        if let Some(plan) = patch_authorization(&planned) {
-            patch_guard.authorize(&plan).await?;
-        }
         let structured_diff = patch_diff(&planned);
+        if let Some(plan) = patch_authorization(&planned) {
+            patch_guard
+                .authorize(&plan, structured_diff.as_ref())
+                .await?;
+        }
         let write_guard = self.ctx.guard(FileMutationAction::Write);
         let mut preflighted = Vec::with_capacity(planned.len());
         for (args_path, diff) in planned.iter().filter_map(Planned::hook_evidence) {

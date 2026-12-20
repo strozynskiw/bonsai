@@ -134,6 +134,7 @@ fn fixture_kinds() -> Vec<ModalKind> {
             selected: vec![false; 4],
         }),
         ModalKind::Detail(DetailModal::PermissionPrompt {
+            scope: crate::interaction::ApprovalScope::ExactCommand,
             request_id: 1,
             command: "cargo test --locked".to_string(),
             origin: None,

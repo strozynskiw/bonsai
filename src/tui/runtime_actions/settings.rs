@@ -71,8 +71,9 @@ pub(super) async fn toggle_sandbox_row(app: &mut AppState, storage: &Storage) {
             }
         }
         1 => {
-            sandbox.set_deny_network(!sandbox.deny_network());
-            persist_sandbox_deny_network(app, storage, sandbox.deny_network()).await;
+            let mode = sandbox.network_mode().next();
+            sandbox.set_network_mode(mode);
+            persist_sandbox_network(app, storage, mode).await;
         }
         _ => {}
     }
@@ -131,15 +132,13 @@ pub(super) async fn apply_mode_picker_axis(
             let Some(sandbox) = app.sandbox.clone() else {
                 return;
             };
-            let deny = match label {
-                "deny" => true,
-                "allow" => false,
-                _ => return,
+            let Some(mode) = crate::sandbox::NetworkMode::parse(label) else {
+                return;
             };
             // Mirror the confinement guard: a network deny on a backend that
             // can't enforce it would store a flag the spawn path ignores, so
             // refuse instead.
-            if deny && !sandbox.backend().is_available() {
+            if mode != crate::sandbox::NetworkMode::Allow && !sandbox.backend().is_available() {
                 push_command_message(
                     app,
                     crate::tui::event::CommandOutputKind::Error,
@@ -147,8 +146,8 @@ pub(super) async fn apply_mode_picker_axis(
                 );
                 return;
             }
-            sandbox.set_deny_network(deny);
-            persist_sandbox_deny_network(app, storage, deny).await;
+            sandbox.set_network_mode(mode);
+            persist_sandbox_network(app, storage, mode).await;
         }
     }
 }
@@ -181,12 +180,12 @@ pub(super) async fn persist_sandbox_enabled(
     }
 }
 
-pub(super) async fn persist_sandbox_deny_network(
+pub(super) async fn persist_sandbox_network(
     app: &mut AppState,
     storage: &crate::storage::Storage,
-    deny_network: bool,
+    mode: crate::sandbox::NetworkMode,
 ) {
-    if let Err(error) = storage.set_sandbox_deny_network(deny_network).await {
+    if let Err(error) = storage.set_sandbox_network_mode(mode).await {
         push_command_message(
             app,
             crate::tui::event::CommandOutputKind::Error,

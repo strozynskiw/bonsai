@@ -25,15 +25,17 @@ pub(super) enum EscapeApproval {
     Session,
     /// A prior session grant matched — ran unconfined without re-prompting.
     Cached,
-    /// An exact, previously denied confined run was deterministically judged
-    /// safe enough for the active auto-accepting autonomy level.
-    Automatic,
+    /// A separately approved session grant, limited to recognized variants.
+    Similar(crate::interaction::SandboxAccess),
 }
 
 impl EscapeApproval {
     /// Did the command actually step outside the sandbox?
     pub(super) fn escaped(self) -> bool {
-        !matches!(self, EscapeApproval::None)
+        !matches!(
+            self,
+            Self::None | Self::Similar(crate::interaction::SandboxAccess::Network)
+        )
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -42,35 +44,10 @@ impl EscapeApproval {
             EscapeApproval::Once => "once",
             EscapeApproval::Session => "for session",
             EscapeApproval::Cached => "session (cached)",
-            EscapeApproval::Automatic => "automatic safe retry",
-        }
-    }
-}
-
-/// In-memory, session-scoped record of `(working-dir, command)` pairs the user
-/// approved to run outside the sandbox "for the session". Keyed by the **exact**
-/// command string *and* its resolved cwd — an escape steps past the enforcement
-/// floor, so one approval must neither generalize to a command family nor, at an
-/// unclamped autonomy level where the model can `cd` anywhere, silently apply in
-/// a different directory than the one the user saw. Normal and SMOL bash tools
-/// share this state so toggling output/profile budgets does not reset session
-/// grants.
-#[derive(Default)]
-pub(super) struct SandboxEscapeGrants {
-    inner: std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>>,
-}
-
-impl SandboxEscapeGrants {
-    pub(super) fn is_granted(&self, cwd: &Path, command: &str) -> bool {
-        self.inner
-            .lock()
-            .map(|grants| grants.contains(&(cwd.to_path_buf(), command.to_string())))
-            .unwrap_or(false)
-    }
-
-    pub(super) fn grant(&self, cwd: &Path, command: &str) {
-        if let Ok(mut grants) = self.inner.lock() {
-            grants.insert((cwd.to_path_buf(), command.to_string()));
+            Self::Similar(crate::interaction::SandboxAccess::Network) => "similar · network only",
+            Self::Similar(crate::interaction::SandboxAccess::Outside) => {
+                "similar · outside sandbox"
+            }
         }
     }
 }
@@ -83,24 +60,32 @@ impl SandboxEscapeGrants {
 /// re-run confined, fail identically, and repeat (observed live with a
 /// pre-commit hook whose `mktemp` the sandbox denied). One sandbox-shaped
 /// failure lifts the shortcut for that exact command, and the next escape
-/// request reaches the normal user approval prompt. Keyed like
-/// [`SandboxEscapeGrants`]: exact command string plus resolved cwd.
+/// request reaches the normal user approval prompt. Keyed by exact command string plus resolved cwd.
 #[derive(Default)]
 pub(super) struct ConfinedFailures {
-    inner: std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>>,
+    inner: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
 
 impl ConfinedFailures {
-    pub(super) fn contains(&self, cwd: &Path, command: &str) -> bool {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+    pub(super) fn take(&self, cwd: &Path, command: &str) -> bool {
         self.inner
             .lock()
-            .map(|failures| failures.contains(&(cwd.to_path_buf(), command.to_string())))
-            .unwrap_or(false)
+            .ok()
+            .and_then(|mut failures| {
+                failures.remove(&crate::permissions::fingerprint(cwd, command))
+            })
+            .is_some_and(|time| time.elapsed() < Self::TTL)
     }
 
     pub(super) fn record(&self, cwd: &Path, command: &str) {
         if let Ok(mut failures) = self.inner.lock() {
-            failures.insert((cwd.to_path_buf(), command.to_string()));
+            failures.retain(|_, time| time.elapsed() < Self::TTL);
+            failures.insert(
+                crate::permissions::fingerprint(cwd, command),
+                std::time::Instant::now(),
+            );
         }
     }
 }

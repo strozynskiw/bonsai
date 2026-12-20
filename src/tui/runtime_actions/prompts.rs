@@ -10,6 +10,7 @@ pub(super) fn permission_decision(decision: PromptDecision) -> PermissionDecisio
     match decision {
         PromptDecision::AllowOnce => PermissionDecision::AllowOnce,
         PromptDecision::AllowSession => PermissionDecision::AllowMatching,
+        PromptDecision::AllowSimilar => PermissionDecision::AllowSimilar,
         PromptDecision::AllowProject => PermissionDecision::AllowForProject,
         PromptDecision::DenyProject => PermissionDecision::DenyForProject,
         PromptDecision::Deny => PermissionDecision::Deny,
@@ -25,6 +26,7 @@ pub(super) fn escalation_decision(decision: PromptDecision) -> EscalationDecisio
     match decision {
         PromptDecision::AllowOnce => EscalationDecision::AllowOnce,
         PromptDecision::AllowSession => EscalationDecision::AllowForSession,
+        PromptDecision::AllowSimilar => EscalationDecision::AllowSimilar,
         PromptDecision::AllowProject | PromptDecision::DenyProject | PromptDecision::Deny => {
             EscalationDecision::Deny
         }
@@ -120,6 +122,9 @@ pub(super) fn respond_to_sandbox_escalation(
         return;
     };
 
+    if !kind.accepts(&decision) {
+        return;
+    }
     app.dismiss_modal();
 
     // Audit banner — reuse the existing status-notice mechanism so an approval is
@@ -127,12 +132,21 @@ pub(super) fn respond_to_sandbox_escalation(
     let scope = match decision {
         EscalationDecision::AllowOnce => Some("once"),
         EscalationDecision::AllowForSession => Some("for session"),
+        EscalationDecision::AllowSimilar => Some("similar commands this session"),
         EscalationDecision::Deny => None,
     };
     if let Some(scope) = scope {
         let approval = match kind {
-            crate::interaction::SandboxEscalationKind::SandboxOnly => "Sandbox escape",
-            crate::interaction::SandboxEscalationKind::CommandAndSandbox => {
+            crate::interaction::SandboxEscalationKind::Family {
+                access: crate::interaction::SandboxAccess::Network,
+                ..
+            } if matches!(decision, EscalationDecision::AllowSimilar) => {
+                "Network only, filesystem confined"
+            }
+            crate::interaction::SandboxEscalationKind::SandboxOnly
+            | crate::interaction::SandboxEscalationKind::Family { .. } => "Sandbox escape",
+            crate::interaction::SandboxEscalationKind::CommandAndSandbox
+            | crate::interaction::SandboxEscalationKind::DestructiveCommandAndSandbox => {
                 "Command and sandbox escape"
             }
         };
@@ -215,6 +229,26 @@ pub(super) fn respond_to_question_cancel(app: &mut AppState, interaction: Arc<In
     }));
 }
 
+pub(super) fn project_request(app: &AppState, family: PromptFamily) -> Option<u64> {
+    use crate::tui::event::DetailModal::*;
+    let modal = app.modal.as_ref()?;
+    if PromptFamily::of_modal(modal)? != family {
+        return None;
+    }
+    let ModalKind::Detail(detail) = modal else {
+        return None;
+    };
+    match detail {
+        PermissionPrompt {
+            request_id, scope, ..
+        } if scope.project() => Some(*request_id),
+        WebDomainPrompt { request_id, .. }
+        | ExtensionToolPrompt { request_id, .. }
+        | HookTrustPrompt { request_id, .. } => Some(*request_id),
+        _ => None,
+    }
+}
+
 pub(super) async fn dispatch(
     action: AppAction,
     context: &mut ActionContext<'_, '_>,
@@ -223,7 +257,21 @@ pub(super) async fn dispatch(
     let deps = &context.deps;
     match action {
         AppAction::Modal(ModalAction::PromptDecision { family, decision }) => {
-            respond_to_prompt_decision(app, deps.interaction.clone(), family, decision);
+            if matches!(
+                decision,
+                PromptDecision::AllowProject | PromptDecision::DenyProject
+            ) {
+                if let Some(request) = project_request(app, family) {
+                    app.modal_ui.confirmation =
+                        Some(crate::tui::event::PendingConfirmation::Project {
+                            family,
+                            decision,
+                            request,
+                        });
+                }
+            } else {
+                respond_to_prompt_decision(app, deps.interaction.clone(), family, decision);
+            }
         }
         AppAction::Modal(ModalAction::QuestionSubmit) => {
             respond_to_question_submit(app, deps.interaction.clone());

@@ -231,8 +231,7 @@ const COLLABORATION_BIN_DIRS: &[&str] = &[
     "/home/linuxbrew/.linuxbrew/bin", // Linuxbrew
 ];
 
-#[cfg(test)]
-fn trusted_executable(program: &str) -> Option<PathBuf> {
+pub(super) fn trusted_executable(program: &str) -> Option<PathBuf> {
     resolve_system_executable(program, SYSTEM_BIN_DIRS)
 }
 

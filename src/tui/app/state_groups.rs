@@ -102,6 +102,7 @@ pub(crate) struct PlanRunState {
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
+    pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) modal_return_focus: Option<Focus>,
     pub(crate) modal_scroll: u16,
     /// Active text selection inside the modal body. `None` when no selection

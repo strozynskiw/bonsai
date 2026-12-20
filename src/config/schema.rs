@@ -82,6 +82,9 @@ pub(crate) struct SandboxSection {
     pub writable_roots: Vec<PathBuf>,
     #[serde(default)]
     pub deny_network: Option<bool>,
+    /// Global-only replacement for the built-in documentation hosts.
+    #[serde(skip)]
+    pub auto_https_hosts: Option<Vec<String>>,
 }
 
 /// `[mcp]` — currently just the server table; `servers` is populated entry by

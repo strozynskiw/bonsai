@@ -266,6 +266,7 @@ impl Agent {
     ) -> (ToolOutput, crate::output::ToolExecutionStatus) {
         #[cfg(unix)]
         observe_rewind_effect(tool.as_ref(), &args);
+        let sink = context.sink().clone();
         let execution = tool.execute_with_context(args, context);
         match within_runtime_budget(
             execution,
@@ -281,10 +282,15 @@ impl Agent {
                 let status = result.execution_status();
                 (result, status)
             }
-            Ok(Err(e)) => (
-                ToolOutput::Text(format!("Error: {e}")),
-                crate::output::ToolExecutionStatus::Failed,
-            ),
+            Ok(Err(e)) => {
+                if e.is::<crate::tool::MutationConflict>() {
+                    sink.status(&e.to_string());
+                }
+                (
+                    ToolOutput::Text(format!("Error: {e}")),
+                    crate::output::ToolExecutionStatus::Failed,
+                )
+            }
         }
     }
 }

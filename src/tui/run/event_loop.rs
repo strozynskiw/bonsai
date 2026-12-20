@@ -1867,6 +1867,9 @@ async fn rotate_persisted_session_on_clear(
             *current_session_id = next_id;
             let cache_key = storage.conversation_cache_key(next_id).await;
             let mut agent_guard = agent.lock().await;
+            if let Some(service) = agent_guard.interaction() {
+                service.clear_session_rules();
+            }
             if let Ok(cache_key) = &cache_key {
                 agent_guard.set_conversation_cache_key(cache_key);
             }
@@ -2932,12 +2935,14 @@ fn apply_interaction_request(
 
     match request {
         InteractionRequest::Permission {
+            scope,
             request_id,
             command,
             origin,
         } => {
             app.open_modal(
                 ModalKind::Detail(crate::tui::event::DetailModal::PermissionPrompt {
+                    scope,
                     request_id,
                     command: command.clone(),
                     origin,

@@ -165,10 +165,18 @@ async fn confirm_sandbox_setup(app: &mut AppState, deps: &RuntimeActionDeps, cur
     };
     // Cursor order matches `sandbox_lines`: confined + network blocked
     // (recommended), confined + network allowed, unconfined.
-    let (want_enabled, deny_network) = match cursor {
-        0 => (true, true),
-        1 => (true, false),
-        _ => (false, true),
+    use crate::sandbox::NetworkMode;
+    let (want_enabled, network) = match cursor {
+        0 => (
+            true,
+            if sandbox.network_mode() == NetworkMode::Deny {
+                NetworkMode::Deny
+            } else {
+                NetworkMode::Auto
+            },
+        ),
+        1 => (true, NetworkMode::Allow),
+        _ => (false, NetworkMode::Deny),
     };
     let sandbox_available = sandbox.backend().is_available();
     let enabled = want_enabled && sandbox_available;
@@ -179,12 +187,12 @@ async fn confirm_sandbox_setup(app: &mut AppState, deps: &RuntimeActionDeps, cur
             &crate::commands::sandbox_unavailable_message(),
         );
     }
-    if let Err(error) = persist_sandbox_review(&deps.storage, enabled, deny_network).await {
+    if let Err(error) = persist_sandbox_review(&deps.storage, enabled, network).await {
         push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
         return;
     }
     sandbox.set_enabled(enabled);
-    sandbox.set_deny_network(deny_network);
+    sandbox.set_network_mode(network);
     open_first_run_step(app, crate::onboarding::FirstRunStep::Autonomy);
 }
 
@@ -232,7 +240,7 @@ fn finish_first_run_setup(app: &mut AppState) {
 async fn persist_sandbox_review(
     storage: &Storage,
     enabled: bool,
-    deny_network: bool,
+    network: crate::sandbox::NetworkMode,
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
     storage
@@ -240,7 +248,7 @@ async fn persist_sandbox_review(
         .await
         .context("Failed to save sandbox setting")?;
     storage
-        .set_sandbox_deny_network(deny_network)
+        .set_sandbox_network_mode(network)
         .await
         .context("Failed to save sandbox network setting")?;
     storage

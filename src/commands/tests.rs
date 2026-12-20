@@ -456,7 +456,7 @@ async fn yolo_command_toggles_and_reports_state() {
         status
             .messages
             .iter()
-            .any(|message| message.text == "Autonomy is yolo.")
+            .any(|message| message.text.starts_with("Autonomy is yolo. Bash yolo"))
     );
 
     let disabled = handle_command(

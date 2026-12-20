@@ -1170,6 +1170,7 @@ export function promptFocus(list, fallback) {
 const DECISION_LABELS = {
   allow_once: 'Allow once',
   allow_matching: 'Allow matching',
+  allow_similar: 'Allow similar this session',
   allow_for_project: 'Always in this project',
   allow_for_session: 'For this session',
   deny_for_project: 'Never in this project',
@@ -1180,6 +1181,7 @@ const DECISION_LABELS = {
 const DECISION_DONE = {
   allow_once: 'Allowed once',
   allow_matching: 'Allowed matching',
+  allow_similar: 'Allowed similar commands this session',
   allow_for_project: 'Allowed in this project',
   allow_for_session: 'Allowed for this session',
   deny_for_project: 'Denied in this project',
@@ -1292,11 +1294,28 @@ export function renderPrompt(request, onAnswer, response = {}) {
     const extra = el('details', 'permission-options');
     const choices = el('div', 'permission-choices');
     const hasOnce = decisions.includes('allow_once');
-    for (const decision of decisions) {
+    const recommended = decisions.includes(request.recommended_decision)
+      && ((request.recommended_decision === 'allow_matching' && request.scope === 'https_read')
+        || (request.recommended_decision === 'allow_similar' && (request.scope === 'command_family'
+          || (kind === 'sandbox' && ['network', 'outside'].includes(request.similar_access)))))
+      ? request.recommended_decision : 'allow_once';
+    const ordered = recommended === 'allow_once' ? decisions
+      : [recommended, ...decisions.filter(d => d !== recommended)];
+    for (const decision of ordered) {
       const once = decision === 'allow_once';
-      const style = once ? 'primary' : decision.startsWith('deny') ? 'quiet' : '';
-      const choice = button(DECISION_LABELS[decision] ?? decision, style, () => answer({ kind, decision }));
-      if (hasOnce && !once && decision !== 'deny') choices.append(choice);
+      const style = decision === recommended ? 'primary' : decision.startsWith('deny') ? 'quiet' : '';
+      let label = DECISION_LABELS[decision];
+      if (decision === 'allow_matching' && request.scope) {
+        label = request.scope === 'command_family' ? 'This exact command this session' : 'Allow in this session';
+      }
+      if (kind === 'sandbox' && request.similar_access) {
+        if (decision === 'allow_similar') label = request.similar_access === 'network'
+          ? 'Network for similar commands this session' : 'Run similar outside this session';
+        if (once) label = 'Run outside once';
+        if (decision === 'allow_for_session') label = 'Run this exact command outside this session';
+      }
+      const choice = button(label ?? decision, style, () => answer({ kind, decision }));
+      if (hasOnce && !once && decision !== 'deny' && decision !== 'allow_similar' && request.scope !== 'https_read') choices.append(choice);
       else actions.append(choice);
     }
     if (choices.childElementCount) {
@@ -1334,6 +1353,9 @@ export function toolAction(command) {
 }
 
 function promptTitle(request) {
+  if (request.scope === 'https_read') return 'Allow an anonymous HTTPS read?';
+  if (request.scope === 'files') return 'Allow these file changes?';
+  if (request.scope === 'once') return 'Allow this action once?';
   const action = request.kind === 'permission' ? toolAction(request.command) : null;
   if (action) {
     if (FILE_TOOLS.has(action.tool)) return `${action.tool === 'delete' ? 'Delete' : 'Change'} ${action.target.split('/').pop()}?`;
@@ -1341,7 +1363,7 @@ function promptTitle(request) {
   }
   switch (request.kind) {
     case 'sandbox':
-      return 'Run outside the sandbox?';
+      return request.similar_access === 'network' ? 'Allow network inside the sandbox?' : 'Run outside the sandbox?';
     case 'web_domain':
       return `Fetch from ${request.host}?`;
     case 'extension':
@@ -1361,6 +1383,11 @@ function promptDetail(request) {
   if (request.origin) parts.push(`from ${request.origin}`);
   switch (request.kind) {
     case 'sandbox':
+      if (request.similar_access) {
+        parts.push(request.similar_access === 'network' ? 'Similar commands keep file limits' : 'Similar commands bypass file and network limits',
+          'in this directory', request.family);
+        break;
+      }
       parts.push(request.command_and_sandbox ? 'needs approval and sandbox access' : 'the sandbox blocked it');
       break;
     case 'web_domain':
@@ -1377,6 +1404,10 @@ function promptDetail(request) {
       parts.push(request.multiple ? 'Select one or more, then Answer' : 'Choose one to reply');
       break;
     default: {
+      if (request.scope === 'command_family') { parts.push('Similar in this directory', request.family); break; }
+      if (request.scope === 'https_read') { parts.push('Session covers this resource only'); break; }
+      if (request.scope === 'files') { parts.push('Only the listed targets and effects'); break; }
+      if (request.scope === 'once') { parts.push('Confirmation required every time'); break; }
       const action = toolAction(request.command);
       if (action) parts.push(action.tool, action.scope?.replace('-', ' '));
       else parts.push('shell command');
@@ -1386,6 +1417,7 @@ function promptDetail(request) {
 }
 
 function promptTarget(request) {
+  if (request.scope) return request.command;
   const action = request.kind === 'permission' ? toolAction(request.command) : null;
   if (action) return action.target;
   return request.command ?? request.url ?? request.args_preview ?? request.action_preview ?? '';

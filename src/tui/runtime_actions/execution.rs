@@ -12,6 +12,7 @@ pub(super) async fn apply_rewind_picker(
     deps: &RuntimeActionDeps,
     state: &mut PersistenceCommandState<'_>,
     mode: crate::recovery::rewind::RewindMode,
+    confirmed: Option<i64>,
 ) {
     let Some(ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
         checkpoints,
@@ -42,6 +43,24 @@ pub(super) async fn apply_rewind_picker(
             .filter(|item| item.counts_toward_checkpoint())
             .map(crate::protocol::TranscriptItem::from)
             .collect::<Vec<_>>();
+        if confirmed.is_none() {
+            let summary = crate::recovery::rewind::preview_rewind(
+                &deps.storage,
+                *state.current_session_id,
+                id,
+                &deps.project_root,
+                transcript.len(),
+                agent.workspace_trust(),
+                mode,
+            )
+            .await?;
+            app.modal_ui.confirmation =
+                Some(crate::tui::event::PendingConfirmation::Rewind { mode, id, summary });
+            return Ok(());
+        }
+        if confirmed.is_some_and(|target| target != id) {
+            anyhow::bail!("The selected checkpoint changed. Preview it again.");
+        }
         let rewound = crate::tui::run::apply_session_rewind(
             &deps.storage,
             *state.current_session_id,
@@ -191,6 +210,34 @@ pub(super) async fn dispatch(
     let state = &mut *context.state;
     let deps = &context.deps;
     match action {
+        AppAction::Effect(EffectAction::AnswerConfirmation(accept)) => {
+            use crate::tui::event::PendingConfirmation;
+            let pending = app.modal_ui.confirmation.take();
+            if !accept {
+                return ControlFlow::Break(());
+            }
+            match pending {
+                Some(PendingConfirmation::Project {
+                    family,
+                    decision,
+                    request,
+                }) if prompts::project_request(app, family) == Some(request)
+                    && deps.interaction.is_pending(request).await =>
+                {
+                    prompts::respond_to_prompt_decision(
+                        app,
+                        deps.interaction.clone(),
+                        family,
+                        decision,
+                    );
+                }
+                #[cfg(unix)]
+                Some(PendingConfirmation::Rewind { mode, id, .. }) => {
+                    apply_rewind_picker(app, deps.as_ref(), state, mode, Some(id)).await;
+                }
+                _ => {}
+            }
+        }
         #[cfg(unix)]
         AppAction::Effect(EffectAction::RewindMove(delta)) => {
             if let Some(ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
@@ -205,7 +252,7 @@ pub(super) async fn dispatch(
         }
         #[cfg(unix)]
         AppAction::Effect(EffectAction::RewindSubmit(mode)) => {
-            apply_rewind_picker(app, deps.as_ref(), state, mode).await;
+            apply_rewind_picker(app, deps.as_ref(), state, mode, None).await;
         }
         AppAction::Picker(PickerAction::ReviewScopePickerSubmit) => {
             submit_review_scope_picker(app, tasks, deps.clone(), *state.current_session_id).await;

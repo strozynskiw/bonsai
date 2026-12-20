@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::BashTool;
 use super::output::{OutputAccumulators, OutputStream};
+use super::{BashTool, EscapeApproval, SandboxAccess, planning::PlanningCommand};
 use crate::tool::{OutputTruncationContext, ToolExecutionContext};
 use crate::util::utf8::decode_stream_chunk;
 use crate::verification_scheduler::{
@@ -42,6 +42,7 @@ pub(super) struct CommandResult {
     /// sandbox was inactive or stepped past via an approved escape; drives the
     /// "retry with escape_sandbox=true" nudge on a confined failure.
     pub(super) confined: bool,
+    pub(super) network_denied: bool,
     /// Complete bounded Cargo diagnostics captured before raw output truncation.
     pub(super) cargo_output: Option<String>,
 }
@@ -110,6 +111,8 @@ impl CommandResult {
             timed_out: payload.timed_out,
             summary,
             confined: payload.confined,
+            // Replayed results carry no proof of a network restriction.
+            network_denied: false,
             cargo_output: None,
         }
     }
@@ -239,13 +242,42 @@ fn format_command_duration(duration: std::time::Duration) -> String {
     }
 }
 
+/// Why the child may access the network. A scoped grant requires the OS
+/// write boundary even if the global toggle changes while preparing a spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcessAccess {
+    Inherit,
+    Offline,
+    PlanningNetwork,
+    ScopedNetwork,
+    Outside,
+}
+
+impl ProcessAccess {
+    pub(super) fn from_approval(
+        escape: EscapeApproval,
+        planning: Option<&PlanningCommand>,
+    ) -> Self {
+        match escape {
+            EscapeApproval::None if planning.is_some_and(PlanningCommand::permits_network) => {
+                Self::PlanningNetwork
+            }
+            EscapeApproval::None => Self::Inherit,
+            EscapeApproval::Similar(SandboxAccess::Network) => Self::ScopedNetwork,
+            EscapeApproval::Once
+            | EscapeApproval::Session
+            | EscapeApproval::Cached
+            | EscapeApproval::Similar(SandboxAccess::Outside) => Self::Outside,
+        }
+    }
+}
+
 /// Execution policy and lifetime of a single foreground process.
 pub(super) struct CommandRunSpec<'a> {
     pub(super) command: &'a str,
     pub(super) cwd: &'a Path,
     pub(super) timeout_secs: u64,
-    pub(super) escape: bool,
-    pub(super) allow_network: bool,
+    pub(super) access: ProcessAccess,
     pub(super) context: Option<ToolExecutionContext>,
     pub(super) cancellation: Option<CancellationToken>,
 }
@@ -254,8 +286,7 @@ impl std::fmt::Debug for CommandRunSpec<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommandRunSpec")
             .field("timeout_secs", &self.timeout_secs)
-            .field("escape", &self.escape)
-            .field("allow_network", &self.allow_network)
+            .field("access", &self.access)
             .finish_non_exhaustive()
     }
 }
@@ -270,12 +301,14 @@ struct ProcessOutcome {
 }
 
 impl BashTool {
-    fn prepare_process(&self, spec: &CommandRunSpec<'_>) -> (tokio::process::Command, bool) {
+    fn prepare_process(
+        &self,
+        spec: &CommandRunSpec<'_>,
+    ) -> (tokio::process::Command, crate::sandbox::SpawnDecision) {
         let CommandRunSpec {
             command,
             cwd,
-            escape,
-            allow_network,
+            access,
             ..
         } = *spec;
         // Confine the child per the live sandbox policy (a no-op unless enabled;
@@ -285,13 +318,16 @@ impl BashTool {
         // reaches the shell. An approved `escape` spawns the same command
         // unconfined for this one run (the shared sandbox stays active).
         let script = crate::util::shell::model_shell_script(&self.shell, command);
-        let (mut cmd, decision) = if escape {
+        let (mut cmd, decision) = if access == ProcessAccess::Outside {
             self.sandbox.command_unconfined(&self.shell, &script, cwd)
         } else {
+            let allow_network = matches!(
+                access,
+                ProcessAccess::PlanningNetwork | ProcessAccess::ScopedNetwork
+            );
             self.sandbox
                 .command_with_network(&self.shell, &script, cwd, allow_network)
         };
-        let confined = decision.confined;
         decision.log();
         // Backstop: SIGKILL the shell PID if this future is dropped. The timeout
         // path below kills the whole process group so the shell's children die
@@ -303,11 +339,23 @@ impl BashTool {
         // children down with it instead of orphaning them.
         crate::process_group::configure(&mut cmd);
 
-        (cmd, confined)
+        (cmd, decision)
     }
 
     pub(super) async fn run_command(&self, spec: CommandRunSpec<'_>) -> Result<CommandResult> {
-        let (mut cmd, confined) = self.prepare_process(&spec);
+        let (mut cmd, decision) = self.prepare_process(&spec);
+        if spec.access == ProcessAccess::Offline {
+            anyhow::ensure!(
+                decision.confined && decision.network_denied,
+                "Cannot run offline without network confinement"
+            );
+        }
+        if spec.access == ProcessAccess::ScopedNetwork {
+            anyhow::ensure!(
+                decision.confined && !decision.network_denied,
+                "Cannot grant network access without filesystem confinement"
+            );
+        }
         let CommandRunSpec {
             command,
             context,
@@ -351,7 +399,7 @@ impl BashTool {
         process_group.disarm();
         let duration = started.elapsed();
 
-        Ok(self.command_result(outcome, collected, timeout_secs, duration, confined))
+        Ok(self.command_result(outcome, collected, timeout_secs, duration, &decision))
     }
 
     fn command_result(
@@ -360,7 +408,7 @@ impl BashTool {
         collected: super::output::CollectedOutput,
         timeout_secs: u64,
         duration: std::time::Duration,
-        confined: bool,
+        decision: &crate::sandbox::SpawnDecision,
     ) -> CommandResult {
         let ProcessOutcome {
             process_exit,
@@ -404,7 +452,8 @@ impl BashTool {
             exit_code: process_exit.exit_code,
             timed_out,
             summary,
-            confined,
+            confined: decision.confined,
+            network_denied: decision.network_denied,
             cargo_output: collected.cargo_output,
         }
     }
@@ -592,8 +641,11 @@ impl BashTool {
                 command,
                 cwd,
                 timeout_secs,
-                escape: escaped,
-                allow_network,
+                access: if escaped {
+                    ProcessAccess::Outside
+                } else {
+                    ProcessAccess::Inherit
+                },
                 context,
                 cancellation,
             })

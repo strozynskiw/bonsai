@@ -74,7 +74,7 @@ bare `/yolo` toggles).
 | `conservative` | read-only | low and above | on |
 | `balanced` *(default)* | medium | high, destructive | on |
 | `auto-accept` | high | destructive | on |
-| `yolo` | everything | nothing | **off** |
+| `yolo` | all risk tiers | sandbox exceptions | explicit denies and OS sandbox |
 
 Three guardrails persist at every level **except yolo**:
 
@@ -85,15 +85,18 @@ Three guardrails persist at every level **except yolo**:
 - **The destructive floor** — destructive-tier actions never auto-run, even
   at `auto-accept`, even when a remembered allow rule matches.
 
-Two deliberate asymmetries:
+How the levels interact with other controls
 
 - The `Alt+M` cycle is `ask → conservative → balanced → auto-accept → ask`.
   It **never lands on yolo** — removing the guardrails is always an explicit
   command.
-- `auto-accept` honors its high ceiling **only while the sandbox is
-  active**. If confinement is unavailable or off, the effective level
-  downgrades to `balanced` (with a warning), so high-risk effects don't run
-  unconfined without a prompt.
+- Bash uses the `auto-accept` high ceiling only when OS confinement is
+  active. Without it, Bash uses `balanced`. File tools, MCP and WebFetch
+  keep the selected level. Check `/autonomy status` for the effective shell
+  level and network posture.
+- All five levels respect matching deny rules, including the Bash deny floor.
+  In particular, switching to `yolo` no longer bypasses a Bash or file deny.
+  Use `/permissions` to review and remove user rules.
 
 The status bar shows the level: quiet at `ask`, amber as it rises, red at
 `yolo`. Headless runs default to `ask`; raise explicitly with `--autonomy`,
@@ -105,13 +108,15 @@ When an action prompts, you choose:
 
 | Key | Choice | Effect |
 | --- | --- | --- |
-| `A` / Enter | Allow once | no rule recorded |
+| `Enter` | Accept the displayed default | once unless the prompt explicitly recommends reusing a scope |
+| `A` | Allow once | no rule recorded |
 | `S` / `M` | Always for this session | in-memory rule, lost on restart |
+| `F` | Allow similar commands in this session | only the variations described in the prompt, in this directory |
 | `P` | Always for this project | persisted allow rule, survives restarts |
 | `D` / Esc | Deny once | the action fails; no rule recorded |
 | `N` | Never for this project | persisted **deny** rule; refused automatically next time, no re-prompt |
 
-For Bash, `S` and `P` remember the exact command text in its resolved working
+For ordinary Bash execution, `S`, `P` and `N` remember the exact command text in its resolved working
 directory, including a whole compound command. A different command, quoted
 argument, environment assignment, or directory cannot reuse that approval;
 it is evaluated normally against the active rules and autonomy level. Explicit
@@ -126,11 +131,119 @@ keep their pattern semantics.
 that offers `P` (bash, domain, MCP, hook) but never on the sandbox-escape prompt —
 escaping the OS sandbox is the enforcement floor and is never persisted. When a
 command needs both ordinary permission and a sandbox escape, one warning modal
-covers both decisions using the narrower once/session scopes. Lift a `Never` rule
+covers both decisions. Only one-time approval is available when the command
+requires a destructive confirmation. Lift a `Never` rule
 the same way as any other: `/permissions remove <id>`.
 
-Rules are glob patterns in **separate namespaces** so a bash pattern can
-never match a web domain or an MCP tool:
+### Similar commands
+
+The autonomy threshold runs first. Commands that already qualify run without
+a prompt. When a foreground command still needs permission, the prompt names
+the changes that can be reused in this directory and conversation.
+
+| Level | Enter on a recognized command | Enter on a sandbox exception |
+| --- | --- | --- |
+| `ask`, `conservative` | Once. Use **F** for listed variants | Once |
+| `balanced` | Listed variants | Once |
+| `auto-accept`, `yolo` | Listed variants if a prompt is needed | The scoped exception when displayed, otherwise once |
+
+When **Enter** offers similar commands, there is no need to press **F**.
+In [network auto mode](sandbox.md#first-network-request), selected anonymous
+HTTPS reads and [public developer operations](sandbox.md#public-developer-services)
+can skip the first prompt at `auto-accept` and `yolo`. The latter include supported
+forms of `git fetch`, `git ls-remote`, `cargo fetch`, `npm view` and GitHub
+CLI views for pull requests, issues, repositories and releases. Each call is
+evaluated independently. Authenticating with a CLI needs a separate decision.
+**A** always means once. **S** stays exact for shell commands. For a built-in
+HTTPS read, **S** covers the displayed resource. **Enter** uses that same
+resource scope from `balanced` when networking is open, or from `auto-accept`
+when network access requires an exception. Explicit ask rules and one-time
+prompts never suggest reuse. The web UI highlights the recommended button.
+`/autonomy status` shows the effective behavior, and `/permissions` lets you
+revoke each grant before the conversation ends.
+
+| Approved for similar commands | Also covered | Evaluated separately |
+| --- | --- | --- |
+| `git log -3 --oneline` | `git log -10 --stat` | `git log other-branch` |
+| `git diff --stat` | `git diff --name-only` | `git diff --cached` |
+| `rg -n foo src` | `rg -i bar src` | `rg bar tests` |
+| `head -10 src/main.rs` | `sed -n '30,50p' src/main.rs` | `cat src/lib.rs` |
+| `cargo test -p api login` | `cargo test --package api logout` | `cargo test --workspace` |
+| `pytest -q tests` | `pytest -k login tests` | `pytest -p plugin tests` |
+| `npm run lint` | `npm run lint --silent` | `npm run build` |
+| `docker logs --tail 20 api` | `docker logs --tail 50 api` | `docker logs worker` |
+| `gh pr diff 42 -R org/repo` | `gh pr diff 42 -R org/repo --name-only` | `gh pr diff 43 -R org/repo` |
+
+The [tested examples](../src/tool/bash/family/tests.rs) also cover Git
+listings, `ls`, `du`, `find`, `fd`, `grep`, `jq`, file previews, Go and Node
+tests, Make, Gradle, Maven, pnpm, Yarn, Bun, linters and GitLab. Only known
+forms qualify. An existing final `head` or `tail` can change its line count.
+Adding a pipe, shell expansion, redirect, environment assignment, unknown
+flag or a different working directory requires a fresh evaluation.
+
+For example, `ask` can offer **F** for a file preview, while `conservative`
+already allows routine reads. Builds and tests can execute project code and
+require an active sandbox for reusable approval. GitHub and GitLab variants
+require an explicit repository and item number and use the CLI's normal
+credentials. A command approval cannot authorize a [sandbox exception](sandbox.md#sandbox-escapes),
+override an explicit ask or deny, or apply to a background job or interactive
+terminal.
+
+### Narrow approvals
+
+For a simple foreground request, Bonsai can replace a shell command with
+an **anonymous HTTPS read**. At `auto-accept` and `yolo`, the first read
+can run automatically on a listed host in [network auto mode](sandbox.md#first-network-request).
+This applies to GET and HEAD on port 443 with a literal URL. Bonsai checks
+command and domain rules again before connecting. It leaves shell and
+sandbox settings untouched. If a prompt is needed it names the built-in client. If normal execution is
+already authorized and the network is open, Bash keeps its ordinary path.
+
+- **A** applies once. **S** covers GET and HEAD for the same HTTPS host,
+  effective port, exact path and working directory in this conversation.
+  The only optional query is `page` with one to six decimal digits. The
+  decision includes checking the same origin's `/robots.txt`.
+- For example, approving `curl -s 'https://docs.example.org/guide?page=1'`
+  with **S** covers `curl -sS 'https://docs.example.org/guide?page=2'` and
+  `curl -I https://docs.example.org/guide`. It grants neither WebFetch
+  access to the whole host nor permission to run curl outside the sandbox.
+- For curl, supported flags are `-s`, `-S`, `-I`, their combinations and long
+  spellings. A wget request must explicitly write to stdout, as in
+  `wget -qO- https://docs.example.org/guide` or `wget -O - URL`.
+  HTTPie (`http`, `https`) and xh (`xh`, `xhs`) accept the body-only form
+  `http --body GET https://docs.python.org/3/`. The method may be omitted
+  and `-b` also works. These commands can share the same manually approved
+  resource after their own rule checks.
+  At `auto-accept` and `yolo` with `/sandbox net auto`, a single eligible read
+  can feed [offline filters](sandbox.md#read-pipelines). Bonsai checks the
+  whole pipeline and each stage, independently of any saved HTTPS grant.
+  Headers, cookies, file I/O, uploads, redirects via `-L`, other query keys,
+  other pipelines and multiple URLs use ordinary shell rules. A failed or rejected
+  built-in read never retries via the shell. The client checks public addresses,
+  pins DNS, ignores proxy settings, stops at redirects and returns bounded
+  untrusted text. HEAD omits cookies. For exact curl behavior, use the
+  ordinary shell form `curl -- https://docs.example.org/guide`. It still
+  passes through normal command and sandbox checks.
+
+File decisions cover the **tool, resolved targets and effects** displayed for
+the request. The dialog includes a bounded, redacted diff when available.
+Changing the target set prompts again if the level requires it. Existing
+tool-wide rules remain visible as broad rules. Remove one to replace it with
+a narrower approval on the next prompt. Destructive actions below `yolo` and
+terminal input requiring confirmation offer only allow-once and deny.
+
+Identical requests and eligible variants recheck saved answers when their
+turn arrives. One-time answers are never reused. Switching conversations
+clears session rules, including similar commands, HTTP and escape exceptions.
+Changing the sandbox posture or autonomy invalidates those exceptions. Deleting the command part of a
+combined session grant also revokes its escape. The interactive manager
+includes MCP and hook rules. Restart Bonsai to unload an already trusted
+hook definition, which may fire repeatedly during its lifetime.
+
+### Rule namespaces
+
+Operator glob patterns and typed approvals have separate matching semantics.
+Each tool checks its own namespace.
 
 | Kind | Matches | Prompt |
 | --- | --- | --- |
@@ -173,7 +286,7 @@ Two floors bound even an explicit allow:
 ### Managing rules
 
 - `/permissions` opens an **interactive manager**: a single searchable list of
-  every editable rule (bash commands + web domains, session *and* persisted),
+  command, file, HTTPS, sandbox, domain, MCP and hook rules,
   each shown with its lane, scope, decision, and id. `/` filters by pattern,
   scope, or decision; `d` / Delete removes the selected rule (persisted → deleted
   from storage; session → dropped from memory); Esc closes (clearing an applied

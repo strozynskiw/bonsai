@@ -42,11 +42,112 @@ Resolved once at startup, canonicalized and de-duplicated:
 
 ## Network policy
 
-Denied by default. Seatbelt appends `(deny network*)`; Bubblewrap simply
-omits `--share-net` from the unshared namespace. `/sandbox net on` denies,
-`/sandbox net off` allows. When the Linux backend cannot isolate networking,
+Process networking is blocked by default. Seatbelt appends `(deny network*)`; Bubblewrap simply
+omits `--share-net` from the unshared namespace. Both `auto` and `deny` enforce
+this block. When the Linux backend cannot isolate networking,
 the status and command output say the denial is **unenforced** rather than
 silently claiming confinement.
+
+### First network request
+
+| Network setting | Project commands | First eligible public request |
+| --- | --- | --- |
+| `/sandbox net auto` | Blocked | Automatic at `auto-accept` and `yolo` in a trusted, interactive workspace |
+| `/sandbox net deny` | Blocked | Requires approval at every autonomy level |
+| `/sandbox net allow` | Network enabled | Ordinary command permissions apply |
+
+New sessions without a saved or configured policy start in `auto`. Existing
+saved network choices keep their meaning. To try the new behavior without
+changing your preference, use `/sandbox net auto --temporary` and check
+`/autonomy status`. Switching between `auto` and `deny` invalidates previous
+exceptions even though the OS network block stays active.
+
+For example, `curl -I https://doc.rust-lang.org/book/` can run immediately.
+Bonsai performs the [anonymous read](autonomy-and-permissions.md#narrow-approvals)
+itself, including the same site's robots check. It never gives a shell process
+network access for this decision, even if the request asks to escape. Each
+request is checked again. The authorization log records the method, host and
+reason. No reusable permission is created.
+
+The default [list of documentation hosts](../src/sandbox/mod.rs) includes
+`doc.rust-lang.org`, `docs.rs`, `docs.python.org`, `developer.mozilla.org`,
+`go.dev` and `docs.npmjs.com`. Names must match exactly. You can replace
+the list in your [global configuration](configuration.md#automatic-https-hosts).
+Other hosts, nonstandard ports, sensitive paths and explicit ask rules still
+require a decision. A deny rule blocks the request. Automatic exceptions
+are unavailable for background, parallel, terminal, delegated or headless
+calls, restricted workspaces and backends without enforced network isolation.
+
+### Public developer services
+
+With `/sandbox net auto` at `auto-accept` or `yolo`, a single, literal command
+can use a public service without a prompt, even on its first call. The same
+workspace, foreground and policy checks apply as for the HTTPS reader.
+Bonsai chooses a specific operation and rechecks its destination before use.
+The command itself gets no reusable permission.
+
+| Example | What Bonsai does | Conditions |
+| --- | --- | --- |
+| `gh pr view 42 -R org/repo --json number,title,state` or `gh issue view 17` | Read a [pull request](https://cli.github.com/manual/gh_pr_view) or [issue](https://cli.github.com/manual/gh_issue_view) via `api.github.com` | Numeric ID and an explicit repository or conventional HTTPS GitHub origin. A matching public GitHub URL also works. |
+| `gh repo view org/repo --json nameWithOwner,defaultBranchRef` | Read [repository metadata](https://cli.github.com/manual/gh_repo_view) via `api.github.com` | Explicit repository or inferred origin. No README or account-specific data. |
+| `gh release view v2.0.0 -R org/repo --json tagName,publishedAt` | Read [release details](https://cli.github.com/manual/gh_release_view) via `api.github.com` | A simple tag or the latest published release. No assets are downloaded. |
+| `npm view react version license` or `npm show is-number versions --json` | Read [package metadata](https://docs.npmjs.com/cli/v11/commands/npm-view/) from `registry.npmjs.org` | Unscoped public package, no custom registry settings detected. The aliases `info`, `show` and `v` also respect rules for the equivalent `npm view` command. |
+| `git ls-remote --heads origin main` or `git ls-remote --symref https://github.com/org/repo.git HEAD` | [List remote references](https://git-scm.com/docs/git-ls-remote) in isolation | A conventional HTTPS origin or an explicit HTTPS URL on GitHub or GitLab. Literal reference names only. No local refs or `FETCH_HEAD` updates. |
+| `git fetch`, `git fetch origin main` | Download to private staging, then [fetch from that copy](https://git-scm.com/docs/git-fetch) into the local repository offline | Single conventional HTTPS origin on `github.com` or `gitlab.com`, standard tracking refs, no submodules, extra remotes, hooks configuration, rewrites or helpers in local config. |
+| `cargo fetch` or `cargo fetch --locked` | Verify missing archives from `static.crates.io` and finish with [Cargo offline](https://doc.rust-lang.org/cargo/commands/cargo-fetch.html) | Existing lockfile, standard crates.io sparse cache, no alternative sources or custom Cargo configuration. Each missing version and checksum must match the local index. |
+
+The metadata lookups return untrusted API data. Output may differ from
+the CLI. GitHub views support selected JSON fields. For example, `author`
+returns a login and `labels` returns label names. npm can return several
+release fields in one request. Select `versions`, `dist-tags` or
+`dist-tags.latest` separately from release fields and without a version suffix.
+A response over 5 MiB fails without a partial result.
+
+Specifying a branch instead of a PR number, opening a browser, using
+a private registry or adding a command outside the [read pipeline](#read-pipelines) selects the
+ordinary permission path. There is no automatic login or retry with a token.
+If the service reports an exhausted anonymous quota, Bonsai tells you to
+wait for a reset. Even anonymous requests reveal repository and package
+names to the service.
+
+Git uses a separate system Git process with a clean environment. Its writable
+directory is limited to staging. It uses HTTPS with a [pinned address](https://git-scm.com/docs/git-config#Documentation/git-config.txt-httpcurloptResolve),
+no redirects, no hooks and no credential helpers. Only `git fetch` can download
+the full history again. Import into the project happens only after that process exits,
+with network access blocked. Cargo accepts up to 32 missing archives, 5 MiB
+per archive and 32 MiB total. It checks SHA-256 before publishing each file
+without replacing existing files. Already verified downloads may remain in
+the cache if a later step fails. A cold index needs the ordinary approval path.
+
+### Read pipelines
+
+At `auto-accept` and `yolo` with `/sandbox net auto`, a single eligible
+HTTPS read, GitHub view, npm lookup or Git reference listing can feed up to
+six offline filters. These examples use the same filter rules across sources.
+
+```sh
+curl -s https://doc.rust-lang.org/book/ | grep -i title | head -5
+gh pr view 42 -R org/repo --json author | jq -r .author.login
+npm view react version license --json | jq -r .license
+git ls-remote --heads origin | cut -f 2 | sort -u | head -10
+```
+
+Bonsai checks the complete pipeline before connecting, including the
+destination, each stage and the original command. A matching deny blocks it.
+An explicit ask requires a one-time decision. The pipeline neither uses nor
+creates a saved read exception. Each filter receives the previous result on
+stdin. It runs in a separate sandbox with networking blocked, no writable
+workspace or cache roots, and a clean environment. Bonsai resolves system
+executables in `/usr/bin` and `/bin`, ignoring the project's PATH.
+
+The [filter grammar](../src/tool/bash/pipeline.rs) covers simple line
+windows, searches, column selection, JSON field paths, sorting, counting
+and other stdin-only forms. Each stage is limited to 5 MiB. Filters process
+the built-in client's text, which can differ from raw CLI bytes. Output
+remains untrusted. A failed approved pipeline stops without shell retry.
+Unknown stages, missing utilities, scripts, substitutions, redirects and
+additional network operations follow ordinary authorization. Run `git fetch`
+and `cargo fetch` separately because they update local state.
 
 ## Sandbox escapes
 
@@ -59,28 +160,65 @@ is a single audited step-past:
   command prompt in front of it.
 - It normally offers **allow once**, **allow for this session** (remembered for
   that exact working-directory + command pair), or **deny**.
-  There is deliberately no "always for project" option; escapes are never
-  persisted, so the floor is never permanently lowered.
-- At `auto-accept` or `yolo`, an interactive exact retry can proceed
-  automatically only after the same command already failed confined with a
-  sandbox-shaped denial and the command classifier rates it at most medium
-  risk. First attempts, high/destructive risk, and headless runs still prompt
-  or fail closed.
+  A combined destructive confirmation offers only **allow once** and **deny**.
+  Escapes are never persisted.
+- A failed command's text alone never authorizes an escape. For two minutes
+  a matching failure can lift the workspace-only shortcut for a single
+  retry, which still needs approval. DNS failures only suggest an escape
+  when the process actually ran with networking blocked.
+- Ordinary command approvals never grant an escape. The two highest levels
+  can offer a separate, scoped exception as described below.
+- Supported anonymous `curl`, stdout-only `wget` and body-only HTTPie and xh
+  reads can use a [resource-specific HTTPS exception](autonomy-and-permissions.md#narrow-approvals) before starting
+  a process. This grants no general network access to a child.
 - A denial **aborts** the command rather than silently running it confined
   (the model expects the unconfined semantics).
 - Escapes are foreground-only: they cannot combine with background,
   interactive, or parallel execution.
 - Headless runs deny escape prompts at every autonomy level.
 
-The shared enabled-flag is untouched by an escape — every other command stays
-confined.
+### Reusing a sandbox decision
+
+On `auto-accept` and `yolo`, an unnecessary escape request for a recognized
+workspace inspection such as `ls -la` or `rg foo src` runs confined. This
+also covers local inspections joined with `&&` and display filters, such as
+`pwd && git status --short | sort | head -5`. Each stage must qualify. A genuine
+failure can restore the prompt for a retry. Giving the original command extra
+access for the first time requires approval, including in `auto`. Builds and
+tests can run project code. GitHub and GitLab clients can use credentials.
+Check the displayed scope before pressing **Enter**.
+
+- **Network for similar commands** allows the matching child process and its
+  children to use the network. The filesystem sandbox stays active. This option
+  requires an enforced network block. It covers selected Cargo, Go, Python,
+  Node, package-manager and build tasks, and GitHub/GitLab reads with an
+  explicit repository and item number. For example, an exception for
+  `cargo test -p api login` can cover `cargo test -p api logout` in the same
+  directory. A different package or a different task gets a fresh evaluation.
+  If filesystem restrictions still block the process, an explicit retry can
+  request an exact escape.
+- **Escape similar** allows a full escape only for supported Docker inspection
+  variants. For example, changing the line count in `docker logs --tail 20 api`
+  keeps the same container. Switching to `worker` needs a new decision.
+- For both, **A** grants a full escape once and **S** grants a full escape for
+  the exact command and directory this session. **D** declines. Other prompts
+  keep their existing options. One-time approvals never teach a rule.
+
+Only explicit foreground escape requests can use these grants. They do not
+change shared sandbox settings. Changing the sandbox, network policy, autonomy
+or conversation invalidates them. Use `/permissions` to revoke one earlier.
+Anonymous HTTPS reads have their own narrower resource scope.
 
 ## Commands and settings
 
 - `/sandbox` or `/sandbox status` — status modal (backend, posture, writable
   roots).
 - `/sandbox on` / `/sandbox off` — toggle confinement.
-- `/sandbox net on` — deny network; `/sandbox net off` — allow it.
+- `/sandbox net auto` keeps project commands offline and permits selected public downloads.
+  `/sandbox net deny` requires confirmation for a network exception. `/sandbox net allow` enables it.
+  The old aliases `net on` and `net off` still turn the **block** on and off.
+- Add `--temporary` to any toggle to apply it until exit without updating
+  the saved preference, for example `/sandbox net allow --temporary`.
 - The **Sandbox** rows in `/settings` persist confinement and network
   preferences (interactive sessions restore them at startup; headless reads
   posture from config/env only).
@@ -90,7 +228,7 @@ Environment defaults:
 | Variable | Values | Default |
 | --- | --- | --- |
 | `BONSAI_SANDBOX` | `1/on/true/yes/enabled` vs `0/off/false/no/disabled` | on when a backend is available |
-| `BONSAI_SANDBOX_NETWORK` | `deny/denied/block/off` vs `allow/allowed/on` | denied |
+| `BONSAI_SANDBOX_NETWORK` | `deny/denied/block/off` vs `allow/allowed/on` | unset, process networking blocked |
 | `BONSAI_SANDBOX_WRITABLE_ROOTS` | colon-separated paths | empty |
 
 Env wins over the `[sandbox]` config section, per the normal
@@ -98,7 +236,7 @@ Env wins over the `[sandbox]` config section, per the normal
 
 ## Interactions with the rest of the system
 
-- **auto-accept requires the sandbox.** The `auto-accept` autonomy level
+- **Bash auto-accept requires the sandbox.** The Bash `auto-accept` level
   honors its high-risk ceiling only while the sandbox is active; otherwise
   it behaves as `balanced`. See
   [Autonomy and permissions](autonomy-and-permissions.md#autonomy-levels).

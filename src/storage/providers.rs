@@ -27,17 +27,24 @@ impl Storage {
             .await
     }
 
-    /// Last selected sandbox network toggle. Missing leaves the configured
-    /// startup policy intact.
-    pub(crate) async fn sandbox_deny_network(&self) -> Result<Option<bool>> {
-        Ok(parse_preference_bool(
-            self.preference("sandbox_deny_network").await?,
-        ))
+    /// Existing on/off values refer to the old deny-network toggle.
+    pub(crate) async fn sandbox_network_mode(&self) -> Result<Option<crate::sandbox::NetworkMode>> {
+        Ok(self.preference("sandbox_deny_network").await?.map(|value| {
+            crate::sandbox::NetworkMode::parse(&value).unwrap_or(crate::sandbox::NetworkMode::Deny)
+        }))
     }
 
-    pub(crate) async fn set_sandbox_deny_network(&self, deny_network: bool) -> Result<()> {
-        self.set_preference("sandbox_deny_network", preference_bool(deny_network))
-            .await
+    pub(crate) async fn set_sandbox_network_mode(
+        &self,
+        mode: crate::sandbox::NetworkMode,
+    ) -> Result<()> {
+        use crate::sandbox::NetworkMode;
+        let stored = match mode {
+            NetworkMode::Deny => "on",
+            NetworkMode::Allow => "off",
+            NetworkMode::Auto => "auto",
+        };
+        self.set_preference("sandbox_deny_network", stored).await
     }
 
     pub(crate) async fn credential_persistence(

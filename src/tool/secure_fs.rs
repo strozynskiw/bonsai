@@ -19,7 +19,7 @@ use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
 
 use crate::storage::WorkspaceLeaseFence;
 
-use super::file_mutation::WritePrecondition;
+use super::file_mutation::{MutationConflict, WritePrecondition};
 
 const DIRECTORY_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
@@ -233,14 +233,16 @@ fn verify_precondition<Fd: std::os::fd::AsFd>(
         WritePrecondition::None => Ok(()),
         WritePrecondition::Absent => match openat(parent, file_name, READ_FLAGS, Mode::empty()) {
             Err(Errno::ENOENT) => Ok(()),
-            Ok(_) | Err(_) => anyhow::bail!(
-                "File changed while preparing this mutation: {:?} was created. Read it and retry.",
-                file_name
-            ),
+            Ok(_) => Err(MutationConflict::Created.into()),
+            Err(error) => Err(error).context("failed to verify destination absence"),
         },
         WritePrecondition::Exact(expected) => {
-            let fd = openat(parent, file_name, READ_FLAGS, Mode::empty())
-                .context("failed to open destination for the final precondition check")?;
+            let fd = match openat(parent, file_name, READ_FLAGS, Mode::empty()) {
+                Err(Errno::ENOENT) => return Err(MutationConflict::Removed.into()),
+                result => {
+                    result.context("failed to open destination for the final precondition check")?
+                }
+            };
             let stat = fstat(&fd).context("failed to inspect destination precondition")?;
             ensure_regular_file(&stat)?;
             let mut current = Vec::new();
@@ -250,10 +252,7 @@ fn verify_precondition<Fd: std::os::fd::AsFd>(
             if current == expected.as_bytes() {
                 Ok(())
             } else {
-                anyhow::bail!(
-                    "File changed while preparing this mutation: {:?} no longer matches the content you read. Read it again and retry.",
-                    file_name
-                )
+                Err(MutationConflict::Changed.into())
             }
         }
     }

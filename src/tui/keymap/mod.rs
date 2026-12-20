@@ -53,6 +53,25 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return KeyIntent::Noop;
     }
 
+    if app.modal_ui.confirmation.is_some() && app.modal.is_some() {
+        use crate::tui::event::EffectAction::AnswerConfirmation;
+        return match key.code {
+            KeyCode::Char('y' | 'Y')
+                if key.kind == KeyEventKind::Press
+                    && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
+            {
+                KeyIntent::Action(AppAction::Effect(AnswerConfirmation(true)))
+            }
+            KeyCode::Esc if key.modifiers.is_empty() && key.kind == KeyEventKind::Press => {
+                KeyIntent::Action(AppAction::Effect(AnswerConfirmation(false)))
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
+                map_generic_modal_key(key, app)
+            }
+            _ => KeyIntent::Noop,
+        };
+    }
+
     if let Some(ModalKind::Wizard(WizardModal::Onboarding { step, .. })) = &app.modal {
         return map_onboarding_key(key, *step);
     }
@@ -60,6 +79,52 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(modal) = app.modal.as_ref()
         && let Some(family) = crate::tui::event::PromptFamily::of_modal(modal)
     {
+        use crate::tui::event::PromptDecision;
+        let enter = key.code == KeyCode::Enter && key.modifiers.is_empty();
+        let explicit = matches!(key.code, KeyCode::Char('f' | 'F'))
+            && (key.modifiers - KeyModifiers::SHIFT).is_empty();
+        let suggested = match modal {
+            ModalKind::Detail(DetailModal::PermissionPrompt { scope, .. })
+                if scope.family().is_some()
+                    && (explicit || (enter && scope.recommends_reuse())) =>
+            {
+                Some(PromptDecision::AllowSimilar)
+            }
+            ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::SuggestedHttpsRead,
+                ..
+            }) if enter => Some(PromptDecision::AllowSession),
+            ModalKind::Detail(DetailModal::SandboxEscalationPrompt {
+                kind: crate::interaction::SandboxEscalationKind::Family { .. },
+                ..
+            }) if enter => Some(PromptDecision::AllowSimilar),
+            _ => None,
+        };
+        if let Some(decision) = suggested
+            && key.kind == KeyEventKind::Press
+        {
+            return KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
+                family,
+                decision,
+            }));
+        }
+        if let ModalKind::Detail(crate::tui::event::DetailModal::PermissionPrompt { scope, .. }) =
+            modal
+            && let KeyCode::Char(key) = key.code
+            && ((!scope.session() && "sSmM".contains(key))
+                || (!scope.project() && "pPnN".contains(key)))
+        {
+            return KeyIntent::Noop;
+        }
+        if let ModalKind::Detail(crate::tui::event::DetailModal::SandboxEscalationPrompt {
+            kind,
+            ..
+        }) = modal
+            && !kind.session()
+            && matches!(key.code, KeyCode::Char('s' | 'S'))
+        {
+            return KeyIntent::Noop;
+        }
         return map_prompt_decision_key(family, key);
     }
 
@@ -1103,6 +1168,212 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_project_rule_requires_one_explicit_confirmation_key() {
+        use crate::tui::event::{EffectAction::AnswerConfirmation, PendingConfirmation};
+        let mut app = app();
+        app.modal = Some(ModalKind::Detail(DetailModal::WebDomainPrompt {
+            request_id: 1,
+            url: "https://example.com/p".into(),
+            host: "example.com".into(),
+            redirected_from: None,
+            origin: None,
+        }));
+        for decision in [PromptDecision::AllowProject, PromptDecision::DenyProject] {
+            app.modal_ui.confirmation = Some(PendingConfirmation::Project {
+                family: PromptFamily::WebDomain,
+                decision,
+                request: 1,
+            });
+            for key in [
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT),
+                KeyEvent::new_with_kind(
+                    KeyCode::Char('y'),
+                    KeyModifiers::NONE,
+                    KeyEventKind::Repeat,
+                ),
+                KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+            ] {
+                assert!(matches!(map_key(key, &app), KeyIntent::Noop));
+            }
+            for (code, confirmed) in [(KeyCode::Char('y'), true), (KeyCode::Esc, false)] {
+                assert!(matches!(
+                    map_key(KeyEvent::new(code, KeyModifiers::NONE), &app),
+                    KeyIntent::Action(AppAction::Effect(AnswerConfirmation(value))) if value == confirmed
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn approval_prompts_ignore_chords_and_auto_repeat() {
+        use crate::tui::event::PromptFamily::*;
+        for family in [
+            Permission,
+            SandboxEscalation,
+            WebDomain,
+            ExtensionTool,
+            HookTrust,
+        ] {
+            for code in "asmpndq"
+                .chars()
+                .map(KeyCode::Char)
+                .chain([KeyCode::Enter, KeyCode::Esc])
+            {
+                for modifier in [
+                    KeyModifiers::CONTROL,
+                    KeyModifiers::ALT,
+                    KeyModifiers::SUPER,
+                ] {
+                    assert!(matches!(
+                        map_prompt_decision_key(family, KeyEvent::new(code, modifier)),
+                        KeyIntent::Noop
+                    ));
+                }
+                let repeat =
+                    KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+                assert!(matches!(
+                    map_prompt_decision_key(family, repeat),
+                    KeyIntent::Noop
+                ));
+            }
+            assert!(matches!(
+                map_prompt_decision_key(
+                    family,
+                    KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT)
+                ),
+                KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision { .. }))
+            ));
+        }
+    }
+
+    #[test]
+    fn similar_commands_require_an_offered_family_and_deliberate_keypress() {
+        use crate::interaction::ApprovalScope;
+        let mut state = app();
+        let show = |scope| {
+            Some(ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope,
+                request_id: 1,
+                command: "git log".into(),
+                origin: None,
+            }))
+        };
+        let f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
+        for scope in [
+            ApprovalScope::ExactCommand,
+            ApprovalScope::HttpsRead,
+            ApprovalScope::Files,
+            ApprovalScope::Once,
+        ] {
+            state.modal = show(scope);
+            assert!(matches!(map_key(f, &state), KeyIntent::Noop));
+        }
+        state.modal = show(ApprovalScope::CommandFamily("Git log limits"));
+        assert!(matches!(
+            map_key(f, &state),
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
+                decision: PromptDecision::AllowSimilar,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            map_key(
+                KeyEvent {
+                    kind: KeyEventKind::Repeat,
+                    ..f
+                },
+                &state
+            ),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_key(
+                KeyEvent {
+                    modifiers: KeyModifiers::CONTROL,
+                    ..f
+                },
+                &state
+            ),
+            KeyIntent::Noop
+        ));
+    }
+
+    #[test]
+    fn enter_reuses_only_an_explicitly_suggested_scope() {
+        use crate::interaction::{ApprovalScope, SandboxAccess, SandboxEscalationKind};
+        let mut state = app();
+        let press = |state: &AppState, code| match map_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            state,
+        ) {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
+                decision, ..
+            })) => decision,
+            other => panic!("missing approval: {other:?}"),
+        };
+        for (scope, decision) in [
+            (
+                ApprovalScope::CommandFamily("Git"),
+                PromptDecision::AllowOnce,
+            ),
+            (
+                ApprovalScope::SuggestedFamily("Git"),
+                PromptDecision::AllowSimilar,
+            ),
+            (ApprovalScope::HttpsRead, PromptDecision::AllowOnce),
+            (
+                ApprovalScope::SuggestedHttpsRead,
+                PromptDecision::AllowSession,
+            ),
+        ] {
+            state.modal = Some(ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope,
+                request_id: 1,
+                command: "cmd".into(),
+                origin: None,
+            }));
+            assert_eq!(press(&state, KeyCode::Enter), decision);
+            assert_eq!(press(&state, KeyCode::Char('a')), PromptDecision::AllowOnce);
+            assert_eq!(
+                press(&state, KeyCode::Char('s')),
+                PromptDecision::AllowSession
+            );
+        }
+        for access in [SandboxAccess::Network, SandboxAccess::Outside] {
+            state.modal = Some(ModalKind::Detail(DetailModal::SandboxEscalationPrompt {
+                kind: SandboxEscalationKind::Family {
+                    access,
+                    detail: "Same target",
+                },
+                request_id: 2,
+                command: "cmd".into(),
+                origin: None,
+            }));
+            assert_eq!(press(&state, KeyCode::Enter), PromptDecision::AllowSimilar);
+            assert_eq!(press(&state, KeyCode::Char('a')), PromptDecision::AllowOnce);
+            assert_eq!(
+                press(&state, KeyCode::Char('s')),
+                PromptDecision::AllowSession
+            );
+            for (modifier, kind) in [
+                (KeyModifiers::CONTROL, KeyEventKind::Press),
+                (KeyModifiers::SHIFT, KeyEventKind::Press),
+                (KeyModifiers::NONE, KeyEventKind::Repeat),
+            ] {
+                assert!(matches!(
+                    map_key(
+                        KeyEvent::new_with_kind(KeyCode::Enter, modifier, kind),
+                        &state
+                    ),
+                    KeyIntent::Noop
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn permission_prompt_never_key_persists_but_sandbox_escape_ignores_it() {
         let press =
             |app: &AppState, code: KeyCode| map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
@@ -1111,6 +1382,7 @@ mod tests {
         let mut perm = app();
         perm.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 1,
                 command: "rm secrets".to_string(),
                 origin: None,
@@ -4188,6 +4460,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
                 request_id: 1,
                 command: "rm -rf /".to_string(),
                 origin: None,

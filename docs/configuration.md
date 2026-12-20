@@ -33,7 +33,7 @@ Merge rules per section:
 | --- | --- |
 | `[mcp.servers.<name>]` | keyed by name, **whole-entry replace** — a project entry replaces a same-named global one wholesale |
 | `[[hooks]]` | concatenated global-first then project, in fire order; a same-**named** project hook shadows the global one (so `enabled = false` in the project disables a global hook) |
-| `[sandbox]` | `writable_roots` union; `deny_network` scalar, higher layer wins |
+| `[sandbox]` | `writable_roots` union, `deny_network` scalar with higher layer winning, `auto_https_hosts` global only |
 | `[verification]` | `test`/`build` whole-list, higher layer wins; same for `after_edit` |
 
 ## Fault tolerance
@@ -55,7 +55,7 @@ Every top-level section is optional; a file states only what it overrides.
 schema_version = 1
 
 [sandbox]
-deny_network = true       # default posture; false allows network in the sandbox
+deny_network = true       # require approval for exceptions, false opens process networking
 writable_roots = []       # extra paths, unioned with BONSAI_SANDBOX_WRITABLE_ROOTS
 
 [verification]
@@ -89,6 +89,28 @@ blocking = false
 on_failure = "warn"       # or "block" (fail-closed, blocking pre-events only)
 enabled = true
 ```
+
+### Automatic HTTPS hosts
+
+In the **global** `~/.bonsai/config.toml`, you can replace the built-in list
+of documentation hosts and restrict [public developer services](sandbox.md#public-developer-services).
+Choose only sites you trust to see the requested URL. A site receives the
+path even on an anonymous request. A replacement list limits both features at
+`auto-accept` and `yolo`. Include the exact service hosts you want to keep.
+By default service hosts are reserved for the corresponding operations.
+Explicitly listing a service host also enables eligible direct HTTPS reads
+there. The example below disables automatic Git, GitHub, Cargo and npm downloads.
+
+```toml
+[sandbox]
+auto_https_hosts = ["docs.rs", "docs.python.org"]
+```
+
+Use exact hostnames without schemes, ports or wildcards. An empty array
+disables automatic reads. The project configuration cannot add destinations.
+Omit `deny_network` and leave `BONSAI_SANDBOX_NETWORK` unset to restore your
+saved network mode at startup. A saved block remains `deny` until you choose
+`/sandbox net auto`.
 
 ### Verification
 

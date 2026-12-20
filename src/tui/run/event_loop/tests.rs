@@ -8974,12 +8974,14 @@ fn interaction_requests_wait_while_permission_prompt_is_open() {
     let mut app = app();
     let (tx, mut rx) = mpsc::unbounded_channel();
     tx.send(InteractionRequest::Permission {
+        scope: crate::interaction::ApprovalScope::ExactCommand,
         request_id: 1,
         command: "sleep 1".to_string(),
         origin: None,
     })
     .expect("first permission request should enqueue");
     tx.send(InteractionRequest::Permission {
+        scope: crate::interaction::ApprovalScope::ExactCommand,
         request_id: 2,
         command: "sleep 2".to_string(),
         origin: None,

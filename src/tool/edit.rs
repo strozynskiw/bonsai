@@ -567,7 +567,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
             effects,
         );
         let diff = build_file_diff(args.path.clone(), Some(&old_content), &new_content);
-        guard.authorize(&plan).await?;
+        guard.authorize(&plan, Some(&diff)).await?;
 
         let write = FileWriteRequest::new(
             canonical,
@@ -982,7 +982,7 @@ impl EditTool {
         let plan =
             ActionPlan::file_mutation("edit", std::iter::once(target.mutation_target), effects);
         let diff = build_file_diff(args_path.to_string(), old_content.as_deref(), content);
-        guard.authorize(&plan).await?;
+        guard.authorize(&plan, Some(&diff)).await?;
         let write = FileWriteRequest::new(
             write_path,
             content,

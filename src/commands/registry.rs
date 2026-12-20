@@ -9,7 +9,7 @@ pub(crate) struct CommandSpec {
     pub(crate) description: &'static str,
     pub(crate) usage_hint: Option<&'static str>,
     pub(crate) surface: CommandSurface,
-    aliases: &'static [&'static str],
+    pub(crate) aliases: &'static [&'static str],
     submit: Option<SubmitRoute>,
     idle: &'static [IdleRoute],
     busy_read: Option<busy_commands::BusyHandler>,
@@ -497,7 +497,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/sandbox",
         description: "Toggle OS-level command confinement",
-        usage_hint: Some("on|off|net on|net off|status"),
+        usage_hint: Some("on|off|net auto|net deny|net allow|status [--temporary]"),
         surface: both(),
         submit: None,
         idle: &[IdleRoute {

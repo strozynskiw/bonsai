@@ -94,6 +94,13 @@ pub(crate) struct CommandPermissionCheck {
 enum UserRulePattern {
     Glob(Pattern),
     Command(CommandApproval),
+    /// Typed grants never participate in shell glob matching.
+    Files,
+    Temporary {
+        linked_command: Option<String>,
+        sandbox: (crate::sandbox::CommandSandbox, u64),
+        autonomy: (crate::yolo::YoloMode, u64),
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,11 +111,18 @@ enum RuleSyntax {
 
 impl UserRulePattern {
     fn from_stored(raw: &str) -> Option<Self> {
-        if CommandApproval::is_reserved(raw) {
+        if raw.starts_with("bonsai-files-v1:") {
+            Some(Self::Files)
+        } else if CommandApproval::is_reserved(raw) {
             CommandApproval::decode(raw).map(Self::Command)
         } else {
             Pattern::new(raw).ok().map(Self::Glob)
         }
+    }
+
+    fn expired(&self) -> bool {
+        matches!(self, Self::Temporary { sandbox, autonomy, .. }
+            if sandbox.0.revision() != sandbox.1 || autonomy.0.revision() != autonomy.1)
     }
 
     fn matches(&self, candidate: &str) -> bool {
@@ -278,14 +292,19 @@ impl PermissionService {
         pattern: &str,
         permission: Permission,
     ) -> Result<(), glob::PatternError> {
-        let compiled = Pattern::new(pattern)?;
+        let compiled =
+            if self.syntax == RuleSyntax::Shell && pattern.starts_with("bonsai-files-v1:") {
+                UserRulePattern::Files
+            } else {
+                UserRulePattern::Glob(Pattern::new(pattern)?)
+            };
         // Refresh a remembered decision instead of accumulating duplicate
         // entries after repeated "allow matching" prompts.
         self.session_rules.retain(|rule| rule.raw != pattern);
         self.session_rules.insert(
             0,
             UserRule {
-                pattern: UserRulePattern::Glob(compiled),
+                pattern: compiled,
                 raw: pattern.to_string(),
                 permission,
                 source: RuleSource::Session,
@@ -301,7 +320,11 @@ impl PermissionService {
     /// touches them.
     pub fn remove_session_rule(&mut self, pattern: &str) -> bool {
         let before = self.session_rules.len();
-        self.session_rules.retain(|rule| rule.raw != pattern);
+        self.session_rules.retain(|rule| {
+            rule.raw != pattern
+                && !matches!(&rule.pattern,
+            UserRulePattern::Temporary { linked_command: Some(raw), .. } if raw == pattern)
+        });
         self.session_rules.len() != before
     }
 
@@ -335,6 +358,7 @@ impl PermissionService {
         self.session_rules
             .iter()
             .chain(&self.persisted_rules)
+            .filter(|rule| !rule.pattern.expired())
             .map(|rule| RuleView {
                 source: rule.source,
                 pattern: rule.raw.clone(),
@@ -612,9 +636,101 @@ struct PermissionPersistence {
 pub struct PermissionManager {
     service: Arc<Mutex<PermissionService>>,
     persistence: Option<PermissionPersistence>,
+    // Only the runtime's primary manager owns this directory. The other
+    // namespaces retain independent rule sets and matching semantics.
+    extensions: Option<Arc<[PermissionManager; 2]>>,
 }
 
 impl PermissionManager {
+    pub(crate) fn attach_extensions(&mut self, mcp: Self, hooks: Self) {
+        self.extensions = Some(Arc::new([mcp, hooks]));
+    }
+
+    pub(crate) fn extensions(&self) -> Option<&[Self; 2]> {
+        self.extensions.as_deref()
+    }
+
+    pub(crate) fn persistent(&self) -> bool {
+        self.persistence.is_some()
+    }
+
+    pub(crate) fn clear_session(&self) {
+        if let Ok(mut service) = self.service.lock() {
+            service.session_rules.clear();
+        }
+        if let Some(extensions) = self.extensions() {
+            for manager in extensions {
+                manager.clear_session();
+            }
+        }
+    }
+
+    pub(crate) fn file_permission(&self, tool: &str, scope: &str) -> PermissionMatch {
+        let Ok(service) = self.service.lock() else {
+            return PermissionMatch {
+                permission: Permission::Deny,
+                source: PermissionMatchSource::Unavailable,
+            };
+        };
+        let legacy = service.check_match(tool);
+        if legacy.permission == Permission::Deny {
+            return legacy;
+        }
+        service
+            .session_rules
+            .iter()
+            .chain(&service.persisted_rules)
+            .find(|rule| matches!(rule.pattern, UserRulePattern::Files) && rule.raw == scope)
+            .map(UserRule::permission_match)
+            .unwrap_or(legacy)
+    }
+
+    /// Exceptions are in-memory only, visible to /permissions and never
+    /// considered by command, mutation or domain matching.
+    pub(crate) fn remember_exception(
+        &self,
+        key: &str,
+        linked: Option<(&Path, &str)>,
+        sandbox: &crate::sandbox::CommandSandbox,
+        autonomy: &crate::yolo::YoloMode,
+    ) -> Result<()> {
+        let linked_command = linked
+            .map(|(cwd, command)| CommandApproval::new(cwd, command).encode())
+            .transpose()?;
+        let mut service = self
+            .service
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Permission rules unavailable"))?;
+        service
+            .session_rules
+            .retain(|r| r.raw != key && !r.pattern.expired());
+        service.session_rules.insert(
+            0,
+            UserRule {
+                pattern: UserRulePattern::Temporary {
+                    linked_command,
+                    sandbox: (sandbox.clone(), sandbox.revision()),
+                    autonomy: (autonomy.clone(), autonomy.revision()),
+                },
+                raw: key.to_string(),
+                permission: Permission::Allow,
+                source: RuleSource::Session,
+                id: None,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn has_exception(&self, key: &str) -> bool {
+        self.service.lock().is_ok_and(|s| {
+            s.session_rules.iter().any(|r| {
+                r.raw == key
+                    && matches!(r.pattern, UserRulePattern::Temporary { .. })
+                    && !r.pattern.expired()
+            })
+        })
+    }
+
     /// Build a persistent manager for bash-command rules, loading the project's
     /// saved rules into the in-memory service.
     pub async fn load(storage: Storage, project_id: i64) -> Result<Self> {
@@ -692,6 +808,7 @@ impl PermissionManager {
             .await?;
         service.load_persisted(&rows);
         Ok(Self {
+            extensions: None,
             service: Arc::new(Mutex::new(service)),
             persistence: Some(PermissionPersistence {
                 storage,
@@ -706,6 +823,7 @@ impl PermissionManager {
     /// runs.
     pub fn memory_only() -> Self {
         Self {
+            extensions: None,
             service: Arc::new(Mutex::new(PermissionService::new())),
             persistence: None,
         }
@@ -716,6 +834,7 @@ impl PermissionManager {
     /// or fail rather than silently reuse a persisted allow.
     pub fn memory_only_domains() -> Self {
         Self {
+            extensions: None,
             service: Arc::new(Mutex::new(PermissionService::empty())),
             persistence: None,
         }
@@ -725,6 +844,7 @@ impl PermissionManager {
     #[cfg(test)]
     pub(crate) fn memory_only_mcp() -> Self {
         Self {
+            extensions: None,
             service: Arc::new(Mutex::new(PermissionService::empty())),
             persistence: None,
         }
@@ -734,6 +854,7 @@ impl PermissionManager {
     #[cfg(test)]
     pub(crate) fn memory_only_hooks() -> Self {
         Self {
+            extensions: None,
             service: Arc::new(Mutex::new(PermissionService::empty())),
             persistence: None,
         }
@@ -750,10 +871,21 @@ impl PermissionManager {
             .unwrap_or(Permission::Deny)
     }
 
-    pub(crate) fn check_all_detailed(&self, commands: &[String]) -> PermissionMatch {
+    /// Check exact denials and operator patterns before using a planning
+    /// capability or a decision that may have waited in the approval queue.
+    pub(crate) fn check_command_denials(
+        &self,
+        cwd: &Path,
+        command: &str,
+        commands: &[String],
+    ) -> PermissionMatch {
         self.service
             .lock()
-            .map(|svc| svc.check_all_match(commands))
+            .map(|svc| {
+                svc.command_approval(cwd, command)
+                    .filter(|rule| rule.permission == Permission::Deny)
+                    .unwrap_or_else(|| svc.check_all_match(commands))
+            })
             .unwrap_or(PermissionMatch {
                 permission: Permission::Deny,
                 source: PermissionMatchSource::Unavailable,
@@ -806,6 +938,15 @@ impl PermissionManager {
     /// Returns an error outside the Bash namespace, or if encoding or acquiring
     /// the rules lock fails.
     pub(crate) fn allow_command_for_session(&self, cwd: &Path, command: &str) -> Result<()> {
+        self.set_command_for_session(cwd, command, Permission::Allow)
+    }
+
+    fn set_command_for_session(
+        &self,
+        cwd: &Path,
+        command: &str,
+        permission: Permission,
+    ) -> Result<()> {
         let approval = CommandApproval::new(cwd, command);
         let raw = approval.encode()?;
         let mut service = self
@@ -821,7 +962,7 @@ impl PermissionManager {
             UserRule {
                 pattern: UserRulePattern::Command(approval),
                 raw,
-                permission: Permission::Allow,
+                permission,
                 source: RuleSource::Session,
                 id: None,
             },
@@ -836,14 +977,24 @@ impl PermissionManager {
     /// Returns an error for another namespace, unavailable rules, or storage
     /// and encoding failures.
     pub(crate) async fn allow_command_for_project(&self, cwd: &Path, command: &str) -> Result<()> {
+        self.set_command_for_project(cwd, command, Permission::Allow)
+            .await
+    }
+
+    pub(crate) async fn set_command_for_project(
+        &self,
+        cwd: &Path,
+        command: &str,
+        permission: Permission,
+    ) -> Result<()> {
         let Some(persistence) = &self.persistence else {
-            return self.allow_command_for_session(cwd, command);
+            return self.set_command_for_session(cwd, command, permission);
         };
         if persistence.kind != RuleKind::Bash {
             anyhow::bail!("Exact command approvals require the Bash namespace");
         }
         let raw = CommandApproval::new(cwd, command).encode()?;
-        self.set_for_project(&raw, Permission::Allow).await
+        self.set_for_project(&raw, permission).await
     }
 
     /// Evaluate a single value (e.g. a WebFetch host) against the rules. Fails
@@ -1021,6 +1172,28 @@ impl PermissionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn negative_command_approval_never_becomes_a_glob_or_changes_directory() {
+        let manager = PermissionManager::memory_only();
+        let cmd = "echo *";
+        let cwd = Path::new("/project");
+        manager
+            .set_command_for_project(cwd, cmd, Permission::Deny)
+            .await
+            .unwrap();
+        let exact = |dir: &Path, command: &str| {
+            manager
+                .check_command_detailed(dir, command, &[command.to_string()])
+                .unwrap()
+                .exact_approval
+        };
+        assert_eq!(exact(cwd, cmd).unwrap().permission, Permission::Deny);
+        assert!(exact(Path::new("/other"), cmd).is_none());
+        assert!(exact(cwd, "echo file").is_none());
+        assert_ne!(manager.check_one("echo file"), Permission::Deny);
+        assert!(PermissionManager::memory_only().user_rules().is_empty());
+    }
 
     #[test]
     fn approval_replay_metadata_is_not_interpreted_in_other_namespaces() {

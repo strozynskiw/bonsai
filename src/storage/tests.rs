@@ -7375,7 +7375,7 @@ async fn autonomy_and_sandbox_preferences_round_trip() {
     let fixture = TestStorage::new().await;
     assert_eq!(fixture.storage.approval_level().await.unwrap(), None);
     assert_eq!(fixture.storage.sandbox_enabled().await.unwrap(), None);
-    assert_eq!(fixture.storage.sandbox_deny_network().await.unwrap(), None);
+    assert_eq!(fixture.storage.sandbox_network_mode().await.unwrap(), None);
 
     fixture
         .storage
@@ -7385,7 +7385,7 @@ async fn autonomy_and_sandbox_preferences_round_trip() {
     fixture.storage.set_sandbox_enabled(false).await.unwrap();
     fixture
         .storage
-        .set_sandbox_deny_network(true)
+        .set_sandbox_network_mode(crate::sandbox::NetworkMode::Deny)
         .await
         .unwrap();
 
@@ -7398,9 +7398,23 @@ async fn autonomy_and_sandbox_preferences_round_trip() {
         Some(false)
     );
     assert_eq!(
-        fixture.storage.sandbox_deny_network().await.unwrap(),
-        Some(true)
+        fixture.storage.sandbox_network_mode().await.unwrap(),
+        Some(crate::sandbox::NetworkMode::Deny)
     );
+    for mode in [
+        crate::sandbox::NetworkMode::Auto,
+        crate::sandbox::NetworkMode::Allow,
+    ] {
+        fixture
+            .storage
+            .set_sandbox_network_mode(mode)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.storage.sandbox_network_mode().await.unwrap(),
+            Some(mode)
+        );
+    }
 }
 
 #[tokio::test]

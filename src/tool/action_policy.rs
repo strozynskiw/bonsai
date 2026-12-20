@@ -90,6 +90,9 @@ impl ActionEffect {
 pub(crate) struct ActionPlan {
     rule_key: String,
     subject: String,
+    file_scope: Option<String>,
+    /// Show resolved aliases to the operator without adding them to the ledger.
+    resolved_aliases: Vec<String>,
     effects: Vec<ActionEffect>,
     risk_tier: Option<RiskTier>,
     /// Set when a target is outside the run's `--scope`; such a plan is
@@ -137,6 +140,8 @@ impl ActionPlan {
         Self {
             rule_key: rule_key.into(),
             subject: subject.into(),
+            file_scope: None,
+            resolved_aliases: Vec::new(),
             effects,
             risk_tier: None,
             scope_violation: None,
@@ -155,31 +160,48 @@ impl ActionPlan {
             effects.push(ActionEffect::WorkspaceWrite);
         }
 
-        let mut target_count = 0usize;
-        let mut first_display_path = None;
+        let mut paths = Vec::new();
+        let mut display = Vec::new();
+        let mut aliases = Vec::new();
         let mut has_protected_target = false;
         let mut scope_violation = None;
         for target in targets {
-            target_count = target_count.saturating_add(1);
-            first_display_path.get_or_insert_with(|| target.display_path().to_string());
+            paths.push(target.authorized_path());
+            display.push(format!("{:?}", target.display_path()));
+            if Path::new(target.display_path()) != target.authorized_path() {
+                aliases.push(
+                    crate::redact::redact(&format!(
+                        "Resolved {:?} → {:?}",
+                        target.display_path(),
+                        target.authorized_path()
+                    ))
+                    .into_owned(),
+                );
+            }
             has_protected_target |= is_protected_path(target.authorized_path());
             if scope_violation.is_none() {
                 scope_violation =
                     crate::tool::write_scope::active_violation(target.authorized_path());
             }
         }
-        if target_count > 1 {
+        if paths.len() > 1 {
             effects.push(ActionEffect::MultiFileWrite);
         }
         if has_protected_target {
             effects.push(ActionEffect::ProtectedPath);
         }
 
-        let listed_paths = match (first_display_path, target_count) {
-            (None, _) => "workspace".to_string(),
-            (Some(path), 1) => path,
-            (Some(path), count) => format!("{path} (+{} more)", count.saturating_sub(1)),
-        };
+        paths.sort_unstable();
+        let mut hash = blake3::Hasher::new();
+        hash.update(tool_name.as_bytes());
+        for path in &paths {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        effects.sort_unstable_by_key(|e| e.label());
+        effects.dedup();
+        let listed_paths = display.join("\n");
         let labels = effects
             .iter()
             .map(|effect| effect.label())
@@ -190,6 +212,19 @@ impl ActionPlan {
             format!("{tool_name}: {listed_paths} [{labels}]"),
             effects,
         );
+        hash.update(labels.as_bytes());
+        let canonical = paths
+            .iter()
+            .map(|path| format!("{path:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let description = format!("{tool_name} [{labels}] {canonical}");
+        plan.file_scope = Some(format!(
+            "bonsai-files-v1:{}:{}",
+            hash.finalize(),
+            crate::redact::redact(&description)
+        ));
+        plan.resolved_aliases = aliases;
         plan.scope_violation = scope_violation;
         plan
     }
@@ -207,6 +242,14 @@ impl ActionPlan {
 
     fn rule_key(&self) -> &str {
         &self.rule_key
+    }
+
+    fn approval_scope(&self) -> crate::interaction::ApprovalScope {
+        if self.tier() == RiskTier::Destructive || self.file_scope.is_none() {
+            crate::interaction::ApprovalScope::Once
+        } else {
+            crate::interaction::ApprovalScope::Files
+        }
     }
 
     fn subject(&self) -> &str {
@@ -290,6 +333,24 @@ impl AuthorizationLedger {
         }
     }
 
+    /// Keep a one-shot approval usable while reporting a failed save honestly.
+    pub(crate) fn saved_reason(
+        manager: &PermissionManager,
+        saved: Result<()>,
+        success: &'static str,
+    ) -> &'static str {
+        let reason = match saved {
+            Err(error) => {
+                tracing::warn!(%error, "could not save approval rule");
+                "current decision only · saving rule failed"
+            }
+            Ok(()) if !manager.persistent() => "session only · project storage unavailable",
+            Ok(()) => return success,
+        };
+        let _ = AUTHORIZATION_CALL_CONTEXT.try_with(|context| context.sink.status(reason));
+        reason
+    }
+
     pub(crate) async fn record_internal(&self, tool_name: &str) {
         let plan = ActionPlan::new("internal", tool_name, [ActionEffect::InternalState]);
         self.record(
@@ -344,6 +405,7 @@ impl AuthorizationLedger {
             effects = %effects.join(","),
             tier = plan.tier().label(),
             autonomy = autonomy.label(),
+            selected_autonomy = self.yolo_mode.level().label(),
             sandbox = %sandbox_posture,
             decision,
             reason,
@@ -401,8 +463,10 @@ impl AuthorizationLedger {
         } else {
             "off"
         };
-        let network = if self.sandbox.deny_network() {
+        let network = if self.sandbox.process_network_denied() {
             "deny"
+        } else if self.sandbox.deny_network() {
+            "unenforced"
         } else {
             "allow"
         };
@@ -517,18 +581,26 @@ impl ActionPolicy {
 
     /// Authorize the whole plan before its caller mutates state.
     pub(crate) async fn authorize(&self, plan: &ActionPlan) -> Result<()> {
+        self.authorize_with_diff(plan, None).await
+    }
+
+    pub(crate) async fn authorize_with_diff(
+        &self,
+        plan: &ActionPlan,
+        diff: Option<&crate::diff::FileDiff>,
+    ) -> Result<()> {
         if let Some(violation) = plan.scope_violation.as_deref() {
             anyhow::bail!("{violation}");
         }
-        let permission = self.permissions.check_one_detailed(plan.rule_key());
+        let _guard = self
+            .interaction
+            .approval_lock(plan.file_scope.as_deref().unwrap_or(plan.rule_key()))
+            .await;
+        let permission = match &plan.file_scope {
+            Some(scope) => self.permissions.file_permission(plan.rule_key(), scope),
+            None => self.permissions.check_one_detailed(plan.rule_key()),
+        };
         let level = self.yolo_mode.level();
-        if self.yolo_mode.is_enabled() {
-            self.ledger
-                .record(plan, permission, level, "allow", "yolo bypass")
-                .await;
-            return Ok(());
-        }
-
         match authorization_verdict(permission, plan.tier(), level) {
             AuthorizationVerdict::Deny => {
                 self.ledger
@@ -557,7 +629,7 @@ impl ActionPolicy {
                     .await;
                 Ok(())
             }
-            AuthorizationVerdict::NeedsPrompt => self.prompt(plan, permission, level).await,
+            AuthorizationVerdict::NeedsPrompt => self.prompt(plan, permission, level, diff).await,
         }
     }
 
@@ -566,11 +638,36 @@ impl ActionPolicy {
         plan: &ActionPlan,
         permission: PermissionMatch,
         level: ApprovalLevel,
+        diff: Option<&crate::diff::FileDiff>,
     ) -> Result<()> {
-        let command = plan.subject().to_string();
+        let mut command = plan.subject().to_string();
+        for alias in &plan.resolved_aliases {
+            command.push('\n');
+            command.push_str(alias);
+        }
+        if let Some(diff) = diff {
+            let stats = diff.stats();
+            command.push_str(&format!(
+                "\n\n[Diff preview] +{} -{}\n",
+                stats.added, stats.removed
+            ));
+            let mut remaining = 16_384;
+            for file in diff.files() {
+                let rendered = file.render_for_hook();
+                let clean = crate::util::ansi::strip_terminal_controls(&rendered);
+                let mut lines = clean.chars();
+                command.extend(lines.by_ref().take(remaining));
+                if lines.next().is_some() {
+                    command.push_str("\n[Preview truncated]");
+                    break;
+                }
+                remaining = remaining.saturating_sub(clean.chars().count());
+            }
+        }
         match self
             .interaction
             .request(move |request_id| InteractionRequest::Permission {
+                scope: plan.approval_scope(),
                 request_id,
                 command,
                 origin: None,
@@ -619,6 +716,11 @@ impl ActionPolicy {
         level: ApprovalLevel,
         decision: PermissionDecision,
     ) -> Result<()> {
+        let scope = || {
+            plan.file_scope
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("No file scope to remember"))
+        };
         match decision {
             PermissionDecision::AllowOnce => {
                 self.ledger
@@ -627,31 +729,37 @@ impl ActionPolicy {
                 Ok(())
             }
             PermissionDecision::AllowMatching => {
-                self.permissions.allow_for_session(plan.rule_key());
+                self.permissions.allow_for_session(scope()?);
                 self.ledger
                     .record(plan, permission, level, "allow", "user allowed for session")
                     .await;
                 Ok(())
             }
             PermissionDecision::AllowForProject => {
-                if let Err(error) = self.permissions.allow_for_project(plan.rule_key()).await {
-                    tracing::warn!(rule = plan.rule_key(), %error, "failed to persist mutation permission rule");
-                }
+                let saved = self.permissions.allow_for_project(scope()?).await;
+                let reason = AuthorizationLedger::saved_reason(
+                    &self.permissions,
+                    saved,
+                    "user allowed for project",
+                );
                 self.ledger
-                    .record(plan, permission, level, "allow", "user allowed for project")
+                    .record(plan, permission, level, "allow", reason)
                     .await;
                 Ok(())
             }
             PermissionDecision::DenyForProject => {
-                if let Err(error) = self.permissions.deny_for_project(plan.rule_key()).await {
-                    tracing::warn!(rule = plan.rule_key(), %error, "failed to persist mutation deny rule");
-                }
+                let saved = self.permissions.deny_for_project(scope()?).await;
+                let reason = AuthorizationLedger::saved_reason(
+                    &self.permissions,
+                    saved,
+                    "user denied for project",
+                );
                 self.ledger
-                    .record(plan, permission, level, "deny", "user denied for project")
+                    .record(plan, permission, level, "deny", reason)
                     .await;
                 anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }
-            PermissionDecision::Deny => {
+            PermissionDecision::Deny | PermissionDecision::AllowSimilar => {
                 self.ledger
                     .record(plan, permission, level, "deny", "user denied")
                     .await;
@@ -803,6 +911,114 @@ mod tests {
             .await
             .expect_err("scope is a hard boundary");
         assert!(error.to_string().contains("--scope"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_file_approvals_only_cover_the_same_canonical_set_and_effects() {
+        let permissions = PermissionManager::memory_only();
+        let (service, mut prompts) = InteractionService::new();
+        let service = Arc::new(service);
+        let policy = ActionPolicy::new(permissions.clone(), service.clone(), YoloMode::new());
+        let a = MutationTarget::new("alias", Path::new("/work/a"));
+        let b = mutation_target("/work/b");
+        let c = mutation_target("/work/c");
+        let first = ActionPlan::file_mutation("apply_patch", [&a, &b], []);
+        let reordered = ActionPlan::file_mutation("apply_patch", [&b, &a], []);
+        let other = ActionPlan::file_mutation("apply_patch", [&a, &c], []);
+        let removal = ActionPlan::file_mutation("apply_patch", [&a, &b], [ActionEffect::Delete]);
+        let answer = async {
+            let Some(InteractionRequest::Permission {
+                request_id,
+                command,
+                scope,
+                ..
+            }) = prompts.recv().await
+            else {
+                panic!("missing approval")
+            };
+            assert_eq!(scope, crate::interaction::ApprovalScope::Files);
+            assert!(command.contains("alias") && command.contains("/work/b"));
+            assert!(command.contains("Resolved") && command.contains("/work/a"));
+            service
+                .respond(
+                    request_id,
+                    InteractionOutcome::Permission(PermissionDecision::AllowMatching),
+                )
+                .await
+                .unwrap();
+        };
+        let (a, b, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(
+                policy.authorize(&first),
+                policy.authorize(&reordered),
+                answer
+            )
+        })
+        .await
+        .unwrap();
+        assert!(a.is_ok() && b.is_ok());
+        assert!(prompts.try_recv().is_err());
+        let headless = ActionPolicy::new(
+            permissions.clone(),
+            Arc::new(InteractionService::noninteractive()),
+            YoloMode::new(),
+        );
+        assert!(headless.authorize(&first).await.is_ok());
+        assert!(headless.authorize(&other).await.is_err());
+        assert!(headless.authorize(&removal).await.is_err());
+        assert_eq!(
+            removal.approval_scope(),
+            crate::interaction::ApprovalScope::Once
+        );
+        permissions.clear_session();
+        assert!(headless.authorize(&first).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_rule_storage_never_claims_project_or_session_approval() {
+        let ts = crate::storage::test_utils::TestStorage::new().await;
+        let id = ts.storage.ensure_project(ts.project_path()).await.unwrap();
+        let manager = PermissionManager::load(ts.storage.clone(), id)
+            .await
+            .unwrap();
+        ts.storage.close().await;
+        let result = manager
+            .allow_command_for_project(ts.project_path(), "echo sample")
+            .await;
+        assert!(result.is_err());
+        let reason =
+            AuthorizationLedger::saved_reason(&manager, result, "user allowed for project");
+        assert!(reason.contains("saving rule failed"));
+        assert!(manager.user_rules().is_empty());
+    }
+
+    #[tokio::test]
+    async fn exact_file_scope_survives_reload_without_authorizing_other_destinations() {
+        let ts = crate::storage::test_utils::TestStorage::new().await;
+        let id = ts.storage.ensure_project(ts.project_path()).await.unwrap();
+        let manager = PermissionManager::load(ts.storage.clone(), id)
+            .await
+            .unwrap();
+        let a = mutation_target("dir/[one].rs");
+        let b = mutation_target("dir/o.rs");
+        let first = ActionPlan::file_mutation("edit", [&a], []);
+        let other = ActionPlan::file_mutation("edit", [&b], []);
+        manager
+            .allow_for_project(first.file_scope.as_deref().unwrap())
+            .await
+            .unwrap();
+        let reloaded = PermissionManager::load(ts.storage.clone(), id)
+            .await
+            .unwrap();
+        let headless = ActionPolicy::new(
+            reloaded.clone(),
+            Arc::new(InteractionService::noninteractive()),
+            YoloMode::new(),
+        );
+        assert!(headless.authorize(&first).await.is_ok());
+        assert!(headless.authorize(&other).await.is_err());
+        reloaded.add_session_rule("mutation.edit", Permission::Deny);
+        assert!(headless.authorize(&first).await.is_err());
     }
 
     #[test]

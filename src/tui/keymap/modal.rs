@@ -63,6 +63,15 @@ const fn prompt_key_spec(family: PromptFamily) -> PromptKeySpec {
 /// q mirrors Esc — deny the pending request rather than close the modal
 /// silently and leave the requesting tool call hung on the interaction.
 pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> KeyIntent {
+    // Only a deliberate key press may answer a prompt. In particular, Ctrl+P
+    // must not persist a rule, nor a held Enter approve the next request.
+    if matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Esc)
+        && (key.kind != crossterm::event::KeyEventKind::Press
+            || !(key.modifiers - KeyModifiers::SHIFT).is_empty()
+            || (!matches!(key.code, KeyCode::Char(_)) && !key.modifiers.is_empty()))
+    {
+        return KeyIntent::Noop;
+    }
     let spec = prompt_key_spec(family);
     let decide = |decision| {
         KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {

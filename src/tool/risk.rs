@@ -63,7 +63,7 @@ pub(crate) enum ApprovalLevel {
     /// Auto-approve up to high risk (rm/push/installs/network); still
     /// project-confined and still stops at the destructive floor.
     AutoAccept,
-    /// No guardrails: allow everything, unconfined paths, no floor, no
+    /// No autonomy ceiling. Retain explicit denies and sandbox. No
     /// read-before-write. The deliberate escape hatch.
     Yolo,
 }
@@ -87,8 +87,27 @@ impl ApprovalLevel {
             Self::Conservative => "auto-approve read-only actions",
             Self::Balanced => "auto-approve builds, tests, commits",
             Self::AutoAccept => "also rm, push, installs, network",
-            Self::Yolo => "no guardrails — the escape hatch",
+            Self::Yolo => "skip risk prompts, keep denies and sandbox",
         }
+    }
+
+    /// High-risk shell auto-approval requires an active OS boundary.
+    pub(crate) fn for_bash(self, confined: bool) -> Self {
+        if self == Self::AutoAccept && !confined {
+            Self::Balanced
+        } else {
+            self
+        }
+    }
+
+    /// Prefer a displayed session scope over a one-shot approval for known
+    /// command variants. Sandbox exceptions have a higher threshold.
+    pub(crate) fn prefers_variants(self) -> bool {
+        self >= Self::Balanced
+    }
+
+    pub(crate) fn prefers_sandbox_variants(self) -> bool {
+        self >= Self::AutoAccept
     }
 
     /// Highest tier auto-approved at this level, or `None` for `Ask`.
@@ -235,12 +254,53 @@ pub(super) fn segment_structural_tier(command: &str) -> Option<RiskTier> {
     if pipes_into_shell(&words) {
         return Some(RiskTier::Destructive);
     }
-    let redirect = redirect_tier(&words);
-    let prog_index = effective_program_index(&words);
+    file_write_tier(&words)
+}
+
+/// Report recognized file writes separately from unknown command effects.
+/// This is for display only. Approval still uses the full risk analysis.
+pub(crate) fn bash_writes_files(analysis: &CommandAnalysis) -> bool {
+    analysis.permission_commands().iter().any(|segment| {
+        let lower = segment.to_lowercase();
+        file_write_tier(&lower.split_whitespace().collect::<Vec<_>>()).is_some()
+    })
+}
+
+fn file_write_tier(words: &[&str]) -> Option<RiskTier> {
+    let redirect = redirect_tier(words);
+    let prog_index = effective_program_index(words);
     let write_target = words
         .get(prog_index)
         .and_then(|prog| file_write_target_tier(prog, &words[prog_index..]));
     redirect.into_iter().chain(write_target).max()
+}
+
+/// Explain a segment already classified at the always-ask floor. This is
+/// descriptive only and never changes the verdict.
+pub(super) fn floor_reason(segment: &str) -> &'static str {
+    let lower = segment.to_ascii_lowercase();
+    let words: Vec<_> = lower.split_whitespace().collect();
+    let idx = effective_program_index(&words);
+    let Some(program) = words.get(idx) else {
+        return "unrecognized command";
+    };
+    let prog = executable_basename(program);
+    if pipes_into_shell(&words) {
+        "pipe into a shell"
+    } else if is_destructive_shape(prog, &words[idx..], &lower) {
+        "potentially irreversible operation"
+    } else if program.contains('/') {
+        "executable selected by path"
+    } else if matches!(
+        prog,
+        "python" | "python3" | "node" | "ruby" | "perl" | "sh" | "zsh" | "bash" | "awk"
+    ) {
+        "interpreter can execute arbitrary code"
+    } else if matches!(prog, "sudo" | "su" | "pkexec") {
+        "elevated privileges"
+    } else {
+        "command effects cannot be verified"
+    }
 }
 
 /// Classify one already-extracted permission string, including its structural
@@ -346,6 +406,9 @@ fn classify_invocation(prog: &str, effective: &[&str], lower: &str) -> RiskTier 
     // A version flag does not constrain an arbitrary executable. Restrict the
     // convenience shortcut to familiar bare program names; explicit paths may
     // point to project scripts, including scripts named after common tools.
+    if matches!(effective, [_, "-v"] if matches!(prog, "node" | "npm" | "pnpm" | "yarn" | "bun")) {
+        return RiskTier::ReadOnly;
+    }
     if matches!(effective, [_, "--version"]) {
         const VERSION_COMMANDS: &[&str] = &[
             "bash", "bun", "cargo", "cmake", "curl", "docker", "fd", "gh", "git", "go", "java",
@@ -394,6 +457,10 @@ fn classify_invocation(prog: &str, effective: &[&str], lower: &str) -> RiskTier 
         return RiskTier::Destructive;
     }
 
+    if is_package_listing(prog, &effective[1..]) {
+        return RiskTier::ReadOnly;
+    }
+
     // Known file-writing helpers are only routine when their write targets stay
     // in the project. Escalate the same target shapes write-redirects do, so
     // `cp payload ~/.ssh/authorized_keys` and `mkdir /tmp/x` can't ride through
@@ -415,10 +482,26 @@ fn classify_invocation(prog: &str, effective: &[&str], lower: &str) -> RiskTier 
 
     classify_effects(prog, effective)
 }
+/// Only built-in listing commands with known output and depth switches.
+/// Keep session grants and automatic classification on the same grammar.
+pub(in crate::tool) fn is_package_listing(program: &str, args: &[&str]) -> bool {
+    let ["ls" | "list", flags @ ..] = args else {
+        return false;
+    };
+    matches!(program, "npm" | "pnpm")
+        && flags.iter().all(|flag| {
+            matches!(
+                *flag,
+                "--depth=0" | "--json" | "--long" | "--all" | "--short" | "--offline"
+            )
+        })
+}
+
 fn classify_effects(prog: &str, effective: &[&str]) -> RiskTier {
     // Network egress.
     const NETWORK: &[&str] = &[
-        "curl", "wget", "scp", "sftp", "ssh", "rsync", "nc", "ncat", "ftp", "telnet",
+        "curl", "wget", "http", "https", "xh", "xhs", "scp", "sftp", "ssh", "rsync", "nc", "ncat",
+        "ftp", "telnet",
     ];
     if NETWORK.contains(&prog) {
         return RiskTier::High;
@@ -438,9 +521,19 @@ fn classify_effects(prog: &str, effective: &[&str]) -> RiskTier {
         return RiskTier::ReadOnly;
     }
 
-    // `find` that mutates (`-delete`) or spawns commands (`-exec …`) is not a
-    // read-only query; classify the *whole* `find` as high rather than letting
-    // it ride the `find` ∈ read-only fast path below.
+    // Search flags that launch a helper are code execution, even when the
+    // rest of the invocation looks like an ordinary workspace inspection.
+    if (prog == "rg"
+        && effective
+            .iter()
+            .any(|arg| *arg == "--pre" || arg.starts_with("--pre=")))
+        || (prog == "fd"
+            && effective.iter().any(|arg| {
+                arg.starts_with("--exec") || (is_short_option_token(arg) && arg.contains('x'))
+            }))
+    {
+        return RiskTier::Destructive;
+    }
     if prog == "find" && find_is_mutating(effective) {
         return RiskTier::High;
     }
@@ -1129,6 +1222,14 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
     let sub = sub?;
     let position = words.iter().position(|word| *word == sub)?;
     let after = &words[position + 1..];
+    // Only classify these extra listings as ordinary reads in the current
+    // repository. A global option can change the repository or load config.
+    if (matches!(sub, "ls-tree" | "rev-list")
+        || (sub == "worktree" && after.first() == Some(&"list")))
+        && !matches!(&words[1..position], [] | ["--no-pager"])
+    {
+        return Some(RiskTier::Destructive);
+    }
     if matches!(sub, "fetch" | "ls-remote")
         && (words[1..position]
             .iter()
@@ -1147,8 +1248,43 @@ fn git_query_tier(sub: &str, after: &[&str]) -> Option<RiskTier> {
     let non_flag_args = after.iter().filter(|word| !word.starts_with('-')).count();
     let has_any = |flags: &[&str]| after.iter().any(|word| flags.contains(word));
 
+    if matches!(sub, "diff" | "log" | "show" | "rev-list")
+        && after
+            .iter()
+            .any(|arg| *arg == "--output" || arg.starts_with("--output="))
+    {
+        return Some(RiskTier::High);
+    }
     let tier = match sub {
         // Pure queries.
+        "worktree" if matches!(after, ["list", flags @ ..] if flags.iter().all(|arg| matches!(*arg, "--porcelain" | "--verbose" | "-v" | "-z"))) => {
+            RiskTier::ReadOnly
+        }
+        "ls-tree" | "rev-list"
+            if after.iter().all(|arg| {
+                !arg.starts_with('-')
+                    || matches!(
+                        *arg,
+                        "-r" | "-l"
+                            | "--name-only"
+                            | "--long"
+                            | "--full-tree"
+                            | "--count"
+                            | "--all"
+                            | "--oneline"
+                            | "--"
+                            | "-n"
+                            | "--max-count"
+                            | "--skip"
+                    )
+                    || ["-", "-n", "--max-count=", "--skip="].iter().any(|p| {
+                        arg.strip_prefix(p)
+                            .is_some_and(|n| n.parse::<u32>().is_ok())
+                    })
+            }) =>
+        {
+            RiskTier::ReadOnly
+        }
         "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "ls-files"
         | "rev-parse" | "grep" | "reflog" | "cat-file" | "whatchanged" | "cherry"
         | "count-objects" | "name-rev" | "merge-base" | "ls-remote" => RiskTier::ReadOnly,
@@ -1597,8 +1733,44 @@ fn command_has_prefix(prog: &str, args: &[&str], prefix: &[&str]) -> bool {
     }
 }
 
+/// A filter profile describes only the subset that can consume untrusted
+/// stdin offline. Other invocations still pass through ordinary risk checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamArguments {
+    None,
+    Flags(&'static str),
+    LineWindow,
+    Search,
+    JsonField,
+    Columns,
+}
+
+/// Keep each program in a single place for risk classification, local
+/// inspection and composition. No profile implies permission to open a file.
+pub(super) fn stream_arguments(program: &str) -> Option<StreamArguments> {
+    Some(match program {
+        "head" | "tail" => StreamArguments::LineWindow,
+        "grep" | "rg" => StreamArguments::Search,
+        "jq" => StreamArguments::JsonField,
+        "cut" => StreamArguments::Columns,
+        "sort" => StreamArguments::Flags("bdfinru"),
+        "uniq" => StreamArguments::Flags("cdiu"),
+        "wc" => StreamArguments::Flags("clmw"),
+        "cat" => StreamArguments::Flags("nbs"),
+        "cksum" | "sha1sum" | "sha256sum" | "sha512sum" | "b2sum" | "md5sum" | "nl" | "base64"
+        | "strings" | "hexdump" | "od" | "xxd" => StreamArguments::None,
+        _ => return None,
+    })
+}
+
+/// A literal local utility without arguments. Used only to retain confinement.
+pub(super) fn is_bare_local_read(command: &str) -> bool {
+    READ_ONLY_PROGS.contains(&command) || stream_arguments(command).is_some()
+}
+
 fn is_read_only(prog: &str, args: &[&str]) -> bool {
-    READ_ONLY_PROGS.contains(&prog)
+    is_bare_local_read(prog)
+        || matches!(prog, "cd" | "pushd" | "popd")
         || READ_ONLY_PREFIXES
             .iter()
             .any(|prefix| command_has_prefix(prog, args, prefix))
@@ -1607,77 +1779,10 @@ fn is_read_only(prog: &str, args: &[&str]) -> bool {
 // resolved by `effective_program_index` to the command it fronts. `printenv`
 // is secret exposure and classified `High` before this check.
 const READ_ONLY_PROGS: &[&str] = &[
-    "ls",
-    "pwd",
-    // Directory navigation builtins. They only move the shell's working
-    // directory and have no filesystem/network side effect of their own, so
-    // a routine `cd <dir> && <cmd>` should tier as `<cmd>` alone. This is
-    // safe because segments are tiered independently and combined with
-    // `max`: a dangerous follow-on (`cd x && rm -rf y`) keeps its own
-    // Destructive tier, so blessing `cd` never lowers a compound's ceiling.
-    "cd",
-    "pushd",
-    "popd",
-    "echo",
-    "cat",
-    "cut",
-    "tr",
-    "head",
-    "tail",
-    "wc",
-    "date",
-    "whoami",
-    "id",
-    "uname",
-    "hostname",
-    "df",
-    "du",
-    "free",
-    "uptime",
-    "ps",
-    "top",
-    "which",
-    "whereis",
-    "grep",
-    "rg",
-    "find",
-    "fd",
-    "tree",
-    "file",
-    "stat",
-    "diff",
-    "sed",
-    "sort",
-    "uniq",
-    "sha256sum",
-    "shasum",
-    "md5",
-    "md5sum",
-    "b2sum",
-    "sha1sum",
-    "sha512sum",
-    "cksum",
-    "true",
-    "false",
-    // Text/binary inspection that only writes to stdout.
-    "jq",
-    "xxd",
-    "hexdump",
-    "strings",
-    "nl",
-    "od",
-    "cmp",
-    "comm",
-    "column",
-    "paste",
-    "join",
-    "base64",
-    "basename",
-    "dirname",
-    "realpath",
-    "readlink",
-    "seq",
-    "expr",
+    "ls", "pwd", "echo", "tr", "date", "whoami", "id", "uname", "hostname", "df", "du", "free",
+    "uptime", "ps", "top", "which", "whereis", "find", "fd", "tree", "file", "stat", "diff", "sed",
+    "shasum", "md5", "true", "false", "cmp", "comm", "column", "paste", "join", "basename",
+    "dirname", "realpath", "readlink", "seq", "expr",
 ];
 // Git is deliberately absent: `git_tier` classifies every recognized git
 // form (a prefix like "git branch" would silently bless creation forms).
@@ -1706,7 +1811,7 @@ fn reads_sensitive_path(prog: &str, words: &[&str]) -> bool {
             .any(|word| looks_like_sensitive_path(word))
 }
 
-fn looks_like_sensitive_path(path: &str) -> bool {
+pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
     let normalized = path.trim_matches(['\'', '"']).replace('\\', "/");
     if normalized.starts_with('/')
         || normalized.starts_with('~')
@@ -1824,10 +1929,73 @@ fn is_medium_risk(prog: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::bash::command::analyze_command;
+
+    #[test]
+    fn permission_audit_preserves_all_five_thresholds() {
+        let mut asks = [0; 5];
+        for line in include_str!("approval_baseline.txt").lines() {
+            let (expected, rest) = line.split_once(' ').unwrap();
+            let (label, cmd) = rest.split_once(' ').unwrap();
+            let risk = classify_bash(&analyze_command(cmd.trim_start()));
+            assert_eq!(risk.label(), label, "{cmd}");
+            for (i, level) in ApprovalLevel::ALL.into_iter().enumerate() {
+                let allow = level.for_bash(true).auto_approves(risk);
+                assert_eq!(allow, expected.as_bytes()[i] == b'a', "{cmd} {level:?}");
+                asks[i] += usize::from(!allow);
+                let unconfined = level.for_bash(false);
+                assert_eq!(
+                    unconfined,
+                    if level == ApprovalLevel::AutoAccept {
+                        ApprovalLevel::Balanced
+                    } else {
+                        level
+                    }
+                );
+            }
+        }
+        assert_eq!(asks, [40, 16, 10, 4, 0]);
+    }
     use super::*;
 
     fn tier(command: &str) -> RiskTier {
         classify_bash(&analyze_command(command))
+    }
+
+    #[test]
+    fn routine_inspection_flags_and_effectful_variants_stay_distinct() {
+        for cmd in [
+            "node -v",
+            "npm -v",
+            "npm ls --depth=0",
+            "pnpm list --json",
+            "git worktree list --porcelain",
+            "git ls-tree HEAD",
+            "git rev-list --count HEAD",
+        ] {
+            assert_eq!(tier(cmd), RiskTier::ReadOnly, "{cmd}");
+        }
+        for cmd in [
+            "fd -x helper",
+            "fd -X helper",
+            "fd --exec helper",
+            "rg --pre tool x",
+            "rg --pre=tool x",
+        ] {
+            assert_eq!(tier(cmd), RiskTier::Destructive, "{cmd}");
+        }
+        for cmd in [
+            "git diff --output=out",
+            "git log --output out",
+            "git show --output=out",
+            "npm ls --unknown",
+            "node -v file.js",
+            "git rev-list --unknown HEAD",
+            "git -C other ls-tree HEAD",
+            "git -c key=value rev-list HEAD",
+            "git --git-dir=other worktree list",
+        ] {
+            assert!(tier(cmd) >= RiskTier::High, "{cmd}");
+        }
     }
 
     #[test]

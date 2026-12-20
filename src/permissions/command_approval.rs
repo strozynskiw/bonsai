@@ -62,7 +62,7 @@ impl CommandApproval {
     }
 }
 
-pub(super) fn fingerprint(cwd: &Path, command: &str) -> String {
+pub(crate) fn fingerprint(cwd: &Path, command: &str) -> String {
     let cwd = cwd.as_os_str().as_encoded_bytes();
     let mut hash = blake3::Hasher::new();
     hash.update(PREFIX.as_bytes());
@@ -74,6 +74,15 @@ pub(super) fn fingerprint(cwd: &Path, command: &str) -> String {
 
 /// Describe the granted command and directory without exposing storage keys.
 pub(crate) fn display_permission_pattern(pattern: &str) -> Cow<'_, str> {
+    if let Some((kind, rest)) = pattern.split_once(':')
+        && matches!(kind, "bonsai-files-v1" | "bonsai-exception-v1")
+        && let Some((_, label)) = rest.split_once(':')
+    {
+        return Cow::Borrowed(label);
+    }
+    if pattern.starts_with("mutation.") {
+        return Cow::Owned(format!("{pattern} (all matching files)"));
+    }
     match CommandApproval::decode(pattern) {
         Some(approval) => Cow::Owned(format!(
             "exact command in {}: {}",

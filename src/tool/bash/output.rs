@@ -29,7 +29,7 @@ const SMOL_LAST_OUTPUT_LINE_CHARS: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BashOutputBudget {
-    max_output_chars: usize,
+    pub(super) max_output_chars: usize,
     preview_chars: usize,
     live_output_preview_chars: usize,
     last_output_lines: usize,

@@ -14,7 +14,13 @@ pub(in crate::tui) fn open_permissions_manager(
 ) {
     let bash_rules = permissions.user_rules();
     let domain_rules = domain_permissions.user_rules();
-    let rows = crate::tui::permissions_manager::permission_manager_rows(&bash_rules, &domain_rules);
+    use crate::tui::permissions_manager::{RuleLane, row};
+    let mut rows =
+        crate::tui::permissions_manager::permission_manager_rows(&bash_rules, &domain_rules);
+    if let Some([mcp, hooks]) = permissions.extensions() {
+        rows.extend(mcp.user_rules().iter().map(|r| row(RuleLane::Mcp, r)));
+        rows.extend(hooks.user_rules().iter().map(|r| row(RuleLane::Hook, r)));
+    }
     let visible =
         crate::tui::permissions_manager::permission_manager_filtered(&rows, &filter).len();
     let cursor = cursor.min(visible.saturating_sub(1));
@@ -56,6 +62,19 @@ pub(super) async fn delete_selected_permission_rule(app: &mut AppState, deps: &R
     let (owner, sibling) = match row.lane {
         RuleLane::Bash => (&deps.permissions, &deps.domain_permissions),
         RuleLane::Domain => (&deps.domain_permissions, &deps.permissions),
+        RuleLane::Mcp | RuleLane::Hook => {
+            let Some([mcp, hooks]) = deps.permissions.extensions() else {
+                return;
+            };
+            (
+                if row.lane == RuleLane::Mcp {
+                    mcp
+                } else {
+                    hooks
+                },
+                &deps.permissions,
+            )
+        }
     };
 
     match row.id {
@@ -91,6 +110,13 @@ pub(super) async fn delete_selected_permission_rule(app: &mut AppState, deps: &R
         }
     }
 
+    if row.lane == RuleLane::Hook {
+        push_command_message(
+            app,
+            CommandOutputKind::Status,
+            "Rule removed. Restart Bonsai to unload an active hook.",
+        );
+    }
     open_permissions_manager(
         app,
         &deps.permissions,

@@ -3403,6 +3403,7 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
             .unwrap();
     let templates = [
         R::Permission {
+            scope: crate::interaction::ApprovalScope::ExactCommand,
             request_id: 0,
             command: "test".into(),
             origin: None,

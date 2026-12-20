@@ -31,7 +31,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use tokio::process::Command;
 
@@ -115,6 +115,66 @@ pub(crate) fn detect_backend() -> SandboxBackend {
     SandboxBackend::Unavailable
 }
 
+/// Auto and Deny enforce the same OS network block. Only Auto permits
+/// a validated anonymous operation to receive a first exception.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum NetworkMode {
+    Allow,
+    Deny,
+    Auto,
+}
+
+impl NetworkMode {
+    pub(crate) const LABELS: &'static [&'static str] = &["allow", "deny", "auto"];
+
+    pub(crate) fn label(self) -> &'static str {
+        Self::LABELS[self as usize]
+    }
+
+    pub(crate) fn parse(label: &str) -> Option<Self> {
+        match label {
+            "allow" | "off" => Some(Self::Allow),
+            "deny" | "on" => Some(Self::Deny),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Allow => Self::Deny,
+            Self::Deny => Self::Auto,
+            Self::Auto => Self::Allow,
+        }
+    }
+}
+
+/// Exact documentation hosts only. No wildcard or user-hosted subdomains.
+const DOCUMENTATION_HOSTS: &[&str] = &[
+    "doc.rust-lang.org",
+    "docs.rs",
+    "docs.python.org",
+    "docs.npmjs.com",
+    "nodejs.org",
+    "developer.mozilla.org",
+    "go.dev",
+    "pkg.go.dev",
+    "git-scm.com",
+    "docs.github.com",
+    "docs.gitlab.com",
+    "docs.docker.com",
+    "kubernetes.io",
+    "react.dev",
+    "www.typescriptlang.org",
+    "docs.oracle.com",
+    "learn.microsoft.com",
+    "docs.gradle.org",
+    "maven.apache.org",
+    "www.postgresql.org",
+    "sqlite.org",
+];
+
 /// The live sandbox state, cheaply cloneable and shared across the spawn sites
 /// and the agent (mirrors [`crate::yolo::YoloMode`]). Toggling `enabled` /
 /// `deny_network` is visible to every holder immediately.
@@ -126,8 +186,10 @@ pub(crate) struct CommandSandbox {
 #[derive(Debug)]
 struct Inner {
     backend: SandboxBackend,
+    revision: AtomicU64,
     enabled: AtomicBool,
-    deny_network: AtomicBool,
+    network: AtomicU8,
+    auto_https_hosts: Option<Vec<String>>,
     /// Owned for the sandbox lifetime so concurrent sessions never share temp
     /// scratch space. Dropping the last sandbox handle removes the directory.
     private_temp: Option<tempfile::TempDir>,
@@ -167,7 +229,11 @@ impl CommandSandbox {
     ) -> Self {
         let backend_available = backend.is_available();
         let want_enabled = env_flag("BONSAI_SANDBOX").unwrap_or(backend_available);
-        let deny_network = env_deny_network().or(config.deny_network).unwrap_or(true);
+        let network = match env_deny_network().or(config.deny_network) {
+            Some(true) => NetworkMode::Deny,
+            Some(false) => NetworkMode::Allow,
+            None => NetworkMode::Auto,
+        };
         let private_temp = tempfile::Builder::new()
             .prefix("bonsai-session-")
             .tempdir()
@@ -191,8 +257,10 @@ impl CommandSandbox {
         Self {
             inner: Arc::new(Inner {
                 backend,
+                revision: AtomicU64::new(0),
                 enabled: AtomicBool::new(want_enabled && backend_available),
-                deny_network: AtomicBool::new(deny_network),
+                network: AtomicU8::new(network as u8),
+                auto_https_hosts: config.auto_https_hosts.clone(),
                 private_temp,
                 writable_roots,
             }),
@@ -210,8 +278,10 @@ impl CommandSandbox {
         Self {
             inner: Arc::new(Inner {
                 backend: SandboxBackend::Unavailable,
+                revision: AtomicU64::new(0),
                 enabled: AtomicBool::new(false),
-                deny_network: AtomicBool::new(false),
+                network: AtomicU8::new(NetworkMode::Allow as u8),
+                auto_https_hosts: None,
                 private_temp: None,
                 writable_roots: Vec::new(),
             }),
@@ -227,15 +297,101 @@ impl CommandSandbox {
     }
 
     pub(crate) fn set_enabled(&self, on: bool) {
-        self.inner.enabled.store(on, Ordering::Relaxed);
+        if self.inner.enabled.swap(on, Ordering::AcqRel) != on {
+            self.inner.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn network_mode(&self) -> NetworkMode {
+        match self.inner.network.load(Ordering::Acquire) {
+            n if n == NetworkMode::Allow as u8 => NetworkMode::Allow,
+            n if n == NetworkMode::Auto as u8 => NetworkMode::Auto,
+            _ => NetworkMode::Deny,
+        }
     }
 
     pub(crate) fn deny_network(&self) -> bool {
-        self.inner.deny_network.load(Ordering::Relaxed)
+        self.network_mode() != NetworkMode::Allow
     }
 
+    #[cfg(test)]
     pub(crate) fn set_deny_network(&self, on: bool) {
-        self.inner.deny_network.store(on, Ordering::Relaxed);
+        self.set_network_mode(if on {
+            NetworkMode::Deny
+        } else {
+            NetworkMode::Allow
+        });
+    }
+
+    pub(crate) fn set_network_mode(&self, mode: NetworkMode) {
+        if self.inner.network.swap(mode as u8, Ordering::AcqRel) != mode as u8 {
+            self.inner.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn auto_https_enabled(&self) -> bool {
+        self.network_mode() == NetworkMode::Auto && self.auto_https_available()
+    }
+
+    pub(crate) fn auto_https_available(&self) -> bool {
+        self.process_network_denied()
+            && self
+                .inner
+                .auto_https_hosts
+                .as_ref()
+                .is_none_or(|hosts| !hosts.is_empty())
+    }
+
+    /// Check only the destination. The command gate must also validate the
+    /// request shape, caller, autonomy and both sets of permission rules.
+    pub(crate) fn auto_https_host(&self, host: &str) -> bool {
+        self.auto_https_enabled()
+            && match &self.inner.auto_https_hosts {
+                None => DOCUMENTATION_HOSTS.contains(&host),
+                Some(hosts) => hosts.iter().any(|entry| entry.eq_ignore_ascii_case(host)),
+            }
+    }
+
+    /// Fixed public service endpoints are separate from the free-form URL
+    /// list. An operator replacement, including an empty list, restricts both.
+    pub(crate) fn auto_service_host(&self, host: &str) -> bool {
+        self.auto_https_enabled()
+            && matches!(
+                host,
+                "api.github.com"
+                    | "registry.npmjs.org"
+                    | "static.crates.io"
+                    | "github.com"
+                    | "gitlab.com"
+            )
+            && (self.inner.auto_https_hosts.is_none() || self.auto_https_host(host))
+    }
+
+    /// Invalidate temporary exceptions even when a toggle is switched back.
+    pub(crate) fn revision(&self) -> u64 {
+        self.inner.revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn process_network_denied(&self) -> bool {
+        self.is_active() && self.deny_network() && self.inner.backend.supports_network_deny()
+    }
+
+    pub(crate) fn network_summary(&self) -> &'static str {
+        if self.process_network_denied() {
+            if self.auto_https_enabled() {
+                "project network blocked · selected HTTPS at high autonomy"
+            } else if self.network_mode() == NetworkMode::Auto {
+                "process network blocked · automatic HTTPS unavailable"
+            } else {
+                "process and built-in network blocked"
+            }
+        } else if self.is_active() && self.deny_network() {
+            "process block unenforced, built-in network blocked"
+        } else if self.deny_network() {
+            "network allowed (block inactive)"
+        } else {
+            "network allowed"
+        }
     }
 
     /// Whether confinement will be applied for the next spawn — purely a function
@@ -306,6 +462,47 @@ impl CommandSandbox {
         };
         self.configure_temp_environment(&mut command);
         (command, decision)
+    }
+
+    /// Run a system filter on stdin. The request supplies argv separately.
+    /// No writable project/cache roots, shell startup environment or network.
+    pub(crate) fn offline_filter(&self) -> Option<Command> {
+        if !self.auto_https_enabled() {
+            return None;
+        }
+        let policy = SandboxPolicy {
+            writable_roots: Vec::new(),
+            deny_network: true,
+        };
+        let (mut cmd, decision) =
+            self.wrap_active("/bin/sh", r#"exec "$@""#, Path::new("/"), &policy)?;
+        if !decision.confined || !decision.network_denied {
+            return None;
+        }
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .arg("--");
+        Some(cmd)
+    }
+
+    /// Run a fixed downloader in a private staging directory. Never fall
+    /// back to the session's broader writable roots or a plain command.
+    pub(crate) fn staged_download(
+        &self,
+        script: &str,
+        scratch: &Path,
+    ) -> Option<(Command, SpawnDecision)> {
+        if !self.auto_https_enabled()
+            || scratch.parent()? != self.temp_dir()?.canonicalize().ok()?
+        {
+            return None;
+        }
+        let policy = SandboxPolicy {
+            writable_roots: vec![scratch.to_owned()],
+            deny_network: false,
+        };
+        self.wrap_active("/bin/sh", script, scratch, &policy)
     }
 
     /// Build the same `shell -c <script>` command WITHOUT the sandbox wrapper,

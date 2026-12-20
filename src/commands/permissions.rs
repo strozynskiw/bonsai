@@ -89,7 +89,7 @@ pub(crate) fn format_permission_rules(
     out
 }
 
-fn append_rule_line(out: &mut String, rule: &RuleView) {
+pub(crate) fn append_rule_line(out: &mut String, rule: &RuleView) {
     let id = rule
         .id
         .map(|id| format!("#{id} "))

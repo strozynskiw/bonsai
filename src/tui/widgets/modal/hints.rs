@@ -88,6 +88,67 @@ pub(super) const REVIEW_SCOPE_HINTS: &[(&str, &str)] =
     &[("Up/Down", "move"), ("Enter", "review"), ("Esc", "cancel")];
 
 /// Approval prompts that may be granted for the whole project.
+pub(super) const APPROVAL_ONCE: &[(&str, &str)] = &[("A/Enter", "once"), ("D/Esc", "deny")];
+pub(super) const APPROVAL_FAMILY: &[(&str, &str)] = &[
+    ("A/Enter", "once"),
+    ("S", "exact"),
+    ("F", "similar"),
+    ("P", "project"),
+    ("D/Esc", "deny"),
+    ("N", "never"),
+];
+pub(super) fn permission_hints(
+    scope: crate::interaction::ApprovalScope,
+) -> &'static [(&'static str, &'static str)] {
+    use crate::interaction::ApprovalScope;
+    match scope {
+        ApprovalScope::SuggestedFamily(_) => &[
+            ("Enter/F", "similar"),
+            ("A", "once"),
+            ("S", "exact"),
+            ("P", "project"),
+            ("D/Esc", "deny"),
+            ("N", "never"),
+        ],
+        ApprovalScope::SuggestedHttpsRead => &[
+            ("Enter/S", "resource this session"),
+            ("A", "once"),
+            ("D/Esc", "deny"),
+        ],
+        ApprovalScope::CommandFamily(_) => APPROVAL_FAMILY,
+        ApprovalScope::Once => APPROVAL_ONCE,
+        _ => approval_hints(scope.project()),
+    }
+}
+
+pub(super) fn sandbox_hints(
+    kind: crate::interaction::SandboxEscalationKind,
+) -> &'static [(&'static str, &'static str)] {
+    use crate::interaction::{SandboxAccess, SandboxEscalationKind};
+    match kind {
+        SandboxEscalationKind::Family {
+            access: SandboxAccess::Network,
+            ..
+        } => &[
+            ("Enter", "network for similar"),
+            ("A", "escape once"),
+            ("S", "exact escape"),
+            ("D/Esc", "deny"),
+        ],
+        SandboxEscalationKind::Family {
+            access: SandboxAccess::Outside,
+            ..
+        } => &[
+            ("Enter", "escape similar"),
+            ("A", "once"),
+            ("S", "exact"),
+            ("D/Esc", "deny"),
+        ],
+        _ if kind.session() => approval_hints(false),
+        _ => APPROVAL_ONCE,
+    }
+}
+
 const APPROVAL_PROJECT: &[(&str, &str)] = &[
     ("A/Enter", "once"),
     ("S", "session"),
@@ -442,11 +503,11 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
 }
 fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str, &'static str)] {
     match detail {
-        DetailModal::PermissionPrompt { .. }
-        | DetailModal::WebDomainPrompt { .. }
+        DetailModal::PermissionPrompt { scope, .. } => permission_hints(*scope),
+        DetailModal::WebDomainPrompt { .. }
         | DetailModal::ExtensionToolPrompt { .. }
         | DetailModal::HookTrustPrompt { .. } => approval_hints(true),
-        DetailModal::SandboxEscalationPrompt { .. } => approval_hints(false),
+        DetailModal::SandboxEscalationPrompt { kind, .. } => sandbox_hints(*kind),
         DetailModal::QuestionPrompt { multiple, .. } => question_hints(*multiple),
         DetailModal::ApiKeyPrompt { provider_id, .. } => api_key_hints(app, provider_id),
         DetailModal::Help => HELP_KEYS_HINTS,

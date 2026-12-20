@@ -57,6 +57,67 @@ for (const decisions of [['allow_once', 'deny'], ['deny'], ['allow_for_project',
   assert.deepEqual(labels(primary), decisions.includes('allow_once') ? ['Allow once'] : []);
 }
 
+{
+  const variants = {
+    ...request, scope: 'command_family', family: 'Same Cargo test targets, name filter and output may vary',
+    decisions: ['allow_once', 'allow_matching', 'allow_similar', 'allow_for_project', 'deny_for_project', 'deny'],
+  };
+  const sent = [];
+  const prompt = renderPrompt(variants, (req, value) => sent.push([req, value]));
+  assert.ok(prompt.querySelector('.head').querySelector('.detail').textContent.includes(variants.family));
+  const buttons = prompt.querySelector('.actions').children.filter(n => n.tag === 'button');
+  assert.deepEqual(labels(buttons), ['Allow once', 'Allow similar this session', 'Deny']);
+  assert.ok(labels(prompt.all('details')[0].all('button')).includes('This exact command this session'));
+  await buttons[1].click();
+  assert.deepEqual(sent, [[variants, { kind: 'permission', decision: 'allow_similar' }]]);
+}
+
+// The preferred button sends the displayed session scope. Once stays distinct.
+for (const [kind, scope, access, recommended, expected] of [
+  ['permission', 'command_family', null, 'allow_similar', 'Allow similar this session'],
+  ['permission', 'https_read', null, 'allow_matching', 'Allow in this session'],
+  ['sandbox', null, 'network', 'allow_similar', 'Network for similar commands this session'],
+  ['sandbox', null, 'outside', 'allow_similar', 'Run similar outside this session'],
+]) {
+  const request = { kind, scope, command: 'test', family: 'Same target', similar_access: access,
+    recommended_decision: recommended, decisions: ['allow_once', recommended, 'deny'] };
+  const sent = [];
+  const prompt = renderPrompt(request, (_, value) => sent.push(value));
+  const buttons = prompt.all('button');
+  assert.equal(buttons[0].textContent, expected);
+  assert.ok(buttons[0].className.includes('primary'));
+  assert.ok(!buttons[1].className.includes('primary'));
+  if (access) assert.match(prompt.querySelector('.head').querySelector('.detail').textContent, /Same target/);
+  await buttons[0].click();
+  assert.deepEqual(sent, [{kind, decision: recommended}]);
+}
+
+// A scoped read grants the HTTP client access to a resource, never the shell.
+{
+  const read = {
+    ...request, scope: 'https_read', command: 'GET https://docs.example.org/guide?page=1',
+    decisions: ['allow_once', 'allow_matching', 'deny'],
+  };
+  const sent = [];
+  const prompt = renderPrompt(read, (req, value) => sent.push([req, value]));
+  assert.match(prompt['aria-label'], /anonymous HTTPS read/);
+  assert.equal(prompt.querySelector('.target').textContent, read.command);
+  assert.equal(prompt.all('details').length, 0);
+  assert.deepEqual(labels(prompt.all('button')), ['Allow once', 'Allow in this session', 'Deny']);
+  await prompt.all('button')[1].click();
+  assert.deepEqual(sent, [[read, { kind: 'permission', decision: 'allow_matching' }]]);
+}
+
+{
+  const command = 'edit: "file.txt" [workspace-write]\n\n[Diff preview] +1 -0\n+hello';
+  const files = renderPrompt({ ...request, scope: 'files', command }, assert.fail);
+  assert.match(files.querySelector('.head').querySelector('.detail').textContent, /listed targets and effects/);
+  assert.equal(files.querySelector('.target').textContent, command);
+  const once = renderPrompt({ ...request, scope: 'once', decisions: ['allow_once', 'deny'] }, assert.fail);
+  assert.match(once.querySelector('.head').querySelector('.detail').textContent, /Confirmation required every time/);
+  assert.deepEqual(labels(once.all('button')), ['Allow once', 'Deny']);
+}
+
 // An unrelated prompt changing must not reset the question under review.
 const container = new Element('div');
 const question = { kind: 'question', request_id: 8, prompt: 'Pick', multiple: true, options: [{ label: 'A' }] };

@@ -421,6 +421,7 @@ impl AppState {
     /// Opens `kind` as the active modal: resets the body scroll, records where focus returns on close, and moves focus into
     /// the modal.
     pub(crate) fn open_modal(&mut self, kind: ModalKind, return_to: ModalReturn) {
+        self.modal_ui.confirmation = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_return_focus = match return_to {
             ModalReturn::Input => None,
@@ -439,6 +440,7 @@ impl AppState {
     /// Closes the active modal and returns focus to the target recorded by
     /// [`Self::open_modal`]. Drops the modal draft and clears its body caches.
     pub(crate) fn dismiss_modal(&mut self) {
+        self.modal_ui.confirmation = None;
         self.modal = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_selection = None;

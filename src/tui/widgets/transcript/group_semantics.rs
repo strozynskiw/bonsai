@@ -11,6 +11,7 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExecutionPhase {
     Inspect,
+    Run,
     Edit,
     Verify,
     Recover,
@@ -22,6 +23,7 @@ impl ExecutionPhase {
     const fn label(self) -> &'static str {
         match self {
             Self::Inspect => "Inspect",
+            Self::Run => "Run",
             Self::Edit => "Edit",
             Self::Verify => "Verify",
             Self::Recover => "Recover",
@@ -74,7 +76,7 @@ impl ExecutionGroupSemantics {
         if self.added_lines > 0 || self.removed_lines > 0 {
             parts.push(format!("+{} -{}", self.added_lines, self.removed_lines));
         }
-        if hidden_tools > 0 {
+        if hidden_tools > 0 && hidden_tools < self.total {
             parts.push(format!(
                 "+{} more {}",
                 hidden_tools,
@@ -94,6 +96,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
     let mut edited_files = BTreeSet::new();
     let mut command_labels = Vec::new();
     let mut has_edit = false;
+    let mut has_command = false;
     let mut has_verify = false;
     let mut all_summary = !group.tools.is_empty();
     let mut all_questions = !group.tools.is_empty();
@@ -108,6 +111,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         has_edit |=
             class.has_edit && (succeeded_call || matches!(activity.status, ToolStatus::Running));
         has_verify |= class.has_verify;
+        has_command |= class.has_command;
         all_summary &= class.is_summary;
         all_questions &= activity.name == "question";
 
@@ -158,6 +162,8 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         ExecutionPhase::Verify
     } else if failed > 0 {
         ExecutionPhase::Recover
+    } else if has_command {
+        ExecutionPhase::Run
     } else if all_summary {
         ExecutionPhase::Summarize
     } else {
@@ -181,6 +187,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActivityClass {
+    has_command: bool,
     has_edit: bool,
     has_verify: bool,
     is_summary: bool,
@@ -188,6 +195,7 @@ struct ActivityClass {
 
 fn classify_activity(activity: &ToolActivity) -> ActivityClass {
     let mut class = ActivityClass {
+        has_command: activity.name == "bash",
         has_edit: matches!(activity.name.as_str(), "edit" | "write") || activity.diff.is_some(),
         has_verify: matches!(activity.name.as_str(), "diagnostics"),
         is_summary: is_summary_tool(&activity.name),
@@ -195,8 +203,14 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
 
     if activity.name == "bash"
         && let Some(command) = bash_command_from_args(&activity.arguments)
-        && let Some(workflow) = classify_command_workflow(&command)
     {
+        let analysis = crate::tool::analyze_bash_command(&command);
+        class.has_edit |= crate::tool::bash_writes_files(&analysis);
+        class.has_command =
+            crate::tool::classify_bash(&analysis) != crate::tool::RiskTier::ReadOnly;
+        let Some(workflow) = classify_command_workflow(&command) else {
+            return class;
+        };
         class.has_verify = matches!(
             workflow,
             CommandWorkflow::Lint
@@ -205,7 +219,7 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
                 | CommandWorkflow::Check
                 | CommandWorkflow::Git
         );
-        class.has_edit =
+        class.has_edit |=
             matches!(workflow, CommandWorkflow::Format) && !command.contains("--check");
     }
 
@@ -371,6 +385,36 @@ mod tests {
             id: 1,
             finished_at: Some(Instant::now()),
             tools,
+        }
+    }
+
+    #[test]
+    fn shell_phase_describes_redirects_and_unknown_commands() {
+        for (command, status, expected) in [
+            ("echo hello", ToolStatus::Succeeded, ExecutionPhase::Inspect),
+            (
+                "cat src/info.txt",
+                ToolStatus::Succeeded,
+                ExecutionPhase::Inspect,
+            ),
+            (
+                "echo wpis >> licznik.txt",
+                ToolStatus::Succeeded,
+                ExecutionPhase::Edit,
+            ),
+            (
+                "echo wpis >> licznik.txt",
+                ToolStatus::Failed,
+                ExecutionPhase::Recover,
+            ),
+            ("custom-program", ToolStatus::Succeeded, ExecutionPhase::Run),
+        ] {
+            let args = serde_json::json!({"command":command}).to_string();
+            assert_eq!(
+                summarize_group(&group(vec![activity("bash", &args, status)])).phase,
+                expected,
+                "{command}"
+            );
         }
     }
 

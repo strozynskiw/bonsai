@@ -4,13 +4,7 @@ use super::picker_common::pad_ascii;
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-/// Which approval scopes an [`ConfirmPrompt`] offers. Every prompt allows
-/// once/session/deny; `project` adds a persistent per-project rule (the
-/// sandbox-escalation prompt is the one that never offers it — bypassing the
-/// enforcement floor is never made sticky).
-pub(super) struct ApprovalScopes {
-    pub project: bool,
-}
+type ApprovalScopes = &'static [(&'static str, &'static str)];
 
 /// A one-shot approval dialog: a heading, optional dim subtitle lines, a body,
 /// and a scoped once/session/(project/)deny footer. The five approval prompts
@@ -26,7 +20,7 @@ pub(super) struct ConfirmPrompt {
 }
 
 pub(super) fn approval_footer(scopes: &ApprovalScopes) -> Vec<Line<'static>> {
-    vec![footer_hint_line(approval_hints(scopes.project))]
+    vec![footer_hint_line(scopes)]
 }
 
 /// The fixed header above a confirm prompt: the decision, then its subtitles.
@@ -58,6 +52,17 @@ pub(super) fn render_confirm_prompt(
     modal_scroll: u16,
 ) {
     let header_lines = confirm_prompt_header_lines(prompt);
+    let footer = match app.modal_ui.confirmation {
+        Some(crate::tui::event::PendingConfirmation::Project { decision, .. }) => {
+            let rule = if decision == crate::tui::event::PromptDecision::AllowProject {
+                "save project allow rule"
+            } else {
+                "save project deny rule"
+            };
+            vec![footer_hint_line(&[("Y", rule), ("Esc", "back")])]
+        }
+        _ => approval_footer(&prompt.scopes),
+    };
     render_scrollable_modal(
         f,
         area,
@@ -65,7 +70,7 @@ pub(super) fn render_confirm_prompt(
         ModalLines {
             header: &header_lines,
             body: &prompt.body,
-            footer: &approval_footer(&prompt.scopes),
+            footer: &footer,
         },
         ModalScrollView {
             scroll: modal_scroll,
@@ -103,22 +108,68 @@ fn approval_subtitle(origin: Option<&str>, explanation: &str) -> Vec<Line<'stati
     subtitle
 }
 
-pub(super) fn permission_prompt(command: &str, origin: Option<&str>) -> ConfirmPrompt {
+pub(super) fn permission_prompt(
+    command: &str,
+    origin: Option<&str>,
+    scope: crate::interaction::ApprovalScope,
+) -> ConfirmPrompt {
+    use crate::interaction::ApprovalScope;
+    let (heading, explanation) = match scope {
+        ApprovalScope::Files => (
+            "Allow this file change?",
+            "S/P/N apply only to these targets and effects.",
+        ),
+        ApprovalScope::SuggestedHttpsRead => (
+            "Allow an anonymous HTTPS read?",
+            "Enter covers this resource for this session. A runs once.",
+        ),
+        ApprovalScope::HttpsRead => (
+            "Allow an anonymous HTTPS read?",
+            "Bonsai HTTP client · no shell or redirects · S covers this resource only.",
+        ),
+        ApprovalScope::Once => (
+            "Allow this action once?",
+            "This action requires confirmation on every run.",
+        ),
+        ApprovalScope::SuggestedFamily(_) => (
+            "Allow this command and similar variants?",
+            "Enter covers variants here this session. A runs once. S/P/N stay exact.",
+        ),
+        ApprovalScope::CommandFamily(_) => (
+            "Allow this command to run?",
+            "S/P/N stay exact. F covers similar commands here for this session.",
+        ),
+        ApprovalScope::ExactCommand => (
+            "Allow this command to run?",
+            "S/P/N apply to this exact command in this directory.",
+        ),
+    };
+    let mut subtitle = approval_subtitle(origin, explanation);
+    if let Some(detail) = scope.family() {
+        let shortcut = if scope.recommends_reuse() {
+            "Enter"
+        } else {
+            "F"
+        };
+        subtitle.push(Line::from(Span::styled(
+            format!("{shortcut} · {detail}"),
+            theme::body(theme::palette().todo),
+        )));
+    }
     ConfirmPrompt {
         title: "Permission",
-        heading: Line::from(Span::styled(
-            "Allow this command to run?",
-            theme::label(theme::palette().tool),
-        )),
-        subtitle: approval_subtitle(
-            origin,
-            "Runs exactly this command, then returns to the conversation.",
-        ),
-        body: vec![Line::from(Span::styled(
-            command.to_string(),
-            theme::body(theme::palette().text),
-        ))],
-        scopes: ApprovalScopes { project: true },
+        heading: Line::from(Span::styled(heading, theme::label(theme::palette().tool))),
+        subtitle,
+        body: command
+            .lines()
+            .map(|line| {
+                Line::from(Span::styled(
+                    line.to_string(),
+                    theme::body(theme::palette().text),
+                ))
+            })
+            .collect(),
+        scopes: super::hints::permission_hints(scope),
     }
 }
 
@@ -127,20 +178,54 @@ pub(super) fn sandbox_escalation_prompt(
     origin: Option<&str>,
     kind: crate::interaction::SandboxEscalationKind,
 ) -> ConfirmPrompt {
+    use crate::interaction::{SandboxAccess, SandboxEscalationKind};
+    let network = matches!(
+        kind,
+        SandboxEscalationKind::Family {
+            access: SandboxAccess::Network,
+            ..
+        }
+    );
     let mut subtitle = approval_subtitle(
         origin,
-        "Bypasses filesystem/network confinement for this one run.",
+        if network {
+            "Enter allows network for these variants this session. Writes stay confined."
+        } else if matches!(kind, SandboxEscalationKind::Family { .. }) {
+            "Enter bypasses file and network limits for these variants here this session."
+        } else if kind.session() {
+            "Bypasses file and network limits. Session covers this exact command and directory."
+        } else {
+            "Destructive command · bypasses file and network limits for one run only."
+        },
     );
-    if kind == crate::interaction::SandboxEscalationKind::CommandAndSandbox {
+    if let SandboxEscalationKind::Family { detail, .. } = kind {
+        subtitle.push(Line::from(Span::styled(
+            detail,
+            theme::body(theme::palette().todo),
+        )));
+        if network {
+            subtitle.push(Line::from(Span::styled(
+                "A/S lift both limits for this command only, once or for this session.",
+                theme::dim(),
+            )));
+        }
+    }
+    if kind.combined() {
         subtitle.push(Line::from(Span::styled(
             "This single decision approves both the command and its sandbox escape.",
             theme::body(theme::palette().todo),
         )));
     }
     ConfirmPrompt {
-        title: "Sandbox escape",
+        title: if network {
+            "Sandbox network"
+        } else {
+            "Sandbox escape"
+        },
         heading: Line::from(Span::styled(
-            if kind == crate::interaction::SandboxEscalationKind::CommandAndSandbox {
+            if network {
+                "⚠ Allow network access inside the sandbox?"
+            } else if kind.combined() {
                 "⚠ Allow this command to run OUTSIDE the sandbox?"
             } else {
                 "⚠ Run this command OUTSIDE the sandbox?"
@@ -152,8 +237,7 @@ pub(super) fn sandbox_escalation_prompt(
             command.to_string(),
             theme::body(theme::palette().text),
         ))],
-        // Escaping the sandbox is the enforcement floor — never made sticky.
-        scopes: ApprovalScopes { project: false },
+        scopes: super::hints::sandbox_hints(kind),
     }
 }
 
@@ -186,7 +270,7 @@ pub(super) fn web_domain_prompt(
             )),
             Line::from(Span::styled(url.to_string(), theme::dim())),
         ],
-        scopes: ApprovalScopes { project: true },
+        scopes: approval_hints(true),
     }
 }
 
@@ -225,7 +309,7 @@ pub(super) fn extension_tool_prompt(
             theme::dim(),
         ))],
         body,
-        scopes: ApprovalScopes { project: true },
+        scopes: approval_hints(true),
     }
 }
 
@@ -246,13 +330,14 @@ pub(super) fn hook_trust_prompt(
             theme::dim(),
         ))],
         body: vec![
+            Line::from("Once and session trust this loaded definition. It may run repeatedly."),
             Line::from(Span::styled(
                 name.to_string(),
                 theme::label(theme::palette().text),
             )),
             Line::from(Span::styled(action_preview.to_string(), theme::dim())),
         ],
-        scopes: ApprovalScopes { project: true },
+        scopes: approval_hints(true),
     }
 }
 

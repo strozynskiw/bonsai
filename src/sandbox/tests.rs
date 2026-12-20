@@ -816,3 +816,29 @@ mod seatbelt {
         cmd.status().await.unwrap()
     }
 }
+
+#[test]
+fn automatic_network_keeps_the_process_block_and_replaces_exact_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::SandboxConfig {
+        auto_https_hosts: Some(vec!["docs.example.org".into()]),
+        ..Default::default()
+    };
+    let sandbox = CommandSandbox::from_config(SandboxBackend::test_seatbelt(), dir.path(), &config);
+    sandbox.set_enabled(true);
+    sandbox.set_network_mode(NetworkMode::Auto);
+    assert!(sandbox.policy().deny_network);
+    assert!(sandbox.auto_https_host("docs.example.org"));
+    assert!(!sandbox.auto_https_host("docs.rs"));
+    assert!(!sandbox.auto_service_host("github.com"));
+    assert!(!sandbox.auto_service_host("docs.example.org"));
+    assert!(!sandbox.auto_https_host("foo.docs.example.org"));
+    assert!(!sandbox.auto_https_host("docs.example.org.evil"));
+    sandbox.set_enabled(false);
+    assert!(!sandbox.auto_https_host("docs.example.org"));
+    let unenforced = CommandSandbox::new(SandboxBackend::test_bubblewrap(false), dir.path());
+    unenforced.set_enabled(true);
+    unenforced.set_network_mode(NetworkMode::Auto);
+    assert!(!unenforced.auto_https_host("docs.rs"));
+    assert!(!unenforced.auto_service_host("registry.npmjs.org"));
+}

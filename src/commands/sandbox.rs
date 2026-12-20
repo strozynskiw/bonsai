@@ -3,28 +3,34 @@
 //! command runs without a prompt; the sandbox decides what a command can
 //! physically do (confine writes, optionally deny network).
 
-use crate::sandbox::CommandSandbox;
+use crate::sandbox::{CommandSandbox, NetworkMode};
 
-pub(crate) const SANDBOX_USAGE: &str = "Usage: /sandbox [on|off|net on|net off|status]";
+pub(crate) const SANDBOX_USAGE: &str =
+    "Usage: /sandbox [on|off|net auto|net deny|net allow|status] [--temporary]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SandboxCommandRequest {
     /// Enable or disable confinement.
     Set(bool),
     /// Set the network-deny posture.
-    SetNet(bool),
+    SetNet(NetworkMode),
     /// Report current state.
     Status,
 }
 
 pub(crate) fn parse_sandbox_command(input: &str) -> Result<SandboxCommandRequest, String> {
     let args = super::command_args(input, "/sandbox", SANDBOX_USAGE)?;
-    match args.as_slice() {
+    let args = match args.as_slice() {
+        ["on" | "off", "--temporary"] | ["net", _, "--temporary"] => &args[..args.len() - 1],
+        args => args,
+    };
+    match args {
         [] | ["status"] => Ok(SandboxCommandRequest::Status),
         ["on"] => Ok(SandboxCommandRequest::Set(true)),
         ["off"] => Ok(SandboxCommandRequest::Set(false)),
-        ["net", "on"] => Ok(SandboxCommandRequest::SetNet(true)),
-        ["net", "off"] => Ok(SandboxCommandRequest::SetNet(false)),
+        ["net", label] => NetworkMode::parse(label)
+            .map(SandboxCommandRequest::SetNet)
+            .ok_or_else(|| SANDBOX_USAGE.to_string()),
         _ => Err(SANDBOX_USAGE.to_string()),
     }
 }
@@ -46,7 +52,14 @@ pub(crate) fn sandbox_set_message(on: bool, sandbox: &CommandSandbox) -> String 
     }
 }
 
-pub(crate) fn sandbox_net_message(on: bool, sandbox: &CommandSandbox) -> String {
+pub(crate) fn sandbox_net_message(sandbox: &CommandSandbox) -> String {
+    if sandbox.network_mode() == NetworkMode::Auto {
+        return sandbox.network_summary().to_string();
+    }
+    let on = sandbox.deny_network();
+    if !sandbox.is_active() && on {
+        return sandbox.network_summary().to_string();
+    }
     let word = network_word(on);
     if on && !sandbox.backend().supports_network_deny() {
         format!(
@@ -104,6 +117,14 @@ mod tests {
     #[test]
     fn parses_toggles_status_and_network() {
         assert_eq!(
+            parse_sandbox_command("/sandbox net deny"),
+            parse_sandbox_command("/sandbox net on")
+        );
+        assert_eq!(
+            parse_sandbox_command("/sandbox net allow"),
+            parse_sandbox_command("/sandbox net off")
+        );
+        assert_eq!(
             parse_sandbox_command("/sandbox"),
             Ok(SandboxCommandRequest::Status)
         );
@@ -121,11 +142,19 @@ mod tests {
         );
         assert_eq!(
             parse_sandbox_command("/sandbox net on"),
-            Ok(SandboxCommandRequest::SetNet(true))
+            Ok(SandboxCommandRequest::SetNet(NetworkMode::Deny))
         );
         assert_eq!(
             parse_sandbox_command("/sandbox net off"),
-            Ok(SandboxCommandRequest::SetNet(false))
+            Ok(SandboxCommandRequest::SetNet(NetworkMode::Allow))
+        );
+        assert_eq!(
+            parse_sandbox_command("/sandbox net allow --temporary"),
+            Ok(SandboxCommandRequest::SetNet(NetworkMode::Allow))
+        );
+        assert_eq!(
+            parse_sandbox_command("/sandbox net auto --temporary"),
+            Ok(SandboxCommandRequest::SetNet(NetworkMode::Auto))
         );
         assert!(parse_sandbox_command("/sandbox bogus").is_err());
         assert!(parse_sandbox_command("/sandbox net").is_err());

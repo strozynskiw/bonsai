@@ -423,6 +423,9 @@ impl PreparedAgent {
         );
         agent.set_conversation_cache_key(&self.conversation_cache_key);
         agent.set_project_info_provider(self.project_info_provider);
+        if let Some(service) = agent.interaction() {
+            service.clear_session_rules();
+        }
         agent.set_execution_lane(crate::agent::ExecutionLane::parent(session_id.to_string()));
         crate::persistence::restore_agent_state(&mut agent, snapshot).await;
         if let Err(error) = agent.goal.bind(deps.storage.clone(), session_id).await {
