@@ -256,6 +256,23 @@ impl AppState {
         }
     }
     fn show_run_outcome(&mut self, result: RunResult) {
+        let submitted = self.activity.submitted.take();
+        if matches!(
+            &result,
+            Ok(AgentRunOutcome::Completed
+                | AgentRunOutcome::Incomplete(_)
+                | AgentRunOutcome::Waiting(_))
+        ) {
+            self.acknowledge_recovery();
+        }
+        let recovery = self.activity.submitted_recovery.take();
+        self.activity.rejected = if matches!(&result, Err(err) if err.title == UiError::INVALID_REQUEST)
+        {
+            submitted
+        } else {
+            None
+        };
+        self.activity.rejected_recovery = self.activity.rejected.as_ref().and(recovery);
         let check_summary = self.activity.check_summary.take();
         match result {
             Err(err) => {
@@ -328,6 +345,10 @@ impl AppState {
                     self.scroll.scroll_transcript_focus_into_view = false;
                 }
                 for message in messages {
+                    if quit && matches!(message.kind, CommandOutputKind::Status) {
+                        self.set_session_toast(message.text);
+                        continue;
+                    }
                     self.push_transcript_item(TranscriptItem::CommandOutput {
                         kind: message.kind,
                         text: message.text,
@@ -351,6 +372,8 @@ impl AppState {
     }
 
     fn start_agent_activity(&mut self) {
+        self.activity.last_incomplete_line = None;
+        self.queue.cancelled_followups.clear();
         self.activity.check_summary = None;
         self.plan_run.pending_safe_plan_start_confirmation = false;
         self.session.status = SessionStatus::Active;

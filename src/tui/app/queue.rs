@@ -55,6 +55,15 @@ impl AppState {
         summary: impl Into<String>,
     ) {
         self.session.id = Some(session_id);
+        self.notices.session_toast = None;
+        self.composer.recovery = None;
+        self.activity.submitted_recovery = None;
+        self.activity.rejected_recovery = None;
+        self.activity.pending_title = None;
+        self.activity.last_incomplete_line = None;
+        self.activity.submitted = None;
+        self.activity.rejected = None;
+        self.queue.cancelled_followups.clear();
         self.session_goal = None;
         self.activity.goal_elapsed = std::time::Duration::ZERO;
         // A newly adopted session has not completed a run in this process yet.
@@ -66,6 +75,15 @@ impl AppState {
     }
 
     pub(crate) fn clear_session_identity(&mut self) {
+        self.notices.session_toast = None;
+        self.composer.recovery = None;
+        self.activity.submitted_recovery = None;
+        self.activity.rejected_recovery = None;
+        self.activity.pending_title = None;
+        self.activity.last_incomplete_line = None;
+        self.activity.submitted = None;
+        self.activity.rejected = None;
+        self.queue.cancelled_followups.clear();
         self.session.id = None;
         self.session_goal = None;
         self.activity.goal_elapsed = std::time::Duration::ZERO;
@@ -167,8 +185,64 @@ impl AppState {
         });
     }
 
+    /// A queued message has already been recorded in history. Its budget
+    /// confirmation may arrive after the user began an unrelated draft.
+    pub(crate) fn record_submission(
+        &mut self,
+        source: crate::tui::event::SubmissionSource,
+        text: String,
+    ) {
+        self.activity.rejected = None;
+        self.activity.rejected_recovery = None;
+        self.activity.submitted_recovery = None;
+        self.activity.submitted = match source {
+            crate::tui::event::SubmissionSource::Composer
+                if !self.input().trim_start().starts_with('/') =>
+            {
+                self.activity.submitted_recovery = self.composer.recovery.take();
+                Some(self.composer.content())
+            }
+            _ => None,
+        };
+        match source {
+            crate::tui::event::SubmissionSource::Composer => {
+                self.reduce(crate::tui::event::AppAction::Input(
+                    crate::tui::event::InputAction::SubmitInput(text),
+                ))
+            }
+            crate::tui::event::SubmissionSource::Queue => {
+                self.push_transcript_item(TranscriptItem::UserMessage { text })
+            }
+        }
+    }
+
+    /// Record a successful resubmission without rewriting the receipt of
+    /// the original run or duplicating the message in model history.
+    pub(super) fn acknowledge_recovery(&mut self) {
+        let Some(id) = self.activity.submitted_recovery.take() else {
+            return;
+        };
+        let index = self.transcript.iter().rposition(|item| {
+            matches!(
+                item, TranscriptItem::FollowUpMessage(message)
+                    if message.run_id == id.run && message.request_id == id.request
+                        && message.state == crate::protocol::FollowUpState::Interrupted
+            )
+        });
+        if let Some(index) = index
+            && let TranscriptItem::FollowUpMessage(message) = &mut self.transcript[index]
+        {
+            message.recovery = Some(crate::protocol::FollowUpRecovery::Resent);
+            self.composer.forget_recovery(&id);
+        }
+    }
+
     pub(super) fn finish_input_submission(&mut self, text: String) {
-        self.composer.push_history(text);
+        if self.composer.chips.is_empty() {
+            self.composer.push_history(text);
+        } else {
+            self.composer.push_history_content(self.composer.content());
+        }
         self.composer.clear_content();
         self.composer.reset_navigation();
         self.reset_composer_scroll();
@@ -183,7 +257,15 @@ impl AppState {
         mode: AgentMode,
         delivery: FollowUpDelivery,
     ) {
-        self.composer.push_history(text.clone());
+        let history = if content.chips.is_empty() {
+            ComposerContent {
+                text: text.replace(super::composer::CHIP_SENTINEL, ""),
+                chips: Vec::new(),
+            }
+        } else {
+            content.clone()
+        };
+        self.composer.remember_queued(id, history);
         self.composer.clear_content();
         self.composer.reset_navigation();
         self.reset_composer_scroll();
@@ -207,7 +289,59 @@ impl AppState {
         }
     }
 
+    /// Keep a stopped follow-up as transcript evidence, never as runnable input.
+    /// Only the visible label survives restart for pasted content. The in-memory
+    /// history still owns the original chip payload.
+    pub(crate) fn interrupt_queued_input(&mut self) {
+        use crate::protocol::{FollowUpMessage, FollowUpState};
+        let run_id = format!("tui-{}", uuid::Uuid::now_v7());
+        for queued in self.queue.queued_inputs.drain(..) {
+            let Some(index) = self.transcript.iter().position(|item| {
+                matches!(
+                    item, TranscriptItem::QueuedUserMessage { id, .. } if *id == queued.id
+                )
+            }) else {
+                continue;
+            };
+            let request_id = format!("tui-{}", queued.id);
+            self.composer.mark_interrupted(
+                queued.id,
+                super::composer::RecoveryId {
+                    run: run_id.clone(),
+                    request: request_id.clone(),
+                },
+            );
+            self.queue
+                .cancelled_followups
+                .insert(queued.id, run_id.clone());
+            self.transcript[index] = TranscriptItem::FollowUpMessage(FollowUpMessage {
+                run_id: run_id.clone(),
+                request_id,
+                text: queued.text,
+                recovery: Some(if queued.content.chips.is_empty() {
+                    crate::protocol::FollowUpRecovery::Text
+                } else {
+                    crate::protocol::FollowUpRecovery::RequiresAttachments
+                }),
+                images: Vec::new(),
+                state: FollowUpState::Interrupted,
+            });
+        }
+        self.maybe_scroll_to_bottom_current();
+    }
+
     pub(super) fn mark_queued_user_message_sent(&mut self, id: u64, text: String) {
+        if let Some(run_id) = self.queue.cancelled_followups.remove(&id) {
+            let request = format!("tui-{id}");
+            if let Some(index) = self.transcript.iter().position(|item| matches!(
+                item, TranscriptItem::FollowUpMessage(message) if message.run_id == run_id && message.request_id == request
+            )) {
+                self.transcript[index] = TranscriptItem::UserMessage { text };
+                self.composer.forget_recovery(&super::composer::RecoveryId { run: run_id, request });
+                self.set_session_toast("Message was delivered before cancellation.");
+                return;
+            }
+        }
         self.queue.queued_inputs.retain(|queued| queued.id != id);
         if let Some(index) = self
             .queue
@@ -312,11 +446,54 @@ mod tests {
                 delivery: FollowUpDelivery::Steer,
             }]
         );
-        assert_eq!(app.composer.history, vec!["queued text".to_string()]);
+        assert_eq!(
+            app.composer.history_contents(),
+            vec![crate::tui::app::ComposerContent {
+                text: "queued text".to_string(),
+                chips: Vec::new()
+            }]
+        );
         assert!(matches!(
             app.transcript.last(),
             Some(TranscriptItem::QueuedUserMessage { id: 42, text, .. }) if text == "queued text"
         ));
+    }
+
+    #[test]
+    fn interrupted_queue_recalls_distinct_pastes_with_identical_labels() {
+        let mut app = app();
+        let mut submissions = Vec::new();
+        for (id, payload) in [(1, "one\ntwo"), (2, "three\nfour")] {
+            assert!(app.composer.insert_text_chip(payload));
+            app.composer
+                .insert_image_chip(crate::tui::image_paste::EncodedImage {
+                    base64: "AQ==".to_string(),
+                    byte_len: 1,
+                    width: 1,
+                    height: 1,
+                });
+            let submission = app.composer.submission();
+            app.enqueue_follow_up(
+                id,
+                submission.display_text.clone(),
+                app.composer.content(),
+                AgentMode::Coding,
+                FollowUpDelivery::Steer,
+            );
+            submissions.push(submission);
+        }
+        assert_eq!(submissions[0].display_text, submissions[1].display_text);
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::DropQueuedInput,
+        )));
+        app.composer.set_text("still typing".into());
+        for expected in submissions.iter().rev() {
+            app.composer.history_prev();
+            assert_eq!(&app.composer.submission(), expected);
+        }
+        app.composer.history_next();
+        app.composer.history_next();
+        assert_eq!(app.input(), "still typing");
     }
 
     #[test]
@@ -625,6 +802,226 @@ mod tests {
             app.transcript.as_slice(),
             [TranscriptItem::QueuedUserMessage { id: 1, text, .. }] if text == "first"
         ));
+    }
+
+    #[test]
+    fn stopped_paste_recovery_preserves_payload_draft_and_eviction() {
+        let mut app = app();
+        for (id, value) in [(1, "one\ntwo"), (2, "three\nfour")] {
+            assert!(app.composer.insert_text_chip(value));
+            app.enqueue_follow_up(
+                id,
+                app.composer.submission().display_text,
+                app.composer.content(),
+                AgentMode::Coding,
+                FollowUpDelivery::Queue,
+            );
+        }
+        let expected = app.composer.history_contents().last().unwrap().clone();
+        app.interrupt_queued_input();
+        app.composer.set_text("unrelated draft".into());
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.input(), "unrelated draft");
+        app.composer.clear_content();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.composer.content(), expected);
+        app.composer.clear_content();
+        for i in 0..2000 {
+            app.composer.push_history(format!("different {i}"));
+        }
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert!(app.input().is_empty());
+    }
+
+    #[test]
+    fn rejected_prompt_recovery_never_replaces_a_new_draft() {
+        let mut app = app();
+        assert!(app.composer.insert_text_chip("first\nsecond"));
+        let rejected = app.composer.content();
+        app.activity.rejected = Some(rejected.clone());
+        app.composer.set_text("new draft".into());
+        app.reduce(AppAction::Input(InputAction::EditRejected));
+        assert_eq!(app.input(), "new draft");
+        app.composer.clear_content();
+        app.reduce(AppAction::Input(InputAction::EditRejected));
+        assert_eq!(app.composer.content(), rejected);
+        assert!(app.activity.rejected.is_none());
+    }
+
+    #[test]
+    fn history_and_f3_share_exact_receipts_even_for_identical_drafts() {
+        use crate::tui::event::SubmissionSource;
+        let mut app = app();
+        for id in [21, 22] {
+            app.composer.set_text("same".into());
+            app.enqueue_follow_up(
+                id,
+                "same".into(),
+                app.composer.content(),
+                AgentMode::Coding,
+                FollowUpDelivery::Queue,
+            );
+        }
+        app.interrupt_queued_input();
+        app.composer.set_text("same".into());
+        app.record_submission(SubmissionSource::Composer, "same".into());
+        app.acknowledge_recovery();
+        app.composer.history_prev(); // newly typed, unbound
+        assert!(app.composer.recovery.is_none());
+        app.composer.history_prev();
+        assert_eq!(app.composer.recovery.as_ref().unwrap().request, "tui-22");
+        app.record_submission(SubmissionSource::Composer, "same".into());
+        app.acknowledge_recovery();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.composer.recovery.as_ref().unwrap().request, "tui-21");
+        app.record_submission(SubmissionSource::Composer, "same".into());
+        app.acknowledge_recovery();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert!(app.input().is_empty());
+    }
+
+    #[test]
+    fn missing_attachment_does_not_block_earlier_text() {
+        let mut app = app();
+        app.composer.set_text("earlier".into());
+        app.enqueue_follow_up(
+            1,
+            "earlier".into(),
+            app.composer.content(),
+            AgentMode::Coding,
+            FollowUpDelivery::Queue,
+        );
+        assert!(app.composer.insert_text_chip("private\ncontent"));
+        app.enqueue_follow_up(
+            2,
+            app.composer.submission().display_text,
+            app.composer.content(),
+            AgentMode::Coding,
+            FollowUpDelivery::Queue,
+        );
+        app.interrupt_queued_input();
+        app.composer = Default::default();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.input(), "earlier");
+        assert!(
+            app.notices
+                .session_toast
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Skipped 1")
+        );
+        app.record_submission(
+            crate::tui::event::SubmissionSource::Composer,
+            "earlier".into(),
+        );
+        app.acknowledge_recovery();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert!(app.input().is_empty());
+        assert!(
+            app.notices
+                .session_toast
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Attachments unavailable")
+        );
+    }
+
+    #[test]
+    fn normal_history_keeps_pasted_chips_atomic() {
+        let mut app = app();
+        assert!(app.composer.insert_text_chip("a\nb\nc\nd"));
+        let original = app.composer.content();
+        app.record_submission(
+            crate::tui::event::SubmissionSource::Composer,
+            app.composer.submission().transcript_text,
+        );
+        app.composer.history_prev();
+        assert_eq!(app.composer.content(), original);
+    }
+
+    #[test]
+    fn recovery_advances_only_after_resubmission_is_acknowledged() {
+        use crate::tui::event::{AgentRunOutcome, RunEvent, RuntimeEvent, SubmissionSource};
+        let mut app = app();
+        for (id, text) in [(1, "first"), (2, "explain [Text 1: 4 lines] and [Image 1]")] {
+            app.composer.set_text(text.into());
+            app.enqueue_follow_up(
+                id,
+                text.into(),
+                app.composer.content(),
+                AgentMode::Coding,
+                FollowUpDelivery::Queue,
+            );
+        }
+        app.interrupt_queued_input();
+        for _ in 0..2 {
+            app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+            assert_eq!(app.input(), "explain [Text 1: 4 lines] and [Image 1]");
+            app.composer.clear_content();
+        }
+        for text in ["explain [Text 1: 4 lines] and [Image 1]", "first"] {
+            app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+            assert_eq!(app.input(), text);
+            app.composer.insert_char('!');
+            app.record_submission(SubmissionSource::Composer, format!("{text}!"));
+            app.apply_runtime_event(RuntimeEvent::Run(RunEvent::Finished(Ok(
+                AgentRunOutcome::Completed,
+            ))));
+        }
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert!(app.input().is_empty());
+        assert_eq!(app.transcript.iter().filter(|item| matches!(item,
+            TranscriptItem::FollowUpMessage(message) if message.recovery == Some(crate::protocol::FollowUpRecovery::Resent)
+                && message.state == crate::protocol::FollowUpState::Interrupted
+        )).count(),2);
+    }
+
+    #[test]
+    fn real_paste_recovery_tracks_each_draft_and_fails_closed_after_history_loss() {
+        let mut app = app();
+        for (id, text) in [(1, "a\nb"), (2, "c\nd")] {
+            assert!(app.composer.insert_text_chip(text));
+            app.enqueue_follow_up(
+                id,
+                app.composer.submission().display_text,
+                app.composer.content(),
+                AgentMode::Coding,
+                FollowUpDelivery::Queue,
+            );
+        }
+        app.interrupt_queued_input();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.composer.submission().transcript_text, "c\nd");
+        app.record_submission(crate::tui::event::SubmissionSource::Composer, "c\nd".into());
+        app.acknowledge_recovery();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.composer.submission().transcript_text, "a\nb");
+        app.composer = Default::default();
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert!(app.input().is_empty());
+    }
+
+    #[test]
+    fn stopped_followup_is_editable_but_a_late_ack_revokes_recovery() {
+        let mut app = app();
+        app.enqueue_follow_up(
+            11,
+            "draft".into(),
+            ComposerContent::default(),
+            AgentMode::Coding,
+            FollowUpDelivery::Queue,
+        );
+        app.interrupt_queued_input();
+        assert!(app.queue.queued_inputs.is_empty());
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert_eq!(app.input(), "draft");
+        app.composer.clear_content();
+        app.mark_queued_user_message_sent(11, "draft".to_string());
+        app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+        assert!(app.input().is_empty());
+        assert_eq!(app.transcript.len(), 1);
     }
 
     #[test]

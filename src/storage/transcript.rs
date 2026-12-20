@@ -391,7 +391,7 @@ fn titled_body(title: String, body: String) -> String {
 
 fn is_suppressed_transcript_block(kind: &str, body: &str) -> bool {
     (matches!(kind, "assistant" | "thinking" | "worklog") && body.trim().is_empty())
-        || (kind == "status" && (is_noisy_context_fallback_status(body) || super::legacy_progress::is_progress(body)))
+        || (kind == "status" && is_transient_status(body))
         // Queued user input is ephemeral: the loader has no `QueuedUserMessage`
         // arm, so a restored `queued_user` block would otherwise resurface as a
         // misleading, non-actionable status line after crash recovery. Drop it
@@ -443,6 +443,12 @@ fn reconcile_completed_tool(activity: &mut ToolActivity) {
     activity.interrupt_if_running();
 }
 
+fn is_transient_status(text: &str) -> bool {
+    text == "Goodbye!"
+        || is_noisy_context_fallback_status(text)
+        || super::legacy_progress::is_progress(text)
+}
+
 fn is_suppressed_transcript_item(item: &TranscriptItem) -> bool {
     match item {
         TranscriptItem::AssistantMessage { text }
@@ -452,7 +458,7 @@ fn is_suppressed_transcript_item(item: &TranscriptItem) -> bool {
         TranscriptItem::CommandOutput {
             kind: CommandOutputKind::Status,
             text,
-        } => is_noisy_context_fallback_status(text) || super::legacy_progress::is_progress(text),
+        } => is_transient_status(text),
         TranscriptItem::ExecutionGroup(group) => group.tools.is_empty(),
         _ => false,
     }
@@ -668,7 +674,7 @@ fn transcript_block_record(item: &TranscriptItem) -> Result<TranscriptBlockRecor
         }),
         TranscriptItem::FollowUpMessage(message) => Ok(TranscriptBlockRecord {
             kind: "followup", title: String::new(), body: message.text.clone(),
-            metadata_json: json!({"run_id":message.run_id,"request_id":message.request_id,"state":message.state,"images":message.images}).to_string(),
+            metadata_json: json!({"run_id":message.run_id,"request_id":message.request_id,"state":message.state,"images":message.images,"recovery":message.recovery}).to_string(),
             message_role: (message.state == crate::protocol::FollowUpState::Delivered).then_some("user"),
         }),
         TranscriptItem::QueuedUserMessage { id, text, delivery } => Ok(TranscriptBlockRecord {

@@ -22,7 +22,7 @@ pub(super) fn render_transcript_item(
     let user = |title: &str, text: &str| card(title, text, palette.user, palette.user_block);
     match item {
         TranscriptItem::FollowUpMessage(message) => user(
-            &format!("❯ you · {}", message.state.label()),
+            &format!("❯ you · {}", follow_up_label(message)),
             &crate::protocol::image_message_text(&message.text, &message.images),
         ),
         TranscriptItem::UserImageMessage { text, images } => {
@@ -109,6 +109,17 @@ fn standard_card(
         options.focused,
     )
 }
+fn follow_up_label(message: &crate::protocol::FollowUpMessage) -> &'static str {
+    let state = message.state;
+    if message.recovery == Some(crate::protocol::FollowUpRecovery::Resent) {
+        "Not delivered in original run · resent"
+    } else if state == crate::protocol::FollowUpState::Interrupted {
+        "Not delivered (run ended) · F3 restore latest"
+    } else {
+        state.label()
+    }
+}
+
 fn assistant_card(
     text: &str,
     width: usize,
@@ -299,7 +310,7 @@ fn render_linear_transcript_item(
             options,
         ),
         TranscriptItem::FollowUpMessage(message) => linear_block(
-            &format!("You · {}", message.state.label()),
+            &format!("You · {}", follow_up_label(message)),
             &crate::protocol::image_message_text(&message.text, &message.images),
             width,
             options,

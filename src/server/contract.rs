@@ -755,6 +755,7 @@ pub(crate) mod tests {
 
     fn followup(state: crate::protocol::FollowUpState) -> crate::protocol::FollowUpMessage {
         crate::protocol::FollowUpMessage {
+            recovery: None,
             run_id: "run-1".into(),
             request_id: "request-2".into(),
             text: "Include edge cases".into(),

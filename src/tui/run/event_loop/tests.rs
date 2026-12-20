@@ -147,25 +147,46 @@ async fn queued_follow_up_warns_before_starting_after_current_run() {
     let (_map_tx, map_rx) = tokio::sync::watch::channel(None::<String>);
     let mut repo_map = RepoMapInjector::new(map_rx);
 
-    let started = start_pending_queued_run_if_idle(
-        &mut app,
-        &mut tasks,
-        agent,
-        Arc::new(NullSink),
-        &mut repo_map,
-        &ProviderRegistry::default_registry(),
-        &test_model_catalog(),
-    )
-    .await;
+    app.composer.set_text("second".into());
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueNextInput {
+            id: 2,
+            text: "second".into(),
+            content: app.composer.content(),
+            mode: AgentMode::Coding,
+        },
+    )));
+    app.composer.set_text("draft".into());
+    for _ in 0..2 {
+        let started = start_pending_queued_run_if_idle(
+            &mut app,
+            &mut tasks,
+            agent.clone(),
+            Arc::new(NullSink),
+            &mut repo_map,
+            &ProviderRegistry::default_registry(),
+            &test_model_catalog(),
+        )
+        .await;
 
-    assert!(!started);
-    assert!(app.queue.queued_inputs.is_empty());
-    assert!(matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::BudgetWarning { ref submission, .. }
-        )) if submission.display_text == "queued follow-up"
+        assert!(!started);
+        assert_eq!(app.queue.queued_inputs.len(), 1);
+        assert_eq!(app.queue.queued_inputs[0].text, "second");
+        assert!(matches!(
+            app.modal,
+            Some(ModalKind::Picker(
+                crate::tui::event::PickerModal::BudgetWarning { ref submission, .. }
+            )) if submission.display_text == "queued follow-up"
+        ));
+    }
+    app.reduce(AppAction::Picker(
+        crate::tui::event::PickerAction::BudgetWarningMove(1),
     ));
+    let (source, submission) = take_budget_warning_submission(&mut app).expect("first warning");
+    app.record_submission(source, submission.transcript_text);
+    assert_eq!(app.input(), "draft");
+    assert_eq!(app.composer.history_contents().len(), 2);
+    assert_eq!(app.queue.queued_inputs[0].text, "second");
 }
 
 mod plan_execution;
@@ -182,6 +203,7 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
     let submission = app.composer.submission();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
+            source: crate::tui::event::SubmissionSource::Composer,
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
                 turns: 5,
@@ -198,6 +220,7 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
 
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
+            source: crate::tui::event::SubmissionSource::Composer,
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
                 turns: 5,
@@ -207,7 +230,10 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
             cursor: 1,
         },
     ))));
-    assert_eq!(take_budget_warning_submission(&mut app), Some(submission));
+    assert_eq!(
+        take_budget_warning_submission(&mut app),
+        Some((crate::tui::event::SubmissionSource::Composer, submission))
+    );
     assert!(take_budget_warning_submission(&mut app).is_none());
 }
 
@@ -2622,7 +2648,13 @@ async fn running_ctx_command_opens_modal_without_user_message() {
             _
         )))
     ));
-    assert_eq!(app.composer.history, vec!["/ctx".to_string()]);
+    assert_eq!(
+        app.composer.history_contents(),
+        vec![crate::tui::app::ComposerContent {
+            text: "/ctx".to_string(),
+            chips: Vec::new()
+        }]
+    );
 }
 
 #[tokio::test]

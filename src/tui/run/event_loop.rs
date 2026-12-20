@@ -788,12 +788,20 @@ async fn handle_ctrl_c(
         }
         CtrlCAction::CancelRunAndArm => {
             let queued_ids = app.queued_input_ids();
+            if !queued_ids.is_empty() {
+                push_command_message(
+                    app,
+                    CommandOutputKind::Status,
+                    &format!(
+                        "{} unsent · F3 to restore the latest available draft.",
+                        queued_ids.len()
+                    ),
+                );
+            }
             if let Err(err) = tasks.cancel_agent_messages(&queued_ids) {
                 app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(err))));
             }
-            app.reduce(AppAction::Input(InputAction::Queue(
-                crate::tui::event::QueueAction::DropQueuedInput,
-            )));
+            app.interrupt_queued_input();
             tasks.cancel();
             tracing::info!("ctrl+c: cancelling running task; exit armed");
             app.reduce(AppAction::Core(CoreAction::SetTaskState(
@@ -833,6 +841,7 @@ async fn handle_ctrl_c(
 /// command started and the frame should fall through to `poll_finished`.
 /// Extracted from `run`'s Submit handling via the `RuntimeActionDeps` bundle.
 async fn submit_and_start_run(
+    source: crate::tui::event::SubmissionSource,
     mut submission: crate::tui::app::ComposerSubmission,
     input: &str,
     app: &mut AppState,
@@ -857,7 +866,8 @@ async fn submit_and_start_run(
     {
         tracing::warn!(%err, "failed to cancel background-work wait before a new turn");
     }
-    if take_safe_plan_start_confirmation(app, input) {
+    let from_composer = source == crate::tui::event::SubmissionSource::Composer;
+    if from_composer && take_safe_plan_start_confirmation(app, input) {
         let plan_exists = !deps.plan_store.lock().await.is_empty() || !app.plan.is_empty();
         if plan_exists {
             let _ = implement_plan_with_context(
@@ -873,7 +883,7 @@ async fn submit_and_start_run(
             return false;
         }
     }
-    if input.starts_with('/') {
+    if from_composer && input.starts_with('/') {
         app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
         app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
             input.to_string(),
@@ -938,14 +948,20 @@ async fn submit_and_start_run(
             .filter(|item| item.counts_toward_checkpoint())
             .count(),
     );
-    app.reduce(AppAction::Input(InputAction::SubmitInput(
-        transcript_text.clone(),
-    )));
+    app.record_submission(source, transcript_text.clone());
     let phase = app.active_mode().run_status_label();
     app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
         format!("{phase}: {}", summarize_input(input)),
     ))));
-    maybe_seed_session_title(app, &deps.storage, &transcript_text).await;
+    // Never use expanded attachments as a fallback title. Wait for the
+    // outcome so rejected prompts don't become the saved session name.
+    app.activity.pending_title = app
+        .session
+        .summary
+        .trim()
+        .is_empty()
+        .then(|| derive_session_title(input))
+        .flatten();
     sync_agent_self_review_mode(app.modes.self_review_mode, &deps.agent).await;
     if let Some(report) = repo_map.apply_before_turn(&deps.agent).await {
         app.latest_context_report = Some(report);
@@ -1029,6 +1045,7 @@ async fn open_budget_warning_if_reached(
     tasks: &TaskController,
     agent: &Arc<tokio::sync::Mutex<crate::agent::Agent>>,
     submission: crate::tui::app::ComposerSubmission,
+    source: crate::tui::event::SubmissionSource,
 ) -> bool {
     let usage = session_budget_usage_for_alert(agent, tasks).await;
     if !usage.has_reached_alert() {
@@ -1036,6 +1053,7 @@ async fn open_budget_warning_if_reached(
     }
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
+            source,
             submission: Box::new(submission),
             usage,
             cursor: 0,
@@ -1046,13 +1064,17 @@ async fn open_budget_warning_if_reached(
 
 fn take_budget_warning_submission(
     app: &mut AppState,
-) -> Option<crate::tui::app::ComposerSubmission> {
+) -> Option<(
+    crate::tui::event::SubmissionSource,
+    crate::tui::app::ComposerSubmission,
+)> {
     let submission = match app.modal.as_ref() {
         Some(ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
+            source,
             submission,
             cursor: 1,
             ..
-        })) => Some((**submission).clone()),
+        })) => Some((*source, (**submission).clone())),
         _ => None,
     };
     app.reduce(AppAction::Modal(ModalAction::CloseModal));
@@ -2042,7 +2064,13 @@ async fn drain_runtime_events_for_frame(
             apply_peer_event(app, event, deps.memory, state.pending_peer_wake);
             continue;
         }
-        if matches!(&event, RuntimeEvent::Run(RunEvent::Finished(_))) {
+        if let RuntimeEvent::Run(RunEvent::Finished(result)) = &event {
+            if let Some(title) = app.activity.pending_title.take()
+                && (result.is_ok()
+                    || matches!(result, Err(error) if error.title == UiError::AFTER_TOOLS))
+            {
+                maybe_seed_session_title(app, deps.storage, title).await;
+            }
             // Wake-on-done: this session's run just finished; if
             // no queued input immediately continues the work, notify every
             // subscriber. Single-shot claims make a double fire impossible.
@@ -2840,14 +2868,11 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
 /// exists yet, so the `/sessions` list shows more than the project name. The
 /// agent's `set_session_title` tool can still refine it later; this only fills
 /// the gap when the agent never sets one (common for non-Claude models).
-async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, input: &str) {
+async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, title: String) {
     if !app.session.summary.trim().is_empty() {
         return;
     }
     let Some(session_id) = app.session.id else {
-        return;
-    };
-    let Some(title) = derive_session_title(input) else {
         return;
     };
     if let Err(err) = storage.set_session_summary(session_id, &title).await {
@@ -3466,7 +3491,9 @@ async fn start_pending_queued_run_if_idle(
     if !matches!(app.task_state, TaskState::Idle) || tasks.is_busy() {
         return false;
     }
-    if app.first_queued_input().is_none() {
+    // A warning holds exactly one submission. Never replace it with the
+    // next queued message on a subsequent frame.
+    if app.first_queued_input().is_none() || app.modal.is_some() {
         return false;
     }
 
@@ -3507,7 +3534,14 @@ async fn start_pending_queued_run_if_idle(
         (id, queued.content.submission())
     });
     if let Some((id, submission)) = warning_submission
-        && open_budget_warning_if_reached(app, tasks, &agent, submission).await
+        && open_budget_warning_if_reached(
+            app,
+            tasks,
+            &agent,
+            submission,
+            crate::tui::event::SubmissionSource::Queue,
+        )
+        .await
     {
         app.reduce(AppAction::Input(InputAction::Queue(
             crate::tui::event::QueueAction::CancelQueuedInput { id },

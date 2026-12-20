@@ -17,12 +17,31 @@ const PASTE_CHIP_MIN_CHARS: usize = 200;
 /// inserting inline. Matches the Claude Code / Codex feel: a few lines or a
 /// couple hundred characters.
 fn should_chip_paste(text: &str) -> bool {
-    text.lines().count() > PASTE_CHIP_MIN_LINES || text.chars().count() > PASTE_CHIP_MIN_CHARS
+    // tmux may deliver a bracketed paste with bare CR separators. Count
+    // them the same way the composer normalizes them, with CRLF as one.
+    let text = text.replace("\r\n", "\n");
+    text.split_terminator(['\r', '\n'])
+        .nth(PASTE_CHIP_MIN_LINES)
+        .is_some()
+        || text.chars().nth(PASTE_CHIP_MIN_CHARS).is_some()
 }
 
 pub(super) fn handle(app: &mut AppState, action: InputAction) {
     match action {
         InputAction::InputChar(ch) => input_char(app, ch),
+        InputAction::PreviewPaste => preview_paste(app),
+        InputAction::RestoreUnsent => restore_unsent(app),
+        InputAction::EditRejected => {
+            if !app.input().is_empty() {
+                app.set_session_toast("Draft kept. Clear it before restoring a rejected prompt.");
+            } else if let Some(content) = app.activity.rejected.take() {
+                app.composer.reset_navigation();
+                app.composer.restore_content(content);
+                app.composer.recovery = app.activity.rejected_recovery.take();
+                app.recompute_completion();
+                app.set_session_toast("Prompt restored · edit or press Enter to retry.");
+            }
+        }
         InputAction::InsertNewline => insert_newline(app),
         InputAction::PasteText(text) => paste_text(app, text),
         InputAction::PasteImage {
@@ -80,6 +99,106 @@ pub(super) fn handle(app: &mut AppState, action: InputAction) {
             replacement,
         } => complete_input_range(app, start, end, replacement),
     }
+}
+
+fn preview_paste(app: &mut AppState) {
+    use crate::tui::app::{ChipPayload, ModalReturn};
+    use crate::tui::event::{DetailModal, ModalKind};
+    let mut lines = Vec::new();
+    for chip in &app.composer.chips {
+        lines.push(chip.label.clone());
+        match &chip.payload {
+            ChipPayload::Text(text) => {
+                let clean = crate::util::ansi::strip_terminal_controls(text);
+                lines.extend(clean.split('\n').map(str::to_owned));
+            }
+            ChipPayload::Image {
+                width,
+                height,
+                byte_len,
+                ..
+            } => lines.push(format!("{width} × {height} · {byte_len} bytes")),
+        }
+    }
+    if !lines.is_empty() {
+        app.open_modal(
+            ModalKind::Detail(DetailModal::PastePreview(lines)),
+            ModalReturn::Caller,
+        );
+    }
+}
+
+fn restore_unsent(app: &mut AppState) {
+    use crate::protocol::{FollowUpRecovery, FollowUpState};
+    if !app.input().is_empty() {
+        app.set_session_toast("Draft kept. Clear it before restoring a message.");
+        return;
+    }
+    let mut missing = 0;
+    let mut commands = 0;
+    for item in app.transcript.iter().rev() {
+        let TranscriptItem::FollowUpMessage(message) = item else {
+            continue;
+        };
+        if message.state != FollowUpState::Interrupted
+            || message.recovery == Some(FollowUpRecovery::Resent)
+        {
+            continue;
+        }
+        let id = super::super::composer::RecoveryId {
+            run: message.run_id.clone(),
+            request: message.request_id.clone(),
+        };
+        let text = crate::util::ansi::strip_terminal_controls(&message.text);
+        if text.trim_start().starts_with('/') {
+            commands += 1;
+            continue;
+        }
+        let content = if let Some(content) = app.composer.interrupted_content(&id)
+            && !content.chips.is_empty()
+        {
+            content.clone()
+        } else {
+            // Old snapshots only saved a label. Never send it in place of
+            // an unavailable attachment, or let it hide an older text draft.
+            if !message.images.is_empty()
+                || message.recovery == Some(FollowUpRecovery::RequiresAttachments)
+                || (message.recovery.is_none()
+                    && message.run_id.starts_with("tui-")
+                    && (text.contains("[Image ") || text.contains("[Text ")))
+            {
+                missing += 1;
+                continue;
+            }
+            super::super::ComposerContent {
+                text: text.replace(super::super::composer::CHIP_SENTINEL, ""),
+                chips: Vec::new(),
+            }
+        };
+        if content.text.trim().is_empty() {
+            continue;
+        }
+        let skipped = missing + commands;
+        app.composer.reset_navigation();
+        app.composer.restore_content(content);
+        app.composer.recovery = Some(id);
+        app.recompute_completion();
+        if skipped == 0 {
+            app.set_session_toast("Unsent draft restored · review before sending.");
+        } else {
+            app.set_session_toast(format!(
+                "Skipped {skipped} unavailable · older draft restored for review."
+            ));
+        }
+        return;
+    }
+    app.set_session_toast(if missing > 0 {
+        "Attachments unavailable. Paste them again to send."
+    } else if commands > 0 {
+        "Command-like follow-up kept in the transcript. Copy it to review first."
+    } else {
+        "No confirmed undelivered message in this session."
+    });
 }
 
 fn input_char(app: &mut AppState, ch: char) {
@@ -237,6 +356,7 @@ fn composer_click(
     app.scroll.scroll_transcript_focus_into_view = false;
     app.selection.group_tool = None;
     app.focus = Focus::Input;
+    app.selection.plan = None;
     app.apply_composer_click(char_index, kind);
     // Copy happens on release (PointerSelectionEnd), not per drag tick.
     app.selection.pointer_selecting = true;

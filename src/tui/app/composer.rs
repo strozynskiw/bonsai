@@ -4,7 +4,17 @@ use crate::agent::{ImageAttachment, UserInput};
 use crate::tui::image_paste::{ENCODED_IMAGE_MIME, EncodedImage};
 use crate::tui::text_bounds;
 
+/// Original interrupted submission, independent of edits to its draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecoveryId {
+    pub run: String,
+    pub request: String,
+}
+
 const INPUT_HISTORY_LIMIT: usize = 200;
+// Images can be several MiB apiece. Keep the newest draft recoverable even
+// when that one draft alone exceeds the in-memory history budget.
+const INPUT_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 const EDIT_HISTORY_LIMIT: usize = 200;
 const PASTE_HARD_LIMIT: usize = 256 * 1024;
 
@@ -51,6 +61,7 @@ pub struct ComposerContent {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ComposerEditState {
+    recovery: Option<RecoveryId>,
     content: ComposerContent,
     cursor: usize,
     selection_anchor: Option<usize>,
@@ -139,11 +150,26 @@ impl ChipDisplay {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HistoryOrigin {
+    Submitted,
+    Queued(u64),
+    Interrupted(RecoveryId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HistoryEntry {
+    content: ComposerContent,
+    origin: HistoryOrigin,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Composer {
     pub text: String,
     pub cursor: usize,
-    pub history: Vec<String>,
+    // Delivery identity and payload share the same bounded lifetime.
+    history: Vec<HistoryEntry>,
+    pub(super) recovery: Option<RecoveryId>,
     pub history_cursor: Option<usize>,
     draft: Option<ComposerDraft>,
     pub selection_anchor: Option<usize>,
@@ -160,9 +186,7 @@ pub struct Composer {
 
 impl Composer {
     /// Replace the whole buffer with plain text, dropping any chips. Sentinels
-    /// in the incoming string are stripped so a recalled history entry (which
-    /// stores the placeholder labels as literal text) can never resurrect a
-    /// dangling chip mapping.
+    /// in plain text cannot resurrect a dangling chip mapping.
     pub fn set_text(&mut self, text: String) {
         let text = if text.contains(CHIP_SENTINEL) {
             text.replace(CHIP_SENTINEL, "")
@@ -640,20 +664,93 @@ impl Composer {
         }
     }
 
-    pub fn push_history(&mut self, entry: String) {
-        if entry.trim().is_empty() {
+    pub fn push_history(&mut self, mut text: String) {
+        text.retain(|ch| ch != CHIP_SENTINEL);
+        self.push_history_content(ComposerContent {
+            text,
+            chips: Vec::new(),
+        });
+    }
+
+    pub(super) fn push_history_content(&mut self, content: ComposerContent) {
+        self.remember(content, HistoryOrigin::Submitted);
+    }
+
+    pub(super) fn remember_queued(&mut self, id: u64, content: ComposerContent) {
+        self.remember(content, HistoryOrigin::Queued(id));
+    }
+
+    fn remember(&mut self, content: ComposerContent, origin: HistoryOrigin) {
+        if content.text.trim().is_empty() {
             return;
         }
-        if self.history.last().is_some_and(|last| last == &entry) {
+        let entry = HistoryEntry { content, origin };
+        // Identical drafts with separate delivery receipts must stay distinct.
+        if self.history.last() == Some(&entry) {
             self.reset_navigation();
             return;
         }
         self.history.push(entry);
-        if self.history.len() > INPUT_HISTORY_LIMIT {
-            let drop = self.history.len() - INPUT_HISTORY_LIMIT;
-            self.history.drain(0..drop);
-        }
+        let mut bytes = 0;
+        let keep = self
+            .history
+            .iter()
+            .rev()
+            .take(INPUT_HISTORY_LIMIT)
+            .take_while(|entry| {
+                bytes += entry.content.payload_bytes();
+                bytes <= INPUT_HISTORY_BYTES
+            })
+            .count()
+            .max(1);
+        self.history.drain(..self.history.len() - keep);
         self.reset_navigation();
+    }
+
+    pub(super) fn mark_interrupted(&mut self, queued: u64, id: RecoveryId) {
+        if let Some(entry) = self
+            .history
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.origin == HistoryOrigin::Queued(queued))
+        {
+            entry.origin = HistoryOrigin::Interrupted(id);
+        }
+    }
+
+    pub(super) fn forget_recovery(&mut self, id: &RecoveryId) {
+        if let Some(entry) = self.history.iter_mut().find(
+            |entry| matches!(&entry.origin, HistoryOrigin::Interrupted(origin) if origin == id),
+        ) {
+            entry.origin = HistoryOrigin::Submitted;
+        }
+        if self.recovery.as_ref() == Some(id) {
+            self.recovery = None;
+        }
+    }
+
+    pub(super) fn interrupted_content(&self, id: &RecoveryId) -> Option<&ComposerContent> {
+        self.history.iter().find_map(|entry| match &entry.origin {
+            HistoryOrigin::Interrupted(origin) if origin == id => Some(&entry.content),
+            _ => None,
+        })
+    }
+
+    fn recall_history(&mut self, index: usize) {
+        self.history_cursor = Some(index);
+        let entry = self.history[index].clone();
+        self.restore_content(entry.content);
+        if let HistoryOrigin::Interrupted(id) = entry.origin {
+            self.recovery = Some(id);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_contents(&self) -> Vec<ComposerContent> {
+        self.history
+            .iter()
+            .map(|entry| entry.content.clone())
+            .collect()
     }
 
     pub fn reset_navigation(&mut self) {
@@ -675,14 +772,12 @@ impl Composer {
                     });
                 }
                 let last = self.history.len() - 1;
-                self.history_cursor = Some(last);
-                self.set_text(self.history[last].clone());
+                self.recall_history(last);
             }
             Some(0) => {}
             Some(index) => {
                 let next = index - 1;
-                self.history_cursor = Some(next);
-                self.set_text(self.history[next].clone());
+                self.recall_history(next);
             }
         }
     }
@@ -699,9 +794,7 @@ impl Composer {
                     self.redo = draft.redo;
                 } else {
                     let next = index + 1;
-                    self.history_cursor = Some(next);
-                    let entry = self.history[next].clone();
-                    self.set_text(entry);
+                    self.recall_history(next);
                 }
             }
         }
@@ -866,6 +959,7 @@ impl Composer {
 
     fn edit_state(&self) -> ComposerEditState {
         ComposerEditState {
+            recovery: self.recovery.clone(),
             content: self.content(),
             cursor: self.cursor,
             selection_anchor: self.selection_anchor,
@@ -875,6 +969,7 @@ impl Composer {
     }
 
     fn restore_edit_state(&mut self, state: ComposerEditState) {
+        self.recovery = state.recovery;
         self.text = state.content.text;
         self.chips = state.content.chips;
         self.cursor = state.cursor;
@@ -884,6 +979,9 @@ impl Composer {
     }
 
     fn record_edit(&mut self, before: ComposerEditState) {
+        if self.text.is_empty() {
+            self.recovery = None;
+        }
         if self.edit_state() == before {
             return;
         }
@@ -892,6 +990,7 @@ impl Composer {
     }
 
     fn clear_edit_history(&mut self) {
+        self.recovery = None;
         self.undo.clear();
         self.redo.clear();
     }
@@ -958,6 +1057,21 @@ fn push_bounded(stack: &mut Vec<ComposerEditState>, state: ComposerEditState) {
 }
 
 impl ComposerContent {
+    fn payload_bytes(&self) -> usize {
+        self.text.len()
+            + self
+                .chips
+                .iter()
+                .map(|chip| {
+                    chip.label.len()
+                        + match &chip.payload {
+                            ChipPayload::Text(text) => text.len(),
+                            ChipPayload::Image { base64, .. } => base64.len(),
+                        }
+                })
+                .sum::<usize>()
+    }
+
     /// Expand a stored snapshot to its submit payload, used by the re-run path
     /// for a queued message that outlived its agent run.
     pub fn submission(&self) -> ComposerSubmission {
@@ -1160,6 +1274,26 @@ mod tests {
             panic!("expected a text chip");
         };
         assert_eq!(payload, &long);
+    }
+
+    #[test]
+    fn paste_threshold_is_independent_of_terminal_newlines() {
+        for separator in ["\r", "\r\n", "\n"] {
+            let mut app = app();
+            app.focus = Focus::Input;
+            let text = ["one", "two", "three", "four", "five"].join(separator);
+            app.reduce(AppAction::Input(InputAction::PasteText(text)));
+            assert_eq!(app.composer.chips.len(), 1);
+            assert_eq!(
+                app.composer.submission().transcript_text,
+                "one\ntwo\nthree\nfour\nfive"
+            );
+            app.composer.clear_content();
+            app.reduce(AppAction::Input(InputAction::PasteText(
+                ["one", "two", "three"].join(separator),
+            )));
+            assert!(app.composer.chips.is_empty());
+        }
     }
 
     #[test]
@@ -1661,15 +1795,19 @@ mod tests {
     }
 
     #[test]
-    fn history_recall_drops_chips() {
+    fn plain_history_recall_does_not_infer_payloads_from_labels() {
         let mut c = Composer::default();
         c.insert_text_chip("payload");
         c.push_history("[Text 1]".to_string());
         // Recalling the stored display text must not resurrect a chip.
         c.set_text("prior entry".to_string());
         assert!(c.chips.is_empty());
+        c.history_prev();
+        assert_eq!(c.text, "[Text 1]");
+        assert!(c.chips.is_empty());
         // A literal sentinel in a recalled entry is stripped defensively.
-        c.set_text(format!("x{}y", super::CHIP_SENTINEL));
+        c.push_history(format!("x{}y", super::CHIP_SENTINEL));
+        c.history_prev();
         assert_eq!(c.text, "xy");
         assert!(c.chips.is_empty());
     }
@@ -1677,7 +1815,7 @@ mod tests {
     #[test]
     fn draft_round_trips_chips_through_history_navigation() {
         let mut c = Composer::default();
-        c.history.push("earlier".to_string());
+        c.push_history("earlier".to_string());
         c.insert_text_chip("draft payload");
         assert_eq!(c.chips.len(), 1);
 
@@ -1723,7 +1861,7 @@ mod tests {
     #[test]
     fn history_navigation_restores_draft_undo_and_redo_stacks() {
         let mut c = Composer::default();
-        c.history.push("earlier".to_string());
+        c.push_history("earlier".to_string());
         c.insert_char('a');
         c.insert_char('b');
         c.undo();

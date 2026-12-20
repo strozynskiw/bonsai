@@ -834,6 +834,12 @@ impl AppState {
     }
 
     fn apply_event(&mut self, event: UiEvent) {
+        if matches!(
+            &event,
+            UiEvent::AssistantDone | UiEvent::ToolCallsStarted { .. } | UiEvent::ToolStarted { .. }
+        ) {
+            self.acknowledge_recovery();
+        }
         match event {
             UiEvent::AssistantDelta(text) => {
                 if !text.is_empty() {
@@ -1277,6 +1283,30 @@ mod tests {
                 text,
             }] if text == "Requested checks not confirmed · run /test or the requested command."
         ));
+    }
+
+    #[test]
+    fn identical_warnings_are_visible_once_per_run() {
+        let mut app = app();
+        for expected in 1..=2 {
+            app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+                RunEvent::Started,
+            ))));
+            for _ in 0..2 {
+                app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+                    RunEvent::Finished(Ok(AgentRunOutcome::Incomplete(
+                        crate::agent::CompletionGuardFailure {
+                            outcome: crate::agent::CompletionFailureOutcome::Failed,
+                            gaps: vec![crate::agent::CompletionGap::RequestedActionMissing],
+                            detail: String::new(),
+                        },
+                    ))),
+                ))));
+            }
+            assert_eq!(app.transcript.iter().filter(|item| matches!(item,
+                TranscriptItem::CommandOutput { text, .. } if text.contains("requested action not observed")
+            )).count(), expected);
+        }
     }
 
     #[test]
@@ -2301,6 +2331,29 @@ mod tests {
     }
 
     #[test]
+    fn goodbye_and_resume_notices_do_not_follow_the_next_session() {
+        let mut app = app();
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+            CommandEvent::Finished(Box::new(CommandOutcomeEvent::Applied {
+                generation: None,
+                clear_transcript: false,
+                messages: vec![crate::tui::event::CommandOutputEvent {
+                    kind: CommandOutputKind::Status,
+                    text: "Goodbye!".into(),
+                }],
+                provider: None,
+                context_report: None,
+                quit: true,
+                open_modal: None,
+            })),
+        ))));
+        assert!(app.transcript.is_empty());
+        assert_eq!(app.notices.session_toast.as_ref().unwrap().text, "Goodbye!");
+        app.clear_session_identity();
+        assert!(app.notices.session_toast.is_none());
+    }
+
+    #[test]
     fn command_finished_stores_context_report() {
         let mut app = app();
         let report = context_report(84);
@@ -2559,7 +2612,13 @@ mod tests {
             assert!(app.transcript.is_empty());
             assert_eq!(app.input(), "");
             assert_eq!(app.composer.text, "");
-            assert_eq!(app.composer.history, vec![command.to_string()]);
+            assert_eq!(
+                app.composer.history_contents(),
+                vec![crate::tui::app::ComposerContent {
+                    text: command.to_string(),
+                    chips: Vec::new()
+                }]
+            );
         }
     }
 

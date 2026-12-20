@@ -42,6 +42,7 @@ pub(crate) struct ScrollState {
 
 /// Queued follow-up inputs, deferred commands and peer/background wait bookkeeping.
 pub(crate) struct QueueState {
+    pub(crate) cancelled_followups: BTreeMap<u64, String>,
     pub(crate) queued_inputs: Vec<QueuedInput>,
     /// Recently withdrawn queue IDs, retained long enough to detect a late
     /// acknowledgement from the running agent.
@@ -151,6 +152,11 @@ pub(crate) struct ModeFlags {
 /// Timing and progress of the current (or last finished) agent run.
 #[derive(Default)]
 pub(crate) struct RunActivity {
+    /// Volatile retry state. Never persist attachment bytes for recovery.
+    pub(crate) submitted: Option<super::ComposerContent>,
+    pub(crate) rejected: Option<super::ComposerContent>,
+    pub(super) submitted_recovery: Option<super::composer::RecoveryId>,
+    pub(super) rejected_recovery: Option<super::composer::RecoveryId>,
     pub(crate) check_summary: Option<(crate::verification::VerificationRunStatus, &'static str)>,
     pub(crate) started_at: Option<Instant>,
     pub(crate) completed_elapsed: Option<Duration>,
@@ -166,9 +172,9 @@ pub(crate) struct RunActivity {
     /// Tool calls currently executing in this turn, in `started_at` order.
     /// More than one entry means the agent is running concurrent tool calls.
     pub(crate) active_tools: Vec<(String, Instant)>,
-    /// The unfinished-work line the last run ended with. A follow-up turn
-    /// that ends on the same gap (the same todo still in progress) stays
-    /// quiet instead of appending an identical note after every answer.
+    /// First-prompt title, pending provider acceptance.
+    pub(crate) pending_title: Option<String>,
+    /// Unfinished-work warning for this run, also used in the header.
     pub(crate) last_incomplete_line: Option<String>,
 }
 
@@ -422,6 +428,7 @@ impl Default for QueueState {
     fn default() -> Self {
         Self {
             queued_inputs: Vec::new(),
+            cancelled_followups: BTreeMap::new(),
             removed_queued_input_ids: VecDeque::new(),
             next_queued_input_id: 1,
             deferred_commands: Vec::new(),

@@ -467,6 +467,7 @@ impl SessionSink {
             return false;
         }
         let message = crate::protocol::FollowUpMessage {
+            recovery: None,
             run_id: run.into(),
             request_id: request.into(),
             text: text.into(),
@@ -487,6 +488,7 @@ impl SessionSink {
         images: &[crate::protocol::ImageReference],
     ) {
         let message = crate::protocol::FollowUpMessage {
+            recovery: None,
             run_id: run.into(),
             request_id: request.into(),
             text: text.into(),

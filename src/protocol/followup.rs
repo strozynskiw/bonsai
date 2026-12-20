@@ -10,6 +10,18 @@ pub struct FollowUpMessage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<super::ImageReference>,
     pub state: FollowUpState,
+    /// Optional draft metadata. Older records have only the display text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<FollowUpRecovery>,
+}
+
+/// Recovery of a separate submission never changes the original receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpRecovery {
+    Text,
+    RequiresAttachments,
+    Resent,
 }
 
 /// Whether the agent received an accepted follow-up. Unknown never means sent.

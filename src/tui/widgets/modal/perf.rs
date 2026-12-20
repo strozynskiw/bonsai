@@ -9,7 +9,33 @@ pub(super) fn render_perf_report(
     title: &str,
     lines: &[String],
 ) {
-    let body_lines = perf_report_lines(lines);
+    render_text_report(f, area, app, title, perf_report_lines(lines));
+}
+
+fn paste_preview_lines(lines: &[String]) -> Vec<Line<'static>> {
+    lines.iter().cloned().map(Line::from).collect()
+}
+
+pub(super) fn paste_preview_max_scroll(area: Rect, lines: &[String]) -> u16 {
+    scrollable_modal_max_scroll(
+        area,
+        &[],
+        &[footer_hint_line(SCROLL_CLOSE)],
+        &paste_preview_lines(lines),
+    )
+}
+
+pub(super) fn render_paste_preview(f: &mut Frame, area: Rect, app: &AppState, lines: &[String]) {
+    render_text_report(f, area, app, "Paste preview", paste_preview_lines(lines));
+}
+
+fn render_text_report(
+    f: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    title: &str,
+    body_lines: Vec<Line<'static>>,
+) {
     let footer_lines = vec![footer_hint_line(SCROLL_CLOSE)];
     render_scrollable_modal(
         f,

@@ -322,6 +322,10 @@ impl PreparedResume {
         // The durable switch is complete. Publish the fully prepared state in memory.
         *deps.session_store.lock().await = session_store;
         app.set_session_identity(summary.id, summary.name.clone(), summary.summary.clone());
+        // The heartbeat tracks a live viewer. Opening a transcript alone
+        // does not start a run or supersede the last terminal outcome.
+        app.session.status = summary.status.clone();
+        app.session.terminal_reason = summary.terminal_reason;
         agent.install(app, deps, &snapshot).await;
         *deps.plan_store.lock().await = plan.clone();
         deps.todo_store.lock().await.set_todos(todos.clone());

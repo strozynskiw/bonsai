@@ -27,6 +27,12 @@ use crate::provider::ReasoningSelection;
 use crate::storage::SavedPlanId;
 use crate::tui::pickers::{ModelOption, ProviderOption};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionSource {
+    Composer,
+    Queue,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerModal {
     AuthorizeProviderPicker {
@@ -62,6 +68,7 @@ pub enum PickerModal {
         cursor: usize,
     },
     BudgetWarning {
+        source: SubmissionSource,
         submission: Box<crate::tui::app::ComposerSubmission>,
         usage: crate::run_budget::SessionBudgetUsage,
         cursor: usize,
@@ -187,6 +194,7 @@ pub enum ConfirmModal {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailModal {
+    PastePreview(Vec<String>),
     Help,
     CommandHelp,
     ToolDetail {
@@ -1309,6 +1317,9 @@ pub enum CoreAction {
 /// Actions handled by the input reducer.
 #[derive(Debug, Clone)]
 pub enum InputAction {
+    PreviewPaste,
+    RestoreUnsent,
+    EditRejected,
     InputChar(char),
     Backspace,
     ComposerUndo,
@@ -1618,6 +1629,7 @@ pub enum EffectAction {
     AnswerConfirmation(bool),
     ReturnToPickerParent,
     UseCodingModel,
+    ChooseModel,
     /// `/refresh` — open the live refresh-status modal and spawn the async
     /// driver. Runtime handler (`runtime_actions`) owns the spawn.
     StartRefresh,

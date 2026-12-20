@@ -494,6 +494,15 @@ pub(super) async fn dispatch(
                 app.reduce(AppAction::Modal(ModalAction::OpenModal(*parent)));
             }
         }
+        AppAction::Effect(EffectAction::ChooseModel) => {
+            crate::tui::run::open_cached_model_picker(
+                app,
+                deps.session_store.clone(),
+                deps.registry.clone(),
+                deps.model_catalog.clone(),
+            )
+            .await;
+        }
         AppAction::Effect(EffectAction::UseCodingModel) => {
             if app.active_mode() != crate::agent::AgentMode::Planning {
                 return ControlFlow::Break(());

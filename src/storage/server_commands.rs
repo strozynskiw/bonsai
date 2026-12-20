@@ -65,6 +65,7 @@ impl Storage {
             .collect::<HashMap<_, _>>();
         for row in rows {
             let mut message = FollowUpMessage {
+                recovery: None,
                 run_id: row.try_get("run_id")?,
                 request_id: row.try_get("request_id")?,
                 text: row.try_get("prompt")?,
@@ -227,6 +228,47 @@ mod tests {
     use crate::storage::test_utils::TestStorage;
 
     #[tokio::test]
+    async fn recovered_followups_round_trip_without_becoming_live_history() {
+        use crate::protocol::FollowUpRecovery;
+        let fixture = TestStorage::new().await;
+        let session = fixture.start_session().await;
+        let items: Vec<_> = [
+            FollowUpRecovery::Text,
+            FollowUpRecovery::RequiresAttachments,
+            FollowUpRecovery::Resent,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, recovery)| {
+            TranscriptItem::FollowUpMessage(FollowUpMessage {
+                recovery: Some(recovery),
+                run_id: "tui-1".into(),
+                request_id: index.to_string(),
+                text: "[Text 1: 4 lines]".into(),
+                images: Vec::new(),
+                state: FollowUpState::Interrupted,
+            })
+        })
+        .collect();
+        fixture
+            .storage
+            .replace_transcript_snapshot(session, &items)
+            .await
+            .unwrap();
+        let restored = fixture
+            .storage
+            .load_session_snapshot(session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(restored.transcript).unwrap(),
+            serde_json::to_value(items).unwrap()
+        );
+        assert!(restored.message_history.is_empty());
+    }
+
+    #[tokio::test]
     async fn followup_receipts_restore_delivery_without_replaying_input() {
         let fixture = TestStorage::new().await;
         let session = fixture.start_session().await;
@@ -241,6 +283,7 @@ mod tests {
         }
         let followup = |request: &str, state| {
             TranscriptItem::FollowUpMessage(FollowUpMessage {
+                recovery: None,
                 run_id: "run-1".into(),
                 request_id: request.into(),
                 text: "Identical text".into(),

@@ -489,6 +489,7 @@ mod tests {
         recorder.assistant_delta("Before tools");
         let started = recorder.tool_started("z", "bash", "{}");
         recorder.followup_message(FollowUpMessage {
+            recovery: None,
             run_id: "run".into(),
             request_id: "followup".into(),
             text: "Next step".into(),

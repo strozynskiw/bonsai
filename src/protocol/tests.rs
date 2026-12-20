@@ -92,6 +92,7 @@ pub(crate) fn entries() -> Vec<TranscriptItem> {
             }],
         },
         TranscriptItem::FollowUpMessage(FollowUpMessage {
+            recovery: None,
             run_id: "run-1".into(),
             request_id: "followup-1".into(),
             text: "Accepted follow-up".into(),
@@ -99,6 +100,7 @@ pub(crate) fn entries() -> Vec<TranscriptItem> {
             state: FollowUpState::Delivered,
         }),
         TranscriptItem::FollowUpMessage(FollowUpMessage {
+            recovery: None,
             run_id: "run-1".into(),
             request_id: "followup-2".into(),
             text: "Not delivered".into(),

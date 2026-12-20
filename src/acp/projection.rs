@@ -582,6 +582,7 @@ mod tests {
         .into_iter()
         .map(|state| {
             TranscriptItem::FollowUpMessage(FollowUpMessage {
+                recovery: None,
                 run_id: "run-1".into(),
                 request_id: state.as_db_str().into(),
                 text: format!("{} message", state.as_db_str()),

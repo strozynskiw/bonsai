@@ -924,9 +924,25 @@ impl TuiLoop {
     /// `/subagents` refresh, then the runtime action table.
     async fn on_key_action(&mut self, action: AppAction) -> Result<Option<Flow>> {
         if matches!(action, AppAction::Picker(PickerAction::BudgetWarningSubmit)) {
-            if let Some(submission) = take_budget_warning_submission(&mut self.app) {
+            if let Some((source, submission)) = take_budget_warning_submission(&mut self.app) {
                 let input = super::goal::command_input(&submission);
-                self.dispatch_submission(submission, input).await?;
+                match source {
+                    crate::tui::event::SubmissionSource::Composer => {
+                        self.dispatch_submission(submission, input).await?;
+                    }
+                    crate::tui::event::SubmissionSource::Queue => {
+                        submit_and_start_run(
+                            source,
+                            submission,
+                            &input,
+                            &mut self.app,
+                            &mut self.tasks,
+                            self.action_deps.clone(),
+                            &mut self.repo_map,
+                        )
+                        .await;
+                    }
+                }
             }
             return Ok(Some(Flow::Continue));
         }
@@ -1000,6 +1016,7 @@ impl TuiLoop {
                 &self.tasks,
                 &self.agent,
                 submission.clone(),
+                crate::tui::event::SubmissionSource::Composer,
             )
             .await
         {
@@ -1060,6 +1077,7 @@ impl TuiLoop {
         }
 
         if submit_and_start_run(
+            crate::tui::event::SubmissionSource::Composer,
             submission,
             &input,
             &mut self.app,

@@ -325,6 +325,25 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         // cursor or completion. Global cancel and quit still work above.
         return map_unfocused_key(key, app);
     }
+    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() && app.focus == Focus::Input {
+        match key.code {
+            KeyCode::F(2) if !app.composer.chips.is_empty() => {
+                return KeyIntent::Action(AppAction::Input(InputAction::PreviewPaste));
+            }
+            KeyCode::F(3) if !app.task_state.is_busy() => {
+                return KeyIntent::Action(AppAction::Input(InputAction::RestoreUnsent));
+            }
+            KeyCode::F(4) if !app.task_state.is_busy() && app.activity.rejected.is_some() => {
+                return KeyIntent::Action(AppAction::Input(InputAction::EditRejected));
+            }
+            KeyCode::F(5) if !app.task_state.is_busy() && app.activity.rejected.is_some() => {
+                return KeyIntent::Action(AppAction::Effect(
+                    crate::tui::event::EffectAction::ChooseModel,
+                ));
+            }
+            _ => {}
+        }
+    }
     if let Some(intent) = map_active_completion(key, app) {
         return intent;
     }
