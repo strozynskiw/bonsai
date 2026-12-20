@@ -24,6 +24,8 @@ mod image_input;
 mod interaction;
 mod logging;
 mod lsp;
+#[cfg(target_os = "macos")]
+mod macos_sigbus;
 mod mcp;
 mod memory;
 mod mention;
@@ -84,6 +86,8 @@ const TOKIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    macos_sigbus::guard_executable_faults()?;
     startup::process_started();
     let args: Vec<String> = std::env::args().collect();
     // A long-lived desktop shell must not inherit the first folder's
