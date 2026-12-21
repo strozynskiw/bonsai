@@ -59,6 +59,50 @@ class LiveModelCoverageTests(unittest.TestCase):
                     status = audit.main()
             return status, output.getvalue()
 
+    def test_invalid_cli_usage_never_fetches_metadata(self):
+        for args in [["--source"], ["--typo"], ["--source", "fixture", "--fetch"],
+                     ["codex", "anthropic"]]:
+            with self.subTest(args=args), patch("sys.argv", ["audit.py", *args]), \
+                    patch.object(audit, "load_models_dev") as load, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                audit.main()
+            self.assertEqual(exc.exception.code, 2)
+            load.assert_not_called()
+
+    def test_forced_fetch_cannot_silently_substitute_a_cached_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache.json"
+            cache.write_text("{}", encoding="utf-8")
+            with patch.object(audit, "CACHE", cache), \
+                    patch.object(audit.urllib.request, "urlopen", side_effect=OSError("offline")), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+                audit.load_models_dev(True, None)
+
+    def test_malformed_provider_in_otherwise_valid_snapshot_is_an_input_error(self):
+        for bad in [{"models": ["a"]}, {"models": {"a": None}},
+                    {"models": {"a": {"cost": "invalid"}}}]:
+            metadata = {"valid": {"models": {"a": {}}}, "broken": bad}
+            with self.subTest(bad=bad), patch("sys.argv", ["audit.py"]), \
+                    patch.object(audit, "load_models_dev", return_value=metadata), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                audit.main()
+            self.assertEqual(exc.exception.code, 2)
+
+    def test_invalid_or_future_live_listing_is_unverified(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "listing.json"
+            path.write_text("{", encoding="utf-8")
+            self.assertIsNone(audit.live_listing(path))
+            for timestamp, rows in [(int(time.time()) + 3600, [{"remote_model_id": "ok"}]),
+                                    (int(time.time()), [{"model_id": "no-remote"}]),
+                                    (int(time.time()), [{"remote_model_id": "x", "model_id": 1}]),
+                                    (int(time.time()), [None])]:
+                path.write_text(json.dumps({
+                    "schema_version": audit.LIVE_CACHE_SCHEMA_VERSION,
+                    "fetched_at_unix_secs": timestamp, "models": rows,
+                }), encoding="utf-8")
+                self.assertIsNone(audit.live_listing(path))
+
     def test_foreign_target_does_not_hide_an_unmapped_model(self):
         for scoped in [False, True]:
             with self.subTest(scoped=scoped):

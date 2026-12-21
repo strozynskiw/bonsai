@@ -18,29 +18,30 @@ provider needs no edit here. The only hand-maintained list is DISCOVERY_FIRST
 (aggregators that opt out of lineup reporting).
 
 Usage:
-  python3 audit.py [connection-id] [--fetch] [--source PATH]
+  python3 audit.py [connection-id] [--fetch | --source PATH]
 
   connection-id  limit the report to one builtin file stem (any
                  models/builtin/<id>.toml, e.g. gemini | xai | mistral)
   --fetch        force a fresh https://models.dev/api.json download
   --source PATH  read models.dev JSON from PATH instead of cache/network
 
-Exit code 1 when unexplained drift or unmapped rows are found, 0 otherwise.
+Exit 0 for no findings, 1 for unexplained drift or unmapped rows, 2 for invalid input.
 """
 
+import argparse
 import json
 import os
 import re
 import sys
-import tempfile
 import time
 import tomllib
 import urllib.request
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
-CACHE = os.path.expanduser("~/.bonsai/cache/models-dev.json")
-LIVE_DIR = os.path.expanduser("~/.bonsai/cache/live-models")
+HOME = os.path.expanduser(os.environ.get("BONSAI_HOME") or "~/.bonsai")
+CACHE = os.path.join(HOME, "cache", "models-dev.json")
+LIVE_DIR = os.path.join(HOME, "cache", "live-models")
 MODELS_DEV_URL = "https://models.dev/api.json"
 CACHE_MAX_AGE_SECS = 24 * 3600
 # Match the runtime's live-model cache TTL in commands/providers.rs.
@@ -125,7 +126,7 @@ def load_models_dev(force_fetch: bool, source: str | None) -> dict:
             return json.load(f)
     if not force_fetch and os.path.exists(CACHE):
         age = time.time() - os.path.getmtime(CACHE)
-        if age < CACHE_MAX_AGE_SECS:
+        if 0 <= age < CACHE_MAX_AGE_SECS:
             print(f"(using {CACHE}, {age / 3600:.1f}h old — pass --fetch to force)\n")
             with open(CACHE, "rb") as f:
                 return json.load(f)
@@ -138,31 +139,36 @@ def load_models_dev(force_fetch: bool, source: str | None) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = resp.read()
-    except Exception as err:
-        if os.path.exists(CACHE):
+    except OSError as err:
+        if not force_fetch and os.path.exists(CACHE):
             age = (time.time() - os.path.getmtime(CACHE)) / 3600
             print(f"(fetch failed: {err}; falling back to {CACHE}, {age:.1f}h old)\n")
             with open(CACHE, "rb") as f:
                 return json.load(f)
         raise
-    with tempfile.NamedTemporaryFile(
-        "wb", suffix=".json", delete=False, prefix="models-dev-"
-    ) as f:
-        f.write(data)
     return json.loads(data)
 
 
 def flatten(md: dict) -> dict:
     flat: dict[str, dict] = {}
+    if not isinstance(md, dict):
+        raise ValueError("expected a models.dev object")
     for pid, pdata in md.items():
-        if not isinstance(pdata, dict):
-            continue
-        for mid, m in (pdata.get("models") or {}).items():
+        if not isinstance(pdata, dict) or not isinstance(pdata.get("models"), dict):
+            raise ValueError(f"{pid}: expected an object of models")
+        for mid, m in pdata["models"].items():
+            if not isinstance(m, dict):
+                raise ValueError(f"{pid}/{mid}: expected a model object")
+            for field in ("limit", "cost"):
+                if m.get(field) is not None and not isinstance(m[field], dict):
+                    raise ValueError(f"{pid}/{mid}: invalid {field} object")
             full = mid if "/" in mid else f"{pid}/{mid}"
             if full.split("/", 1)[0] == pid:
                 flat[full] = m
             else:
                 flat.setdefault(full, m)
+    if not flat:
+        raise ValueError("expected nonempty model listings")
     return flat
 
 
@@ -285,50 +291,74 @@ def audit_target(t: dict, m: dict | None, key: str) -> list[str]:
     return issues
 
 
-def main() -> int:
-    args = [a for a in sys.argv[1:]]
-    force_fetch = "--fetch" in args
-    source = None
-    if "--source" in args:
-        source = args[args.index("--source") + 1]
-        args.remove("--source")
-        args.remove(source)
-    args = [a for a in args if not a.startswith("--")]
-    tomls = [args[0]] if args else ALL_TOMLS
-    unknown = [t for t in tomls if t not in ALL_TOMLS]
-    if unknown:
-        print(f"unknown connection {unknown}; choose from {ALL_TOMLS}")
-        return 2
+def live_listing(path: str) -> list[dict] | None:
+    """Only complete, current listings can establish a served lineup."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("schema_version") != LIVE_CACHE_SCHEMA_VERSION:
+        return None
+    timestamp = data.get("fetched_at_unix_secs")
+    if type(timestamp) is not int or not 0 <= int(time.time()) - timestamp <= LIVE_CACHE_MAX_AGE_SECS:
+        return None
+    rows = data.get("models")
+    if not isinstance(rows, list) or not rows:
+        return None
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        remote = row.get("remote_model_id")
+        if not isinstance(remote, str) or not remote.strip():
+            return None
+        mapped = row.get("model_id")
+        if mapped is not None and (not isinstance(mapped, str) or not mapped.strip()):
+            return None
+    return rows
 
-    md = load_models_dev(force_fetch, source)
-    flat = flatten(md)
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Check Bonsai's bundled model catalog.")
+    parser.add_argument("connection", nargs="?", choices=ALL_TOMLS)
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--fetch", action="store_true", help="require a fresh models.dev response")
+    sources.add_argument("--source", metavar="PATH", help="read a local models.dev JSON file")
+    args = parser.parse_args()
+    tomls = [args.connection] if args.connection else ALL_TOMLS
+
+    try:
+        md = load_models_dev(args.fetch, args.source)
+        flat = flatten(md)
+    except (OSError, ValueError) as err:
+        parser.error(f"cannot load models.dev data: {err}")
     # A block's OWN lineup (not router-contributed rows that happen to share
     # the provider prefix in `flat`).
-    block_rows = {
-        pid: set((pdata.get("models") or {}).keys())
-        for pid, pdata in md.items()
-        if isinstance(pdata, dict)
-    }
+    block_rows = {pid: set(pdata["models"]) for pid, pdata in md.items()}
     # Connection -> models.dev block(s), derived from the catalog (not
     # hand-maintained), so a newly added provider is audited automatically.
-    blocks_of_interest = derive_blocks(ALL_TOMLS, set(block_rows))
+    blocks_of_interest = derive_blocks(tomls, set(block_rows))
     problems = 0
     covered: dict[str, set] = {}
+    excluded_by_connection: dict[str, set[str]] = {}
 
     for name in tomls:
         path = os.path.join(REPO, "models", "builtin", f"{name}.toml")
         with open(path, "rb") as f:
             doc = tomllib.load(f)
         # Deliberate exclusions count as covered for lineup-gap purposes.
-        covered.setdefault(name, set()).update(not_shipped_ids(path))
+        excluded_by_connection[name] = not_shipped_ids(path)
         print(f"## {name}.toml")
         for t in doc.get("targets", []):
             model = t["model"]
             key = t.get("metadata_model", model)
             covered.setdefault(t["connection"], set()).add(
-                t.get("remote_model", model.split("/", 1)[1])
+                t.get("remote_model", model.split("/", 1)[-1])
             )
-            issues = audit_target(t, flat.get(key), key)
+            try:
+                issues = audit_target(t, flat.get(key), key)
+            except (TypeError, ValueError, OverflowError) as err:
+                parser.error(f"invalid metadata for {key}: {err}")
             status = "OK" if not issues else "; ".join(issues)
             counted = [
                 i for i in issues if not i.startswith(("PINNED", "note:"))
@@ -345,31 +375,16 @@ def main() -> int:
     live_served: dict[str, set] = {}
     live_mapped: dict[str, set] = {}
     stale_live: set[str] = set()
-    if os.path.isdir(LIVE_DIR):
-        for fn in os.listdir(LIVE_DIR):
-            if fn.endswith(".json"):
-                path = os.path.join(LIVE_DIR, fn)
-                connection_id = fn[:-5]
-                with open(path) as f:
-                    data = json.load(f)
-                fetched_at = data.get("fetched_at_unix_secs")
-                if (
-                    data.get("schema_version") != LIVE_CACHE_SCHEMA_VERSION
-                    or not data.get("models")
-                    or not isinstance(fetched_at, int)
-                    or max(0, int(time.time()) - fetched_at) > LIVE_CACHE_MAX_AGE_SECS
-                ):
-                    stale_live.add(connection_id)
-                    continue
-                live_served[connection_id] = {
-                    str(lm.get("remote_model_id"))
-                    for lm in data.get("models") or []
-                }
-                live_mapped[connection_id] = {
-                    str(lm.get("remote_model_id"))
-                    for lm in data.get("models") or []
-                    if lm.get("model_id")
-                }
+    for name in tomls:
+        path = os.path.join(LIVE_DIR, f"{name}.json")
+        if not os.path.isfile(path):
+            continue
+        rows = live_listing(path)
+        if rows is None:
+            stale_live.add(name)
+            continue
+        live_served[name] = {row["remote_model_id"] for row in rows}
+        live_mapped[name] = {row["remote_model_id"] for row in rows if row.get("model_id")}
 
     print("## live listing coverage")
     for name in tomls:
@@ -381,7 +396,7 @@ def main() -> int:
     print("\n## lineup gaps (served + in models.dev, but no static or dynamic target)")
     for name in tomls:
         for block in blocks_of_interest.get(name, []):
-            have = covered.get(name, set())
+            have = covered.get(name, set()) | excluded_by_connection[name]
             rows = set(block_rows.get(block, set()))
             if name in live_served:
                 # High confidence: the connection demonstrably serves these.
@@ -390,8 +405,9 @@ def main() -> int:
                     - have
                     - live_mapped.get(name, set())
                 )
+                # Every missing id is also reported as unmapped below.
+                # Count it once there even if it appears in several blocks.
                 if missing:
-                    problems += 1
                     print(f"- `{name}` (block `{block}`): {', '.join(missing)}")
             else:
                 # A missing or expired listing cannot establish what is served.
@@ -406,60 +422,25 @@ def main() -> int:
     # Live caches: unmapped rows = served models with no catalog target at the
     # time the cache was WRITTEN. Ids whose target exists now are stale-cache
     # artifacts (mapping recomputes on the connection's next 5-min refresh).
-    remote_ids_by_connection: dict[str, set[str]] = {}
-    not_shipped_by_connection: dict[str, set[str]] = {}
-    for name in ALL_TOMLS:
-        path = os.path.join(REPO, "models", "builtin", f"{name}.toml")
-        not_shipped_by_connection[name] = not_shipped_ids(path)
-        with open(path, "rb") as f:
-            for t in tomllib.load(f).get("targets", []):
-                remote_ids_by_connection.setdefault(t["connection"], set()).add(
-                    t.get("remote_model", t["model"].split("/", 1)[1])
-                )
-
-    # Discovery-first connections (openrouter, local endpoints) serve their
-    # whole catalog live and unmapped-by-design; only curated lineups are
-    # worth reporting.
-    curated = {name for name, bl in blocks_of_interest.items() if bl}
-
     print("\n## live caches: unmapped served models (curated connections)")
-    if os.path.isdir(LIVE_DIR):
-        for fn in sorted(os.listdir(LIVE_DIR)):
-            if not fn.endswith(".json"):
-                continue
-            conn = fn[:-5]
-            if conn in stale_live:
-                continue
-            if conn not in curated:
-                continue
-            if args and conn != args[0]:
-                continue
-            with open(os.path.join(LIVE_DIR, fn)) as f:
-                data = json.load(f)
-            unmapped = [
-                str(lm.get("remote_model_id"))
-                for lm in data.get("models") or []
-                if not lm.get("model_id")
-            ]
-            if unmapped:
-                # A name or exclusion in another provider says nothing about
-                # this connection's routing. Gateway namespaces overlap often.
-                known = remote_ids_by_connection.get(conn, set())
-                excluded = not_shipped_by_connection.get(conn, set())
-                annotated = [
-                    f"{mid} (target exists — stale cache)"
-                    if mid in known
-                    else f"{mid} (deliberately not shipped)"
-                    if mid in excluded
-                    else mid
-                    for mid in unmapped
-                ]
-                print(f"- `{conn}`: {', '.join(annotated)}")
-                if any(
-                    mid not in known and mid not in excluded
-                    for mid in unmapped
-                ):
-                    problems += 1
+    for conn in tomls:
+        if not blocks_of_interest.get(conn) or conn not in live_served:
+            continue
+        unmapped = sorted(live_served[conn] - live_mapped[conn])
+        if not unmapped:
+            continue
+        known = covered.get(conn, set())
+        excluded = excluded_by_connection[conn]
+        annotated = [
+            f"{mid} (target exists — stale cache)"
+            if mid in known
+            else f"{mid} (deliberately not shipped)"
+            if mid in excluded
+            else mid
+            for mid in unmapped
+        ]
+        print(f"- `{conn}`: {', '.join(annotated)}")
+        problems += sum(mid not in known and mid not in excluded for mid in unmapped)
 
     print(f"\n{problems} unexplained finding(s)")
     return 1 if problems else 0
