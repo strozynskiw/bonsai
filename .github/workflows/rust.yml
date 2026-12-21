@@ -30,10 +30,14 @@ jobs:
         bash scripts/check-migrations-immutable.sh --history "$BASE_SHA" HEAD
     - name: Test migration immutability guard
       run: bash scripts/test_check_migrations_immutable.sh
+    - name: Test the model audit offline
+      run: python3 -B .agents/skills/refresh-models/test_audit.py
     - name: Check
       run: cargo check --locked --all-targets
     - name: Run tests
       run: cargo test --locked
+    - name: Verify the isolated web launcher
+      run: bash .agents/skills/verifier-web/checks/launcher.sh
 
   desktop:
     name: Desktop app (${{ matrix.os }})
@@ -76,7 +80,10 @@ jobs:
       with:
         node-version: '26.14.0'
     - name: Check verifier shell syntax
-      run: bash -n .agents/skills/verifier-web/web.sh .agents/skills/verifier-web/checks/run.sh .agents/skills/verifier-web/checks/compiled.sh scripts/desktop.sh
+      run: |
+        for script in .agents/skills/verifier-web/{web,checks/*}.sh scripts/desktop.sh; do
+          bash -n "$script"
+        done
     - name: Check UI modules
       run: .agents/skills/verifier-web/checks/run.sh
     - name: Check compiled UI modules
@@ -184,13 +191,17 @@ jobs:
     - name: Install TUI test driver
       run: sudo apt-get update && sudo apt-get install -y tmux
     - name: Check verifier shell syntax
-      run: bash -n e2e/verifier.sh e2e/lock.sh e2e/lib.sh e2e/run.sh e2e/tests/verifier_isolation.sh e2e/cases/39_followup_delivery.sh
+      run: |
+        for script in .agents/skills/verifier-tui/*.sh e2e/{verifier,lock,lib,run}.sh \
+            e2e/tests/verifier_isolation.sh e2e/cases/{01_execution_modes,39_followup_delivery}.sh; do
+          bash -n "$script"
+        done
     - name: Verify verifier isolation contract
       run: bash e2e/tests/verifier_isolation.sh
     - name: Verify native keyring isolation
       run: cargo test --locked isolated_verifier
     - name: Verify isolated real TUI
-      run: ./e2e/run.sh cases/00_startup.sh cases/08_state_isolation.sh cases/39_followup_delivery.sh
+      run: ./e2e/run.sh cases/00_startup.sh cases/01_execution_modes.sh cases/08_state_isolation.sh cases/39_followup_delivery.sh
     - name: Retain TUI replay evidence
       if: always()
       uses: actions/upload-artifact@v7.0.2
