@@ -178,6 +178,7 @@ pub(crate) fn walk_project_files<'g>(
     let gitignore_root = gitignore_root.to_path_buf();
     walkdir::WalkDir::new(&walk_root)
         .follow_links(false)
+        .follow_root_links(false)
         .into_iter()
         .filter_entry(move |entry| {
             is_visible_walk_entry(
@@ -191,7 +192,7 @@ pub(crate) fn walk_project_files<'g>(
         .filter_map(move |entry| {
             let entry = entry.ok()?;
             let path = entry.path();
-            if !path.is_file() {
+            if !entry.file_type().is_file() {
                 return None;
             }
             let relative = path.strip_prefix(&strip_base).ok()?.to_path_buf();
@@ -293,6 +294,24 @@ mod tests {
             .map(|f| f.relative.to_string_lossy().to_string())
             .collect();
         assert_eq!(relatives, vec!["visible.txt"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn walk_skips_file_and_directory_symlinks_even_at_the_root() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let outside = tempfile::TempDir::new().unwrap();
+        let target = outside.path().join("target");
+        touch(&target);
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("dir")).unwrap();
+        for path in [root.to_path_buf(), root.join("link"), root.join("dir")] {
+            assert_eq!(
+                walk_project_files(&path, root, None, false, root).count(),
+                0
+            );
+        }
     }
 
     #[test]
