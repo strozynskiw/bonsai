@@ -175,6 +175,19 @@ async fn empty_diff_message(
     if !staged && staged_count > 0 {
         hints.push(format!("{staged_count} staged (see `git diff --cached`)"));
     }
+    if staged {
+        let unstaged = status
+            .lines()
+            .filter(|line| {
+                line.as_bytes()
+                    .get(1)
+                    .is_some_and(|c| !matches!(c, b' ' | b'?'))
+            })
+            .count();
+        if unstaged > 0 {
+            hints.push(format!("{unstaged} unstaged (see `git diff`)"));
+        }
+    }
     if untracked > 0 {
         hints.push(format!(
             "{untracked} new/untracked file(s) — `git diff` never shows these; \
@@ -301,17 +314,18 @@ impl GitTool {
 
         // Validate optional path if provided.
         let scoped_path: Option<String> = if let Some(ref p) = args.path {
-            let resolved = ProjectPathResolver::new(&self.project_root)
+            // Deleted paths still have a diff and a history. Resolve their
+            // nearest existing ancestor with the usual project boundary.
+            let rel = ProjectPathResolver::new(&self.project_root)
                 .action("git")
-                .resolve_existing(p)?;
-            // Use root-relative display path for git args.
-            let rel = resolved
-                .canonical_path()
-                .strip_prefix(&self.project_root)
-                .unwrap_or(resolved.canonical_path())
-                .to_string_lossy()
-                .into_owned();
-            Some(rel)
+                .resolve(p)?
+                .project_relative_path
+                .ok_or_else(|| anyhow::anyhow!("Git path is outside the project: {p}"))?;
+            Some(if rel.as_os_str().is_empty() {
+                ".".to_string()
+            } else {
+                rel.to_string_lossy().into_owned()
+            })
         } else {
             None
         };
@@ -383,7 +397,8 @@ fn git_command_args(args: &GitArgs, scoped_path: Option<&str>) -> Result<Vec<Str
             if scoped_path.is_none() {
                 anyhow::bail!("blame requires a path");
             }
-            let mut cmd = vec!["blame".into(), "--porcelain".into()];
+            // Ordinary porcelain omits metadata when a commit recurs later.
+            let mut cmd = vec!["blame".into(), "--line-porcelain".into()];
             cmd.extend(args.target.clone());
             cmd
         }
@@ -405,8 +420,7 @@ fn git_command_args(args: &GitArgs, scoped_path: Option<&str>) -> Result<Vec<Str
     Ok(cmd)
 }
 
-/// Condense `git blame --porcelain` output to one line per source line:
-/// `<short-hash> (<author> <date>) <line-no>: <content>`
+/// Condense line porcelain to a short hash, author, UTC date and source text.
 fn condense_blame(raw: &str) -> String {
     let mut out = String::new();
     let mut cur_hash = String::new();
@@ -426,16 +440,16 @@ fn condense_blame(raw: &str) -> String {
                 content
             );
         } else if let Some(hash) = line.split_whitespace().next() {
-            if hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            if matches!(hash.len(), 40 | 64) && hash.chars().all(|c| c.is_ascii_hexdigit()) {
                 cur_hash = hash.to_string();
+                cur_author.clear();
+                cur_date.clear();
             } else if let Some(v) = line.strip_prefix("author ") {
                 cur_author = v.to_string();
-            } else if let Some(v) = line.strip_prefix("author-time ") {
-                // Unix timestamp → just show year for compactness
-                if let Ok(ts) = v.trim().parse::<i64>() {
-                    let year = 1970 + ts / 31_557_600;
-                    cur_date = year.to_string();
-                }
+            } else if let Some(v) = line.strip_prefix("author-time ")
+                && let Ok(ts) = v.trim().parse::<i64>()
+            {
+                cur_date = crate::util::time::utc_date_string(ts.saturating_mul(1000));
             }
         }
     }
@@ -688,6 +702,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staged_diff_reports_unstaged_deletion_and_path_diff_finds_it() {
+        let fixture = TestFixture::new();
+        init_git_repo(&fixture.project_root);
+        let path = fixture.create_file("deleted.txt", "before\n");
+        git_add_commit(&fixture.project_root, "init");
+        std::fs::remove_file(path).unwrap();
+        let tool = GitTool::new(fixture.project_root.clone());
+        let result = tool
+            .execute(json!({"op":"diff","staged":true}))
+            .await
+            .unwrap();
+        assert!(
+            result.rendered_summary().contains("1 unstaged"),
+            "{result:?}"
+        );
+        let diff = tool
+            .execute(json!({"op":"diff","path":"deleted.txt"}))
+            .await
+            .unwrap();
+        assert!(diff.rendered_summary().contains("-before"), "{diff:?}");
+    }
+
+    #[tokio::test]
+    async fn blame_attributes_nonconsecutive_lines_to_the_original_author() {
+        let fixture = TestFixture::new();
+        let root = &fixture.project_root;
+        init_git_repo(root);
+        fixture.create_file("a.txt", "first\nmiddle\nlast\n");
+        git_add_commit(root, "first");
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(root)
+                .args(["config", "user.name", "Second"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fixture.create_file("a.txt", "first\nchanged\nlast\n");
+        git_add_commit(root, "second");
+        let output = GitTool::new(root.clone())
+            .execute(json!({"op":"blame", "path":"a.txt"}))
+            .await
+            .unwrap();
+        let lines: Vec<_> = output.rendered_summary().lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("(Test "));
+        assert!(lines[1].contains("(Second "));
+        assert!(lines[2].contains("(Test "));
+    }
+
+    #[tokio::test]
     async fn staged_diff_shows_index_not_working_tree() {
         let fixture = TestFixture::new();
         init_git_repo(&fixture.project_root);
@@ -903,7 +968,7 @@ mod tests {
         assert!(git_command_args(&blame, None).is_err());
         assert_eq!(
             git_command_args(&blame, Some("a.rs")).unwrap(),
-            ["blame", "--porcelain", "--", "a.rs"]
+            ["blame", "--line-porcelain", "--", "a.rs"]
         );
     }
 }

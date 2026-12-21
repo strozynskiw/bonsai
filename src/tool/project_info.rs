@@ -329,14 +329,19 @@ impl GitInfo {
             context,
         )
         .await;
-        let Some(branch) = branch else {
+        // A detached checkout has no symbolic branch, but still has a HEAD.
+        if branch.is_none()
+            && git(root, &["rev-parse", "--verify", "HEAD"], context)
+                .await
+                .is_none()
+        {
             return Self {
                 repository: false,
                 branch: None,
                 uncommitted_changes: None,
                 last_commit: None,
             };
-        };
+        }
         let uncommitted_changes = git(
             root,
             &[
@@ -359,7 +364,7 @@ impl GitInfo {
             .filter(|line| !line.is_empty());
         Self {
             repository: true,
-            branch: Some(branch),
+            branch,
             uncommitted_changes,
             last_commit,
         }
@@ -482,6 +487,38 @@ mod tests {
             assert!(value["steering_files"].as_array().unwrap().is_empty());
         }
         assert!(!dir.path().join("clean-filter-ran").exists());
+    }
+
+    #[tokio::test]
+    async fn detached_checkout_keeps_status_and_last_commit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for args in [
+            &["init"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+            &["checkout", "--detach"],
+        ] {
+            let output = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        std::fs::write(dir.path().join("untracked"), "work").unwrap();
+        let info = GitInfo::collect(dir.path(), None).await;
+        assert!(info.repository);
+        assert!(info.branch.is_none());
+        assert_eq!(info.uncommitted_changes, Some(1));
+        assert_eq!(info.last_commit.as_deref(), Some("initial"));
     }
 
     #[tokio::test]
