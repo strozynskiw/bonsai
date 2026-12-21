@@ -14,8 +14,6 @@ use crate::tool::schema::{
 };
 use crate::tool::{ParallelPolicy, Tool, ToolExecutionContext, ToolOutput};
 
-const MAX_WAIT_SECONDS: u64 = 60;
-
 #[derive(Debug, Deserialize)]
 struct TasksArgs {
     action: TaskAction,
@@ -117,7 +115,7 @@ impl Tool for TasksTool {
                     bounded_integer_property(
                         "Optional headless wait or interactive-terminal deadline in seconds (max: 60); interactive bg-N waits park until completion instead of polling",
                         Some(0),
-                        Some(MAX_WAIT_SECONDS as i64),
+                        Some(super::terminal::MAX_WAIT_SECONDS as i64),
                     ),
                 ),
                 (
@@ -169,6 +167,7 @@ impl TasksTool {
         let output = match args.action {
             TaskAction::List => ToolOutput::Text(self.list_all().await),
             TaskAction::Wait => {
+                super::terminal::normalize_wait_seconds(args.wait_seconds)?;
                 // Time spent waiting for background work is queue time, not tool
                 // work: the run is blocked on a process another task owns.
                 // Without this the wait lands inside the tool-active interval
@@ -206,7 +205,7 @@ impl TasksTool {
                 let task_id = required_task_id(args.task_id.as_deref(), "stop")?;
                 if is_subagent_id(task_id) {
                     bail!(
-                        "tasks stop only supports background Bash tasks; subagent {task_id} can be inspected with tasks tail or /subagents and is cancelled when the parent run is interrupted."
+                        "tasks stop only supports background Bash tasks and interactive terminals. Inspect subagent {task_id} with tasks tail or /subagents. Interrupting the parent run cancels it."
                     );
                 } else if is_terminal_id(task_id) {
                     let Some(terminals) = &self.terminals else {
@@ -230,9 +229,7 @@ impl TasksTool {
         args: &TasksArgs,
         context: Option<&ToolExecutionContext>,
     ) -> Result<ToolOutput> {
-        let wait_seconds = args
-            .wait_seconds
-            .map(|seconds| seconds.min(MAX_WAIT_SECONDS));
+        let wait = Duration::from_secs(args.wait_seconds.unwrap_or(1));
         // Treat an empty/whitespace task_id the same as an omitted one (wait
         // for any) rather than forwarding "" to the registry, matching how
         // `tail`/`stop` normalize via `required_task_id`.
@@ -244,8 +241,7 @@ impl TasksTool {
             let task_id = task_id.trim();
             return if is_subagent_id(task_id) {
                 Ok(ToolOutput::Text(
-                    self.wait_for_subagent(task_id, Duration::from_secs(wait_seconds.unwrap_or(1)))
-                        .await?,
+                    self.wait_for_subagent(task_id, wait).await?,
                 ))
             } else if is_terminal_id(task_id) {
                 self.wait_for_terminal_wakeable(task_id, args, context)
@@ -255,10 +251,7 @@ impl TasksTool {
                     .await
             };
         }
-        Ok(ToolOutput::Text(
-            self.wait_for_any(Duration::from_secs(wait_seconds.unwrap_or(1)))
-                .await,
-        ))
+        Ok(ToolOutput::Text(self.wait_for_any(wait).await))
     }
 
     async fn list_all(&self) -> String {
@@ -424,8 +417,7 @@ impl TasksTool {
                 operation_key,
                 args.observed_version,
                 args.output_threshold,
-                args.wait_seconds
-                    .map(|seconds| seconds.min(MAX_WAIT_SECONDS)),
+                args.wait_seconds,
             )
             .await?
         {
@@ -539,6 +531,22 @@ mod tests {
 
         assert!(matches!(listed, ToolOutput::Text(text) if text.contains("succeeded")));
         assert!(matches!(tailed, ToolOutput::Text(text) if text.contains("task-output")));
+    }
+
+    #[tokio::test]
+    async fn rejects_out_of_range_wait_before_dispatching_to_any_registry() {
+        let tool = TasksTool::new(Arc::new(BackgroundTaskRegistry::new()));
+        for task_id in [Some("bg-1"), Some("pty-1"), Some("sub-1"), None] {
+            for seconds in [61, u64::MAX] {
+                let err = tool
+                    .execute(serde_json::json!({
+                        "action": "wait", "task_id": task_id, "wait_seconds": seconds
+                    }))
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains("at most 60"), "{err}");
+            }
+        }
     }
 
     #[tokio::test]
