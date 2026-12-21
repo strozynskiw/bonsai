@@ -1,138 +1,73 @@
 ---
 name: verifier-tui
-description: Build, launch, and drive the bonsai TUI in an isolated PTY to verify behavior at the real surface — status bar, keybinds, slash commands. Use when verifying a TUI-facing change, or when /verify needs a TUI evidence-capture handle for this repo.
+description: Verify Bonsai terminal UI changes in an isolated PTY or tmux session. Use for keybindings, slash commands, status markers and screen evidence.
 ---
 
-# verifier-tui
+# Verify the terminal UI
 
-The bonsai surface is a terminal UI. Unit tests render widgets in isolation;
-they do **not** prove the running app wires a keybind/command to the rendered
-state (the idle-`/yolo` bug slipped past green tests for exactly this reason).
-This skill launches the real binary under the agent's own `bash interactive:true`
-+ `terminal` tool — no tmux dependency — and captures the vt100-parsed screen,
-so a reviewer can replay what was observed.
+Run from the repository root. Build with `cargo build --locked`. Launch through
+`e2e/verifier.sh` so each run gets a private home, database and evidence directory.
+The wrapper disables dotenv, native credentials and model discovery and seeds
+only a loopback test endpoint. The TUI may open on an unauthorized model. Use these checks for local interactions
+that need no model response. Leave state and evidence root options unset.
 
-## Launching
-
-Build first, then start the repository's verifier entry point in an interactive
-PTY. The wrapper allocates the state root, scrubs the inherited environment,
-disables dotenv/model discovery, seeds only the dead mock provider, and retains
-the isolated database plus binary/worktree/exit evidence automatically:
+## Check execution modes
 
 ```sh
-cargo build
+.agents/skills/verifier-tui/smoke-execution-modes.sh
 ```
 
-Then in the agent, use `bash interactive:true`:
+This runs the maintained `e2e/cases/01_execution_modes.sh` case in tmux.
+Pass `BONSAI_BIN` only to test an existing build. A fresh chat should show
+the agent without auto-accept or yolo. Check that `/yolo on` replaces
+`· auto-accept` with `· yolo`, `/autonomy ask` shows `· ask`, and Alt+M
+from ask selects conservative. Tab in an idle composer keeps the agent and
+autonomy unchanged. The earlier `default` label can be the reasoning effort.
 
-```
-./e2e/verifier.sh
-```
+## Drive a PTY with Bonsai tools
 
-Do not launch `./target/debug/bonsai` directly for surface verification. The
-wrapper disables native provider/Codex keyring access and refuses any custom
-state/evidence root without `--allow-reusable-roots`. That switch is reserved for
-the trusted sequential e2e harness, not ad hoc verification. Parent/shared
-`BONSAI_HOME` additionally requires the destructive `--allow-shared-state` switch.
-Use no root options: the wrapper owns fresh mode-0700 roots by construction.
+1. Call `bash` with `{"command":"./e2e/verifier.sh","interactive":true}`.
+   Use the returned terminal ID in place of `pty-1` below.
+2. Send each of these objects separately to `terminal`.
 
-This returns a `pty-N` ID. Resize it to a workable dimension immediately:
-
-```
-terminal { action: "resize", terminal_id: "pty-1", rows: 40, cols: 140 }
-```
-
-Wait once for a semantic terminal change, then read the normalized screen and
-check for the composer meta line (`(Coding|Planning) ·`). Use a bounded wakeable
-`terminal wait`; do not poll redraws.
-
-## Driving the TUI
-
-Send keystrokes with the `terminal` tool — `send` writes raw bytes to the PTY
-and a terminal send of `M-m` is `\x1bm`:
-
-| Action | terminal send input | append_enter |
-|--------|---------------------|--------------|
-| Type `/yolo on` then Enter | `/yolo on` | true |
-| Alt+M | `\x1bm` | false |
-| Tab | `\t` | false |
-| Escape | `\x1b` | false |
-| Ctrl+C (interrupt) | use `terminal { action: "interrupt", ... }` | — |
-
-After each send, use one wakeable `terminal wait` (up to ~3 seconds), then one
-`terminal read` to capture the updated normalized screen. The wait is keyed to
-semantic screen versions, so spinner/redraw noise does not cause a polling loop.
-
-### Reading the surface
-
-The `terminal read` output includes a `Normalized screen:` section — the
-vt100-parsed pane content. Use it to check:
-
-- **Composer meta line** (bottom): `● Coding · <model> · <effort> · <provider> [· <policy>]`
-  (the persona label is `Planning` on the plan agent).
-  The execution-mode policy marker is appended only when non-default
-  (`auto-accept` amber, `yolo` red); `default` is quiet. Note the `· default`
-  earlier on the line is the *reasoning effort*, not the policy.
-- **Header** (row 0): compact status pill — used on short terminals where the
-  composer is hidden (drive with `rows: 8` to force it).
-- **Colors**: the screen output is plain text (no ANSI); for color checks use
-  `terminal` with raw output or the `ansi`-preserving capture mode described
-  below. Match foreground SGR codes `38;2;R;G;B` against the palette in
-  `src/tui/theme.rs`.
-- **Composer input line**: the row starting with `│ > ` — the LAST such line
-  is the active input (completion popups draw additional `│ > …` rows above
-  it).
-
-### Wait + poll pattern
-
-The screen does not update instantly. Park once on the terminal's current
-semantic version, then inspect the screen after the wake or deadline:
-
-```
-send keys → terminal wait (wait_seconds: 3) → terminal read → assert
+```json
+{"action":"resize","terminal_id":"pty-1","rows":40,"cols":140}
+{"action":"wait","terminal_id":"pty-1","wait_seconds":3}
+{"action":"read","terminal_id":"pty-1"}
 ```
 
-## Worked example: execution-mode regression test
+3. Inspect the normalized screen. If the welcome screen is visible, send
+   Escape. Wait for `Coding ·` or `Planning ·` in the composer before acting.
+4. Type a command with `{"action":"send","terminal_id":"pty-1","input":"/autonomy ask","append_enter":true}`.
+   For a key, send a JSON string without appending Enter. Escape is `"\u001b"`,
+   Alt+M is `"\u001bm"`, Tab is `"\t"`. Use `interrupt` for Ctrl+C.
+5. After each action use one bounded `wait` followed by `read`. Include the
+   last `observed_version` when available. Record the input and the actual
+   screen line that proves the change. Use `/quit` to exit and `stop` if needed.
 
-The M3.1 checklist, driven through the terminal tool:
+## Capture colors or use tmux directly
 
-1. **Launch** and wait for `● Coding ·` in the meta line
-2. **`/autonomy auto-accept`** → meta line shows `· auto-accept`, no `· yolo`
-3. **`/yolo on`** → meta line shows `· yolo`, no `· auto-accept` (this is the regression guard — yolo must not collapse to auto-accept)
-4. **`/autonomy ask`** → neither marker (quiet)
-5. **`/autonomy yolo`** → meta line shows `· yolo` (yolo selectable directly)
-6. **Alt+M** from ask → cycles to `· conservative` (Alt+M walks ask → conservative → balanced → auto-accept; never yolo)
-7. **Shift+Tab** (`S-Tab`) → switches to the `Planning` agent
+Normalized PTY screens omit ANSI colors. For an ANSI capture use the helper
+on a dedicated tmux socket. It starts the same verifier wrapper.
 
-Covers: default is quiet → `/autonomy auto-accept` → `/yolo on` is distinct
-(not auto-accept) → `/autonomy ask` clears → `/autonomy yolo` selects directly
-→ Alt+M cycles → Shift+Tab switches agent.
+```sh
+set -eu
+driver=.agents/skills/verifier-tui/tui.sh
+export BONSAI_TMUX_SOCK="bonsai-verify-$$"
+"$driver" start 140 40
+trap '"$driver" stop' EXIT
+"$driver" keys '/autonomy ask' Enter
+"$driver" line '· ask'
+"$driver" ansi
+"$driver" keys '/quit' Enter
+```
 
-## Batch testing (CI)
+`text` returns plain screen text. `line` fails when no line matches the
+regular expression. Compare ANSI output with `src/tui/theme.rs`.
 
-The `e2e/` suite (`e2e/run.sh`) is the committed, batch-runnable version of
-this workflow. It uses tmux for CI determinism (tmux guarantees a
-ptmx-backed terminal, which some CI runners need). Use it for pre-commit and
-CI gates. This skill is the ad-hoc, single-shot `/verify` handle — use the
-`terminal` tool for a quick check during development, then port any new
-assertion into an `e2e/cases/` script.
+## Keep evidence
 
-## Notes
-
-- Each run writes only below its wrapper-owned state root. Completed ad-hoc
-  evidence is retained under `target/tui-verification/runs/` (newest 20 runs).
-  Retention never deletes active or unregistered allocations. Trusted reusable
-  roots are serialized through exit/manifest finalization; stale locks are never
-  stolen automatically.
-- The parent session's terminal send calls and normalized reads are the input
-  and screen replay record; the wrapper manifest records binary/worktree
-  identity, child exit state, and the isolated database checksum. Batch runs
-  persist all of those artifacts together under `target/tui-verification/e2e/`.
-- `terminal send` writes raw bytes — there is no key-name abstraction.
-  Common escapes: `\x1b` (Escape), `\x1bm` (Alt+M), `\t` (Tab), `\r` (Enter
-  without append_enter), `\x03` (Ctrl+C, or use the interrupt action).
-- Use wakeable `terminal wait`, never repeated fixed-delay reads, to settle the
-  app after launch or input.
-- The `Normalized screen:` in terminal read output strips ANSI escapes. If
-  you need color data, use a separate approach (the e2e/ suite captures with
-  `tmux capture-pane -e` for ANSI).
+The wrapper records the binary, worktree, child exit and database checksum
+under `target/tui-verification/runs/`. Save relevant screen captures alongside
+the report. Promote repeatable regressions to `e2e/cases/` and run `e2e/run.sh`
+for batch evidence under `target/tui-verification/e2e/`.
