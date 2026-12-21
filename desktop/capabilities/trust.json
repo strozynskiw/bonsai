@@ -1,0 +1,6 @@
+{
+  "identifier": "workspace-trust",
+  "description": "Review the current native folder from the bundled trust page.",
+  "windows": ["trust-workspace-*"],
+  "permissions": ["allow-workspace-trust", "core:window:allow-close"]
+}

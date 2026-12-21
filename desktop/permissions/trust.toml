@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-workspace-trust"
+description = "Read and answer the pending local workspace trust decision."
+commands.allow = ["workspace_trust"]

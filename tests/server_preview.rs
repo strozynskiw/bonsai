@@ -56,12 +56,56 @@ impl Server {
     }
 
     async fn launch(cmd: &mut Command, replies: &[Value]) -> Result<Self> {
+        Self::launch_with_trust(cmd, replies, None).await
+    }
+
+    async fn launch_with_trust(
+        cmd: &mut Command,
+        replies: &[Value],
+        trust: Option<(Value, Value)>,
+    ) -> Result<Self> {
+        let desktop = cmd.as_std().get_args().any(|arg| arg == "--desktop-setup");
         let mut replies = replies.iter();
         let mut child = cmd
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(if desktop {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped())
             .spawn()?;
+        if desktop {
+            let root = cmd
+                .as_std()
+                .get_current_dir()
+                .context("workspace")?
+                .canonicalize()?;
+            let stdout = child.stdout.take().context("missing trust pipe")?;
+            let line = tokio::time::timeout(
+                Duration::from_secs(30),
+                BufReader::new(stdout).lines().next_line(),
+            )
+            .await??
+            .context("no workspace trust prompt")?;
+            let prompt: Value = serde_json::from_str(&line)?;
+            assert_eq!(prompt["root"], json!(root));
+            let decision = match trust {
+                Some((saved, decision)) => {
+                    assert_eq!(prompt["saved"], saved);
+                    decision
+                }
+                None if prompt["saved"].is_null() => json!("restricted"),
+                None => Value::Null,
+            };
+            let reply = json!({"root": root, "decision": decision});
+            child
+                .stdin
+                .as_mut()
+                .context("trust reply")?
+                .write_all(format!("{reply}\n").as_bytes())
+                .await?;
+        }
         let stderr = child.stderr.take().context("missing stderr")?;
         let mut lines = BufReader::new(stderr).lines();
         let (url, token) = tokio::time::timeout(Duration::from_secs(30), async {
@@ -248,6 +292,85 @@ async fn browser_provider_setup_starts_without_credentials_and_persists_connecti
         "deepseek"
     );
     reopened.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_workspace_trust_is_per_project_and_reversible() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let provider = "http://127.0.0.1:9";
+    let desktop = |root: &Path| {
+        let mut cmd = command(home.path(), root, provider);
+        cmd.args(["serve", "--desktop-setup"]);
+        cmd
+    };
+
+    // Cancellation, missing choices, unknown values and stale roots must
+    // all leave the project undecided, before the server starts listening.
+    let root = first.path().canonicalize()?;
+    for input in [
+        None,
+        Some(json!({"root":root,"decision":null})),
+        Some(json!({"root":root,"decision":"allow"})),
+        Some(json!({"root":second.path(),"decision":"trusted"})),
+    ] {
+        let mut child = desktop(first.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(reply) = input {
+            child
+                .stdin
+                .take()
+                .context("trust reply")?
+                .write_all(format!("{reply}\n").as_bytes())
+                .await?;
+        }
+        let output =
+            tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await??;
+        assert!(!output.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout)?,
+            json!({"root":root,"saved":null})
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("Experimental server "));
+    }
+
+    for (folder, saved, choice, effective) in [
+        (first.path(), json!(null), json!("restricted"), "restricted"),
+        (
+            first.path(),
+            json!("restricted"),
+            json!("trusted"),
+            "trusted",
+        ),
+        (
+            second.path(),
+            json!(null),
+            json!("restricted"),
+            "restricted",
+        ),
+        (first.path(), json!("trusted"), json!(null), "trusted"),
+        (
+            first.path(),
+            json!("trusted"),
+            json!("restricted"),
+            "restricted",
+        ),
+    ] {
+        let mut app =
+            Server::launch_with_trust(&mut desktop(folder), &[], Some((saved, choice))).await?;
+        assert_eq!(app.get("/about").await?["workspace"]["trust"], effective);
+        app.stop().await?;
+
+        // Independently started CLI servers use the same project decision.
+        let mut cli = Server::start(home.path(), folder, provider).await?;
+        assert_eq!(cli.get("/about").await?["workspace"]["trust"], effective);
+        cli.stop().await?;
+    }
     Ok(())
 }
 

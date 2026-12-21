@@ -11,7 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+
+use crate::desktop_trust::{Decision, Prompt, Reply};
 
 const SETUP_PREFIX: &str = "Desktop provider setup ";
 
@@ -33,6 +35,7 @@ pub struct Server {
     child: Child,
     pub origin: String,
     pub token: String,
+    pub(crate) trust: Decision,
 }
 
 /// Parses `Experimental server {origin}; token {id} in {path}`.
@@ -49,6 +52,64 @@ pub fn parse_announcement(line: &str) -> Option<Announcement> {
     })
 }
 
+// The first stdout frame is separate from all log and provider messages.
+// A pending choice belongs to the exact canonical root the shell displayed.
+fn choose_trust(
+    prompt: &Prompt,
+    workspace: &Path,
+    change: Option<Decision>,
+    ask: impl FnOnce() -> Result<Decision>,
+) -> Result<(Reply, Decision)> {
+    ensure!(
+        prompt.root == workspace,
+        "Workspace changed. Reopen this folder."
+    );
+    let decision = match (change, prompt.saved) {
+        (None, None) => Some(ask()?),
+        (value, _) => value,
+    };
+    let effective = decision
+        .or(prompt.saved)
+        .context("No workspace trust decision")?;
+    Ok((
+        Reply {
+            root: workspace.into(),
+            decision,
+        },
+        effective,
+    ))
+}
+
+fn exchange_trust(
+    child: &mut Child,
+    workspace: &Path,
+    change: Option<Decision>,
+    ask: impl FnOnce() -> Result<Decision>,
+) -> Result<Decision> {
+    let output = child
+        .stdout
+        .take()
+        .context("Missing workspace setup pipe")?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(output.take(32768)).read_line(&mut line);
+        let _ = sender.send(result.map(|_| line));
+    });
+    let line = receiver
+        .recv_timeout(STARTUP_TIMEOUT)
+        .context("Workspace setup timed out")??;
+    ensure!(line.ends_with('\n'), "Agent closed before workspace setup");
+    let prompt = serde_json::from_str(&line).context("Invalid workspace trust request")?;
+    let (reply, effective) = choose_trust(&prompt, workspace, change, ask)?;
+    let input = child
+        .stdin
+        .as_mut()
+        .context("Missing workspace input pipe")?;
+    writeln!(input, "{}", serde_json::to_string(&reply)?)?;
+    Ok(effective)
+}
+
 impl Server {
     /// Starts `bonsai serve` in `workspace` and waits until it can serve the UI.
     ///
@@ -59,30 +120,16 @@ impl Server {
     pub fn start(
         engine: &Path,
         workspace: &Path,
+        change: Option<Decision>,
+        ask_trust: impl FnOnce() -> Result<Decision>,
         mut prompt: impl FnMut(serde_json::Value) -> Result<serde_json::Value>,
     ) -> Result<Self> {
-        // Shell and CLI update independently. Older CLIs reject the new
-        // flag at argument parsing (exit 2), before any workspace work.
-        for args in [&["serve", "--desktop-setup"][..], &["serve"]] {
-            if let Some(server) = Self::launch(engine, args, workspace, &mut prompt)? {
-                return Ok(server);
-            }
-        }
-        bail!("The installed bonsai CLI does not support serve. Update it and reopen this folder.")
-    }
-
-    fn launch(
-        engine: &Path,
-        args: &[&str],
-        workspace: &Path,
-        prompt: &mut impl FnMut(serde_json::Value) -> Result<serde_json::Value>,
-    ) -> Result<Option<Self>> {
         let mut child = Command::new(engine)
-            .args(args)
+            .args(["serve", "--desktop-setup"])
             .env("BONSAI_DOTENV", "0")
             .current_dir(workspace)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("could not start {} serve", engine.display()))?;
@@ -107,6 +154,18 @@ impl Server {
             }
         });
 
+        let trust = match exchange_trust(&mut child, workspace, change, ask_trust) {
+            Ok(trust) => trust,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // Preserve startup errors such as an existing workspace owner.
+                if let Some(line) = ready.try_iter().filter_map(Result::err).last() {
+                    return Err(error.context(line));
+                }
+                return Err(error);
+            }
+        };
         let mut deadline = Instant::now() + STARTUP_TIMEOUT;
         let mut last_line = String::new();
         let announcement = loop {
@@ -135,9 +194,7 @@ impl Server {
                 }
                 Err(_) => {
                     let _ = child.kill();
-                    if child.wait()?.code() == Some(2) {
-                        return Ok(None);
-                    }
+                    child.wait()?;
                     if last_line.is_empty() {
                         bail!("bonsai serve did not start");
                     }
@@ -150,6 +207,7 @@ impl Server {
             child,
             origin: announcement.origin,
             token: String::new(),
+            trust,
         };
         server.token = std::fs::read_to_string(&announcement.token_path)
             .with_context(|| format!("could not read {}", announcement.token_path.display()))?
@@ -159,11 +217,9 @@ impl Server {
             bail!("token file {} is empty", announcement.token_path.display());
         }
         if !serves_ui(&server.origin) {
-            bail!(
-                "This bonsai CLI predates the desktop app's web UI. Update it with `bonsai update` (or `brew upgrade bonsai`) and reopen the folder."
-            );
+            bail!("The bundled agent could not serve the web UI. Reinstall Bonsai Desktop.");
         }
-        Ok(Some(server))
+        Ok(server)
     }
 
     /// Asks the server to drain and stop, then kills it after a grace period.
@@ -217,6 +273,38 @@ fn interrupt(_child: &Child) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_folder_prompts_and_review_overrides_a_saved_choice() {
+        let root = Path::new("/work/project");
+        let mut prompt = Prompt {
+            root: root.into(),
+            saved: None,
+        };
+        assert!(choose_trust(&prompt, root, None, || bail!("cancelled")).is_err());
+        let (reply, state) =
+            choose_trust(&prompt, root, None, || Ok(Decision::Restricted)).unwrap();
+        assert_eq!(reply.decision, Some(Decision::Restricted));
+        assert_eq!(state, Decision::Restricted);
+        for saved in [Decision::Restricted, Decision::Trusted] {
+            prompt.saved = Some(saved);
+            let (reply, state) = choose_trust(&prompt, root, None, || panic!()).unwrap();
+            assert!(reply.decision.is_none());
+            assert_eq!(state, saved);
+        }
+        let (_, state) =
+            choose_trust(&prompt, root, Some(Decision::Restricted), || panic!()).unwrap();
+        assert_eq!(state, Decision::Restricted);
+        assert!(
+            choose_trust(
+                &prompt,
+                Path::new("/other"),
+                Some(Decision::Trusted),
+                || panic!()
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn announcement_line_is_parsed() {

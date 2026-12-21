@@ -30,7 +30,7 @@ pub(crate) enum OpenUi {
     Nothing,
     /// `bonsai web`: open the default browser, already signed in.
     Browser,
-    /// Local shell only. Provider setup uses the child's private stdin pipe.
+    /// Local shell only. Trust and provider choices use the child's private pipes.
     Desktop,
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn parse_web(args: &[String]) -> Result<Command> {
     );
     ensure!(
         !args.iter().any(|arg| arg == "--desktop-setup"),
-        "Provider setup is reserved for the desktop app"
+        "Workspace setup is reserved for the desktop app"
     );
     let no_open = args.iter().any(|arg| arg == "--no-open");
     let rest: Vec<String> = args

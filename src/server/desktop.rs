@@ -1,8 +1,7 @@
 //! `bonsai ui`: open the current folder in the installed desktop app.
 //!
-//! The desktop app is a separate, separately updated product (see
-//! `docs/desktop.md`). This module only finds it and hands it the folder and
-//! this very CLI, the way `code .` hands a folder to the editor. The app is
+//! Desktop ships its own agent. This module only finds the app and forwards
+//! the folder, the way `code .` hands a folder to the editor. The app is
 //! single-instance, so a running app switches to the requested folder and the
 //! launched copy exits.
 use anyhow::{Context, Result, bail, ensure};
@@ -21,10 +20,9 @@ const BINARY: &str = if cfg!(windows) {
 /// macOS bundle name, from `productName` in `desktop/tauri.conf.json`.
 const MAC_BUNDLE: &str = "Bonsai.app";
 
-const INSTALL_HINT: &str = "The bonsai desktop app is not installed.\n\
-Install it from the latest release (https://github.com/strozynskiw/bonsai/releases)\n\
-or with `brew install --cask strozynskiw/bonsai/bonsai-desktop`, then run `bonsai ui` again.\n\
-Meanwhile `bonsai web` opens the same UI in your browser.";
+const INSTALL_HINT: &str = "Could not find Bonsai Desktop. Install the app from\n\
+https://github.com/strozynskiw/bonsai#install-bonsai-desktop\n\
+You can also run `bonsai web` to open the UI in your browser.";
 
 /// Where an installed app can live, most specific first.
 ///
@@ -47,7 +45,7 @@ fn candidates(
             found.push(home.join("Applications").join(&inner));
         }
     } else if let Some(home) = home {
-        // Where the docs suggest linking the AppImage.
+        // Default location used by the per-user Linux installer.
         found.push(home.join(".local/bin").join(BINARY));
     }
     if let Some(path) = path {
@@ -81,8 +79,8 @@ pub(crate) fn open(root: &Path) -> Result<()> {
     let mut command = Command::new(&app);
     command
         .arg(root)
-        // The app uses the CLI the user just ran, not whichever is on PATH.
-        .env("BONSAI_BIN", &current)
+        .env_remove("BONSAI_BIN")
+        .env_remove("BONSAI_DESKTOP_DEV")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

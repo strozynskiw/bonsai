@@ -1,7 +1,7 @@
 //! bonsai desktop: one window with a webview per workspace around the built-in web UI.
 //!
 //! The app owns no agent logic. For each opened folder it starts
-//! `bonsai serve` with the installed CLI ([`engine`]), reads the scoped token
+//! `bonsai serve` with the bundled agent ([`engine`]), reads the scoped token
 //! from the file the server names ([`server`]), and opens a view on the
 //! server's own origin with the token handed over by an origin-bound native
 //! initialization script. The page consumes and deletes
@@ -15,6 +15,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod attention;
+#[path = "../../src/server/desktop_trust.rs"]
+mod desktop_trust;
 mod engine;
 mod preferences;
 mod projects;
@@ -22,6 +24,7 @@ mod recent;
 mod server;
 mod setup;
 mod tray;
+mod trust;
 mod update;
 
 use std::collections::HashMap;
@@ -37,7 +40,6 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-use engine::Engine;
 use recent::Recent;
 use server::Server;
 
@@ -45,10 +47,9 @@ const MAIN: &str = "bonsai";
 const OPEN_FOLDER: &str = "open-folder";
 const WORKSPACE_PREFIX: &str = "workspace-";
 
-/// Open workspaces by webview label, plus the engine resolved once per run.
+/// Open workspaces by webview label.
 #[derive(Debug, Default)]
 struct Shell {
-    engine: Mutex<Option<Engine>>,
     open: Mutex<HashMap<String, Workspace>>,
     history: Mutex<Vec<projects::Saved>>,
     pins: Mutex<recent::Pins>,
@@ -63,6 +64,7 @@ struct Workspace {
     server: Option<Server>,
     ready: bool,
     setup: Option<setup::Pending>,
+    trust_prompt: Option<trust::Pending>,
     focused: u64,
     waiting: (u32, Option<u64>),
     alerts: attention::Preferences,
@@ -70,19 +72,6 @@ struct Workspace {
 }
 
 impl Shell {
-    fn engine(&self) -> Result<Engine> {
-        let mut slot = self
-            .engine
-            .lock()
-            .map_err(|_| anyhow::anyhow!("state poisoned"))?;
-        if let Some(engine) = slot.as_ref() {
-            return Ok(engine.clone());
-        }
-        let engine = engine::locate()?;
-        *slot = Some(engine.clone());
-        Ok(engine)
-    }
-
     fn label_for(&self, path: &Path) -> Option<String> {
         self.open
             .lock()
@@ -165,6 +154,7 @@ fn initialization_script(
                 shortcut: {shortcut},
                 promptTargets: true,
                 testAlert: true,
+                reviewTrust: () => window.__TAURI_INTERNALS__.invoke('projects', {{event: {{type: 'trust'}}}}),
                 preferences: (change = null) => window.__TAURI_INTERNALS__.invoke('preferences', {{change}}),
                 send: event => window.__TAURI_INTERNALS__.invoke('attention', {{event}})
             }};
@@ -202,7 +192,10 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
     };
     let shell = app.state::<Shell>();
     if let Some(label) = shell.label_for(&path) {
-        if let Some(window) = app.get_webview_window(&setup::window_label(&label)) {
+        if let Some(window) = app
+            .get_webview_window(&trust::window_label(&label))
+            .or_else(|| app.get_webview_window(&setup::window_label(&label)))
+        {
             let _ = window.unminimize();
             let _ = window.set_focus();
         } else {
@@ -210,6 +203,18 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
         }
         return;
     }
+    launch(app, path, destination, None);
+}
+
+// Reserve a fresh label before draining an old process. A stale renderer
+// can never address its replacement or answer its trust prompt.
+fn launch(
+    app: &AppHandle,
+    path: PathBuf,
+    destination: projects::Destination,
+    restart: Option<(Server, desktop_trust::Decision)>,
+) {
+    let shell = app.state::<Shell>();
     let route = match destination {
         projects::Destination::New => "/new",
         projects::Destination::History => "/?manage",
@@ -242,6 +247,7 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
                 server: None,
                 ready: false,
                 setup: None,
+                trust_prompt: None,
                 focused: n,
                 waiting: (0, None),
                 alerts,
@@ -253,12 +259,19 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
     let app = app.clone();
     shell.spawn(move || {
         let shell = app.state::<Shell>();
-        let started = shell
-            .engine()
+        let change = restart.map(|(previous, decision)| {
+            previous.stop();
+            decision
+        });
+        let started = engine::locate()
             .and_then(|engine| {
-                Server::start(&engine.path, &path, |prompt| {
-                    setup::ask(&app, &label, prompt)
-                })
+                Server::start(
+                    &engine,
+                    &path,
+                    change,
+                    || trust::ask(&app, &label),
+                    |prompt| setup::ask(&app, &label, prompt),
+                )
             })
             .and_then(|server| {
                 let origin = server.origin.clone();
@@ -501,7 +514,7 @@ fn main() -> Result<()> {
     // builds and BONSAI_DESKTOP_DEV runs skip it. They share the installed
     // app's identifier, so a running installed app would otherwise take
     // over the launch and open the folder with its own, older CLI.
-    if !cfg!(debug_assertions) && std::env::var_os("BONSAI_DESKTOP_DEV").is_none() {
+    if !engine::development() {
         builder =
             builder.plugin(tauri_plugin_single_instance::init(
                 |app, args, cwd| match workspace_arg(&args, Path::new(&cwd)) {
@@ -521,7 +534,8 @@ fn main() -> Result<()> {
             attention::attention,
             preferences::preferences,
             projects::projects,
-            setup::provider_setup
+            setup::provider_setup,
+            trust::workspace_trust
         ])
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -536,6 +550,8 @@ fn main() -> Result<()> {
                 if window.label() == MAIN {
                     // A provider dialog must never outlive the main window.
                     window.app_handle().exit(0);
+                } else if let Some(label) = window.label().strip_prefix(trust::PREFIX) {
+                    trust::cancel(window.app_handle(), label);
                 } else if let Some(label) = window.label().strip_prefix(setup::PREFIX) {
                     setup::cancel(window.app_handle(), label);
                 }

@@ -73,12 +73,13 @@ pub(crate) struct Saved {
     agents: Vec<Agent>,
 }
 
-// Only the CLI reads the database. Keep closed projects cold until selected.
-fn history(shell: &Shell) -> anyhow::Result<Vec<Saved>> {
-    let output = std::process::Command::new(shell.engine()?.path)
+// Only the agent reads the database. Keep closed projects cold until selected.
+fn history() -> anyhow::Result<Vec<Saved>> {
+    let output = std::process::Command::new(crate::engine::locate()?)
+        .env("BONSAI_DOTENV", "0")
         .args(["ui", "--history-json"])
         .output()?;
-    anyhow::ensure!(output.status.success(), "CLI project history unavailable");
+    anyhow::ensure!(output.status.success(), "Agent project history unavailable");
     let records: Vec<Record> = serde_json::from_slice(&output.stdout)?;
     let mut groups = Vec::<Saved>::new();
     let mut positions = HashMap::new();
@@ -101,7 +102,7 @@ pub(crate) fn load_history(app: &AppHandle, choose_initial: bool) {
     let handle = app.clone();
     app.state::<Shell>().spawn(move || {
         let shell = handle.state::<Shell>();
-        let mut saved = history(&shell).unwrap_or_else(|e| {
+        let mut saved = history().unwrap_or_else(|e| {
             eprintln!("bonsai-desktop: could not read project history: {e}");
             Vec::new()
         });
@@ -181,6 +182,7 @@ pub(crate) enum Event {
         pinned: bool,
     },
     Pick {},
+    Trust {},
     Close {},
     Cleared {},
 }
@@ -395,6 +397,18 @@ pub(crate) async fn projects(
             })
             .map_err(|_| CLOSED)?;
         }
+        Event::Trust {} => {
+            if !own.ready {
+                return Err(CLOSED);
+            }
+            drop(open);
+            // The project may request a local window but supplies neither
+            // the project identity nor a decision.
+            let handle = app.clone();
+            let label = caller.to_owned();
+            app.run_on_main_thread(move || crate::trust::review(&handle, &label))
+                .map_err(|_| CLOSED)?;
+        }
         Event::Pick {} => {
             drop(open);
             pick_folder(app);
@@ -425,6 +439,15 @@ pub(crate) async fn projects(
     }
     Ok(None)
 }
+pub(crate) fn busy(workspace: &Workspace) -> bool {
+    workspace.waiting.0 > 0
+        || workspace.agents.as_deref().is_some_and(|agents| {
+            agents
+                .iter()
+                .any(|a| a.working || a.pending_interactions > 0 || a.queued)
+        })
+}
+
 fn close(app: &AppHandle, label: &str) {
     let shell = app.state::<Shell>();
     let next = shell.open.lock().ok().and_then(|open| {
@@ -438,6 +461,9 @@ fn close(app: &AppHandle, label: &str) {
         && view.close().is_err()
     {
         return;
+    }
+    if let Some(window) = app.get_webview_window(&crate::trust::window_label(label)) {
+        let _ = window.destroy();
     }
     if let Some(server) = shell.take_server(label) {
         shell.stop(server);
@@ -463,6 +489,7 @@ mod tests {
             server: None,
             ready: true,
             setup: None,
+            trust_prompt: None,
             focused: 0,
             waiting: (0, None),
             alerts: Default::default(),
@@ -539,6 +566,9 @@ mod tests {
             r#"{"type":"pin","label":"one","pinned":true,"path":"/tmp"}"#,
             r#"{"type":"publish","label":"other","agents":[]}"#,
             r#"{"type":"close","label":"other"}"#,
+            r#"{"type":"trust","decision":"trusted"}"#,
+            r#"{"type":"trust","label":"other"}"#,
+            r#"{"type":"trust","path":"/tmp"}"#,
             r#"{"type":"switch","label":"other","id":"7);"}"#,
         ] {
             assert!(serde_json::from_str::<Event>(input).is_err(), "{input}");

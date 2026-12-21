@@ -449,8 +449,15 @@ export class SettingsView {
         const name = el('div', 'settings-project-name');
         name.append(el('h3', '', w.name), el('span', `trust-badge ${w.trust === 'trusted' ? 'trusted' : 'restricted'}`, trustLabel(w.trust)));
         const activity = w.last_activity_ms != null ? new Date(w.last_activity_ms).toLocaleString() : 'No activity yet';
-        this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity]]),
-          el('p', 'meta', 'Change trust in the TUI for this folder.'));
+        this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity]]));
+        if (desktop?.reviewTrust) {
+          this.workspace.append(button('Manage workspace trust…', async () => {
+            try { await desktop.reviewTrust(); }
+            catch { this.error.textContent = 'Could not open workspace trust. Reopen this folder and try again.'; }
+          }));
+        } else {
+          this.workspace.append(el('p', 'meta', 'To change trust, open this folder in Bonsai Desktop or the terminal app.'));
+        }
         this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'Set the limit with bonsai web --agents N.'));
         this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]));
       }

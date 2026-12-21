@@ -71,7 +71,15 @@ async fn newest_manifest() -> Result<Option<tauri::Url>> {
 
 /// Checks for a newer app in the background and offers to install it.
 pub fn spawn_check(app: AppHandle) {
-    if PUBKEY.is_none() {
+    // Linux native packages belong to the system package manager. The
+    // generic Linux updater feed contains AppImages and cannot update a DEB.
+    if PUBKEY.is_none()
+        || (cfg!(target_os = "linux")
+            && !matches!(
+                tauri::utils::platform::bundle_type(),
+                Some(tauri::utils::config::BundleType::AppImage)
+            ))
+    {
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -98,7 +106,7 @@ async fn check(app: &AppHandle) -> Result<()> {
     let handle = app.clone();
     app.dialog()
         .message(format!(
-            "bonsai desktop {version} is available (you have {}).\n\nThe app restarts to finish; open sessions keep running in the CLI and reconnect.\n\nUpdate the CLI separately with `bonsai update`.",
+            "Bonsai Desktop {version} is available (you have {}).\n\nRestarting can interrupt running tasks. Choose Later to finish your work first.\n\nThe app and its bundled agent will update together.",
             env!("CARGO_PKG_VERSION")
         ))
         .title("Update available")

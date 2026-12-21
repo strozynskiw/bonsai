@@ -136,3 +136,25 @@ select {
   background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 15px center / 5px 5px no-repeat,
               linear-gradient(135deg, currentColor 50%, transparent 50%) right 10px center / 5px 5px no-repeat #222523;
 }
+
+#trust { padding: 24px 28px; gap: 16px; }
+#trust #root {
+  display: block;
+  padding: 11px 14px;
+  max-height: 7em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  background: #101311;
+  border: 1px solid #383f3a;
+  border-radius: 8px;
+  font: 13px/1.5 ui-monospace, monospace;
+}
+#trust #notice { color: #b0b7b2; font-size: 13px; }
+#trust footer { flex-wrap: wrap; gap: 8px; }
+#trust #cancel { margin-right: auto; }
+#trust #grant { background: var(--track); color: var(--text); border: 1px solid #78867b; }
+#trust #grant:hover { background: #404842; }

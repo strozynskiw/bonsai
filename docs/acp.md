@@ -56,7 +56,8 @@ restricted mode: no project config, hooks or project model definitions.
 
 `session/new` and `session/load` also carry the client's `cwd`. bonsai uses a
 `cwd` other than the launch directory **only if it is already a trusted bonsai
-workspace**. Trust it once by opening it in the `bonsai` TUI. Otherwise the request
+workspace**. Trust it first in [Desktop](desktop.md#workspace-trust)
+or the `bonsai` TUI. Otherwise the request
 fails with `-32602` and nothing is created. A client cannot point bonsai at a fresh
 repository and inherit trust.
 

@@ -189,6 +189,53 @@ async fn launch_browser_ui(
     }
     Ok(launch)
 }
+/// The workspace lock is held, and no project-owned settings have loaded.
+/// Only the local Desktop child enters this exchange. Keep the trust prompt
+/// separate from stderr diagnostics and the provider credential prompt.
+async fn desktop_trust(
+    root: &Path,
+    gate: &crate::workspace_trust::WorkspaceTrustGate,
+) -> Result<()> {
+    use super::desktop_trust::{Decision, Prompt, Reply};
+    use crate::workspace_trust::WorkspaceTrust;
+    use std::io::Write;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    let saved = (!gate.needs_prompt()).then(|| match gate.state() {
+        WorkspaceTrust::Trusted => Decision::Trusted,
+        WorkspaceTrust::Restricted => Decision::Restricted,
+    });
+    let prompt = Prompt {
+        root: root.into(),
+        saved,
+    };
+    {
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "{}", serde_json::to_string(&prompt)?)?;
+        output.flush()?;
+    }
+    let mut line = String::new();
+    BufReader::new(tokio::io::stdin().take(32768))
+        .read_line(&mut line)
+        .await?;
+    ensure!(
+        line.ends_with('\n'),
+        "Desktop closed during workspace trust setup"
+    );
+    let reply: Reply = serde_json::from_str(&line)
+        .map_err(|_| anyhow::anyhow!("Invalid workspace trust reply"))?;
+    ensure!(
+        reply.root == root && std::env::current_dir()?.canonicalize()? == root,
+        "Workspace changed during trust setup. Reopen the folder."
+    );
+    match reply.decision {
+        Some(Decision::Trusted) => gate.set_state(WorkspaceTrust::Trusted).await?,
+        Some(Decision::Restricted) => gate.set_state(WorkspaceTrust::Restricted).await?,
+        None => ensure!(saved.is_some(), "Missing workspace trust decision"),
+    }
+    Ok(())
+}
+
 /// Operator-owned session construction for one canonical workspace root: trust,
 /// catalog, provider selection, budget and a fixed `Ask` autonomy level. Shared
 /// by every out-of-process surface (`serve`, `acp`) so none can diverge on
@@ -208,6 +255,9 @@ async fn prepare_runtime_for(
     let mut startup = crate::startup::StartupTimer::new("server-prepare");
     let project = storage.ensure_project(root).await?;
     let trust = crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project).await?;
+    if ui == OpenUi::Desktop {
+        desktop_trust(root, &trust).await?;
+    }
     let trusted = matches!(
         trust.state(),
         crate::workspace_trust::WorkspaceTrust::Trusted

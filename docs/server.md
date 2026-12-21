@@ -20,12 +20,15 @@ The default listener is `127.0.0.1:0`. Startup reports the actual URL and a
 `~/.bonsai`) must be outside the workspace. Do not publish the token file or
 put it in source control. Its mode is 0600; SQLite stores only its hash.
 
-Use Settings → Providers (or `/authorize`) in the desktop app or `bonsai web` to connect a provider. `bonsai web` also opens without an authorized provider. Plain `bonsai serve` requires a provider authorized locally first using the TUI. `BONSAI_PROVIDER`
-can select an authorized provider at startup; normal provider environment
-variables apply. Credentials cannot be supplied or edited through HTTP.
-Project-owned hooks/MCP/config run only when the workspace was trusted locally
-in the TUI. An untrusted workspace remains restricted: API authentication does
-not grant repository trust. Server autonomy starts at Ask. A workspace-wide
+Use **Settings → Providers** or `/authorize` in Desktop or `bonsai web`
+to connect a provider. The browser UI can open without credentials. Plain
+`bonsai serve` requires an authorized provider. `BONSAI_PROVIDER` selects a
+connection at startup and the usual provider environment variables apply.
+HTTP provider setup requires the separate `providers` scope.
+
+Bonsai loads project-owned hooks, MCP servers and configuration only after
+local approval in Desktop or the TUI. API authentication grants no repository
+trust. Server autonomy starts at Ask. A workspace-wide
 `control` token may select a level up to the one the operator saved in bonsai
 (`/mode` in the TUI), never above it. Browser agents have independent, durable
 policies, defaulting to Ask in the New agent form. A session-scoped token can
@@ -84,10 +87,10 @@ The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
 `--allow-origin`.
 
-Settings shows this server's workspace trust and agent limits read-only.
-Trust remains TUI-only; changing the agent limit requires restarting the server
-with `--agents`. Notification event choices (approval, question, done, failed)
-and appearance are saved in browser storage. **Agent defaults** stores
+Browser Settings displays workspace trust and agent limits as read-only.
+Change trust locally in [Desktop](desktop.md#workspace-trust) or the TUI.
+To change the agent limit, restart the server with `--agents`.
+Notification event choices (approval, question, done, failed) and appearance are saved in browser storage. **Agent defaults** stores
 new-chat defaults for this browser origin and overrides by workspace path.
 Changing a default leaves existing sessions and server policy unchanged.
 The desktop app stores these preferences across server port changes.

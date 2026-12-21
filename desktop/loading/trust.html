@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Workspace trust</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="trust.js"></script>
+</head>
+<body>
+  <main>
+    <form id="trust" aria-labelledby="heading">
+      <header>
+        <img src="icon.svg" alt="" width="44" height="44">
+        <div>
+          <p id="folder">Workspace trust</p>
+          <h1 id="heading">Do you trust this folder?</h1>
+        </div>
+      </header>
+      <code id="root" dir="ltr"></code>
+      <p>Trust lets Bonsai load instructions, settings, skills and agents from this folder. Project hooks and MCP servers can run code on your computer.</p>
+      <p id="hint">If you’re unsure, keep the folder restricted. You can still chat, edit files and review changes.</p>
+      <p id="notice">Change this choice later in Settings → Project.</p>
+      <p id="error" role="alert"></p>
+      <footer>
+        <button type="button" id="cancel">Cancel</button>
+        <button type="button" id="grant" disabled>Trust folder</button>
+        <button type="button" id="restrict" disabled>Keep restricted</button>
+      </footer>
+    </form>
+  </main>
+</body>
+</html>

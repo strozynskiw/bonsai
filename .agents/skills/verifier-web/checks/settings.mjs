@@ -100,6 +100,16 @@ update();
 assert.doesNotMatch(settings.notice.textContent, /Test sent/);
 console.log('Notification test, feedback and retry checks passed');
 
+// The browser displays the saved decision but cannot request or grant trust.
+for (const trust of ['restricted', 'trusted']) {
+  const workspace = { name: 'project', path: '/tmp/project', session_count: 0, trust };
+  settings.render({ about: { workspace, limits: {} }, notifications });
+  const [heading, ...fields] = settings.workspace.children;
+  assert.equal(heading.children[1].textContent, trustLabel(trust));
+  assert.ok(fields.every(field => field.type !== 'button'));
+  assert.ok(fields.some(field => field.textContent?.includes('Bonsai Desktop')));
+}
+
 const {localDefaults, agentDefaults, approvalChoices, modelName} = await import(`${dir}/defaults.js`);
 const policy = {levels:[{id:'ask'}, {id:'balanced'}, {id:'yolo'}, {id:'future'}]};
 assert.deepEqual(approvalChoices(policy).map(([id]) => id), ['ask', 'balanced']);
