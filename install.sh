@@ -85,7 +85,7 @@ fetch() {
 # The release workflow publishes with --prerelease, and GitHub's
 # /releases/latest endpoint skips prereleases entirely — it would 404 here.
 # Only published vX.Y.Z tags (including prereleases) carry a CLI manifest.
-# Desktop previews have their own tags and must not shadow CLI downloads.
+# Ignore legacy UI-only tags when selecting a CLI release.
 #
 # sed -E is deliberate: the BRE spelling of alternation (\|) is a GNU
 # extension that BSD/macOS sed silently fails to match.

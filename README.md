@@ -1,10 +1,10 @@
 # bonsai
 
-A fast, extensible terminal coding agent built in Rust. Bonsai can inspect,
+A fast, extensible coding agent built in Rust. Bonsai can inspect,
 edit, run, debug, verify, and review software from an interactive TUI, browser,
 desktop app, or headless command.
 
-[Install the CLI](#install) · [Install or run the UI](#ui) · [Develop from source](#development)
+[Install Bonsai Desktop](#install-bonsai-desktop) · [Install the CLI](#install-the-cli-only) · [Browser UI](#run-the-browser-ui) · [Develop from source](#development)
 
 ![bonsai diagnosing a failing test, editing the code, and re-running the tests](.github/assets/task-flow.gif)
 
@@ -33,7 +33,7 @@ desktop app, or headless command.
   providers, models, MCP servers, hooks, and project memory.
 - **Headless automation** — text, JSON, and streaming JSON output for scripts
   and CI.
-- **Web UI and desktop app (preview)** — supervise parallel agents, approve
+- **Bonsai Desktop and browser UI** — supervise parallel agents, approve
   actions, review worktree changes, and work with plans from one interface.
 - **Local server API (preview)** — `bonsai serve` exposes the same engine over
   authenticated loopback HTTP + Server-Sent Events for custom UIs, with scoped
@@ -44,23 +44,46 @@ desktop app, or headless command.
 
 ## Install
 
-**For the desktop app and agent together**, use the
-[UI installer](#install-the-desktop-preview-without-compiling).
-The options below install the CLI with the terminal and browser interfaces.
-The signed CLI release can trail the UI preview. Use the preview's matching
-CLI for the chat and review features described here.
+Choose **[CLI only](#install-the-cli-only)** for the terminal, browser, editor or CI,
+or **[Bonsai Desktop](#install-bonsai-desktop)** for a native app. Each
+includes the local agent. Install both if you use both interfaces.
 
-### Homebrew
+### Install Bonsai Desktop
 
-```sh
-brew install strozynskiw/bonsai/bonsai
-```
+**One app includes the UI and local agent.** Open **Bonsai**, choose a
+folder, [review workspace trust](docs/desktop.md#workspace-trust) and
+connect a provider. The agent runs in the background for that
+project and stops when you quit. No terminal setup or separate CLI required.
 
-### Installer
+Look for `bonsai-desktop-` under **Assets** in
+[GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
+Choose the installer for your machine. If a release only lists CLI files,
+[build Desktop from source](#build-desktop-from-source).
+
+| Platform | Installer suffix | Install |
+| --- | --- | --- |
+| macOS 13+ on Apple Silicon or Intel | `aarch64-apple-darwin.dmg` or `x86_64-apple-darwin.dmg` | Open the disk image, drag **Bonsai** to Applications and launch it |
+| Debian or Ubuntu on x86-64 or ARM64 | `x86_64-unknown-linux-gnu.deb` or `aarch64-unknown-linux-gnu.deb` | Open the package with your software installer, then launch **Bonsai** from the app menu |
+
+See the [desktop guide](docs/desktop.md#install) for verification, Linux
+dependencies and [updates](docs/desktop.md#update). To use the terminal,
+browser, editors or automation, install the CLI separately.
+
+<a id="installer"></a>
+
+### Install the CLI only
+
+The single `bonsai` executable runs the agent directly. It needs no Desktop
+app, GUI dependencies or background service. The installer verifies the
+latest published CLI release, including prereleases, and installs `bonsai`
+in `~/.local/bin` by default.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh
 ```
+
+Open a new terminal in your project and run `bonsai` or [`bonsai web`](#run-the-browser-ui).
+For version pinning and updates, see [Getting started](docs/getting-started.md).
 
 ### From source
 
@@ -70,9 +93,6 @@ Requires a recent stable Rust toolchain:
 cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai
 ```
 
-Prebuilt CLI releases support macOS 13+ and Ubuntu 22.04+ on x86-64 and
-ARM64. The desktop preview has a [smaller platform list](#install-the-desktop-preview-without-compiling).
-
 ## UI
 
 Bonsai runs the agent locally. The desktop app and browser show the same
@@ -80,17 +100,19 @@ chat, code review and Mission control for the project you open.
 
 | I want to… | Start here |
 | --- | --- |
-| Try Bonsai in my browser | [Install the CLI](#install), then run [`bonsai web`](#run-the-browser-ui) in your project |
-| Install the desktop app and CLI together | [Download a preview](#install-the-desktop-preview-without-compiling) or [build both from source](#install-the-optimized-desktop-app-and-agent) |
-| Use the installed app | Run [`bonsai ui`](#open-a-project-and-work-in-the-ui) in your project |
+| Try Bonsai in my browser | [Install the CLI](#install-the-cli-only), then run [`bonsai web`](#run-the-browser-ui) in your project |
+| Use Desktop | [Install Bonsai Desktop](#install-bonsai-desktop), then launch **Bonsai** |
+| Open the installed app from a terminal | With the optional CLI, run `bonsai ui` in your project |
 | Run an optimized build without installing | Run [`cargo run --release ui`](#build-and-run-the-optimized-gui-without-installing) in the Bonsai checkout |
 | Change the UI and test it | [Run a development build](#development) in the Bonsai checkout |
 
 ### Your first session
 
-1. Open a terminal in your project and run `bonsai ui` or `bonsai web`.
-   The desktop app offers first-run provider setup; the browser lets you
-   connect through **Settings → Providers**.
+1. Launch **Bonsai** and choose a project, or run `bonsai ui` or `bonsai web`
+   from the project directory. In Desktop, choose **Keep restricted** if
+   you're unsure about the folder, then connect a provider. You can change
+   trust in **Settings → Project → Manage workspace trust…**. In the
+   browser, connect through **Settings → Providers**.
 2. Click **+** beside the project to open a new chat. Type a task such
    as “Add a test for empty input and run it” and press **Enter**.
    **Shift+Enter** inserts a line break.
@@ -104,7 +126,7 @@ chat, code review and Mission control for the project you open.
 
 ### Run the browser UI
 
-With the [CLI](#install) installed, run this
+With the [CLI](#install-the-cli-only) installed, run this
 from your project directory. The desktop app is optional.
 
 ```sh
@@ -120,72 +142,10 @@ page also opens **Connect to bonsai**. Use the same running server’s
 token file to reconnect. The browser keeps the token in memory only.
 [Start your first agent](#your-first-session).
 
-### Install the desktop preview without compiling
+### Build Desktop from source
 
-The preview includes the optimized CLI, browser UI and desktop app. Choose
-the archive for your machine. For Intel Macs, ARM64 Linux or local changes,
-[build from source](#install-the-optimized-desktop-app-and-agent).
-
-| Platform | Archive |
-| --- | --- |
-| Apple Silicon Mac | `bonsai-desktop-preview-aarch64-apple-darwin.tar.gz` |
-| x86-64 Linux with Ubuntu 24.04-compatible libraries | `bonsai-desktop-preview-x86_64-unknown-linux-gnu.tar.gz` |
-
-On **Ubuntu 24.04**, install the runtime libraries first. Use a graphical
-desktop session for the app.
-
-```sh
-sudo apt update
-sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 librsvg2-2
-```
-
-**From a downloaded archive** — Look for a **UI preview** in
-[GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
-If there is no matching download, use the Actions installer below.
-Compare the archive's SHA-256 with the published checksum before running
-the installer. Previews lack release signatures and automatic desktop
-updates. The macOS preview is ad-hoc signed and isn't notarized. If macOS
-blocks it, [build locally](#install-the-optimized-desktop-app-and-agent)
-or use the [browser UI](#run-the-browser-ui).
-
-Download just the archive for your platform, then run these commands
-from the download directory. Use `sha256sum` on Linux in place of
-`shasum -a 256`.
-
-```sh
-shasum -a 256 bonsai-desktop-preview-*.tar.gz
-```
-
-After the checksum matches, quit any running Bonsai desktop app. Extract
-into a new directory and run the installer **inside the archive**.
-
-```sh
-mkdir bonsai-preview &&
-  tar -xzf bonsai-desktop-preview-*.tar.gz -C bonsai-preview &&
-  bash bonsai-preview/install.sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-[Open your project](#open-a-project-and-work-in-the-ui) to finish setup.
-The installer prints the commit ID, also in `bonsai-preview/COMMIT`.
-Use it to identify previews that share a CLI version. You can remove the
-extracted directory after installation.
-
-**From GitHub Actions** — To get the latest successful `master` build,
-install Git and the [GitHub CLI](https://cli.github.com/) and sign in
-with `gh auth login`. If you already have a checkout, run the last
-command from its root.
-
-```sh
-git clone https://github.com/strozynskiw/bonsai.git
-cd bonsai
-scripts/desktop.sh install --from-ci
-```
-
-### Install the optimized desktop app and agent
-
-Use this option to build **both** the CLI and desktop app from the source
-on your machine. Install Git, [stable Rust and Cargo](https://rustup.rs/)
+This builds the app with its own local agent and leaves any installed CLI
+alone. Install Git, Python 3, [stable Rust and Cargo](https://rustup.rs/)
 (Rust 1.98+), and the platform tools below. No Node.js or npm step is needed.
 
 On **macOS**, install the Xcode Command Line Tools if needed.
@@ -213,49 +173,13 @@ cd bonsai
 scripts/desktop.sh install
 ```
 
-The installer builds both executables in release mode with locked dependencies
-and installs the pinned Tauri build tool if needed. The first build can take
-several minutes. You can run the installed app without Rust or the checkout.
-
-### Open a project and work in the UI
-
-Desktop installs put the CLI in `~/.local/bin`. Add this line to
-`~/.zshrc` or `~/.bashrc` and run it now in your terminal.
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Check that `command -v bonsai` points to `~/.local/bin/bonsai`, then open
-your project. The app offers provider setup when needed.
-
-```sh
-cd /path/to/your-project
-bonsai ui
-```
-
-`bonsai ui` opens the current folder and returns control to the terminal.
-You can also launch **Bonsai** from Applications on macOS or the application
-menu on Linux. The desktop app remembers your open projects between launches.
-
-| Desktop app | Default location |
-| --- | --- |
-| macOS | `~/Applications/Bonsai.app`, or `/Applications/Bonsai.app` when replacing an existing copy there |
-| Linux | `~/.local/bin/bonsai-desktop` (uses system WebKitGTK, no FUSE required) |
-
-See the [desktop guide](docs/desktop.md#develop) to override installation paths
-with `BONSAI_INSTALL_DIR` or `BONSAI_APP_DIR`.
-
-#### Troubleshooting
-
-- **Wrong version or missing command?** Check `command -v bonsai` and
-  `bonsai --version`. Put `~/.local/bin` before any Homebrew or Cargo copy.
-- **Desktop app missing?** The [CLI installer](#install) alone includes
-  `bonsai web`. Install the desktop app above to enable `bonsai ui`.
+Open **Bonsai** from Applications on macOS or the app menu on Linux.
+See [build locations and native packaging](docs/desktop.md#build-from-source).
+The macOS build installs the pinned Tauri CLI if needed.
 
 ### Build and run the optimized GUI without installing
 
-Install the [build prerequisites](#install-the-optimized-desktop-app-and-agent).
+Install the [build prerequisites](#build-desktop-from-source).
 From the Bonsai checkout, build and launch both executables in one step.
 The app offers provider setup when needed.
 
@@ -270,20 +194,11 @@ in another folder during development, use
 `scripts/desktop.sh web --fast /path/to/your-project`.
 See [Development](#development) for debug builds and checks.
 
-### Update the desktop app and CLI
+### Update Bonsai Desktop
 
-Quit the app before replacing it. Reopen your project with `bonsai ui`.
-
-- **Downloaded preview** — Download the new archive, check its checksum
-  and run its installer from a fresh directory.
-- **Actions preview** — In the Bonsai checkout, run `git pull --ff-only`,
-  then `scripts/desktop.sh install --from-ci`.
-- **Source build** — In the Bonsai checkout, run `git pull --ff-only`,
-  then `scripts/desktop.sh install`.
-
-The CLI embeds the UI assets. After editing them locally, rebuild from
-source to see your changes. See the [desktop guide](docs/desktop.md) for
-release packages and platform details.
+Finish any active tasks and quit the app. [Update Desktop](docs/desktop.md#update)
+to replace the UI and private agent together. Updating the optional CLI has
+no effect on the version used by Desktop.
 
 ### Switch projects on desktop
 
@@ -836,7 +751,7 @@ The documentation source also lives in [`docs/`](docs/README.md).
 ### Run and edit the UI
 
 Use a recent stable Rust toolchain (1.98+), Git and a C compiler/linker.
-For the desktop app, also install the [native prerequisites](#install-the-optimized-desktop-app-and-agent).
+For the desktop app, also install the [native prerequisites](#build-desktop-from-source).
 The browser is the quickest way to iterate on the shared UI. Cargo bundles
 the assets in every profile, so launching either UI needs no npm step.
 
@@ -870,7 +785,7 @@ scripts/desktop.sh dev --fast /path/to/your-project
 ```
 
 Run the [checks](#checks) before submitting changes. To use your build
-outside the checkout, [install the desktop app and CLI](#install-the-optimized-desktop-app-and-agent).
+outside the checkout, [install Desktop](#build-desktop-from-source).
 
 ### Install the development CLI only
 
@@ -886,8 +801,7 @@ directory is on `PATH`. Re-run the install command to pick up local changes.
 Omit `--profile fast` for the standard release build, or use `--debug` for a
 debug installation. `--force` replaces an earlier Cargo-installed copy.
 
-To install the optimized desktop app and CLI together, follow
-[Install the optimized desktop app and agent](#install-the-optimized-desktop-app-and-agent).
+For an installed copy, see [Build Desktop from source](#build-desktop-from-source).
 
 ### Checks
 

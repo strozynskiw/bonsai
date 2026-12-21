@@ -64,7 +64,7 @@ jobs:
     - name: Lint
       run: |
         cargo fmt --manifest-path desktop/Cargo.toml --check
-        cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+        cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --all-features -- -D warnings
     - name: Test
       run: cargo test --locked --manifest-path desktop/Cargo.toml
     - name: Build native app
@@ -85,7 +85,7 @@ jobs:
         node-version: '26.14.0'
     - name: Check verifier shell syntax
       run: |
-        for script in .agents/skills/verifier-web/{web,checks/*}.sh scripts/desktop.sh; do
+        for script in .agents/skills/verifier-web/{web,checks/*}.sh scripts/{desktop,package-desktop-deb}.sh; do
           bash -n "$script"
         done
     - name: Check UI modules
@@ -93,9 +93,9 @@ jobs:
     - name: Check compiled UI modules
       run: bash .agents/skills/verifier-web/checks/compiled.sh
 
-  # Matching native app and CLI for scripts/desktop.sh install --from-ci.
-  desktop-preview:
-    name: Desktop preview (${{ matrix.os }})
+  # Standalone installers with no dependency on a user-installed CLI.
+  desktop-package:
+    name: Desktop installer (${{ matrix.os }})
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: [ci, desktop, web-ui]
     strategy:
@@ -113,76 +113,61 @@ jobs:
       if: runner.os == 'Linux'
       run: |
         sudo apt-get update
-        sudo apt-get install -y build-essential pkg-config libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils
+        sudo apt-get install -y build-essential pkg-config libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils dpkg-dev appstream
     - name: Install Linux desktop test tools
       if: runner.os == 'Linux'
       run: |
         sudo apt-get install -y procps dbus-daemon at-spi2-core libatk-adaptor python3-pyatspi \
           xvfb xauth x11-utils openbox xdotool sway mako-notifier python3-dbus
-    - name: Cache the Tauri CLI
-      id: tauri-cli
+    - name: Cache macOS bundler
+      if: runner.os == 'macOS'
       uses: actions/cache@v6.1.0
       with:
         path: ~/.cargo/bin/cargo-tauri
         key: tauri-cli-${{ hashFiles('desktop/tauri-cli.version') }}-${{ runner.os }}-${{ runner.arch }}
-    - name: Install the Tauri CLI
-      if: steps.tauri-cli.outputs.cache-hit != 'true'
-      run: cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
-    - name: Build the CLI
-      run: cargo build --release --locked
-    - name: Build the macOS app
-      if: runner.os == 'macOS'
-      working-directory: desktop
-      run: cargo tauri build --ci --bundles app -- --locked
-    - name: Build the Linux executable
-      if: runner.os == 'Linux'
-      working-directory: desktop
-      run: cargo tauri build --ci --no-bundle -- --locked
-    - name: Package and test installation in a temporary directory
+    - name: Build native installer
+      run: scripts/desktop.sh package
+    - name: Test the packaged app
       run: |
         set -euo pipefail
         source scripts/desktop.sh
-        name="bonsai-desktop-preview-$(target_triple)"
-        mkdir -p preview/scripts preview/desktop/icons
-        cp scripts/install-preview.sh preview/install.sh
-        cp scripts/desktop.sh preview/scripts/
-        cp desktop/icons/128x128.png preview/desktop/icons/
-        cp LICENSE preview/
-        target_triple > preview/TARGET
+        packages=desktop/target/packages
+        git rev-parse HEAD > "$packages/COMMIT"
+        echo "NAME=bonsai-desktop-$(target_triple)" >> "$GITHUB_ENV"
         if [[ "$RUNNER_OS" == macOS ]]; then
-          ditto desktop/target/release/bundle/macos/Bonsai.app preview/Bonsai.app
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/desktop" "$packages/"*.dmg
+          trap 'hdiutil detach "$RUNNER_TEMP/desktop"' EXIT
+          app="$RUNNER_TEMP/desktop/Bonsai.app"
+          codesign --verify --deep --strict "$app"
+          test -x "$app/Contents/MacOS/bonsai-desktop"
+          "$app/Contents/MacOS/bonsai-agent" --version
         else
-          cp desktop/target/release/bonsai-desktop preview/
+          sudo apt-get install -y ./"$packages/"*.deb
+          test ! -e /usr/bin/bonsai
+          dpkg-query -W -f='${Depends}' bonsai-desktop | grep -qw ca-certificates
+          appstreamcli validate --no-net /usr/share/metainfo/dev.bonsai.desktop.metainfo.xml
+          /usr/bin/python3 scripts/test_linux_desktop.py /usr/bin/bonsai-desktop
+          /usr/bin/python3 scripts/test_linux_desktop.py --wayland /usr/bin/bonsai-desktop
+          # Package the already-built engine and exercise both removal orders.
+          version=$(target/release/bonsai --version | cut -d' ' -f2)
+          cli="$RUNNER_TEMP/bonsai-cli.deb"
+          scripts/package-cli-deb.sh target/release/bonsai "$version" "$cli"
+          sudo apt-get install -y "$cli"
+          cmp target/release/bonsai /usr/bin/bonsai
+          sudo apt-get remove -y bonsai-cli
+          test ! -e /usr/bin/bonsai
+          test -x /usr/bin/bonsai-desktop
+          /usr/lib/bonsai-desktop/bonsai-agent --version
+          sudo apt-get install -y "$cli"
+          sudo apt-get remove -y bonsai-desktop
+          test ! -e /usr/lib/bonsai-desktop/bonsai-agent
+          /usr/bin/bonsai update --check | grep -F 'apt install --only-upgrade bonsai-cli'
         fi
-        cp target/release/bonsai preview/bonsai
-        git rev-parse HEAD > preview/COMMIT
-        # A tarball inside the artifact keeps the executable bits.
-        tar -czf "$name.tar.gz" -C preview .
-        scratch="$(mktemp -d)"
-        INSTALL_DIR="$scratch/bin"
-        export BONSAI_APP_DIR="$scratch/Applications" XDG_DATA_HOME="$scratch/share"
-        install_preview "$name.tar.gz" "$scratch" "$GITHUB_SHA"
-        # Also test the standalone installer from the extracted archive.
-        export BONSAI_INSTALL_DIR="$scratch/offline/bin"
-        export BONSAI_APP_DIR="$scratch/offline/Applications"
-        export XDG_DATA_HOME="$scratch/offline/share"
-        bash "$scratch/install.sh"
-        INSTALL_DIR="$BONSAI_INSTALL_DIR"
-        "$INSTALL_DIR/bonsai" --version
-        if [[ "$RUNNER_OS" == macOS ]]; then
-          test -x "$BONSAI_APP_DIR/Bonsai.app/Contents/MacOS/bonsai-desktop"
-        else
-          test -x "$INSTALL_DIR/bonsai-desktop"
-          desktop-file-validate "$XDG_DATA_HOME/applications/dev.bonsai.desktop.desktop"
-          /usr/bin/python3 scripts/test_linux_desktop.py "$INSTALL_DIR/bonsai" "$INSTALL_DIR/bonsai-desktop"
-          /usr/bin/python3 scripts/test_linux_desktop.py --wayland "$INSTALL_DIR/bonsai" "$INSTALL_DIR/bonsai-desktop"
-        fi
-        echo "NAME=$name" >> "$GITHUB_ENV"
     - name: Upload
       uses: actions/upload-artifact@v7.0.2
       with:
         name: ${{ env.NAME }}
-        path: ${{ env.NAME }}.tar.gz
+        path: desktop/target/packages/
         if-no-files-found: error
         retention-days: 14
 

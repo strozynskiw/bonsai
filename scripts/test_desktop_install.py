@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 
@@ -32,8 +31,12 @@ class DesktopInstallTests(unittest.TestCase):
         self.image = self.root / "fake.AppImage"
         self.image.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$BONSAI_TEST_ARGS"\n')
         self.image.chmod(0o755)
+        self.agent = self.root / "agent"
+        self.agent.write_text("#!/bin/sh\necho 'bonsai 0.9.0'\n")
+        self.agent.chmod(0o755)
+        self.private = self.bin.parent / "lib/bonsai-desktop/bonsai-agent"
 
-    def test_cli_installer_skips_desktop_previews_and_drafts(self):
+    def test_cli_installer_skips_legacy_ui_tags_and_drafts(self):
         # Stop at the first manifest request, before any installation.
         tools = self.root / "tools"
         tools.mkdir()
@@ -58,28 +61,28 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("/releases/download/v1.2.3-rc.1/release-manifest.json", result.stderr)
 
-    def install(self, function, source):
+    def install(self, function, *sources):
         subprocess.run(
-            ["bash", "-c", 'source "$1/scripts/desktop.sh"; "$2" "$3"',
-             "installer-test", str(REPO), function, str(source)],
+            ["bash", "-c", 'source "$1/scripts/desktop.sh"; shift; "$@"',
+             "installer-test", str(REPO), function, *sources],
             env=self.env, check=True, capture_output=True, text=True,
         )
 
-    def test_cli_upgrade_keeps_the_previous_binary(self):
+    def test_desktop_upgrade_preserves_the_public_cli(self):
         self.bin.mkdir()
-        (self.bin / "bonsai").write_text("previous binary")
-        (self.bin / "bonsai").chmod(0o755)
-        cli = self.root / "cli"
-        cli.write_text('#!/bin/sh\necho "bonsai 0.0.0"\n')
-        self.install("install_cli", cli)
-        self.assertEqual((self.bin / "bonsai.previous").read_text(), "previous binary")
-        self.assertEqual((self.bin / "bonsai").read_text(), cli.read_text())
-        self.assertTrue(os.access(self.bin / "bonsai", os.X_OK))
+        (self.bin / "bonsai").write_text("existing cli")
+        self.install("install_linux_app", self.image, self.agent)
+        self.agent.write_text("#!/bin/sh\necho updated\n")
+        self.install("install_linux_app", self.image, self.agent)
+        self.assertEqual(self.private.read_bytes(), self.agent.read_bytes())
+        self.assertTrue(os.access(self.private, os.X_OK))
+        self.assertEqual((self.bin / "bonsai").read_text(), "existing cli")
 
     def test_linux_install_registers_a_user_application(self):
-        self.install("install_linux_app", self.image)
+        self.install("install_linux_app", self.image, self.agent)
         self.assertEqual((self.bin / "bonsai-desktop").read_bytes(), self.image.read_bytes())
         self.assertTrue(os.access(self.bin / "bonsai-desktop", os.X_OK))
+        self.assertFalse((self.bin / "bonsai").exists())
         entry = self.data / "applications/dev.bonsai.desktop.desktop"
         self.assertTrue(entry.is_file())
         self.assertTrue((self.data / "icons/hicolor/128x128/apps/dev.bonsai.desktop.png").is_file())
@@ -88,16 +91,16 @@ esac
 
     def test_relative_xdg_data_home_uses_the_standard_fallback(self):
         self.env["XDG_DATA_HOME"] = "relative-path"
-        self.install("install_linux_app", self.image)
+        self.install("install_linux_app", self.image, self.agent)
         entry = Path(self.env["HOME"]) / ".local/share/applications/dev.bonsai.desktop.desktop"
         self.assertTrue(entry.is_file())
 
-    def linux_preview(self, *, app=True, commit="a" * 40, missing_lib=False, offline_target=None):
-        # Exercise the entire download/install path offline on either host.
+    def linux_ci(self, *, commit="a" * 40, missing_agent=False, missing_lib=False):
         tools = self.root / "tools"
         tools.mkdir()
-        self.env["PATH"] = str(tools) + os.pathsep + self.env["PATH"]
-        self.env["PREVIEW"] = str(self.root / "bonsai-desktop-preview-x86_64-unknown-linux-gnu.tar.gz")
+        self.env.update(PATH=str(tools) + os.pathsep + self.env["PATH"],
+                        COMMIT=commit, IMAGE=str(self.image), AGENT=str(self.agent),
+                        SKIP_AGENT="yes" if missing_agent else "no")
         for name, script in {
             "uname": 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac',
             "ldd": "echo 'libwebkit2gtk-4.1.so => not found'" if missing_lib else "exit 0",
@@ -105,87 +108,64 @@ esac
                 "run list") echo 42;;
                 "api "*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
                 "run download")
-                    test "$3" = 42 || exit 1
+                    test "$3" = 42
+                    while [ "$1" != --name ]; do shift; done
+                    test "$2" = bonsai-desktop-x86_64-unknown-linux-gnu
                     while [ "$1" != --dir ]; do shift; done
-                    cp "$PREVIEW" "$2/";;
+                    echo "$COMMIT" > "$2/COMMIT"
+                    touch "$2/app.deb";;
                 *) exit 1;;
             esac""",
+            "dpkg-deb": """test "$1" = -x && test -f "$2" || exit 1
+                mkdir -p "$3/usr/bin" "$3/usr/lib/bonsai-desktop"
+                cp "$IMAGE" "$3/usr/bin/bonsai-desktop"
+                if [ "$SKIP_AGENT" = no ]; then
+                    cp "$AGENT" "$3/usr/lib/bonsai-desktop/bonsai-agent"
+                fi""",
         }.items():
             path = tools / name
-            path.write_text("#!/bin/sh\n" + script + "\n")
+            path.write_text("#!/bin/sh -e\n" + script + "\n")
             path.chmod(0o755)
-        stamp = self.root / "COMMIT"
-        stamp.write_text(commit + "\n")
-        cli = self.root / "bonsai"
-        cli.write_text("#!/bin/sh\necho 'bonsai 0.8.0'\n")
-        cli.chmod(0o755)
-        with tarfile.open(self.env["PREVIEW"], "w:gz") as archive:
-            archive.add(stamp, "COMMIT")
-            archive.add(cli, "bonsai")
-            if app:
-                archive.add(self.image, "bonsai-desktop")
         self.bin.mkdir()
         (self.bin / "bonsai").write_text("existing cli")
         (self.bin / "bonsai-desktop").write_text("existing desktop")
-        if offline_target:
-            bundle = self.root / "unpacked preview"
-            (bundle / "scripts").mkdir(parents=True)
-            (bundle / "desktop/icons").mkdir(parents=True)
-            shutil.copy(REPO / "scripts/desktop.sh", bundle / "scripts")
-            shutil.copy(REPO / "scripts/install-preview.sh", bundle / "install.sh")
-            shutil.copy(REPO / "desktop/icons/128x128.png", bundle / "desktop/icons")
-            shutil.copy(stamp, bundle)
-            shutil.copy(cli, bundle)
-            shutil.copy(self.image, bundle / "bonsai-desktop")
-            (bundle / "TARGET").write_text(offline_target + "\n")
-            return subprocess.run(
-                ["bash", str(bundle / "install.sh")], cwd=self.root,
-                env=self.env, capture_output=True, text=True,
-            )
+        self.private.parent.mkdir(parents=True)
+        self.private.write_text("existing agent")
         return subprocess.run(
             ["bash", str(REPO / "scripts/desktop.sh"), "install", "--from-ci"],
             env=self.env, capture_output=True, text=True,
         )
 
-    def test_linux_preview_installs_the_matching_native_pair(self):
-        result = self.linux_preview()
+    def test_ci_installs_the_pair_privately(self):
+        result = self.linux_ci()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("bonsai 0.8.0", (self.bin / "bonsai").read_text())
+        self.assertEqual((self.bin / "bonsai").read_text(), "existing cli")
+        self.assertEqual(self.private.read_bytes(), self.agent.read_bytes())
         self.assertEqual((self.bin / "bonsai-desktop").read_bytes(), self.image.read_bytes())
-        self.assertTrue((self.data / "applications/dev.bonsai.desktop.desktop").is_file())
 
-    def assert_rejected_preview(self, message, **options):
-        result = self.linux_preview(**options)
+    def assert_rejected_ci(self, message, **options):
+        result = self.linux_ci(**options)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
         self.assertEqual((self.bin / "bonsai").read_text(), "existing cli")
         self.assertEqual((self.bin / "bonsai-desktop").read_text(), "existing desktop")
+        self.assertEqual(self.private.read_text(), "existing agent")
 
-    def test_missing_app_leaves_the_old_pair_alone(self):
-        self.assert_rejected_preview("missing the executable", app=False)
-
-    def test_standalone_preview_installs_without_a_checkout(self):
-        result = self.linux_preview(offline_target="x86_64-unknown-linux-gnu")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("bonsai 0.8.0", (self.bin / "bonsai").read_text())
-        self.assertEqual((self.bin / "bonsai-desktop").read_bytes(), self.image.read_bytes())
-        self.assertTrue((self.data / "applications/dev.bonsai.desktop.desktop").is_file())
-
-    def test_standalone_preview_rejects_another_platform(self):
-        self.assert_rejected_preview("download the preview for", offline_target="aarch64-apple-darwin")
+    def test_missing_agent_leaves_the_old_pair_alone(self):
+        self.assert_rejected_ci("incomplete Bonsai app", missing_agent=True)
 
     def test_wrong_commit_leaves_the_old_pair_alone(self):
-        self.assert_rejected_preview("commit does not match", commit="b" * 40)
+        self.assert_rejected_ci("commit does not match", commit="b" * 40)
 
     def test_missing_runtime_leaves_the_old_pair_alone(self):
-        self.assert_rejected_preview("missing Linux runtime libraries", missing_lib=True)
+        self.assert_rejected_ci("missing Linux runtime libraries", missing_lib=True)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gio"), "needs Linux GIO")
     def test_linux_launcher_preserves_quoted_paths_and_folder_arguments(self):
         self.bin = self.root / 'space $dollar `tick` "quote" \\slash %percent'
         self.env["BONSAI_INSTALL_DIR"] = str(self.bin)
         self.env["BONSAI_TEST_ARGS"] = str(self.root / "arguments")
-        self.install("install_linux_app", self.image)
+        self.install("install_linux_app", self.image, self.agent)
         folder = self.root / "folder with spaces"
         folder.mkdir()
         entry = self.data / "applications/dev.bonsai.desktop.desktop"
@@ -202,7 +182,15 @@ esac
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS bundle tools")
     def test_mac_upgrade_stages_the_bundle_and_keeps_a_previous_copy(self):
         app = self.root / "source.app"
-        app.mkdir()
+        binaries = app / "Contents/MacOS"
+        binaries.mkdir(parents=True)
+        shutil.copy(self.image, binaries / "bonsai-desktop")
+        shutil.copy(self.agent, binaries / "bonsai-agent")
+        # CI separately verifies the real signed bundle from the disk image.
+        codesign = self.root / "codesign"
+        codesign.write_text("#!/bin/sh\nexit 0\n")
+        codesign.chmod(0o755)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
         (app / "build").write_text("first")
         self.install("install_mac_app", app)
         (app / "build").write_text("second")

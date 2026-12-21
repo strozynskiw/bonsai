@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,13 @@ def write_bundles(dist: Path, skip: str | None = None) -> None:
 
 
 class DesktopManifestTests(unittest.TestCase):
+    def test_download_links_cover_the_native_installer_matrix(self) -> None:
+        site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
+        suffixes = re.findall(r'data-suffix="([^"]+)"', site)
+        expected = [target + suffix for target, (_, _, installers) in MANIFESTS.TARGETS.items()
+                    for suffix in installers]
+        self.assertCountEqual(suffixes, expected)
+
     def test_builds_updater_feed_and_signed_manifest_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
@@ -60,6 +68,22 @@ class DesktopManifestTests(unittest.TestCase):
         kinds = {(a["target"], a["kind"]) for a in manifest["assets"]}
         self.assertIn(("x86_64-apple-darwin", "dmg"), kinds)
         self.assertIn(("aarch64-unknown-linux-gnu", "deb"), kinds)
+
+    def test_native_installers_can_ship_without_an_updater_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            for target, (_, _, installers) in MANIFESTS.TARGETS.items():
+                for suffix in installers:
+                    (dist / f"bonsai-desktop-{TAG}-{target}{suffix}").write_bytes(b"native")
+            latest, manifest = MANIFESTS.build(TAG, "strozynskiw/bonsai", dist, NOW, installers_only=True)
+            self.assertIsNone(latest)
+            self.assertEqual(len(manifest["assets"]), 4)
+            self.assertEqual({asset["kind"] for asset in manifest["assets"]}, {"deb", "dmg"})
+            with self.assertRaisesRegex(ValueError, "missing desktop asset"):
+                MANIFESTS.build(TAG, "strozynskiw/bonsai", dist, NOW)
+            next(dist.glob("*.deb")).unlink()
+            with self.assertRaisesRegex(ValueError, "missing desktop asset"):
+                MANIFESTS.build(TAG, "strozynskiw/bonsai", dist, NOW, installers_only=True)
 
     def test_a_missing_bundle_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,7 +109,8 @@ class CaskTests(unittest.TestCase):
         cask = CASK.render(TAG, CASK.dmg_digests(manifest, TAG))
         self.assertIn('version "1.2.3"', cask)
         self.assertIn('app "Bonsai.app"', cask)
-        self.assertIn("auto_updates true", cask)
+        self.assertNotIn("brew install", cask)
+        self.assertNotIn("auto_updates", cask)
         for asset in manifest["assets"]:
             if asset["kind"] == "dmg":
                 self.assertIn(asset["sha256"], cask)
@@ -109,7 +134,14 @@ class CaskTests(unittest.TestCase):
             (root / "desktop-manifest.json").write_text(json.dumps(self.manifest()), encoding="utf-8")
             sys.argv = ["x", TAG, str(root / "tap"), "--manifest", str(root / "desktop-manifest.json")]
             self.assertEqual(CASK.main(), 0)
-            self.assertTrue((root / "tap" / "Casks" / "bonsai-desktop.rb").is_file())
+            cask = root / "tap" / "Casks" / "bonsai-desktop.rb"
+            self.assertIn("auto_updates true", cask.read_text())
+            manifest = self.manifest()
+            manifest["assets"] = [asset for asset in manifest["assets"]
+                                  if asset["kind"] != "update"]
+            (root / "desktop-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual(CASK.main(), 0)
+            self.assertNotIn("auto_updates", cask.read_text())
 
 
 if __name__ == "__main__":

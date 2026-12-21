@@ -1,10 +1,8 @@
 # bonsai documentation
 
-`bonsai` is a terminal coding agent: a single static Rust binary that can
-inspect, change, run, debug, verify, and review real software through a
-catalog-driven set of LLM provider connections, a tool-based execution loop,
-and a ratatui terminal UI. This directory is the reference documentation,
-split by topic.
+Bonsai is a local coding agent for the terminal, desktop, browser and
+editors. The CLI and Desktop each include the same Rust engine. This
+directory covers both interfaces, the shared runtime and its integrations.
 
 ## Orientation
 
@@ -13,6 +11,7 @@ split by topic.
 | [Overview](overview.md) | What bonsai is, the product contract, and a feature map |
 | [Architecture](architecture.md) | Module layout, startup sequence, the agent loop, and the key abstractions |
 | [Getting started](getting-started.md) | Installation, first-run onboarding, and the first task |
+| [Distribution](distribution.md) | CLI and Desktop installs, shared data, Linux packaging and release checks |
 
 ## Using bonsai
 
@@ -53,7 +52,7 @@ split by topic.
 | Document | What it covers |
 | --- | --- |
 | [Headless mode](headless.md) | `bonsai -p` print mode, output formats, event stream, exit codes, CI recipes, managed subagent mode |
-| [Desktop app and web UI](desktop.md) | `bonsai ui` and `bonsai web`: install, run and update the desktop app and the built-in web UI over the same engine (preview) |
+| [Desktop app and web UI](desktop.md) | Install and update standalone Bonsai Desktop, open projects with `bonsai ui` or run the browser UI with `bonsai web` |
 | [Server preview](server.md) | `bonsai serve`: authenticated loopback HTTP + SSE, scopes, limits, artifacts, and the full event contract (experimental) |
 | [Agent Client Protocol](acp.md) | `bonsai acp`: run bonsai inside ACP editors such as Zed, the event and permission mapping, and what ACP cannot carry (experimental) |
 | [Server changelog](server-changelog.md) | Every breaking change in the `experimental-v0` server contract, with client migration notes |

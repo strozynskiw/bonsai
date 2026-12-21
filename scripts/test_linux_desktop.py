@@ -82,24 +82,8 @@ def command(visible, name):
     xdo("key", "Return")
 
 
-def review_chat(visible, project):
+def review_chat(visible, click, project):
     import pyatspi
-    from gi.repository import GLib
-
-    def click(label, role=None, enabled=False):
-        # A re-render can replace the node between lookup and activation, so
-        # look it up again until one activation succeeds.
-        def activate():
-            node = visible(label, role=role, enabled=enabled)
-            try:
-                return node.queryAction().doAction(0)
-            except GLib.Error:
-                return False
-
-        try:
-            wait_for(f"{label} to activate", activate)
-        except TimeoutError:
-            raise RuntimeError(f"Could not activate {label}") from None
 
     source = project / "calc.py"
     original = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n"
@@ -245,6 +229,42 @@ def smoke():
 
         return wait_for(label, find)
 
+    def click(label, role=None, enabled=False):
+        # A re-render can replace the node between lookup and activation, so
+        # look it up again until one activation succeeds.
+        def activate():
+            node = visible(label, role=role, enabled=enabled)
+            try:
+                return node.queryAction().doAction(0)
+            except GLib.Error:
+                return False
+
+        try:
+            wait_for(f"{label} to activate", activate)
+        except TimeoutError:
+            raise RuntimeError(f"Could not activate {label}") from None
+
+    def connect_provider(endpoint):
+        visible("Search providers", focused=True)
+        xdo("type", "openai-compatible")
+        xdo("key", "Return")
+        visible("Endpoint URL", focused=True)
+        xdo("key", "ctrl+a")
+        xdo("type", endpoint)
+        xdo("key", "Tab", "Tab")
+        visible("Model ID (optional)", focused=True)
+        xdo("key", "ctrl+a")
+        xdo("type", "mock-model")
+        click("Connect and open", enabled=True)
+
+    def review_trust(current, choice):
+        xdo("key", "ctrl+comma")
+        click("Project", enabled=True)
+        click("Manage workspace trust…", enabled=True)
+        visible(f"This folder is {current}")
+        click(choice, enabled=True)
+        visible("What should the agent work on?", enabled=True)
+
     home = Path.home()
     project = home / "Linux check"
     project.mkdir()
@@ -260,19 +280,34 @@ def smoke():
                 return "window id #" in root_property("_NET_SUPPORTING_WM_CHECK")
 
             wait_for("window manager", ready)
-        os.environ["OPENAI_COMPATIBLE_BASE_URL"] = wait_for(
+        endpoint = wait_for(
             "mock model", lambda: url.exists() and url.read_text().strip())
         desktop = pyatspi.Registry.getDesktop(0)
         env = os.environ.copy()
         if wayland:
             env.pop("DISPLAY")
+            env.update(BONSAI_PROVIDER="openai-compatible", OPENAI_COMPATIBLE_MODEL="mock-model",
+                       OPENAI_COMPATIBLE_API_KEY="synthetic-verifier-key", OPENAI_COMPATIBLE_BASE_URL=endpoint)
         # Keep the local server's authentication details out of CI logs.
+        if not wayland:
+            with (home / "cancel.log").open("w") as log, running(sys.argv[1], project, cwd=project, env=env, stderr=log) as app:
+                visible("Do you trust this folder?")
+                click("Cancel", enabled=True)
+                if app.wait(timeout=15) != 0:
+                    raise RuntimeError("Cancelling first-run trust did not close the app cleanly")
+        # A cancelled first open must leave the decision unset.
         with (home / "app.log").open("w") as log, running(sys.argv[1], project, cwd=project, env=env, stderr=log) as app:
-            # Wait for the usable composer, independent of the welcome heading.
+            visible("Do you trust this folder?")
+            click("Keep restricted", enabled=True)
+            if not wayland:
+                connect_provider(endpoint)
             visible("What should the agent work on?", enabled=True)
             if wayland:
                 wayland_alert(visible, model, project, wm)
             else:
+                review_trust("restricted", "Trust and reopen")
+                review_trust("trusted", "Restrict and reopen")
+                print("Verified cancellation, restricted startup, provider setup, trust and revocation")
                 window = xdo("getactivewindow")
 
                 def active():
@@ -282,8 +317,8 @@ def smoke():
                 wait_for("Bonsai to minimize", lambda: not active())
                 xdo("key", "ctrl+alt+b")
                 wait_for("Ctrl+Alt+B to restore Bonsai", active)
-                review_chat(visible, project)
-            server = subprocess.check_output(["pgrep", "-P", str(app.pid), "-x", "bonsai"])
+                review_chat(visible, click, project)
+            server = subprocess.check_output(["pgrep", "-P", str(app.pid), "-x", "bonsai-agent"])
             # The app must reap this exact server before exiting.
             fd = os.pidfd_open(int(server))
             try:
@@ -300,19 +335,16 @@ def smoke():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wayland", action="store_true", help="Run the native Wayland alert check")
-    parser.add_argument("cli", type=Path)
     parser.add_argument("app", type=Path)
     args = parser.parse_args()
-    cli, app = (path.resolve(strict=True) for path in (args.cli, args.app))
+    app = args.app.resolve(strict=True)
     with tempfile.TemporaryDirectory() as home:
         env = {
             "HOME": home, "XDG_RUNTIME_DIR": home, "PATH": os.environ["PATH"],
             "LANG": "C.UTF-8", "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
-            "BONSAI_HOME": f"{home}/bonsai", "BONSAI_BIN": str(cli),
+            "BONSAI_HOME": f"{home}/bonsai", "BONSAI_BIN": f"{home}/missing-cli",
             "BONSAI_DOTENV": "0", "BONSAI_DISABLE_KEYRING": "1",
             "BONSAI_DISABLE_MODELS_FETCH": "1", "BONSAI_MEMORY_EMBEDDINGS": "off",
-            "BONSAI_PROVIDER": "openai-compatible", "OPENAI_COMPATIBLE_MODEL": "mock-model",
-            "OPENAI_COMPATIBLE_API_KEY": "synthetic-verifier-key",
         }
         if args.wayland:
             env.update(GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland", WLR_BACKENDS="x11",

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bonsai — grow code with care</title>
-  <meta name="description" content="Bonsai is a provider-independent coding agent for your terminal and your editor. It plans, edits, runs, verifies, remembers, coordinates, and recovers—with autonomy you control.">
+  <meta name="description" content="Bonsai is a provider-independent coding agent for your desktop, terminal, browser and editor. It plans, edits, runs, verifies, remembers, coordinates, and recovers—with autonomy you control.">
   <meta name="theme-color" content="#080d09">
   <meta property="og:title" content="Bonsai — grow code with care">
-  <meta property="og:description" content="A capable, careful coding agent for the terminal and your editor. Twenty-four connections, one Rust binary, autonomy you control.">
+  <meta property="og:description" content="A capable, careful coding agent for desktop, terminal, browser and editor. Twenty-four connections and autonomy you control.">
   <meta property="og:type" content="website">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' shape-rendering='crispEdges'%3E%3Cpath fill='%2321301e' d='M4 4h24v24H4z'/%3E%3Cpath fill='%23a8d66d' d='M8 7h6v4H8zm10-2h6v6h-6zm-6 7h10v5H12z'/%3E%3Cpath fill='%23835d3c' d='M14 16h4v8h-4z'/%3E%3Cpath fill='%23d7a75f' d='M9 23h14v3H9z'/%3E%3C/svg%3E">
   <style>
@@ -893,8 +893,21 @@
       letter-spacing: -.06em;
       text-wrap: balance;
     }
-    .install-card p { margin: 0; color: var(--muted); font-size: 13px; }
-    .install-options { margin-top: 27px; display: grid; gap: 10px; }
+    .install-card p:not(.eyebrow) { margin: 0; color: var(--muted); font-size: 13px; }
+    .install-card p code { color: var(--ink); }
+    .install-options { margin-top: 20px; display: grid; gap: 8px; }
+    .install-options strong { color: var(--leaf); font-size: 12px; }
+    .install-options strong:not(:first-child) { margin-top: 10px; }
+    .install-targets {
+      display: grid;
+      grid-template-columns: repeat(2, max-content);
+      column-gap: 22px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      color: var(--muted);
+      font-size: 12px;
+    }
     .install-option {
       display: flex;
       align-items: center;
@@ -906,11 +919,9 @@
       min-width: 0;
       flex: 1;
       padding: 13px 15px;
-      overflow: hidden;
       color: var(--leaf);
-      font-size: 10px;
-      white-space: nowrap;
-      text-overflow: ellipsis;
+      font-size: 12px;
+      overflow-wrap: anywhere;
     }
     .install-option .copy {
       align-self: stretch;
@@ -922,9 +933,12 @@
       background: #09100b;
       box-shadow: inset 0 0 0 1px var(--line);
     }
-    .install-aside strong { display: block; margin-bottom: 13px; color: var(--amber); font-size: 11px; }
-    .install-aside div { padding: 8px 0; border-bottom: 1px dashed var(--line); color: var(--muted); font-size: 10px; }
-    .install-aside div:last-child { border-bottom: 0; }
+    .install-aside h3 { margin: 0 0 12px; color: var(--amber); font-size: 20px; }
+    .install-aside ul { margin: 16px 0; padding: 0; list-style: none; font-size: 12px; }
+    .install-aside li { padding: 7px 0; border-bottom: 1px dashed var(--line); }
+    .install-aside .button { margin-top: 12px; }
+    .install-aside li a { display: block; color: var(--leaf); text-decoration: underline; text-underline-offset: 3px; }
+    .install-aside li a:hover { color: var(--ink); }
 
     footer {
       padding: 48px 0 58px;
@@ -966,8 +980,8 @@
       .peer-map { max-width: 650px; width: 100%; }
     }
 
-    @media (max-width: 800px) {
-      .install-card { grid-template-columns: 1fr; gap: 24px; }
+    @media (max-width: 860px) {
+      .install-card { grid-template-columns: minmax(0, 1fr); gap: 24px; }
     }
 
     @media (max-width: 760px) {
@@ -989,7 +1003,7 @@
       .context-map { grid-template-columns: 1fr; }
       .grove { gap: 26px; }
       .peer-map { min-height: 390px; overflow: hidden; }
-      .install-card { grid-template-columns: 1fr; padding: 28px 22px; }
+      .install-card { padding: 28px 22px; }
       .footer-inner { flex-direction: column; }
     }
 
@@ -1013,6 +1027,7 @@
       .peer-map { display: none; }
       .example-code { padding: 22px 15px; font-size: 10px; }
       .install-option .copy { min-width: 55px; }
+      .install-targets { grid-template-columns: 1fr; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1048,18 +1063,18 @@
   <main id="main">
     <section class="shell hero" id="top">
       <div class="hero-copy">
-        <p class="eyebrow">provider-independent coding agent · terminal + editor</p>
+        <p class="eyebrow">provider-independent coding agent · desktop + CLI</p>
         <h1>Grow code.<span>With care.</span></h1>
         <p class="hero-lede">
           Bonsai is a local-first coding agent that can <strong>inspect, plan, edit, run,
           diagnose, verify, review, remember, and coordinate</strong>. Switch models without
           losing the conversation, choose how much runs without asking, and run it in your
-          terminal or right inside Zed and VS Code.
+          terminal, browser, desktop app, Zed or VS Code.
         </p>
 
         <div class="hero-actions">
-          <a class="button primary" href="#install">Install bonsai ↓</a>
-          <a class="button secondary" href="#workflow">See it work →</a>
+          <a class="button primary" href="#install">Install the CLI ↓</a>
+          <a class="button secondary" href="#desktop">Bonsai Desktop ↓</a>
         </div>
 
         <div class="hero-install">
@@ -1068,7 +1083,7 @@
         </div>
 
         <div class="hero-meta" aria-label="Platform summary">
-          <span>one Rust binary</span>
+          <span>CLI includes web UI</span>
           <span>macOS + Linux</span>
           <span>24 connections</span>
           <span>18 themes</span>
@@ -1619,22 +1634,32 @@ Updated the greeting in main.rs and listed the files.
     <section class="shell content" id="install">
       <div class="install-card reveal">
         <div>
-          <p class="eyebrow">ready to grow</p>
-          <h2>One binary.<br>The whole workshop.</h2>
-          <p>The one-liner installs a prebuilt binary — it detects your platform, verifies the download against the release's Ed25519-signed manifest, and installs to <code>~/.local/bin</code>. From then on bonsai keeps itself updated to signed releases (configure with <code>[update]</code> in config.toml). Prefer building from source? Install with Cargo straight from GitHub (needs a stable <a href="https://rustup.rs">Rust toolchain</a>; the binary lands in <code>~/.cargo/bin</code>) — pin the release tag, or drop it to track <code>master</code>. Setup, commands, configuration, and every feature in depth: <a href="https://docs.bonsaicode.ai" target="_blank" rel="noopener">docs.bonsaicode.ai</a>.</p>
+          <p class="eyebrow">Terminal · Browser · Editor</p>
+          <h2>Install the CLI</h2>
+          <p>The CLI runs the agent directly. No desktop app or background service required. The installer verifies the latest signed CLI release, including prereleases, and puts it in <code>~/.local/bin</code>. Open a new terminal in your project and run <code>bonsai</code> or <code>bonsai web</code>.</p>
           <div class="install-options">
-            <div class="install-option"><code>curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh</code><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh">copy</button></div>
-            <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.0 --locked</code><button class="copy" type="button" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.0 --locked">copy</button></div>
+            <strong>Prebuilt CLI</strong>
+            <div class="install-option"><code>curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh</code><button class="copy" type="button" aria-label="Copy CLI installer command" data-copy="curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh">copy</button></div>
+            <ul class="install-targets">
+              <li>macOS · Apple Silicon</li>
+              <li>macOS · Intel</li>
+              <li>Linux · x86_64 (glibc)</li>
+              <li>Linux · arm64 (glibc)</li>
+            </ul>
+            <strong>Build the CLI from source with Rust</strong>
+            <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.0 --locked</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.0 --locked">copy</button></div>
           </div>
         </div>
-        <aside class="install-aside">
-          <strong>PREBUILT TARGETS</strong>
-          <div>macOS · Apple Silicon</div>
-          <div>macOS · Intel</div>
-          <div>Linux · x86_64</div>
-          <div>Linux · arm64</div>
-          <div>signed release manifest</div>
-          <div>installs to ~/.local/bin</div>
+        <aside class="install-aside" id="desktop" aria-labelledby="desktop-title">
+          <h3 id="desktop-title">Bonsai Desktop</h3>
+          <p>One app includes the local agent. Choose a folder, review workspace trust and connect a provider. No separate CLI required.</p>
+          <ul id="desktop-packages" aria-label="Desktop installers">
+            <li data-suffix="aarch64-apple-darwin.dmg">macOS · Apple Silicon · DMG</li>
+            <li data-suffix="x86_64-apple-darwin.dmg">macOS · Intel · DMG</li>
+            <li data-suffix="x86_64-unknown-linux-gnu.deb">Debian / Ubuntu · x86_64 · DEB</li>
+            <li data-suffix="aarch64-unknown-linux-gnu.deb">Debian / Ubuntu · arm64 · DEB</li>
+          </ul>
+          <a class="button secondary" href="https://github.com/strozynskiw/bonsai#install-bonsai-desktop">Get Bonsai Desktop ↗</a>
         </aside>
       </div>
     </section>
@@ -1948,6 +1973,42 @@ Updated the greeting in main.rs and listed the files.
       resizeCanvas();
       window.requestAnimationFrame(animate);
     })();
+  </script>
+  <script>
+    // The latest CLI tag can predate Desktop. Keep the installation guide
+    // usable offline, when rate limited and until public installers exist.
+    async function showDesktopDownloads() {
+      const repository = "strozynskiw/bonsai";
+      const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=30`, {
+        credentials: "omit", referrerPolicy: "no-referrer"
+      });
+      if (!response.ok) return;
+      const rows = [...document.querySelectorAll("#desktop-packages li")];
+      for (const { draft, tag_name: tag, assets } of await response.json()) {
+        if (draft || !/^v\d+\.\d+\.\d+$/.test(tag)) continue;
+        const names = new Set(assets.filter(asset => asset.state === "uploaded").map(asset => asset.name));
+        const files = rows.map(row => `bonsai-desktop-${tag}-${row.dataset.suffix}`);
+        if (!["desktop-manifest.json", "desktop-manifest.json.sig", ...files].every(file => names.has(file))) continue;
+        rows.forEach((row, i) => {
+          const link = document.createElement("a");
+          link.href = `https://github.com/${repository}/releases/download/${tag}/${files[i]}`;
+          link.textContent = row.textContent + " ↓";
+          row.replaceChildren(link);
+        });
+        document.querySelector("#desktop-title").textContent = `Bonsai Desktop ${tag}`;
+        document.querySelector("#desktop .button").textContent = "Installation guide ↗";
+        break;
+      }
+    }
+
+    if ("IntersectionObserver" in window) {
+      const downloads = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return;
+        downloads.disconnect();
+        showDesktopDownloads().catch(() => {}); // The static guide remains available.
+      });
+      downloads.observe(document.querySelector("#desktop"));
+    }
   </script>
 </body>
 </html>

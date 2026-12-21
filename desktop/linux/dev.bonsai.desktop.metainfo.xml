@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.bonsai.desktop</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Bonsai</name>
+  <summary>Work on local projects with a coding agent</summary>
+  <description>
+    <p>Open a project folder, connect a model provider and ask Bonsai
+    to investigate code, plan a change or run tests. You can review edits
+    and approve actions in the same window.</p>
+    <p>The app includes its own local agent and stops it when you quit.</p>
+  </description>
+  <launchable type="desktop-id">dev.bonsai.desktop.desktop</launchable>
+  <url type="homepage">https://github.com/strozynskiw/bonsai</url>
+  <url type="bugtracker">https://github.com/strozynskiw/bonsai/issues</url>
+  <provides>
+    <binary>bonsai-desktop</binary>
+  </provides>
+</component>

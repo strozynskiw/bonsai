@@ -21,25 +21,30 @@ in [Autonomy and permissions](autonomy-and-permissions.md) and
 
 ## Workspace trust
 
-The first interactive launch in an unknown repository starts **restricted**
-and asks whether to trust that project root. Until trust is recorded *and
-bonsai restarts*:
+Bonsai treats unknown folders as **restricted**. Desktop and the terminal
+share a decision for each project root.
 
-- project `.bonsai/config.toml`, MCP servers, hooks, skills, custom agents,
+### Restricted mode
+
+- Project `.bonsai/config.toml`, MCP servers, hooks, skills, custom agents,
   project provider/model catalog files, and steering files
-  (`AGENTS.md`/`CLAUDE.md`/`.cursorrules`) are **inert**;
-- user-global resources still load;
-- the project-context block notes the restricted posture instead of
+  (`AGENTS.md`/`CLAUDE.md`/`.cursorrules`) are **inert**.
+- User-global resources still load.
+- The project-context block notes the restricted posture instead of
   injecting repository-authored instructions.
 
-Design points:
+### How a choice takes effect
 
 - The trust record lives in its own permission namespace
   (`workspace_trust`), so it can never accidentally authorize a command,
   domain, or tool. Three states: trusted, ask (unknown), and an explicit
   "keep restricted" that won't re-ask.
-- Activation on **next launch**, not mid-session — configured code never
-  starts executing halfway through a conversation.
+- [Desktop](desktop.md#workspace-trust) asks in a bundled local window before
+  the agent loads project settings. The private child process checks the
+  folder path on the reply. A missing or invalid first choice stops startup.
+  A later change reopens only that project.
+- The terminal asks after startup, so a new grant takes effect on the next
+  launch. Browser, HTTP and editor clients cannot grant trust.
 - **Headless runs cannot answer the prompt**, so they keep the restricted
   posture until an interactive session has trusted the workspace. Recovery
   worktrees also require prior trust, so internal Git snapshot operations

@@ -346,6 +346,30 @@ fn public_install_surfaces_track_the_package_version() {
 }
 
 #[test]
+fn desktop_install_guides_and_agent_version_match_the_package() {
+    let manifest = toml::from_str::<toml::Table>(include_str!("../../desktop/Cargo.toml"))
+        .expect("desktop package manifest");
+    assert_eq!(
+        manifest["package"]["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let desktop = include_str!("../../docs/desktop.md");
+    assert!(SITE.contains("#install-bonsai-desktop"));
+    assert!(README.contains("### Install Bonsai Desktop"));
+    for guide in [README, desktop] {
+        assert!(guide.contains("scripts/desktop.sh install"));
+        assert!(guide.contains(".dmg") && guide.contains(".deb"));
+    }
+    // Publishing a tag or opening a tap PR does not make either Homebrew
+    // package available. Revisit after a clean install from the merged tap.
+    for guide in [README, desktop, GETTING_STARTED, SITE] {
+        assert!(!guide.to_ascii_lowercase().contains("desktop preview"));
+        assert!(!guide.contains("brew install strozynskiw/bonsai/"));
+        assert!(!guide.contains("brew install --cask strozynskiw/bonsai/"));
+    }
+}
+
+#[test]
 fn headless_docs_options_cover_generated_help() {
     let help = crate::cli::help_text();
     let option_block = help

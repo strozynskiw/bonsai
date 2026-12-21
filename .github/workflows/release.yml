@@ -120,7 +120,7 @@ jobs:
           python-version: '3.15.2'
       - name: Install native sandbox prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap curl
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap curl dpkg-dev
       - name: Add target
         run: rustup target add ${{ matrix.target }}
       - name: Build pre-eviction transcript memory control
@@ -220,6 +220,22 @@ jobs:
           --archive 'dist/bonsai-${{ github.ref_name }}-${{ matrix.target }}.tar.gz'
           --evidence 'qualification/${{ matrix.target }}'
           --timeout 5400
+      - name: Package and verify the qualified CLI for APT
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          binary="target/$TARGET/release/bonsai-shipping"
+          deb="bonsai-cli-$GITHUB_REF_NAME-$TARGET.deb"
+          scripts/package-cli-deb.sh "$binary" "${GITHUB_REF_NAME#v}" "dist/$deb"
+          (cd dist && sha256sum "$deb" > "$deb.sha256")
+          sudo apt-get install -y --no-install-recommends "./dist/$deb"
+          cmp "$binary" /usr/bin/bonsai
+          test ! -e /usr/bin/bonsai-desktop
+          /usr/bin/bonsai update --check | grep -F 'apt install --only-upgrade bonsai-cli'
+          sudo apt-get remove -y bonsai-cli
+          test ! -e /usr/bin/bonsai
       - name: Upload qualification summary
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -233,6 +249,7 @@ jobs:
           name: bonsai-${{ matrix.target }}
           path: |
             dist/*.tar.gz
+            dist/bonsai-cli-*.deb
             dist/*.sha256
             dist/*.binary-sha256
             dist/*.performance.json
@@ -242,12 +259,10 @@ jobs:
             !dist/*.txt
 
   # The desktop app ships beside the CLI as signed native bundles with their
-  # own updater feed. It stays off until the updater key is configured
-  # (docs/desktop.md, "Release setup"), so CLI releases never depend on it.
+  # own manifest. Automatic updates are optional for native installers.
   desktop:
     name: Desktop ${{ matrix.target }}
     needs: verify
-    if: ${{ vars.BONSAI_DESKTOP_UPDATER_PUBKEY != '' }}
     runs-on: ${{ matrix.runs_on }}
     env:
       BONSAI_DESKTOP_UPDATER_PUBKEY: ${{ vars.BONSAI_DESKTOP_UPDATER_PUBKEY }}
@@ -268,20 +283,17 @@ jobs:
         include:
           - runs_on: macos-15
             target: aarch64-apple-darwin
-            bundles: app,dmg
           - runs_on: macos-15-intel
             target: x86_64-apple-darwin
-            bundles: app,dmg
           - runs_on: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            bundles: appimage,deb
           - runs_on: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-            bundles: appimage,deb
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/rust-stable
       - name: Validate updater signing key
+        if: env.BONSAI_DESKTOP_UPDATER_PUBKEY != ''
         run: |
           test -n "${TAURI_SIGNING_PRIVATE_KEY}"
           test -n "${BONSAI_DESKTOP_UPDATER_PUBKEY}"
@@ -289,53 +301,23 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf file
-      - name: Add target
-        run: rustup target add ${{ matrix.target }}
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev librsvg2-dev patchelf file desktop-file-utils dpkg-dev dbus-daemon
       - name: Test desktop app
-        run: cargo test --locked --manifest-path desktop/Cargo.toml
-      - name: Write release configuration
-        run: |
-          python3 - "${GITHUB_REF_NAME#v}" > "${RUNNER_TEMP}/desktop-release.json" <<'PY'
-          import json, os, sys
-          print(json.dumps({
-              "version": sys.argv[1],
-              "bundle": {"createUpdaterArtifacts": True},
-              "plugins": {"updater": {
-                  "pubkey": os.environ["BONSAI_DESKTOP_UPDATER_PUBKEY"],
-                  "requireSignedVersion": True,
-              }},
-          }))
-          PY
-      - name: Build signed bundles
-        working-directory: desktop
-        run: >-
-          cargo tauri build --ci --target ${{ matrix.target }}
-          --bundles ${{ matrix.bundles }}
-          --config "${RUNNER_TEMP}/desktop-release.json"
-          -- --locked
-      - name: Collect bundles
+        run: cargo test --locked --all-features --manifest-path desktop/Cargo.toml
+      - name: Build and verify standalone installers
         env:
-          TAG: ${{ github.ref_name }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          bundle="desktop/target/${TARGET}/release/bundle"
-          stem="dist/bonsai-desktop-${TAG}-${TARGET}"
+          source scripts/desktop.sh
+          test "$(target_triple)" = "$TARGET"
+          scripts/desktop.sh package
           mkdir -p dist
-          # Expand each bundle glob, then require exactly one file.
-          # shellcheck disable=SC2086
-          one() { set -- $1; test "$#" -eq 1 && test -f "$1" && printf '%s' "$1"; }
-          if [ "${RUNNER_OS}" = macOS ]; then
-            cp "$(one "${bundle}/dmg/*.dmg")" "${stem}.dmg"
-            cp "$(one "${bundle}/macos/*.app.tar.gz")" "${stem}.app.tar.gz"
-            cp "$(one "${bundle}/macos/*.app.tar.gz.sig")" "${stem}.app.tar.gz.sig"
-          else
-            cp "$(one "${bundle}/appimage/*.AppImage")" "${stem}.AppImage"
-            cp "$(one "${bundle}/appimage/*.AppImage.sig")" "${stem}.AppImage.sig"
-            cp "$(one "${bundle}/deb/*.deb")" "${stem}.deb"
+          cp desktop/target/packages/bonsai-desktop-"${GITHUB_REF_NAME}-$TARGET".* dist/
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get install -y ./dist/*.deb
+            test ! -e /usr/bin/bonsai
+            test "$(/usr/lib/bonsai-desktop/bonsai-agent --version)" = "bonsai ${GITHUB_REF_NAME#v}"
           fi
           (cd dist && for file in bonsai-desktop-*; do
             case "$file" in *.sig|*.sha256) continue ;; esac
@@ -377,12 +359,6 @@ jobs:
   publish:
     name: Publish release
     needs: [verify, build, sbom, desktop]
-    # Desktop is skipped until its signing key is configured; a configured
-    # desktop build that fails still blocks the release.
-    if: >-
-      ${{ always() && needs.verify.result == 'success'
-      && needs.build.result == 'success' && needs.sbom.result == 'success'
-      && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -398,19 +374,18 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Download desktop bundles
-        if: needs.desktop.result == 'success'
         uses: actions/download-artifact@v8.0.2
         with:
           pattern: desktop-*
           merge-multiple: true
           path: dist
       - name: Build desktop manifests
-        if: needs.desktop.result == 'success'
         run: >-
           python3 scripts/build-desktop-manifests.py
           --tag "${{ github.ref_name }}"
           --repository "${{ github.repository }}"
           --dist dist
+          ${{ vars.BONSAI_DESKTOP_UPDATER_PUBKEY == '' && '--installers-only' || '' }}
       - name: Prepare release assets
         run: |
           (cd dist && sort -- *.sha256 > SHA256SUMS)
@@ -453,6 +428,9 @@ jobs:
             -inkey "${public_key}" \
             -in dist/release-manifest.json \
             -sigfile "${signature}"
+          # The Pages job verifies the exact DEBs before signing APT metadata.
+          openssl pkeyutl -sign -rawin -inkey "$private_key" -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+          openssl pkeyutl -verify -rawin -pubin -inkey "$public_key" -in dist/SHA256SUMS -sigfile dist/SHA256SUMS.sig
           # The desktop manifest is trusted the same way: one key, one chain.
           if [ -f dist/desktop-manifest.json ]; then
             openssl pkeyutl -sign -rawin \
@@ -478,9 +456,13 @@ jobs:
           missing=0
           for asset in \
             "dist/bonsai-${{ github.ref_name }}.spdx.json" \
-            dist/SHA256SUMS \
+            dist/SHA256SUMS dist/SHA256SUMS.sig \
+            "dist/bonsai-cli-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.deb" \
+            "dist/bonsai-cli-${GITHUB_REF_NAME}-aarch64-unknown-linux-gnu.deb" \
             dist/release-manifest.json \
             dist/release-manifest.json.sig \
+            dist/desktop-manifest.json \
+            dist/desktop-manifest.json.sig \
             dist/bonsai.bash \
             dist/_bonsai \
             dist/bonsai.fish; do
@@ -489,14 +471,6 @@ jobs:
               missing=1
             fi
           done
-          if [ "${{ needs.desktop.result }}" = success ]; then
-            for asset in dist/latest.json dist/desktop-manifest.json dist/desktop-manifest.json.sig; do
-              if [ ! -f "$asset" ]; then
-                echo "missing release asset: $asset"
-                missing=1
-              fi
-            done
-          fi
           test "$missing" -eq 0
       - name: Attest release provenance
         if: ${{ github.event.repository.visibility == 'public' }}
@@ -504,8 +478,10 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/bonsai-cli-*.deb
             dist/*.sha256
             dist/SHA256SUMS
+            dist/SHA256SUMS.sig
             dist/release-manifest.json
             dist/release-manifest.json.sig
             dist/*.performance.json
@@ -528,12 +504,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           desktop=()
-          if [ -f dist/latest.json ]; then
-            desktop=(dist/bonsai-desktop-* dist/latest.json \
+          if [ -f dist/desktop-manifest.json ]; then
+            desktop=(dist/bonsai-desktop-*.dmg dist/bonsai-desktop-*.deb
               dist/desktop-manifest.json dist/desktop-manifest.json.sig)
+            if [ -f dist/latest.json ]; then
+              desktop+=(dist/latest.json dist/bonsai-desktop-*.AppImage
+                dist/bonsai-desktop-*.AppImage.sig dist/bonsai-desktop-*.app.tar.gz.sig)
+            fi
           fi
           gh release create "${{ github.ref_name }}" \
-            dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS \
+            dist/*.tar.gz dist/bonsai-cli-*.deb dist/*.sha256 dist/SHA256SUMS dist/SHA256SUMS.sig \
             dist/release-manifest.json dist/release-manifest.json.sig \
             dist/*.performance.json \
             dist/bonsai.bash dist/_bonsai dist/bonsai.fish \

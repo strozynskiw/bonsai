@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# Try and install the bonsai desktop app with the CLI it runs.
-#
-#   scripts/desktop.sh dev [--fast] [FOLDER]
-#                                        build both and open FOLDER (default: .): debug,
-#                                        or --fast for near-release speed (profile `fast`)
-#   scripts/desktop.sh web [--fast] [FOLDER]
-#                                        the same UI in your browser (bonsai web)
-#   scripts/desktop.sh install           build from this checkout (release) and install
-#   scripts/desktop.sh install --from-ci [RUN_ID]
-#                                        install the preview CI built from master
-#                                        (latest successful run unless RUN_ID; needs gh)
-#
-# The app is a window around the web UI that the CLI serves, so what you see
-# is the CLI's version. Installing therefore replaces both:
-#   CLI  -> $BONSAI_INSTALL_DIR/bonsai (default ~/.local/bin; the old one is
-#           kept as bonsai.previous)
-#   app  -> /Applications/Bonsai.app if it is there, else ~/Applications (macOS),
-#           or $BONSAI_INSTALL_DIR/bonsai-desktop as a native executable (Linux)
+# Standalone Desktop. Never install or replace the public bonsai CLI.
+#   scripts/desktop.sh dev [--fast] [FOLDER]   develop from this checkout
+#   scripts/desktop.sh web [--fast] [FOLDER]   run the browser UI
+#   scripts/desktop.sh install                 install Desktop from source
+#   scripts/desktop.sh install --from-ci [ID]  install a successful master build
+#   scripts/desktop.sh package                 build a native installer
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -67,59 +55,59 @@ cmd_web() {
   exec cargo run --locked --profile "$profile" --manifest-path "$REPO/Cargo.toml" -- web
 }
 
-install_cli() {
-  local binary="$1"
-  mkdir -p "$INSTALL_DIR"
-  if [[ -x "$INSTALL_DIR/bonsai" ]]; then
-    cp -p "$INSTALL_DIR/bonsai" "$INSTALL_DIR/bonsai.previous"
-  fi
-  # Copy then rename, so a running bonsai keeps its old file.
-  cp "$binary" "$INSTALL_DIR/bonsai.new"
-  chmod 755 "$INSTALL_DIR/bonsai.new"
-  mv -f "$INSTALL_DIR/bonsai.new" "$INSTALL_DIR/bonsai"
-  say "CLI: $INSTALL_DIR/bonsai ($("$INSTALL_DIR/bonsai" --version 2>/dev/null || echo installed))"
-  local found
-  found="$(command -v bonsai || true)"
-  if [[ -n "$found" && "$found" != "$INSTALL_DIR/bonsai" ]]; then
-    echo "note: \`bonsai\` on your PATH is $found, not this one; put $INSTALL_DIR first" >&2
-  elif [[ -z "$found" ]]; then
-    # shellcheck disable=SC2016 # Print the literal $PATH for the user's shell.
-    printf 'Add the CLI to your shell PATH: export PATH="%s:$PATH"\n' "$INSTALL_DIR" >&2
-  fi
-}
-
 install_mac_app() {
   local app="$1" dest="${BONSAI_APP_DIR:-}"
+  [[ -x "$app/Contents/MacOS/bonsai-desktop" && -x "$app/Contents/MacOS/bonsai-agent" ]] || die "incomplete Bonsai app"
+  codesign --verify --deep --strict "$app" || die "invalid Bonsai app signature"
   if [[ -z "$dest" ]]; then
     dest=/Applications
     [[ -d /Applications/Bonsai.app ]] || dest="$HOME/Applications"
   fi
   mkdir -p "$dest"
   if pgrep -fq "$dest/Bonsai.app/Contents/MacOS/bonsai-desktop"; then
-    say "Quitting the running Bonsai app"
-    osascript -e 'quit app "Bonsai"' >/dev/null 2>&1 || true
-    for _ in $(seq 1 50); do pgrep -fq "$dest/Bonsai.app/Contents/MacOS/bonsai-desktop" || break; sleep 0.2; done
+    die "Quit Bonsai before installing Desktop"
   fi
   # Stage the complete bundle before replacing an existing installation.
   local staged
   staged="$(mktemp -d "$dest/.bonsai-install.XXXXXX")"
   ditto "$app" "$staged/Bonsai.app"
-  # Keep download quarantine intact. Local builds and previews use an
-  # ad-hoc signature, which does not establish a publisher identity.
-  codesign --force --deep --sign - "$staged/Bonsai.app" >/dev/null 2>&1 || true
+  codesign --verify --deep --strict "$staged/Bonsai.app" || die "staged app failed verification"
   rm -rf "$dest/Bonsai.previous.app"
   [[ ! -d "$dest/Bonsai.app" ]] || mv "$dest/Bonsai.app" "$dest/Bonsai.previous.app"
-  mv "$staged/Bonsai.app" "$dest/Bonsai.app"
+  if ! mv "$staged/Bonsai.app" "$dest/Bonsai.app"; then
+    [[ ! -d "$dest/Bonsai.previous.app" ]] || mv "$dest/Bonsai.previous.app" "$dest/Bonsai.app"
+    die "failed to install Bonsai"
+  fi
   rmdir "$staged"
-  say "App: $dest/Bonsai.app (open a folder with \`bonsai ui\`)"
+  say "App: $dest/Bonsai.app (launch Bonsai to open a folder)"
 }
 
-install_linux_app() {
-  local binary="$1"
+install_linux_app() (
+  local binary="$1" agent="$2" lib stage helper
+  [[ -x "$binary" && -x "$agent" ]] || die "incomplete Bonsai app"
   mkdir -p "$INSTALL_DIR"
-  cp "$binary" "$INSTALL_DIR/bonsai-desktop.new"
-  chmod 755 "$INSTALL_DIR/bonsai-desktop.new"
-  mv -f "$INSTALL_DIR/bonsai-desktop.new" "$INSTALL_DIR/bonsai-desktop"
+  lib="$(cd "$INSTALL_DIR/.." && pwd -P)/lib/bonsai-desktop"
+  mkdir -p "$lib"
+  # Stage each file on the same filesystem as its destination. Preserve the
+  # prior helper until the new shell has been installed successfully.
+  stage="$(mktemp -d "$INSTALL_DIR/.bonsai-install.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  helper="$(mktemp -d "$lib/.bonsai-install.XXXXXX")"
+  trap 'rm -rf "$stage" "$helper"' EXIT
+  install -m755 "$binary" "$stage/app"
+  install -m755 "$agent" "$helper/agent"
+  if [[ -f "$lib/bonsai-agent" ]]; then
+    ln "$lib/bonsai-agent" "$helper/previous"
+  fi
+  mv -f "$helper/agent" "$lib/bonsai-agent"
+  if ! mv -f "$stage/app" "$INSTALL_DIR/bonsai-desktop"; then
+    if [[ -f "$helper/previous" ]]; then
+      mv -f "$helper/previous" "$lib/bonsai-agent"
+    else
+      rm -f "$lib/bonsai-agent"
+    fi
+    die "failed to install Bonsai"
+  fi
   # XDG user installation: the app appears in GNOME/KDE launchers too.
   local data="${XDG_DATA_HOME:-$HOME/.local/share}" executable
   [[ "$data" == /* ]] || data="$HOME/.local/share"
@@ -146,81 +134,96 @@ EOF
   if command -v update-desktop-database >/dev/null; then
     update-desktop-database "$data/applications" || true
   fi
-  say "App: $INSTALL_DIR/bonsai-desktop (open a folder with \`bonsai ui\`)"
-}
+  say "App: $INSTALL_DIR/bonsai-desktop (launch Bonsai to open a folder)"
+)
 
-install_from_source() {
-  local TAURI_CLI_VERSION
-  TAURI_CLI_VERSION="$(cat "$REPO/desktop/tauri-cli.version")"
-  command -v cargo >/dev/null || die "cargo is needed"
-  if [[ "$(uname -s)" == Linux ]]; then
-    if ! command -v pkg-config >/dev/null \
-      || ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1 ayatana-appindicator3-0.1 librsvg-2.0; then
-      die "install the Linux native prerequisites first; see $REPO/docs/desktop.md#linux-prerequisites"
-    fi
+# The target is native. Tauri signs the macOS sidecar before signing the app.
+build_desktop() {
+  local mode="$1" triple version agent dest stem bundles tauri_version config
+  # An unset Actions variable reaches the job as an empty string.
+  if [[ -z "${BONSAI_DESKTOP_UPDATER_PUBKEY:-}" ]]; then
+    unset BONSAI_DESKTOP_UPDATER_PUBKEY TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
   fi
-  if [[ "$(cargo tauri --version 2>/dev/null || true)" != "tauri-cli $TAURI_CLI_VERSION" ]]; then
-    say "Installing the Tauri $TAURI_CLI_VERSION build tool"
-    cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
+  if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
+    unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
   fi
-  say "Building the CLI (release)"
+  if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then unset APPLE_SIGNING_IDENTITY; fi
+  if [[ -z "${APPLE_ID:-}" ]]; then unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; fi
+  triple="$(target_triple)"
+  dest="$REPO/desktop/target/packages"
+  agent="$REPO/target/release/bonsai"
+  mkdir -p "$dest"
   cargo build --release --locked --manifest-path "$REPO/Cargo.toml"
-  say "Building the desktop app (release)"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    (cd "$REPO/desktop" && cargo tauri build --ci --bundles app -- --locked)
-  else
-    # A local native install uses the system WebKitGTK already needed to
-    # build it. Reserve AppImages for distributable release bundles.
-    (cd "$REPO/desktop" && cargo tauri build --ci --no-bundle -- --locked)
-  fi
-  install_cli "$REPO/target/release/bonsai"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    install_mac_app "$REPO/desktop/target/release/bundle/macos/Bonsai.app"
-  else
-    install_linux_app "$REPO/desktop/target/release/bonsai-desktop"
-  fi
-}
-
-install_preview() {
-  local archive="$1" work="$2" commit="$3"
-  tar -xzf "$archive" -C "$work"
-  [[ -f "$work/COMMIT" && "$(cat "$work/COMMIT")" == "$commit" ]] || die "preview commit does not match the selected build"
-  install_preview_files "$work"
-}
-
-# Used by both the Actions downloader and the offline archive installer.
-install_preview_files() {
-  local work="$1" app libs
-  # Check both halves before touching an existing installation.
-  app="$work/bonsai-desktop"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    app="$work/Bonsai.app/Contents/MacOS/bonsai-desktop"
-  fi
-  [[ -f "$app" && -x "$app" && -f "$work/bonsai" && -x "$work/bonsai" ]] || die "preview is missing the executable app or CLI"
+  version="$(BONSAI_DOTENV=0 "$agent" --version)"
+  version="${version#bonsai }"
+  grep -Fqx "version = \"$version\"" "$REPO/desktop/Cargo.toml" || die "Desktop and agent versions differ"
+  stem="$dest/bonsai-desktop-v$version-$triple"
   if [[ "$(uname -s)" == Linux ]]; then
-    [[ -f "$REPO/desktop/icons/128x128.png" ]] || die "missing desktop icon; extract the entire preview"
-    libs="$(LC_ALL=C ldd "$app" 2>&1)" || die "cannot load the Linux preview: $libs"
-    [[ "$libs" != *"not found"* ]] || die "missing Linux runtime libraries; see https://github.com/strozynskiw/bonsai#install-the-desktop-preview-without-compiling
-$libs"
-  fi
-  "$work/bonsai" --version >/dev/null || die "preview CLI cannot run on this system"
-  install_cli "$work/bonsai"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    install_mac_app "$work/Bonsai.app"
+    cargo build --locked --release --features bundled-agent --manifest-path "$REPO/desktop/Cargo.toml"
+    local native="$REPO/desktop/target/release/bonsai-desktop"
+    if [[ "$mode" == install ]]; then
+      install_linux_app "$native" "$agent"
+      return
+    fi
+    "$REPO/scripts/package-desktop-deb.sh" "$native" "$agent" "$version" "$stem.deb"
+    [[ -n "${BONSAI_DESKTOP_UPDATER_PUBKEY:-}" ]] || return 0
+    bundles=appimage
   else
-    install_linux_app "$app"
+    bundles=app
+    if [[ "$mode" == package ]]; then bundles=app,dmg; fi
+    mkdir -p "$REPO/desktop/target/sidecars"
+    install -m755 "$agent" "$REPO/desktop/target/sidecars/bonsai-agent-$triple"
+  fi
+  tauri_version="$(cat "$REPO/desktop/tauri-cli.version")"
+  if [[ "$(cargo tauri --version 2>/dev/null || true)" != "tauri-cli $tauri_version" ]]; then
+    cargo install tauri-cli --version "=$tauri_version" --locked
+  fi
+  config="$REPO/desktop/target/desktop-bundle.json"
+  python3 - "$agent" > "$config" <<'PY'
+import json, os, sys
+bundle = {"active": True}
+if sys.platform == "darwin":
+    bundle["externalBin"] = ["target/sidecars/bonsai-agent"]
+    if not os.environ.get("APPLE_SIGNING_IDENTITY") and not os.environ.get("APPLE_CERTIFICATE"):
+        bundle["macOS"] = {"signingIdentity": "-"}
+else:
+    bundle["linux"] = {"appimage": {"files": {"/usr/lib/bonsai-desktop/bonsai-agent": sys.argv[1]}}}
+config = {"bundle": bundle}
+if key := os.environ.get("BONSAI_DESKTOP_UPDATER_PUBKEY"):
+    bundle["createUpdaterArtifacts"] = True
+    config["plugins"] = {"updater": {"pubkey": key, "requireSignedVersion": True}}
+print(json.dumps(config))
+PY
+  # The DMG bundler checks CI separately before asking for Finder automation.
+  (cd "$REPO/desktop" && CI=true cargo tauri build --ci --bundles "$bundles" --config "$config" -- --locked)
+  local bundle="$REPO/desktop/target/release/bundle"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    local app="$bundle/macos/Bonsai.app"
+    test -x "$app/Contents/MacOS/bonsai-agent"
+    codesign --verify --deep --strict "$app"
+    if [[ "$mode" == install ]]; then
+      install_mac_app "$app"
+      return
+    fi
+    local arch="${triple%%-*}"
+    if [[ "$arch" == x86_64 ]]; then arch=x64; fi
+    cp "$bundle/dmg/Bonsai_${version}_${arch}.dmg" "$stem.dmg"
+    if [[ -n "${BONSAI_DESKTOP_UPDATER_PUBKEY:-}" ]]; then
+      cp "$app.tar.gz" "$stem.app.tar.gz"
+      cp "$app.tar.gz.sig" "$stem.app.tar.gz.sig"
+    fi
+  else
+    local appimage_arch=aarch64
+    if [[ "$triple" == x86_64-* ]]; then appimage_arch=amd64; fi
+    cp "$bundle/appimage/Bonsai_${version}_${appimage_arch}.AppImage" "$stem.AppImage"
+    cp "$bundle/appimage/Bonsai_${version}_${appimage_arch}.AppImage.sig" "$stem.AppImage.sig"
   fi
 }
 
-install_from_ci() {
-  local run="${1:-}" target name work commit
+install_from_ci() (
+  local run="${1:-}" target work commit
   target="$(target_triple)"
-  case "$target" in
-    aarch64-apple-darwin|x86_64-unknown-linux-gnu) ;;
-    *) die "no preview for $target; run scripts/desktop.sh install to build locally" ;;
-  esac
   command -v gh >/dev/null || die "the GitHub CLI (gh) is needed"
-  name="bonsai-desktop-preview-$target"
   if [[ -z "$run" ]]; then
     run="$(gh run list --repo "$GITHUB_REPO" --workflow rust.yml --branch master \
       --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
@@ -229,28 +232,37 @@ install_from_ci() {
   [[ "$run" =~ ^[0-9]+$ ]] || die "expected a numeric GitHub Actions run ID"
   commit="$(gh api "repos/$GITHUB_REPO/actions/runs/$run" --jq \
     'select(.path == ".github/workflows/rust.yml" and .event == "push" and .head_branch == "master" and .conclusion == "success") | .head_sha')"
-  [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || die "run $run is not a successful Rust workflow push to master"
+  [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || die "expected a successful Rust workflow push to master"
   work="$(mktemp -d)"
-  # Capture the local variable now; it is out of scope when EXIT runs.
-  # shellcheck disable=SC2064
-  trap "$(printf 'rm -rf %q' "$work")" EXIT
-  say "Downloading $name from run $run"
-  gh run download "$run" --repo "$GITHUB_REPO" --name "$name" --dir "$work" \
-    || die "cannot download $name from run $run; run scripts/desktop.sh install to build locally"
-  install_preview "$work/$name.tar.gz" "$work" "$commit"
-  echo "Installed the master preview from https://github.com/$GITHUB_REPO/actions/runs/$run" >&2
-}
+  trap 'rm -rf "$work"' EXIT
+  gh run download "$run" --repo "$GITHUB_REPO" --name "bonsai-desktop-$target" --dir "$work" \
+    || die "no Desktop build for $target in run $run. Run scripts/desktop.sh install to build locally."
+  [[ "$(cat "$work/COMMIT")" == "$commit" ]] || die "app commit does not match the selected build"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    hdiutil attach -nobrowse -readonly -mountpoint "$work/mount" "$work/"*.dmg
+    trap 'hdiutil detach "$work/mount" && rm -rf "$work"' EXIT
+    install_mac_app "$work/mount/Bonsai.app"
+  else
+    dpkg-deb -x "$work/"*.deb "$work/pkg"
+    local app="$work/pkg/usr/bin/bonsai-desktop" agent="$work/pkg/usr/lib/bonsai-desktop/bonsai-agent" libs
+    [[ -x "$app" && -x "$agent" ]] || die "incomplete Bonsai app"
+    libs="$(ldd "$app" "$agent" 2>&1)" || die "could not check Linux runtime libraries: $libs"
+    [[ "$libs" != *"not found"* ]] || die "missing Linux runtime libraries: $libs"
+    install_linux_app "$app" "$agent"
+  fi
+)
 
 main() {
-case "${1:-}" in
-  dev) shift; cmd_dev "$@" ;;
-  web) shift; cmd_web "$@" ;;
-  install)
-    shift
-    if [[ "${1:-}" == --from-ci ]]; then shift; install_from_ci "$@"; else install_from_source; fi
-    ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
-esac
+  case "${1:-}" in
+    dev) shift; cmd_dev "$@" ;;
+    web) shift; cmd_web "$@" ;;
+    package) build_desktop package ;;
+    install)
+      shift
+      if [[ "${1:-}" == --from-ci ]]; then shift; install_from_ci "$@"; else build_desktop install; fi
+      ;;
+    *) sed -n '2,7p' "$0"; exit 2 ;;
+  esac
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

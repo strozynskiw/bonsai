@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the desktop app's release manifests from the bundles in dist/.
 
-Writes two files next to the bundles:
+Always writes the desktop manifest. Omit the feed with --installers-only.
 
 * ``latest.json`` - the Tauri updater feed. Each platform entry points at an
   update bundle whose minisign signature the app verifies against its baked-in
@@ -54,7 +54,9 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build(tag: str, repository: str, dist: Path, now: datetime) -> tuple[dict[str, Any], dict[str, Any]]:
+def build(
+    tag: str, repository: str, dist: Path, now: datetime, *, installers_only: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Returns (latest.json, desktop-manifest.json) for the bundles in dist."""
     version = version_of(tag)
     if not REPOSITORY.fullmatch(repository):
@@ -64,18 +66,24 @@ def build(tag: str, repository: str, dist: Path, now: datetime) -> tuple[dict[st
     assets: list[dict[str, str]] = []
     for target, (platform, update_suffix, installers) in TARGETS.items():
         stem = f"bonsai-desktop-{tag}-{target}"
+        for suffix in installers:
+            path = dist / f"{stem}{suffix}"
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"missing desktop asset: {path.name}")
+            assets.append({"target": target, "kind": suffix[1:], "file": path.name, "sha256": sha256(path)})
+        if installers_only:
+            continue
         update = dist / f"{stem}{update_suffix}"
         signature = dist / f"{stem}{update_suffix}.sig"
-        for required in (update, signature, *(dist / f"{stem}{s}" for s in installers)):
-            if not required.is_file():
+        for required in (update, signature):
+            if not required.is_file() or not required.stat().st_size:
                 raise ValueError(f"missing desktop asset: {required.name}")
         signature_text = signature.read_text(encoding="utf-8").strip()
         if not signature_text:
             raise ValueError(f"empty updater signature: {signature.name}")
         platforms[platform] = {"signature": signature_text, "url": f"{base}/{update.name}"}
-        for path, kind in [(update, "update")] + [(dist / f"{stem}{s}", s.lstrip(".")) for s in installers]:
-            assets.append({"target": target, "kind": kind, "file": path.name, "sha256": sha256(path)})
-    latest = {
+        assets.append({"target": target, "kind": "update", "file": update.name, "sha256": sha256(update)})
+    latest = None if installers_only else {
         "version": version,
         "notes": f"https://github.com/{repository}/releases/tag/{tag}",
         "pub_date": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -96,10 +104,18 @@ def main() -> int:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--dist", type=Path, required=True)
+    parser.add_argument("--installers-only", action="store_true")
     args = parser.parse_args()
     try:
-        latest, manifest = build(args.tag, args.repository, args.dist, datetime.now(timezone.utc))
-        (args.dist / "latest.json").write_text(json.dumps(latest, indent=2) + "\n", encoding="utf-8")
+        latest, manifest = build(
+            args.tag, args.repository, args.dist, datetime.now(timezone.utc),
+            installers_only=args.installers_only,
+        )
+        feed = args.dist / "latest.json"
+        if latest is None:
+            feed.unlink(missing_ok=True)
+        else:
+            feed.write_text(json.dumps(latest, indent=2) + "\n", encoding="utf-8")
         (args.dist / "desktop-manifest.json").write_text(
             json.dumps(manifest, separators=(",", ":")) + "\n", encoding="utf-8"
         )

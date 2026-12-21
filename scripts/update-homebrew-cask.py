@@ -52,10 +52,11 @@ def dmg_digests(manifest: dict[str, Any], tag: str) -> dict[str, str]:
     return digests
 
 
-def render(tag: str, digests: dict[str, str]) -> str:
+def render(tag: str, digests: dict[str, str], *, auto_updates: bool = False) -> str:
     version = TAG.fullmatch(tag)
     if not version:
         raise ValueError(f"invalid release tag: {tag}")
+    updates = "  auto_updates true\n" if auto_updates else ""
     return f'''cask "bonsai-desktop" do
   arch arm: "aarch64", intel: "x86_64"
 
@@ -68,8 +69,7 @@ def render(tag: str, digests: dict[str, str]) -> str:
   desc "Desktop app for the bonsai coding agent"
   homepage "https://github.com/{REPOSITORY}"
 
-  auto_updates true
-  depends_on macos: ">= :ventura"
+{updates}  depends_on macos: ">= :ventura"
 
   app "Bonsai.app"
 
@@ -78,12 +78,6 @@ def render(tag: str, digests: dict[str, str]) -> str:
     "~/Library/Caches/dev.bonsai.desktop",
     "~/Library/WebKit/dev.bonsai.desktop",
   ]
-
-  caveats <<~EOS
-    The app runs the bonsai CLI. Install it too if you have not:
-      brew install strozynskiw/bonsai/bonsai
-    Then `bonsai ui` opens the current folder in the app.
-  EOS
 end
 '''
 
@@ -96,7 +90,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        cask = render(args.tag, dmg_digests(manifest, args.tag))
+        digests = dmg_digests(manifest, args.tag)
+        updates = {asset.get("target") for asset in manifest["assets"]
+                   if isinstance(asset, dict) and asset.get("kind") == "update"}
+        cask = render(args.tag, digests, auto_updates=set(ARCHES) <= updates)
         path = args.tap_checkout / "Casks" / "bonsai-desktop.rb"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(cask, encoding="utf-8")

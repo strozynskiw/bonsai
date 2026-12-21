@@ -25,10 +25,11 @@ references to already be at <version>, so the tag cannot land on a tree that
 disagrees with it. Use this when the bump was committed separately and only
 the tag is missing.
 
-Pushing the tag starts .github/workflows/release.yml, which builds Linux
-(x86_64, aarch64) and macOS (x86_64, arm64) binaries, publishes a GitHub
-prerelease with signed manifests, and opens or updates the Homebrew tap PR
-for release/<tag>. Linux and macOS users install via:
+Pushing the tag starts .github/workflows/release.yml. It publishes the CLI
+archives, Desktop disk images and both Debian packages for x86_64 and ARM64
+in one GitHub prerelease with signed manifests and checksums. The Homebrew
+tap PR follows.
+Linux and macOS users can install the standalone CLI with
   curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh
 EOF
 }
@@ -134,7 +135,6 @@ if not match:
 print(match.group(1))
 PY
 )"
-old_tag="v$old_version"
 
 if [ "$tag_only" -eq 1 ]; then
   # Tagging a tree that disagrees with the tag would ship a release whose
@@ -142,6 +142,8 @@ if [ "$tag_only" -eq 1 ]; then
   # references the bump would have rewritten are verified instead.
   [ "$old_version" = "$version" ] ||
     die "--tag requires Cargo.toml to already be at $version (it is at $old_version)"
+  grep -Fqx "version = \"$version\"" desktop/Cargo.toml ||
+    die "--tag requires the same Desktop version"
   for public_file in site/index.html install.sh; do
     grep -q -- "$tag" "$public_file" ||
       die "--tag requires $public_file to reference $tag"
@@ -178,12 +180,19 @@ for filename in ("site/index.html", "install.sh"):
         raise SystemExit(f"could not find {old_tag} in {filename}")
     public_updates.append((path, updated))
 
+desktop = pathlib.Path("desktop/Cargo.toml")
+desktop_manifest = desktop.read_text()
+updated_desktop = desktop_manifest.replace(f'version = "{old_version}"', f'version = "{new_version}"', 1)
+if updated_desktop == desktop_manifest:
+    raise SystemExit("Desktop version does not match the agent")
+desktop.write_text(updated_desktop)
 cargo_toml.write_text(updated_manifest)
 for path, updated in public_updates:
     path.write_text(updated)
 PY
 
 cargo update -p bonsai --offline
+cargo update --manifest-path desktop/Cargo.toml -p bonsai-desktop --offline
 
 fi
 
@@ -198,8 +207,8 @@ if [ "$run_checks" -eq 1 ] && [ "$tag_only" -eq 0 ]; then
 fi
 
 if [ "$tag_only" -eq 0 ]; then
-  git diff -- Cargo.toml Cargo.lock site/index.html install.sh
-  git add Cargo.toml Cargo.lock site/index.html install.sh
+  git diff -- Cargo.toml Cargo.lock desktop/Cargo.toml desktop/Cargo.lock site/index.html install.sh
+  git add Cargo.toml Cargo.lock desktop/Cargo.toml desktop/Cargo.lock site/index.html install.sh
   git commit -m "chore(release): prepare $tag"
 fi
 git tag -a "$tag" -m "Release $tag"
@@ -210,7 +219,6 @@ if [ "$push" -eq 1 ]; then
   printf 'release: pushed %s and %s to %s\n' "$current_branch" "$tag" "$remote"
   printf 'release: GitHub Actions will build and publish the release from %s\n' "$tag"
   printf 'release: after it succeeds, the Homebrew tap PR will be opened or updated\n'
-  printf 'release: Linux and macOS users can then install via the install.sh script\n'
 else
   printf 'release: prepared %s locally; push with:\n' "$tag"
   printf '  git push %s %s\n' "$remote" "$current_branch"

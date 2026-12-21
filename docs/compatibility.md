@@ -33,20 +33,26 @@ releases and is covered by the 1.x database promise above.
 
 ## Automatic upgrade backup and rollback
 
-Before applying a pending SQLite migration, Bonsai creates a consistent snapshot in:
+Before migrating an existing SQLite database, Bonsai saves a snapshot under
+`$BONSAI_HOME/backups/`. For a versioned database the filename includes the
+old and new migration numbers, a timestamp and a unique ID.
 
 ```text
-$BONSAI_HOME/backups/bonsai-v<from>-before-v<to>-<timestamp>.db
+$BONSAI_HOME/backups/bonsai-v<from>-before-v<to>-<timestamp>-<uuid>.db
 ```
 
-`BONSAI_HOME` defaults to `~/.bonsai`. A failed migration closes the database, restores
-that snapshot automatically, and leaves the backup in place. Successful upgrades also
-retain the snapshot so the user can recover or return to the previous binary. Bonsai
-does not automatically prune these backups.
+`BONSAI_HOME` defaults to `~/.bonsai`. A database without a migration number
+uses `unversioned` in place of `v<from>`. If a migration fails, Bonsai rolls
+back the SQLite transaction and retains the snapshot. After a successful
+migration, Bonsai keeps the **two newest migration snapshots** and prunes
+older ones. `bonsai doctor --gc` applies the same retention rule.
 
-Running an older binary directly against a database already upgraded by a newer binary
-is unsupported. To downgrade, stop every Bonsai process and restore the pre-upgrade
-snapshot created for that version.
+Desktop and the CLI share this database. Before switching versions, stop
+all Bonsai processes and [back up the entire home directory](#manual-backup-and-recovery).
+Running an older binary against a newer schema is unsupported. Restoring
+only `bonsai.previous` leaves the database unchanged. Preserve your current
+home before restoring a matching backup, since any sessions or changes
+saved after that backup will be absent from the restored state.
 
 ## Manual backup and recovery
 

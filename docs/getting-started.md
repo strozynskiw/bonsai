@@ -2,6 +2,18 @@
 
 ## Install
 
+[Install **Bonsai Desktop**](desktop.md#install) for a native app with its own
+agent. Open **Bonsai**, choose a project, [review workspace trust](desktop.md#workspace-trust)
+and connect a provider. The app runs the agent in the background and stops
+it when you quit.
+
+For the **terminal, browser or editor**, install just the CLI. Its single
+executable includes the agent and the browser UI. Run `bonsai` for the
+terminal or `bonsai web` for the browser. You can [install both](distribution.md)
+and share your project history.
+
+### Install the CLI
+
 **From binaries (recommended)** — no Rust toolchain required. The installer
 selects the newest published CLI release, including prereleases, detects your
 platform, and verifies the download against the release's Ed25519-signed
@@ -10,6 +22,10 @@ manifest. It installs to `~/.local/bin` by default.
 ```sh
 curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh
 ```
+
+Open a new terminal so your shell picks up the installation directory.
+If you already installed Bonsai through Homebrew or Cargo, check
+`command -v bonsai` and `bonsai --version` to see which copy you are running.
 
 **From source** — with a recent stable Rust toolchain, build the current
 `master` branch using Cargo.
@@ -44,7 +60,8 @@ bonsai completions bash > bonsai.bash   # also: zsh, fish
 
 ### Staying up to date
 
-Installed releases **self-update**: on TUI startup a background task checks
+For Desktop, [update the app and its bundled agent](desktop.md#update).
+For the standalone signed CLI, a background task at TUI startup checks
 for a newer signed release (at most one real lookup per 20 hours), verifies
 it through the same Ed25519 manifest → archive → binary hash chain as the
 installer, and atomically stages the new binary. The running process is
@@ -66,7 +83,8 @@ apply"*.
 
 ## First run
 
-Launch `bonsai` inside the project you want to work on. A **resumable
+For the desktop app or browser, see [Run](desktop.md#run).
+For the terminal, launch `bonsai` inside the project you want to work on. A **resumable
 seven-step onboarding** guides new installations to a working first task — no
 config-file editing required:
 

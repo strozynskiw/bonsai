@@ -298,6 +298,9 @@ fn report_update_outcome(outcome: &update::UpdateOutcome) {
         UpdateOutcome::AlreadyCurrent => {
             println!("already up to date (v{})", env!("CARGO_PKG_VERSION"));
         }
+        UpdateOutcome::AptManaged { .. } => {
+            println!("{}", update::forced_outcome_message(outcome).0);
+        }
         UpdateOutcome::DevBuild => {
             println!("development build — self-update is disabled");
         }

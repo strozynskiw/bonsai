@@ -1,54 +1,41 @@
-# Desktop app and web UI (preview)
+# Bonsai Desktop and web UI
 
-bonsai has three front ends over one engine:
-
-| Command | What opens | Needs |
-| --- | --- | --- |
-| `bonsai` | The terminal UI | The CLI |
-| `bonsai web` | The built-in web UI in your browser | The CLI |
-| `bonsai ui` | The desktop app, on the current folder | The CLI **and** the desktop app |
-
-The engine is always the `bonsai` CLI. The web UI is embedded in the CLI and
-served by `bonsai serve`. The desktop app adds a native window around that same
-web UI and never carries a second engine, so the TUI, the browser and the app
-work on the same sessions, settings and history.
+Bonsai Desktop includes everything needed to run the local agent. Each open
+project gets its own loopback server. The optional CLI can open Desktop
+or serve the same interface in a browser with `bonsai web`.
 
 ## Install
 
-To install both products together, [download a preview](#install-a-preview-without-compiling)
-or [build from source](../README.md#install-the-optimized-desktop-app-and-agent).
+For a direct download, choose the `bonsai-desktop-` installer in
+[GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
+Use a release that includes the installer. Older CLI-only tags do not
+provide Desktop. Compare the file's SHA-256 with the release's `SHA256SUMS`
+using `shasum -a 256` on macOS or `sha256sum` on Linux.
 
-### Tagged desktop releases
+- **macOS 13+** — Choose `aarch64-apple-darwin.dmg` for Apple Silicon or
+  `x86_64-apple-darwin.dmg` for Intel. Open the image, drag **Bonsai** into
+  Applications and eject the image. macOS may block downloaded builds
+  without Developer ID signing and notarization.
+- **Debian and Ubuntu** — Choose `x86_64-unknown-linux-gnu.deb` for amd64
+  or `aarch64-unknown-linux-gnu.deb` for arm64. Open it with the software
+  installer, or run `sudo apt install ./filename.deb` from Downloads with
+  the actual filename. APT resolves the libraries for your system. If it
+  cannot satisfy them, [build on your distribution](#linux-prerequisites).
 
-The desktop release job needs a signing key. Some versions, including
-v0.8.0, publish only the CLI. Use the following options when the release
-includes desktop bundles. Install the CLI first ([README](../README.md#install)).
-
-**macOS (Homebrew):**
-
-```sh
-brew install --cask strozynskiw/bonsai/bonsai-desktop
-```
-
-**macOS (direct):** download `bonsai-desktop-<tag>-aarch64-apple-darwin.dmg`
-(Apple Silicon) or `…-x86_64-apple-darwin.dmg` (Intel) from the
-[latest release](https://github.com/strozynskiw/bonsai/releases) and drag
-**Bonsai** to Applications.
-
-**Linux:** download `bonsai-desktop-<tag>-<arch>.deb` and install it with
-`sudo apt install ./bonsai-desktop-….deb`, or use the AppImage:
-
-```sh
-chmod +x bonsai-desktop-*.AppImage
-mkdir -p ~/.local/bin
-mv bonsai-desktop-*.AppImage ~/.local/bin/bonsai-desktop
-```
-
-Every release asset is listed with its SHA-256 in the signed
-`desktop-manifest.json` (same Ed25519 release key as the CLI manifest) and
-carries GitHub build provenance.
+[Build from source](#build-from-source) if the package is missing. The
+desktop installer leaves any existing `bonsai` command alone.
 
 ## Run
+
+Open **Bonsai** from Applications on macOS or the app menu on Linux and
+choose a folder. [Review workspace trust](#workspace-trust) and
+[connect a provider](#provider-setup) when prompted. Desktop starts a
+local agent for each project. Closing
+the main window quits the app and stops its servers. Finish active work
+before closing it.
+
+With the [optional CLI](getting-started.md#install-the-cli) on your `PATH`,
+you can also launch from a terminal.
 
 ```sh
 cd your-project
@@ -151,12 +138,12 @@ Use the filter to find agents by title, task, model or session number
 (for example, `#42`). The Work board keeps approval requests visible even
 when the filter narrows the other lanes.
 
-The app reads task titles and session metadata from the local CLI using
-`bonsai ui --history-json`. This read-only command lists local paths and
+The app reads task titles and session metadata from its private agent using
+`bonsai-agent ui --history-json`. This read-only command lists local paths and
 session metadata, including the latest recorded completion status. It is unavailable over HTTP.
 Bonsai skips missing folders and starts servers for historical projects
 only when you open them. Each project keeps its own workspace trust and
-server credentials. Use the same source revision for the app and CLI.
+server credentials.
 
 With multiple projects open, choose **⋯ → Close this project…**
 to stop one server and remove the folder from automatic reopening. Its
@@ -186,13 +173,34 @@ limited by the server, with Ask as the fallback. Yolo can only be chosen
 for an individual agent. Alerts still require separate permission per
 project.
 
+### Workspace trust
+
+For a new project, Desktop shows the full folder path before loading
+project settings. Check the path, then choose one of the following.
+
+- **Keep restricted** is the default. You can chat, edit files and review
+  changes. Bonsai skips the project's instructions, settings, skills,
+  hooks, agents and MCP servers.
+- **Trust folder** enables those resources for this folder. Only trust
+  projects you know. Hooks and MCP servers can run code on your computer.
+  Tool approvals remain separate.
+- **Cancel** closes the prompt and skips opening this folder. Bonsai asks
+  again next time.
+
+Desktop and the CLI remember the same [decision](security.md#workspace-trust)
+for each project. To change it, open **All settings → Project → Manage
+workspace trust…**. Finish running tasks and pending approvals, and save
+any unsent drafts. Choose **Trust and reopen** or **Restrict and reopen**.
+Desktop restarts that project's agent and leaves other open projects alone.
+Cancelling a review keeps the current choice. The browser only displays trust.
+
 ### Provider setup
 
 The desktop app checks your global Bonsai provider and model when opening
 each folder. If the key is available, the workspace opens directly. If it
 is missing, choose a connected provider for this project or connect a new
 one and make it your global default. Closing the setup window cancels opening
-the folder. Provider setup leaves workspace trust unchanged.
+the folder. Connecting a provider leaves your trust decision unchanged.
 
 The desktop app uses the same [credential storage](providers.md#credential-storage)
 preference as the terminal. Keys saved in a protected file or the OS keyring
@@ -301,35 +309,44 @@ next to the `bonsai` binary, `/Applications/Bonsai.app` and
 then `bonsai-desktop` on `PATH`. If none exists it explains how to install the
 app and points at `bonsai web`.
 
-### How the app finds the CLI
+### How Desktop starts its agent
 
-When started by `bonsai ui`, the app uses exactly the CLI that launched it.
-Started any other way it asks your login shell (`command -v bonsai`), then
-checks the installer, Homebrew and cargo locations (`~/.local/bin`,
-`/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`). Set `BONSAI_BIN` to
-override. If the CLI is missing, or too old to serve the web UI, the app says
-so and how to install or update it.
+Desktop checks the bundled `bonsai-agent` version before starting a project
+or reading history. On macOS it lives inside `Bonsai.app/Contents/MacOS`.
+The Debian package installs it in `/usr/lib/bonsai-desktop`. Desktop never
+selects a CLI from your shell or `BONSAI_BIN`. Reinstall the app if the
+agent is missing or incompatible. No service is installed at login.
 
 ## Update
 
-For a preview or a local build, [repeat the installation](../README.md#update-the-desktop-app-and-cli)
-to update both parts together. Updating only the CLI can change the web UI
-served to the desktop app. The preview has no desktop updater key.
+Finish active work and quit Desktop. For direct downloads,
+install the newer disk image or DEB over the previous version.
+The UI and agent update together.
+For a source installation, repeat `scripts/desktop.sh install` in the
+updated checkout. If you have an older user installation on Linux, remove
+its launcher and old app before switching to the system package so the
+menu opens the correct version. Keep any CLI you still use.
 
-Signed releases support independent updates.
+If your build offers automatic updates, they apply to the entire Mac app
+or AppImage. The Debian package always uses the system package manager.
+The [CLI update](getting-started.md#staying-up-to-date) is independent.
+Desktop and the CLI share local settings, credentials and project history.
+Check [database compatibility](compatibility.md#automatic-upgrade-backup-and-rollback)
+before switching to an older version.
 
-| Product | Updates with |
-| --- | --- |
-| CLI | Automatically at TUI startup, or `bonsai update` (`brew upgrade bonsai` for Homebrew installs) |
-| Desktop app | Itself: it checks for a newer signed release on launch and asks before installing (`brew upgrade --cask bonsai-desktop` also works) |
+## Uninstall
 
-The app only installs updates whose signature matches the public key built
-into it, and only for the version that signature names, so an old signed build
-cannot be replayed as an "update". Source builds have no key and never update
-themselves.
+Quit Desktop. On macOS move **Bonsai.app** to the Trash. For the Debian
+package use your software manager or run `sudo apt remove bonsai-desktop`.
+The private agent goes with the app. A manually downloaded DEB does not
+enroll your machine in a package repository.
 
-Because the app runs the CLI, keep the CLI current; the app tells you when it
-is too old for the UI.
+For the default Linux source or CI installation, the app owns
+`~/.local/bin/bonsai-desktop`, `~/.local/lib/bonsai-desktop/bonsai-agent`,
+`~/.local/share/applications/dev.bonsai.desktop.desktop` and
+`~/.local/share/icons/hicolor/128x128/apps/dev.bonsai.desktop.png`.
+Remove those files if you no longer want the user copy. Leave
+`~/.bonsai` intact to keep settings and history for the CLI or a reinstall.
 
 ## Develop
 
@@ -350,11 +367,10 @@ copies use the installed app. The web UI's files live in
 in every profile, so `cargo run` picks up changes without Node.js or npm.
 Source launches of the app also skip the
 single-instance handoff. Otherwise a running installed Bonsai app would take
-over the launch and show the folder through its own, older CLI.
+over the launch and show the folder through its own agent.
 
-The command is `cargo run -- ui` (a subcommand, not `--ui`). The app shows
-whatever UI the CLI behind it serves, so "which version am I seeing" is
-always a question about the CLI.
+Only development launches can point the app at a checkout's engine with
+`BONSAI_BIN`. Packaged builds enable the `bundled-agent` feature.
 
 `scripts/desktop.sh` wraps the common cases:
 
@@ -362,8 +378,9 @@ always a question about the CLI.
 scripts/desktop.sh dev [FOLDER]        # the same as cargo run -- ui, in FOLDER
 scripts/desktop.sh dev --fast [FOLDER] # near-release speed: profile `fast`, ~10 s rebuilds
 scripts/desktop.sh web --fast [FOLDER] # the same UI in your browser
-scripts/desktop.sh install             # release-build this checkout, install CLI + app
-scripts/desktop.sh install --from-ci   # install the newest master preview from GitHub
+scripts/desktop.sh install             # install Desktop from this checkout
+scripts/desktop.sh package             # create a DMG or DEB without installing
+scripts/desktop.sh install --from-ci   # install a successful master build
 ```
 
 Debug builds are quick to rebuild but slow to run. Release builds run fast but
@@ -373,73 +390,28 @@ compiles every dependency once (about 4 minutes); after a UI or server change
 it rebuilds in about 10 seconds. `--fast` runs the app directly with
 `BONSAI_DESKTOP_DEV=1`, so a running installed app can't take the launch over.
 
-The install commands do the following:
-- They put the CLI in `~/.local/bin` (override with `BONSAI_INSTALL_DIR`)
-  and keep the old one as `bonsai.previous`.
-- They put the app in `/Applications` if it is already there, else in
-  `~/Applications`, quitting a running copy first (override with
-  `BONSAI_APP_DIR`). On Linux both install commands put the native executable at
-  `~/.local/bin/bonsai-desktop` (also follows `BONSAI_INSTALL_DIR`).
-  This uses the system WebKitGTK libraries and does not require FUSE.
-  A replaced macOS bundle is kept as `Bonsai.previous.app` beside the app.
-- `install` installs the required Tauri CLI automatically if it is missing
-  or a different version is installed.
-  Its version is pinned in `desktop/tauri-cli.version`, shared with CI.
-- Linux installations also add the app and icon to the user's application
-  menu under `${XDG_DATA_HOME:-~/.local/share}`.
-
-### Install a preview without compiling
-
-The Rust workflow builds the optimized CLI and desktop app together on
-Apple Silicon macOS and x86-64 Ubuntu 24.04. For a published archive, follow
-the [download and checksum instructions](../README.md#install-the-desktop-preview-without-compiling).
-The archive includes its own `install.sh`. Run it from the extracted preview,
-not the source repository, where `install.sh` installs the signed CLI alone.
-The archive's `COMMIT` identifies the build even when the version number
-matches an older release.
-
-To install directly from Actions instead, use an authenticated GitHub CLI
-(`gh`) with access to Actions artifacts. From the repository root, run
-the following commands.
-
-```sh
-scripts/desktop.sh install --from-ci
-export PATH="$HOME/.local/bin:$PATH"
-bonsai ui
-```
-
-The installer selects the latest successful push to `master`. Append a
-numeric run ID to select an earlier successful push within the 14-day
-retention period. The installer checks the archive's commit against the
-run and checks for both executables before replacing either. Previews lack
-release signatures and automatic desktop updates. Repeat the command to
-update, or use the signed release packages above.
-
-On Ubuntu 24.04, install the runtime libraries first with
-`sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 librsvg2-2`.
-The Linux preview uses system libraries and needs a graphical desktop.
-For incompatible distributions, ARM Linux or Intel Macs, use
-`scripts/desktop.sh install` with the build prerequisites below.
-
-For automated checks against an isolated home and a mock model, see the
-`verifier-web` skill (`.agents/skills/verifier-web/SKILL.md`).
-
 ## Build from source
 
-```sh
-cargo build --release --locked
-cargo build --release --locked --manifest-path desktop/Cargo.toml
-```
+Install [Rust](https://rustup.rs/), Git and Python 3. On macOS install
+the Xcode Command Line Tools. The build installs the Tauri CLI version
+pinned in `desktop/tauri-cli.version` when needed. For Linux see below.
 
-Put `desktop/target/release/bonsai-desktop` next to `target/release/bonsai`
-(or set `BONSAI_DESKTOP`) and `bonsai ui` will use it. Native bundles
-(`.app`, `.dmg`, `.deb`, AppImage) come from the Tauri CLI:
-
-```sh
-cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
-cd desktop
-cargo tauri build -- --locked
-```
+- `scripts/desktop.sh install` builds the optimized pair. On macOS this
+  installs to `~/Applications` or replaces an existing copy in
+  `/Applications`. Set `BONSAI_APP_DIR` to choose a destination. On Linux
+  it installs to `~/.local/bin/bonsai-desktop` and
+  `~/.local/lib/bonsai-desktop/bonsai-agent` and registers a menu entry.
+  `BONSAI_INSTALL_DIR` overrides the bin directory. The private library
+  directory sits next to that directory.
+- `scripts/desktop.sh package` puts native installers under
+  `desktop/target/packages/`. Use this wrapper to stage the private agent
+  and build the complete app.
+- `scripts/desktop.sh install --from-ci [RUN_ID]` uses an authenticated
+  `gh` client to fetch a successful push to master and check its commit.
+  [Rust workflow](https://github.com/strozynskiw/bonsai/actions/workflows/rust.yml)
+  builds cover Apple Silicon and x86-64 Ubuntu. On Linux this extracts a
+  user copy with `dpkg-deb` and needs the runtime libraries already installed.
+  CI artifacts expire and do not carry a signed release manifest.
 
 ### Linux prerequisites
 
@@ -450,30 +422,16 @@ Use a graphical Linux session with WebKitGTK 4.1. On Debian 12+ or Ubuntu
 sudo apt update
 sudo apt install build-essential pkg-config curl wget file libxdo-dev \
   libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-  librsvg2-dev patchelf
-cargo run --release ui
-# Or install both products for use outside this checkout:
+  librsvg2-dev patchelf dpkg-dev desktop-file-utils
 scripts/desktop.sh install
-export PATH="$HOME/.local/bin:$PATH"
-bonsai ui
 ```
 
 For other distributions, use the equivalent packages from the
 [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
-The CLI and browser UI also work without a graphical session; the desktop
-app needs X11 or Wayland. Choose the release asset matching your CPU
-(`x86_64` or `aarch64`).
-
-Downloaded AppImages require working FUSE support. If your system does not provide it,
-use the [AppImage extraction fallback](https://docs.appimage.org/user-guide/troubleshooting/fuse.html):
-
-```sh
-APPIMAGE_EXTRACT_AND_RUN=1 bonsai ui
-```
-
-This extracts a temporary copy at each launch and cleans it up on exit.
-Installing the `.deb` release or using `scripts/desktop.sh install` avoids
-the AppImage/FUSE requirement.
+The CLI and browser server also work without a graphical session.
+Desktop needs X11 or Wayland. The Debian package and `scripts/desktop.sh install`
+use a native executable and need no FUSE support. If you build an AppImage
+yourself, see the [FUSE troubleshooting guide](https://docs.appimage.org/user-guide/troubleshooting/fuse.html).
 
 The Linux renderer follows Wry's current WebKitGTK defaults: WebKit's
 optional process sandbox is not enabled. This is tracked in
@@ -486,11 +444,14 @@ The desktop unit tests use `dbus-daemon` to check that an immediate
 notification click opens the right request and a dismissal leaves it alone.
 They run on a private bus without displaying a banner on your desktop.
 
-The Linux preview job tests the installed app on two private displays.
-On X11 it restores the window with Ctrl+Alt+B and starts a chat from the
-command palette. It asks a read-only question about one line, requests a
-fix on another, and follows both links back to the diff. The original chat
-draft must survive both trips through Review.
+The Linux package job tests the installed app on two private displays.
+Both open a new folder and choose **Keep restricted**. The X11 check first
+cancels the prompt and verifies that it appears on the next launch. It
+connects a mock provider through the app, grants trust in Settings and
+restricts the project again. The test restores the window with Ctrl+Alt+B
+and starts a chat from the command palette. It asks a read-only question
+about one line, requests a fix on another, and follows both links back to
+the diff. The original chat draft must survive both trips through Review.
 
 On Wayland it runs Sway with XWayland disabled, checks
 the approval banner delivered to Mako, and clicks it with a virtual mouse.
@@ -505,36 +466,47 @@ the Linux build prerequisites above and run these commands as a regular user.
 sudo apt-get install -y procps dbus-daemon at-spi2-core libatk-adaptor python3-pyatspi \
   xvfb xauth x11-utils openbox xdotool sway mako-notifier python3-dbus
 cargo test --locked --manifest-path desktop/Cargo.toml
-cargo build --locked
-cargo build --locked --manifest-path desktop/Cargo.toml
-/usr/bin/python3 scripts/test_linux_desktop.py target/debug/bonsai desktop/target/debug/bonsai-desktop
-/usr/bin/python3 scripts/test_linux_desktop.py --wayland target/debug/bonsai desktop/target/debug/bonsai-desktop
+scripts/desktop.sh package
+# Install the resulting .deb as described above, then run
+/usr/bin/python3 scripts/test_linux_desktop.py /usr/bin/bonsai-desktop
+/usr/bin/python3 scripts/test_linux_desktop.py --wayland /usr/bin/bonsai-desktop
 ```
 
 ## Release setup
 
-Desktop bundles are built by the `desktop` job of `release.yml`, which stays
-off until its updater key exists, so CLI releases never depend on it. To turn
-it on once:
+Tagged builds package macOS and Linux on both architectures. The release
+job signs `desktop-manifest.json` with the release key. Native installers
+can ship without an updater key. Configure Developer ID signing and
+notarization for public macOS downloads with `APPLE_CERTIFICATE`,
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
+`APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`. Local Mac builds
+use ad-hoc signing when no identity is configured.
 
-1. Generate the updater keypair and keep the private half secret:
+To also publish automatic updates for the Mac app and Linux AppImage,
+generate a key pair and keep its private half secret.
 
-   ```sh
-   cargo tauri signer generate -w ~/.tauri/bonsai-desktop.key
-   ```
+```sh
+cargo tauri signer generate -w ~/.tauri/bonsai-desktop.key
+```
 
-2. In the repository settings add the variable
-   `BONSAI_DESKTOP_UPDATER_PUBKEY` (the printed public key) and the secrets
-   `TAURI_SIGNING_PRIVATE_KEY` (the private key file's contents) and
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-3. Optional, for Gatekeeper-clean macOS builds: `APPLE_CERTIFICATE`,
-   `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
-   `APPLE_PASSWORD` (app-specific password) and `APPLE_TEAM_ID`. Without them
-   the app is ad-hoc signed and macOS asks for confirmation on first open.
+Set the repository variable `BONSAI_DESKTOP_UPDATER_PUBKEY` to the
+printed public key and the secrets `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to the key file contents and
+password. The release then includes signed update bundles and `latest.json`.
+Losing the private key requires users to reinstall manually. Verify the
+Homebrew cask after the tap change merges before advertising it.
 
-Each tagged release then adds, per platform, the installers
-(`.dmg`, `.deb`, AppImage), the signed update bundles, `latest.json` (the
-updater feed) and the signed `desktop-manifest.json`. The Homebrew tap
-workflow verifies that manifest and updates `Casks/bonsai-desktop.rb` next to
-the formula. Losing the updater private key means existing installs can no
-longer update themselves; they would need a manual reinstall.
+### Verify a public release
+
+1. Check that the release tag matches both Cargo manifests. The signed
+   desktop manifest must list both Mac disk images and both Debian packages.
+   The website shows direct download links when a published `vX.Y.Z` tag
+   includes all four installers and both manifest files. The shared GitHub
+   release retains the project's pre-1.0 prerelease designation.
+2. On clean machines, install from the downloaded packages and open a project
+   with no `bonsai` command available. Test [workspace trust](#workspace-trust)
+   and provider setup, make an edit, review the diff and quit. Check that no project agent remains. Repeat on
+   a machine with an existing CLI and confirm the CLI is unchanged.
+3. Exercise an upgrade with existing history and remove the app. Verify that
+   the profile and CLI still work. Check [recovery](compatibility.md#manual-backup-and-recovery)
+   before making a release that changes the database schema.

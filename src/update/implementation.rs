@@ -38,6 +38,10 @@ const BINARY_LIMIT: u64 = 512 * 1024 * 1024;
 /// outcomes where the on-disk binary is newer than the running image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UpdateOutcome {
+    /// The DEB owns the executable, including for privileged callers.
+    AptManaged {
+        package: &'static str,
+    },
     /// No signing identity embedded — source/dev builds never self-update.
     DevBuild,
     /// `[update] mode = "off"` (startup runs only).
@@ -128,7 +132,8 @@ pub(crate) fn startup_notice(outcome: &UpdateOutcome) -> Option<String> {
             }
             NotifyReason::Pinned => format!("update v{version} available — held by update.pin"),
         }),
-        UpdateOutcome::DevBuild
+        UpdateOutcome::AptManaged { .. }
+        | UpdateOutcome::DevBuild
         | UpdateOutcome::Disabled
         | UpdateOutcome::TooSoon
         | UpdateOutcome::Busy
@@ -177,6 +182,10 @@ pub(crate) fn forced_outcome_message(outcome: &UpdateOutcome) -> (String, bool) 
                     "Newest release is v{version} — held back by `update.pin` in config.toml."
                 ),
             },
+            false,
+        ),
+        UpdateOutcome::AptManaged { package } => (
+            format!("APT manages this installation. Run `sudo apt update && sudo apt install --only-upgrade {package}`."),
             false,
         ),
         UpdateOutcome::DevBuild => (
@@ -243,7 +252,23 @@ enum RunKind {
     ForcedInstall,
 }
 
+// Check before reading the shared updater state or contacting GitHub. The
+// standalone archive and the DEB contain the same signed executable.
+fn apt_package(path: &Path) -> Option<&'static str> {
+    match path.to_str()? {
+        "/usr/bin/bonsai" => Some("bonsai-cli"),
+        "/usr/lib/bonsai-desktop/bonsai-agent" => Some("bonsai-desktop"),
+        _ => None,
+    }
+}
+
 async fn run_update(bonsai_home: &Path, config: &UpdateConfig, kind: RunKind) -> UpdateOutcome {
+    let exe = current_exe_canonical();
+    if cfg!(target_os = "linux")
+        && let Some(package) = exe.as_deref().and_then(apt_package)
+    {
+        return UpdateOutcome::AptManaged { package };
+    }
     let Ok(current) = release::current_version() else {
         return UpdateOutcome::VerificationFailed;
     };
@@ -258,7 +283,6 @@ async fn run_update(bonsai_home: &Path, config: &UpdateConfig, kind: RunKind) ->
     }
 
     let mut state = read_state(bonsai_home);
-    let exe = current_exe_canonical();
     // The disk hash is only needed when a staged update is recorded — don't
     // hash a large binary on every ordinary startup.
     let disk_sha = match &exe {
@@ -923,6 +947,23 @@ mod tests {
         assert!(!pin_blocks(&v("9.9.9"), None));
         // Prerelease ordering: an rc is below its release.
         assert!(!pin_blocks(&v("0.3.0-rc.1"), Some(&v("0.3.0"))));
+    }
+
+    #[test]
+    fn deb_installs_leave_upgrades_to_apt() {
+        for (path, package) in [
+            ("/usr/bin/bonsai", "bonsai-cli"),
+            ("/usr/lib/bonsai-desktop/bonsai-agent", "bonsai-desktop"),
+        ] {
+            assert_eq!(apt_package(Path::new(path)), Some(package));
+            let outcome = UpdateOutcome::AptManaged { package };
+            assert!(startup_notice(&outcome).is_none());
+            let (message, failed) = forced_outcome_message(&outcome);
+            assert!(!failed);
+            assert!(message.contains(&format!("--only-upgrade {package}")));
+        }
+        assert_eq!(apt_package(Path::new("/usr/local/bin/bonsai")), None);
+        assert_eq!(apt_package(Path::new("/home/u/.local/bin/bonsai")), None);
     }
 
     #[test]
