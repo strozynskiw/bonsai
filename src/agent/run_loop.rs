@@ -1781,7 +1781,7 @@ fn mutation_paths(tool_call: &ToolCall) -> Vec<String> {
     if tool_call.name == "apply_patch" {
         return crate::tool::patched_paths_from_arguments(&tool_call.arguments);
     }
-    let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool_call.arguments) else {
+    let Ok(args) = scope_arguments(&tool_call.arguments) else {
         return Vec::new();
     };
     path_arg(&args).map(str::to_string).into_iter().collect()
@@ -1811,7 +1811,7 @@ pub(super) fn scoped_instruction_paths(tool_call: &ToolCall) -> Vec<String> {
     if tool_call.name == "apply_patch" {
         return crate::tool::patch_target_paths_from_arguments(&tool_call.arguments);
     }
-    let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool_call.arguments) else {
+    let Ok(args) = scope_arguments(&tool_call.arguments) else {
         return Vec::new();
     };
     match tool_call.name.as_str() {

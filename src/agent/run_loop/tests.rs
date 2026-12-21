@@ -1602,6 +1602,12 @@ fn read_storm_rejection_only_blocks_the_stormed_target() {
 fn mutation_paths_reads_single_write_path() {
     let paths = mutation_paths(&call("write", r#"{"path":"src/lib.rs","content":"x"}"#));
     assert_eq!(paths, vec!["src/lib.rs"]);
+    let repaired = call(
+        "write",
+        r#""{\"file_path\":\"[lib](src/lib.rs)\",\"content\":\"x\"}""#,
+    );
+    assert_eq!(mutation_paths(&repaired), paths);
+    assert_eq!(scoped_instruction_paths(&repaired), paths);
 }
 
 #[test]

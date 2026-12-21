@@ -322,6 +322,33 @@ fn unresolvable_agent_target_serializes() {
 }
 
 #[test]
+fn repaired_and_multi_root_paths_serialize_only_overlapping_writes() {
+    for (name, args) in [
+        ("read", r#"{"file_path":"src/main.rs"}"#),
+        ("read", r#""{\"file\":\"src/main.rs\"}""#),
+        ("edit", r#"{"filename":"[main](src/main.rs)"}"#),
+        ("grep", r#"{"pattern":"fn","path":"tests src"}"#),
+        ("grep", r#"{"pattern":"fn","path":" src "}"#),
+    ] {
+        let calls = [
+            test_tool_call("first", name, args),
+            test_tool_call(
+                "conflict",
+                "write",
+                r#"{"path":"src/main.rs","content":"x"}"#,
+            ),
+            test_tool_call("other", "write", r#"{"path":"docs/a","content":"x"}"#),
+        ];
+        let batches = super::tool_call_batches(&calls, &empty_registry(), batch_root());
+        assert_eq!(
+            batch_ids(&batches),
+            vec![vec!["first", "other"], vec!["conflict"]],
+            "{args}"
+        );
+    }
+}
+
+#[test]
 fn batches_overlapping_writes_after_prior_conflicts() {
     let calls = vec![
         test_tool_call("call-1", "write", r#"{"path":"src"}"#),

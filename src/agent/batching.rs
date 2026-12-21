@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::tool::arg_repair::{path_arg, scope_arguments};
 
 /// The tools that mutate on-disk file content. Centralized so a new mutating
 /// tool is added once, not drifted across the batcher's YOLO/path-scoping
@@ -155,7 +156,7 @@ fn tool_call_accesses(
     project_root: &Path,
     yolo_enabled: bool,
 ) -> Vec<ToolAccess> {
-    let args: serde_json::Value = match serde_json::from_str(arguments) {
+    let args = match scope_arguments(arguments) {
         Ok(args) => args,
         // We can't tell what a call with unparseable arguments touches, so
         // serialize it rather than letting it run free.
@@ -253,15 +254,20 @@ fn path_scoped_accesses(
     unknown_fallback: ToolAccess,
 ) -> Vec<ToolAccess> {
     match name {
-        "read" | "read_region" | "read_symbol" => path_arg(args)
-            .map(|path| {
-                vec![ToolAccess::ReadPath(normalize_tool_path(
-                    path,
-                    project_root,
-                ))]
-            })
-            .unwrap_or_else(|| vec![ToolAccess::Independent]),
-        "glob" | "grep" | "symbol_search" | "read_docs" => {
+        "grep" => {
+            // Grep tries the literal path first, then whitespace-separated
+            // roots. The tree can change before dispatch, so cover both.
+            let raw = path_arg(args).unwrap_or(".").trim();
+            let mut paths = vec![ToolAccess::ReadPath(normalize_tool_path(raw, project_root))];
+            if raw.contains(char::is_whitespace) {
+                paths.extend(
+                    raw.split_whitespace()
+                        .map(|root| ToolAccess::ReadPath(normalize_tool_path(root, project_root))),
+                );
+            }
+            paths
+        }
+        "read" | "read_region" | "read_symbol" | "glob" | "symbol_search" | "read_docs" => {
             vec![ToolAccess::ReadPath(normalize_tool_path(
                 path_arg(args).unwrap_or("."),
                 project_root,
@@ -274,16 +280,10 @@ fn path_scoped_accesses(
                     project_root,
                 ))]
             })
-            // Dispatch can still recover a missing path from file_path,
-            // file, filename or a double-encoded payload. Never treat a
-            // potential write as independent of an active reader.
+            // Never run an unresolved write alongside an active reader.
             .unwrap_or_else(|| vec![ToolAccess::GlobalWrite]),
         _ => vec![unknown_fallback],
     }
-}
-
-pub(super) fn path_arg(args: &serde_json::Value) -> Option<&str> {
-    args.get("path").and_then(|value| value.as_str())
 }
 
 fn normalize_tool_path(path: &str, project_root: &Path) -> PathBuf {

@@ -216,6 +216,26 @@ fn repair_object(
         descend(property, value, &field, notes);
     }
 }
+const PATH_ALIASES: &[&str] = &["file_path", "file", "filename"];
+
+/// Apply dispatch's outer JSON repair before inferring file access.
+pub(crate) fn scope_arguments(raw: &str) -> serde_json::Result<Value> {
+    let mut args = serde_json::from_str(raw)?;
+    unwrap_double_encoded_arguments(&mut args);
+    Ok(args)
+}
+
+/// Borrow the path dispatch will use for a schema-declared path field.
+pub(crate) fn path_arg(args: &Value) -> Option<&str> {
+    let raw = match args.get("path") {
+        Some(path) => path.as_str()?,
+        None => PATH_ALIASES
+            .iter()
+            .find_map(|key| args.get(*key)?.as_str())?,
+    };
+    Some(markdown_link_target(raw).unwrap_or(raw))
+}
+
 fn repair_path_aliases(
     properties: &Map<String, Value>,
     object: &mut Map<String, Value>,
@@ -228,7 +248,6 @@ fn repair_path_aliases(
     // alias only fills an *absent* `path`; when `path` is also present it wins
     // and the redundant alias is dropped so rejected-fields guidance doesn't
     // bounce an otherwise-correct call.
-    const PATH_ALIASES: &[&str] = &["file_path", "file", "filename"];
     if properties.contains_key("path") {
         for alias in PATH_ALIASES {
             if !object.get(*alias).is_some_and(Value::is_string) {

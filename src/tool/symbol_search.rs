@@ -10,7 +10,8 @@ use crate::symbol::{
 };
 use crate::tool::output::cap_text;
 use crate::tool::schema::{
-    bounded_integer_property, closed_object, parse_args, string_enum_property, string_property,
+    bounded_integer_property, closed_object, parse_args, path_property, string_enum_property,
+    string_property,
 };
 use crate::tool::{PathEvidence, ProjectPathResolver, Tool, ToolOutput, ToolPathError, search};
 
@@ -96,7 +97,7 @@ impl Tool for SymbolSearchTool {
                 ),
                 (
                     "path",
-                    string_property("Directory or file to search in (default: project root)"),
+                    path_property("Directory or file to search in (default: project root)"),
                 ),
                 ("glob", string_property("Optional glob to restrict files")),
                 (
