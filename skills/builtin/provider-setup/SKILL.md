@@ -1,6 +1,6 @@
 ---
 name: provider-setup
-description: Add or fix bonsai model providers and models — local OpenAI-compatible endpoints (Ollama, LM Studio, vLLM), API keys and authorization, new model entries with context windows, pricing, and reasoning options, or overrides of built-in catalog entries. Load before creating or editing anything under ~/.bonsai/providers or ~/.bonsai/models, or when the user wants a new provider, a local model, or a model catalog change.
+description: Set up or troubleshoot a user's bonsai providers, local endpoints, API keys, models, and catalog overrides under BONSAI_HOME. Covers Ollama, LM Studio and compatible APIs.
 ---
 
 # Provider & Model Setup
@@ -21,14 +21,13 @@ the fields it sets; a new id creates a new connection or target.
 
 ## Choose the path first
 
-- **Built-in hosted provider** (`opencode`, `opencode-zen`, `codex`,
-  `anthropic`, `minimax`, `minimax-coding-plan`, `zai`, `zai-coding-plan`,
-  `moonshotai`, `kimi-coding-plan`, `openrouter`): nothing to author. The
-  user runs `/authorize anthropic` (or another id) or sets the provider's env
-  key. `codex` imports the local Codex CLI login at startup.
+- **Existing provider**. Check `/providers list` for its exact id before
+  adding files. Use `/authorize anthropic` (substitute the chosen id) or
+  configure the named environment variable. Keep secrets out of chat and
+  tool arguments. `codex` uses the local Codex CLI login.
 - **Quick local/compatible endpoint**: `/authorize openai-compatible` (or
-  `anthropic-compatible`) prompts for base URL, optional key, optional model —
-  no files written.
+  `anthropic-compatible`) prompts for connection details. Check the selected
+  credential storage mode before entering a key.
 - **A named provider worth keeping**: write the two files below. (The
   `/providers add` wizard — alias `/wizard` — builds the same files
   interactively, TUI only. When you are doing the setup, write the files.)
@@ -48,23 +47,22 @@ model_env = "OLLAMA_MODEL"
 base_url_env = "OLLAMA_BASE_URL"
 default_endpoint_path = "chat/completions"
 default_token_counter = "heuristic"
-prompt_cache = true
 discovery = "ollama"
 ```
 
 - Required for a **new** connection: `id`, `display_name`, `auth`,
   `transport`. Everything else defaults.
 - `auth`: `api-key` (key required), `optional-api-key` (local servers),
-  `codex-cache` (built-in codex only).
+  `endpoint-api-key` (endpoint and key), `codex-cache` (built-in codex only).
 - `transport` picks the wire protocol: `openai-chat`, `anthropic-messages`,
   or `codex-responses`; default endpoint paths are `chat/completions`,
   `v1/messages`, `responses`.
-- `discovery`: `generic` (the transport's standard model-listing endpoint),
-  `ollama`, or `lm-studio` — the server-specific kinds fetch richer live
-  metadata (names, context windows, capabilities).
+- For local discovery, `auto` probes loopback endpoints for LM Studio or
+  Ollama. Use `ollama` or `lm-studio` for a known server, `generic` for the
+  transport's standard listing, or `static` for a fixed lineup.
 - `prompt_cache = true` sends cache hints (`prompt_cache_key` on openai-chat,
-  `cache_control` breakpoints on anthropic-messages); backends that don't
-  cache simply ignore them — keep it on for local servers.
+  `cache_control` breakpoints on anthropic-messages). Enable it only when the
+  backend accepts those fields.
 - The `*_env` names are yours to pick; the wizard derives
   `BONSAI_<ID>_API_KEY`-style names.
 - **Patch a built-in** by using its id with only the fields to change (e.g.
@@ -100,11 +98,14 @@ type = "effort"
 values = ["none", "low", "medium", "high"]
 ```
 
+- Use the exact server model id in `remote_model`. Check the server's actual
+  capabilities and limits before copying the example's reasoning options,
+  tool support, pricing or token budgets.
 - Required: `connection`, `model`. A full model id is `connection/name`
   (exactly one `/`, no whitespace); a bare name is auto-prefixed and doubles
   as the display name.
 - `token_counter`: `heuristic`, `tiktoken`, `qwen3`, or
-  `anthropic-count-tokens`.
+  `anthropic-count-tokens` or `zai-tokenizer`.
 - `features`: `tool-call`, `reasoning`, `structured-output`, `temperature`,
   `attachment`. Coding use needs `tool-call`.
 - Reasoning: `reasoning_codec` (`openai-compatible`, `codex-responses`,
@@ -126,7 +127,7 @@ values = ["none", "low", "medium", "high"]
 connection = "anthropic"
 model = "anthropic/claude-sonnet-5"
 context_window = 400000
-pinned = true  # deliberate divergence; silences the models.dev drift warning
+pinned_fields = ["context-window"]  # this endpoint has a smaller window
 ```
 
 ## Keys and authorization
@@ -146,7 +147,9 @@ pinned = true  # deliberate divergence; silences the models.dev drift warning
 
 Missing windows/pricing/display data auto-fill from models.dev (cached at
 `~/.bonsai/cache/models-dev.json`, ~1 h TTL). Explicit TOML always wins; a
-mismatch logs a drift warning unless the target sets `pinned = true`.
+mismatch logs a drift warning unless the target pins the override. Prefer
+`pinned_fields = ["context-window"]` for a deliberate window cap so other
+fields still report drift.
 Offline/air-gapped: `BONSAI_DISABLE_MODELS_FETCH=1`; `BONSAI_MODELS_DEV_URL`,
 `BONSAI_MODELS_DEV_PATH`, and `BONSAI_MODELS_DEV_TTL_SECS` override the source.
 

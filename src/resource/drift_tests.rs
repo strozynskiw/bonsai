@@ -86,6 +86,37 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
 ];
 
 #[test]
+fn repository_skills_load_under_their_directory_names_without_truncation() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills");
+    let mut names = Vec::new();
+    for folder in std::fs::read_dir(root).unwrap() {
+        let folder = folder.unwrap();
+        let source = folder.path().join("SKILL.md");
+        if !source.is_file() {
+            continue;
+        }
+        let name = folder.file_name().into_string().unwrap();
+        let target = temp.path().join(".agents/skills").join(&name);
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::copy(source, target.join("SKILL.md")).unwrap();
+        names.push(name);
+    }
+    assert!(!names.is_empty());
+    let registry =
+        crate::resource::skill::SkillRegistry::load_from(temp.path(), &temp.path().join("home"));
+    for name in names {
+        let skill = registry
+            .get(&name)
+            .unwrap_or_else(|| panic!("failed to load {name}"));
+        assert!(
+            !skill.is_builtin() && !skill.truncated,
+            "check skill {name}"
+        );
+    }
+}
+
+#[test]
 fn product_skill_examples_parse_through_real_schemas() {
     let temp = tempfile::TempDir::new().unwrap();
     let provider_dir = temp.path().join("providers");
@@ -134,15 +165,29 @@ fn product_skill_examples_parse_through_real_schemas() {
                 "bonsai:theme-file"
             }
             "bonsai:skill-file" => {
-                parse_frontmatter::<SkillFrontmatter>(&body).unwrap_or_else(|err| {
+                let example = parse_frontmatter::<SkillFrontmatter>(&body).unwrap_or_else(|err| {
                     panic!("skill-file example in {skill_path} does not parse: {err}")
                 });
+                example
+                    .frontmatter
+                    .validate_supported_capabilities()
+                    .unwrap();
                 "bonsai:skill-file"
             }
             "bonsai:agent-file" => {
-                parse_frontmatter::<AgentFrontmatter>(&body).unwrap_or_else(|err| {
+                let example = parse_frontmatter::<AgentFrontmatter>(&body).unwrap_or_else(|err| {
                     panic!("agent-file example in {skill_path} does not parse: {err}")
                 });
+                example
+                    .frontmatter
+                    .validate_supported_capabilities()
+                    .unwrap();
+                for tool in example.frontmatter.tools.iter().flatten() {
+                    assert!(
+                        crate::tool::canonical_agent_tool(tool).is_some(),
+                        "agent example in {skill_path} requests an unknown built-in tool {tool}"
+                    );
+                }
                 "bonsai:agent-file"
             }
             other => panic!("unknown example tag `{other}` in {skill_path}"),
