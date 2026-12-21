@@ -13,11 +13,12 @@ use crate::agent::WaitReason;
 use crate::peer::{PEER_MESSAGE_MAX_CHARS, PeerBus, PeerOverview, peer_tool_operation_key};
 use crate::storage::{SessionId, WakeSubscriptionOutcome};
 use crate::tool::schema::{
-    bounded_integer_property, object, parse_args, string_enum_property, string_property,
+    bounded_integer_property, closed_object, parse_args, string_enum_property, string_property,
 };
 use crate::tool::{ParallelPolicy, Tool, ToolExecutionContext, ToolOutput};
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PeersArgs {
     action: PeerAction,
     #[serde(default)]
@@ -123,7 +124,7 @@ impl Tool for PeersTool {
         } else {
             &["list", "send", "claim", "release"]
         };
-        object(
+        closed_object(
             [
                 (
                     "action",
@@ -685,6 +686,38 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "a refused overlap-only wait must not create a subscription"
+        );
+    }
+
+    #[tokio::test]
+    async fn mistyped_recipient_cannot_turn_a_direct_message_into_a_broadcast() {
+        let (fixture, tool, peer) = tool_with_peer().await;
+        let error = tool
+            .execute(serde_json::json!({
+                "action": "send", "sessionId": peer.as_i64(), "message": "private"
+            }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("sessionId"));
+        assert!(
+            fixture
+                .storage
+                .claim_ui_undelivered_messages(peer)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        tool.execute(serde_json::json!({"action": "send", "message": "everyone"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture
+                .storage
+                .claim_ui_undelivered_messages(peer)
+                .await
+                .unwrap()
+                .len(),
+            1
         );
     }
 
