@@ -858,11 +858,45 @@ mod tests {
     use crate::tool::profile::{ToolProfile, descriptor_for};
     use crate::tool::{ReadTracker, ToolRegistry};
 
+    fn assert_schema_contract(name: &str, schema: &serde_json::Value) {
+        if let Some(fields) = schema["properties"].as_object() {
+            for key in schema["required"].as_array().into_iter().flatten() {
+                let key = key.as_str().expect("required field names must be strings");
+                assert!(
+                    fields.contains_key(key),
+                    "{name} requires undeclared field {key}"
+                );
+            }
+            for (field, child) in fields {
+                assert_schema_contract(&format!("{name}.{field}"), child);
+            }
+        }
+        if schema["type"] == "array" {
+            assert!(
+                schema["items"].is_object(),
+                "missing item schema for {name}"
+            );
+            assert_schema_contract(name, &schema["items"]);
+        }
+        for (lower, upper) in [("minimum", "maximum"), ("minItems", "maxItems")] {
+            if let (Some(min), Some(max)) = (schema[lower].as_f64(), schema[upper].as_f64()) {
+                assert!(min <= max, "inverted bounds for {name}");
+            }
+        }
+    }
+
     fn assert_profile_contract(profile: ToolProfile, registry: &ToolRegistry) {
         for name in registry.names() {
             let descriptor = descriptor_for(profile, &name)
                 .unwrap_or_else(|| panic!("missing {profile:?} descriptor for {name}"));
             let tool = registry.get(&name).expect("registered tool must resolve");
+            assert!(
+                !tool.description().trim().is_empty(),
+                "missing description for {name}"
+            );
+            let schema = tool.parameters_schema();
+            assert_eq!(schema["type"], "object", "argument schema for {name}");
+            assert_schema_contract(&name, &schema);
             assert_eq!(tool.effect_policy(), descriptor.effect, "effect for {name}");
             assert_eq!(
                 tool.parallel_policy(),
