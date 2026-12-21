@@ -21,7 +21,8 @@ pub(crate) const MAX_NAME_CHARS: usize = 64;
 
 /// Which store an entry lives in. Implied by directory, never serialized.
 /// `User` sorts before `Project` (index and store snapshots order on it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum MemoryTier {
     /// `$BONSAI_HOME/memory/` — follows the user across projects.
     User,

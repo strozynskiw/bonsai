@@ -14,7 +14,7 @@ use crate::diff::build_file_diff;
 use crate::memory::MemoryService;
 use crate::memory::entry::{MemoryEntryType, MemoryTier};
 use crate::tool::file_mutation::build_mutation_output;
-use crate::tool::schema::{object, parse_args, string_enum_property, string_property};
+use crate::tool::schema::{closed_object, parse_args, string_enum_property, string_property};
 use crate::tool::{Tool, ToolOutput};
 
 /// Two same-tier descriptions at or above this `normalized_levenshtein`
@@ -24,10 +24,11 @@ use crate::tool::{Tool, ToolOutput};
 const NEAR_DUPLICATE_SIMILARITY: f64 = 0.75;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MemoryWriteArgs {
     action: String,
     #[serde(default)]
-    tier: Option<String>,
+    tier: Option<MemoryTier>,
     #[serde(default, rename = "type")]
     entry_type: Option<String>,
     #[serde(default)]
@@ -48,11 +49,8 @@ impl MemoryWriteTool {
     }
 
     async fn save(&self, args: MemoryWriteArgs) -> Result<ToolOutput> {
-        let tier = match args.tier.as_deref() {
-            Some("user") => MemoryTier::User,
-            Some("project") => MemoryTier::Project,
-            Some(other) => bail!("unknown tier {other:?} (expected user or project)"),
-            None => bail!("save needs a tier: user (follows you) or project (ships with repo)"),
+        let Some(tier) = args.tier else {
+            bail!("save needs a tier: user (follows you) or project (ships with repo)");
         };
         let entry_type = match args.entry_type.as_deref() {
             Some("user") => MemoryEntryType::User,
@@ -131,7 +129,20 @@ impl MemoryWriteTool {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .ok_or_else(|| anyhow::anyhow!("forget needs the entry name"))?;
-        let path = self.memory.forget(name).await?;
+        let path = match args.tier {
+            Some(tier) => self.memory.forget_exact(tier, name).await?,
+            None => {
+                let store = self.memory.store();
+                if store.get_exact(MemoryTier::User, name).is_some()
+                    && store.get_exact(MemoryTier::Project, name).is_some()
+                {
+                    bail!(
+                        "memory entry {name:?} exists in both tiers. Specify tier user or project to forget one."
+                    );
+                }
+                self.memory.forget(name).await?
+            }
+        };
         Ok(ToolOutput::Text(format!(
             "forgot memory entry {name} ({})",
             path.display()
@@ -174,7 +185,7 @@ impl Tool for MemoryWriteTool {
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        object(
+        closed_object(
             [
                 (
                     "action",
@@ -183,7 +194,7 @@ impl Tool for MemoryWriteTool {
                 (
                     "tier",
                     string_enum_property(
-                        "save: where the fact lives — user (follows the user across projects) or project (git-tracked, ships with this repo)",
+                        "user (across projects) or project (shared with the repo). Required for save and for forget when both tiers contain the name.",
                         &["user", "project"],
                     ),
                 ),
@@ -338,6 +349,36 @@ mod tests {
             }
             other => panic!("expected an edit output, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn forget_never_falls_back_to_another_tier() {
+        let (_home, _project, memory) = service().await;
+        let tool = MemoryWriteTool::new(memory.clone());
+        for tier in ["user", "project"] {
+            let mut args = save_args("Test policy");
+            args["tier"] = tier.into();
+            tool.execute(args).await.unwrap();
+        }
+        let mut forget = serde_json::json!({"action": "forget", "name": "test-policy"});
+        assert!(tool.execute(forget.clone()).await.is_err());
+        forget["tier"] = "invalid".into();
+        assert!(tool.execute(forget.clone()).await.is_err());
+        assert_eq!(memory.store().entries().len(), 2);
+        forget["tier"] = "user".into();
+        tool.execute(forget.clone()).await.unwrap();
+        assert!(tool.execute(forget).await.is_err());
+        let entries = memory.store().entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].tier, MemoryTier::Project);
+        assert!(
+            tool.execute(serde_json::json!({
+                "action": "forget", "name": "test-policy", "teir": "user"
+            }))
+            .await
+            .is_err()
+        );
+        assert!(entries[0].path.exists());
     }
 
     #[tokio::test]
