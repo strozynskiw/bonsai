@@ -38,6 +38,8 @@ jobs:
       run: cargo check --locked --all-targets
     - name: Run tests
       run: cargo test --locked
+    - name: Qualify interrupted cross-file recovery offline
+      run: python3 -B eval/interrupted.py --binary target/debug/bonsai
     - name: Verify the isolated web launcher
       run: bash .agents/skills/verifier-web/checks/launcher.sh
 

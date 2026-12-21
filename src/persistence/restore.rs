@@ -46,6 +46,17 @@ pub(crate) async fn restore_agent_state(agent: &mut Agent, snapshot: &SessionSna
     );
     agent.restore_usage_turns(snapshot.usage_turns.clone());
     agent.restore_verification_runs(snapshot.verification_runs.clone());
+    // The working tree may have changed while the session was offline.
+    // Rebind only the latest verdict. Earlier runs are historical evidence.
+    if let Some((index, run)) = snapshot.verification_runs.iter().enumerate().next_back()
+        && matches!(
+            run.status,
+            crate::verification::VerificationRunStatus::Passed
+                | crate::verification::VerificationRunStatus::Unstable
+        )
+    {
+        agent.revalidate_verification_for_delivery(index).await;
+    }
     agent.restore_self_review_runs(snapshot.self_review_runs.clone());
     // After context messages/ids and controls/sources, so active-span
     // validation can run against the restored stable ids.

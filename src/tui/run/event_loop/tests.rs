@@ -7767,6 +7767,19 @@ async fn resume_without_argument_restores_latest_prior_project_session() {
     assert!(app.transcript.iter().any(|item| {
         matches!(item, TranscriptItem::UserMessage { text } if text == "restore me")
     }));
+    // test_agent has no surviving workspace. Preserve the recorded check
+    // but do not claim that it verified the current files.
+    use crate::verification::{
+        VerificationBinding, VerificationRunStatus, VerificationTerminalReason,
+    };
+    let mut prior_verification = prior_verification;
+    let reason = VerificationTerminalReason::EnvironmentBlocked;
+    let blocked = VerificationBinding::Blocked { reason };
+    prior_verification.status = VerificationRunStatus::Blocked;
+    prior_verification.observed_final_workspace = None;
+    prior_verification.terminal_reason_kind = Some(reason);
+    prior_verification.checks[0].delivered_binding = Some(blocked.clone());
+    prior_verification.delivered_workspace_binding = Some(blocked);
     {
         let agent = agent.lock().await;
         assert_eq!(

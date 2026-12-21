@@ -2224,6 +2224,65 @@ async fn post_edit_ask_skips_without_an_interactive_surface() {
 }
 
 #[tokio::test]
+async fn resume_rechecks_the_last_pass_without_executing_a_command() {
+    let fixture = TestFixture::new();
+    init_repo(&fixture.project_root);
+    commit_file(&fixture.project_root, "source.rs", "before", "source");
+    let mut agent = verification_agent(&fixture);
+    let command = "cargo test --locked";
+    let call = test_tool_call("check", "bash", r#"{"command":"cargo test --locked"}"#);
+    agent
+        .capture_pending_verification_bindings(std::slice::from_ref(&call))
+        .await;
+    agent
+        .record_verification_tool_result(
+            &call,
+            &command_result(0),
+            crate::output::ToolExecutionStatus::Succeeded,
+        )
+        .await;
+    let storage = crate::storage::test_utils::TestStorage::new().await;
+    let session_id = storage.start_session().await;
+    crate::persistence::persist_agent_state(
+        &storage.storage,
+        session_id,
+        &crate::persistence::AgentStateSnapshot::capture(&agent),
+        &mut Default::default(),
+    )
+    .await;
+    let snapshot = storage
+        .storage
+        .load_session_snapshot(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshot.verification_runs.last().unwrap().status,
+        VerificationRunStatus::Passed
+    );
+    for changed in [false, true] {
+        if changed {
+            std::fs::write(fixture.project_root.join("source.rs"), "after!").unwrap();
+        }
+        let mut resumed = verification_agent(&fixture);
+        crate::persistence::restore_agent_state(&mut resumed, &snapshot).await;
+        let [run] = resumed.verification_runs() else {
+            panic!("expected exactly one run")
+        };
+        assert_eq!(run.checks[0].command, command);
+        assert_eq!(
+            run.status,
+            if changed {
+                VerificationRunStatus::Stale
+            } else {
+                VerificationRunStatus::Passed
+            }
+        );
+        assert_eq!(run.observed_final_workspace, Some(!changed));
+    }
+}
+
+#[tokio::test]
 async fn resume_replaces_verification_state_and_interrupts_in_flight_run() {
     let fixture = TestFixture::new();
     let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);

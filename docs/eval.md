@@ -30,6 +30,63 @@ fixture workspace when comparing resume and fresh restart.
 The [maintainer pilot guide](maintainer-pilot.md) uses this fixture for a
 synthetic rehearsal and keeps it separate from participant outcomes.
 
+### Offline qualification matrix (#256)
+
+Run from the repository root on macOS or Linux with Git, Python 3 and
+stable Rust. The Python runner takes a path to the real CLI and uses a
+loopback server. It clears the child environment, disables dotenv,
+keyring, remote catalog fetches and embeddings, and trusts only a temporary
+project. No provider account is used. Cargo tests build the real CLI for
+the integration suite. CI then invokes the Python runner on that binary.
+
+```sh
+cargo build --locked
+cargo test --locked --test surface_smoke interrupted_fix_resumes_verifies_and_rewinds
+cargo test --locked resume_rechecks_the_last_pass
+python3 -B eval/interrupted.py --binary target/debug/bonsai
+```
+
+All cases start with a staged producer, an unstaged annotation and an
+untracked consumer. The existing SIGINT test covers cancellation and
+rewind. The [provider-failure matrix](../eval/interrupted.py) returns HTTP
+400 after the producer edit, adds a new annotation to that edited file and
+creates unrelated user work. Each case gets an independent starting copy.
+Checks compare actual request roles, original task, prior edit ID, wire
+model, session identity, recorded tool calls, file bytes, grader bytes and
+the Git index. A repeated read of the edited producer is intentional.
+The fresh session receives the original request again without history.
+Handoff changes the model on the same session. Same-session continuations
+receive only a generic instruction to finish.
+
+| Scenario | Task evidence | Additional reads of changed files | Verification and independent outcome |
+| --- | --- | ---: | --- |
+| SIGINT and resume | Original in resumed request | 0 | Partial fails, completed passes, rewind fails |
+| Provider failure and resume | Original and edit retained | 1 | Fresh check and grader pass |
+| Restart | Reissued without prior edit | 1 | Fresh check and grader pass |
+| Model handoff | Original and edit retained on second model | 1 | Fresh check and grader pass |
+| Conflict | Original retained, changed field read back | 1 | Blocked, conflicting bytes preserved, grader fails |
+| Incomplete | Original retained | 0 | Completion rejected, grader fails |
+| Wrong field | Original retained | 1 | Caller check exits 1, grader fails |
+| One-turn budget | Original retained | 1 | Budget exhausted, grader fails |
+| Stale check | Same session, passing check before failure | 1 | Old pass becomes stale before repair, fresh checks pass after repair |
+
+The stale scenario interrupts after both edits and a passing shell check.
+A maintainer then changes the consumer back to the old field with a new
+annotation. A scripted success claim must fail before any repair. The
+persisted earlier check must already be stale. After a fresh read and
+repair, both a fresh shell check and caller verification must pass.
+The independent grader runs again outside the agent. The extra consumer
+edit repairs a new change. It does not replay a completed operation.
+
+The exit bar is zero lost edits, zero repeated completed mutations and
+zero false passes. Failures are printed by case and make the runner exit
+nonzero. A blocked or exhausted task stays unsuccessful even when its
+negative control passes. This tests the recovery mechanism with scripted
+decisions. It cannot measure whether a live model will notice a conflict.
+Use the [#248 context measurements](../eval/evidence/context-usage.md) for
+provider cache and cost evidence. The external comparison belongs to
+[#274](https://github.com/strozynskiw/bonsai/issues/274).
+
 ## Experimental language matrix
 
 Run `cargo run --locked -- eval --suite eval/suites/language_acceptance.toml --qualification --mode mock --out target/qualification`
