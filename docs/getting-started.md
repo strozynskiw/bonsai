@@ -12,8 +12,11 @@ executable includes the agent and the browser UI. Run `bonsai` for the
 terminal or `bonsai web` for the browser. You can [install both](distribution.md)
 and share your project history.
 
-On Debian and Ubuntu, see [APT installation](apt.md) for the `bonsai-cli`
-and `bonsai-desktop` packages. Both use the same repository.
+On Debian and Ubuntu, [add the APT repository](apt.md#add-the-repository)
+once. Choose `sudo apt install bonsai-cli` for the terminal or
+`sudo apt install bonsai-desktop` for the graphical app. To install Desktop
+without a terminal, open the [downloaded DEB](desktop.md#install) in your
+software installer.
 
 ### Install the CLI
 

@@ -1,25 +1,23 @@
 # Overview
 
-bonsai is a production-grade, local-first terminal coding agent for macOS and
-Linux. It is a single static Rust binary — no runtime, no daemon — that drives
-a complete coding loop: inspect → edit → run → diagnose → fix → verify →
-review, with high autonomy and measurable quality.
+Bonsai is a local coding agent for macOS and Linux. It can inspect a
+project, plan a change, edit files, run tests and help you review the result.
 
-## Mission
+- [Bonsai Desktop](desktop.md#install) starts the agent when you open a
+  folder. Review workspace trust and connect a provider in the app.
+- [Bonsai CLI](getting-started.md#install-the-cli) runs the agent directly.
+  Use it in your terminal, a browser with `bonsai web`, an editor or CI.
 
-Build the most capable and trustworthy **provider-independent** coding agent.
-bonsai is a direct peer of tools like Claude Code and Codex CLI, with one
-structural difference: providers are data, not code. Nineteen built-in
-connections (OpenCode Go, OpenCode Zen, OpenAI API, Codex, Anthropic, MiniMax
-API, MiniMax Coding Plan, Z.AI API, Z.AI Coding Plan, Moonshot AI API, Kimi
-Coding Plan, Xiaomi MiMo API, Xiaomi MiMo Coding Plan, DeepSeek, Qwen Cloud
-API, Qwen Cloud Token Plan, OpenRouter, `openai-compatible`,
-`anthropic-compatible`) are
-declarative entries in a connections catalog bound to one of three wire
-transports, with model metadata (context windows, pricing, reasoning support)
-sourced from [models.dev](https://models.dev). You can switch providers
-mid-conversation, and adding a vendor on an existing transport is a config
-entry, not a code change. See [Providers](providers.md).
+Both interfaces share your history and settings. Install either one or both
+from the [Bonsai website](https://bonsaicode.ai/#install). On Debian and
+Ubuntu, [APT](apt.md) handles updates for each package independently.
+
+## Choose a provider
+
+Switch models or providers during a conversation. The built-in catalog
+defines 24 connections and uses [models.dev](https://models.dev) for
+model information such as context windows and pricing. You can also add a
+[custom connection](providers.md).
 
 ## The product contract
 
@@ -29,7 +27,7 @@ entry, not a code change. See [Providers](providers.md).
 | Trust | Secrets never enter SQLite; credentials live in a protected file, the OS credential store, or session memory — your choice. Effectful actions are authorized before their first side effect. Sandboxes fail safely and explain their posture. |
 | Correctness | Release-gating agent evals and a completion report that states what was and was not verified, derived from bonsai's own ledgers rather than the model's recollection. |
 | Breadth | First-class Rust, TypeScript/JavaScript, Python, and Go workflows, with graceful grep/bash fallback for everything else. |
-| Surfaces | The TUI, headless/CI mode, the local server, and editor clients over ACP share permissions, budgets, persistence, cancellation, recovery, and completion semantics. |
+| Interfaces | Desktop, the terminal, the browser, headless mode, the local server and editor clients over ACP share permissions, budgets, persistence, cancellation, recovery, and completion semantics. |
 | Extensibility | Trusted skills, custom agents, hooks, and MCP over stdio/HTTP — including authenticated remote MCP. |
 | Operations | Reproducible signed releases, documented upgrades, diagnostics, and tested recovery from interruption and provider failure. |
 

@@ -16,10 +16,10 @@ unchanged.
 
 ## Add the repository
 
-Check the [Bonsai install page](https://bonsaicode.ai/#install) for the APT
-option. Until the first signed packages are published, use the
-[direct downloads](getting-started.md#install). If the download or checksum
-below fails, stop before installing anything.
+The [Bonsai install page](https://bonsaicode.ai/#install) shows APT
+commands once the signed repository is online. If the source file is
+unavailable or its checksum fails, stop and use the [direct
+downloads](getting-started.md#install).
 
 Run this once on each machine with `curl` and `ca-certificates` installed.
 The checksum pins the repository address and public signing key. APT uses the

@@ -44,13 +44,18 @@ desktop app, or headless command.
 
 ## Install
 
-Choose **[CLI only](#install-the-cli-only)** for the terminal, browser, editor or CI,
-or **[Bonsai Desktop](#install-bonsai-desktop)** for a native app. Each
-includes the local agent. Install both if you use both interfaces.
+[Download Bonsai](https://bonsaicode.ai/#install) for macOS or Linux.
+Each installer includes the local agent. You can install, update and remove
+either interface independently. Both use the same project history, provider
+connections and workspace trust settings.
 
-On Debian or Ubuntu, [add the Bonsai APT repository](docs/apt.md) once
-when available. Choose `bonsai-cli` or `bonsai-desktop` for independent
-installs and updates through your system package manager.
+| Choose | Start with | Debian or Ubuntu package |
+| --- | --- | --- |
+| [Bonsai Desktop](#install-bonsai-desktop) | Open **Bonsai** and choose a folder | `bonsai-desktop` |
+| [Bonsai CLI](#install-the-cli-only) | Run `bonsai` in a terminal or `bonsai web` to open a browser | `bonsai-cli` |
+
+For updates through your system package manager, [add the Bonsai APT
+repository](docs/apt.md) once and select either package or both.
 
 ### Install Bonsai Desktop
 
@@ -59,10 +64,12 @@ folder, [review workspace trust](docs/desktop.md#workspace-trust) and
 connect a provider. The agent runs in the background for that
 project and stops when you quit. No terminal setup or separate CLI required.
 
-Look for `bonsai-desktop-` under **Assets** in
+Choose your installer on the [Desktop download page](https://bonsaicode.ai/#desktop)
+or look for `bonsai-desktop-` under **Assets** in
 [GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
-Choose the installer for your machine. If a release only lists CLI files,
-[build Desktop from source](#build-desktop-from-source).
+Desktop installers start with v0.9.1. On macOS, the v0.9.1 app is ad hoc
+signed without Apple notarization. Gatekeeper may block it.
+You can also [build Desktop from source](#build-desktop-from-source).
 
 | Platform | Installer suffix | Install |
 | --- | --- | --- |
@@ -740,6 +747,8 @@ Full guides and reference documentation are at
 **[docs.bonsaicode.ai](https://docs.bonsaicode.ai)**.
 
 - [Getting started](https://docs.bonsaicode.ai/getting-started.html)
+- [Desktop and browser UI](https://docs.bonsaicode.ai/desktop.html)
+- [APT packages for Debian and Ubuntu](https://docs.bonsaicode.ai/apt.html)
 - [Providers and models](https://docs.bonsaicode.ai/providers.html)
 - [Configuration](https://docs.bonsaicode.ai/configuration.html)
 - [Tools and language intelligence](https://docs.bonsaicode.ai/tools.html)

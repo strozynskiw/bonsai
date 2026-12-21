@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bonsai — grow code with care</title>
-  <meta name="description" content="Bonsai is a provider-independent coding agent for your desktop, terminal, browser and editor. It plans, edits, runs, verifies, remembers, coordinates, and recovers—with autonomy you control.">
+  <meta name="description" content="Install Bonsai Desktop or the CLI on macOS and Linux. Both include the same local coding agent and share project history, model connections and workspace trust.">
   <meta name="theme-color" content="#080d09">
   <meta property="og:title" content="Bonsai — grow code with care">
   <meta property="og:description" content="A capable, careful coding agent for desktop, terminal, browser and editor. Twenty-four connections and autonomy you control.">
@@ -879,13 +879,14 @@
 
     .install-card {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       align-items: start;
       gap: 32px;
       padding: 42px;
       background: var(--panel);
       box-shadow: inset 0 0 0 1px var(--line-hi), 5px 5px 0 var(--shadow);
     }
+    .install-heading { grid-column: 1 / -1; }
     .install-card h2 {
       margin: 0 0 16px;
       font-size: clamp(34px, 4vw, 56px);
@@ -898,15 +899,35 @@
     .install-options { margin-top: 20px; display: grid; gap: 8px; }
     .install-options strong { color: var(--leaf); font-size: 12px; }
     .install-options strong:not(:first-child) { margin-top: 10px; }
+    .install-card h3 {
+      font-size: clamp(21px, 2.2vw, 29px);
+      letter-spacing: -.04em;
+      line-height: 1.2;
+      margin: 0 0 12px;
+      color: var(--leaf-hi);
+    }
+    #desktop h3 { color: var(--amber-hi); }
+    #desktop-status { margin-top: 12px; }
+    #desktop-status, #desktop .mac-notice { font-size: 12px; }
+    .install-card > section { min-width: 0; border-top: 1px solid var(--line-hi); padding-top: 22px; }
+    .install-card a { color: var(--leaf-hi); text-decoration: underline; text-underline-offset: 3px; }
+    .install-card a:hover, .install-card a:focus-visible { color: var(--ink); }
+    .install-card p.install-guide { margin-top: 14px; }
+    #desktop-packages { padding: 0; margin: 14px 0; list-style: none; font-size: 13px; }
+    #desktop-packages li { border-bottom: 1px dashed var(--line); }
+    #desktop-packages span, #desktop-packages a { display: block; padding: 10px 0; }
+    #desktop-packages span { color: var(--muted); }
+    #desktop-packages a { color: var(--amber-hi); }
+    #desktop-packages a:hover, #desktop-packages a:focus-visible { color: var(--ink); }
     .install-targets {
       display: grid;
-      grid-template-columns: repeat(2, max-content);
-      column-gap: 22px;
-      margin: 0;
-      padding: 0;
-      list-style: none;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 2px 12px;
       color: var(--muted);
       font-size: 12px;
+      list-style: none;
+      margin: 0;
+      padding: 0;
     }
     .install-option {
       display: flex;
@@ -928,20 +949,9 @@
       display: grid;
       place-items: center;
     }
-    #apt { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line); padding-top: 20px; }
-    #apt h3 { margin: 0 0 8px; font-size: 19px; }
-    #apt a { color: var(--leaf); text-decoration: underline; }
-    .install-aside {
-      padding: 21px;
-      background: #09100b;
-      box-shadow: inset 0 0 0 1px var(--line);
-    }
-    .install-aside h3 { margin: 0 0 12px; color: var(--amber); font-size: 20px; }
-    .install-aside ul { margin: 16px 0; padding: 0; list-style: none; font-size: 12px; }
-    .install-aside li { padding: 7px 0; border-bottom: 1px dashed var(--line); }
-    .install-aside .button { margin-top: 12px; }
-    .install-aside li a { display: block; color: var(--leaf); text-decoration: underline; text-underline-offset: 3px; }
-    .install-aside li a:hover { color: var(--ink); }
+    #apt { grid-column: 1 / -1; }
+    #apt h3 { font-size: 20px; color: var(--ink); }
+    #apt .install-options { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
     footer {
       padding: 48px 0 58px;
@@ -984,7 +994,7 @@
     }
 
     @media (max-width: 860px) {
-      .install-card { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+      .install-card, #apt .install-options { grid-template-columns: minmax(0, 1fr); gap: 24px; }
     }
 
     @media (max-width: 760px) {
@@ -1030,7 +1040,7 @@
       .peer-map { display: none; }
       .example-code { padding: 22px 15px; font-size: 10px; }
       .install-option .copy { min-width: 55px; }
-      .install-targets { grid-template-columns: 1fr; }
+      .install-option code { padding-inline: 9px; font-size: 11px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1066,18 +1076,17 @@
   <main id="main">
     <section class="shell hero" id="top">
       <div class="hero-copy">
-        <p class="eyebrow">provider-independent coding agent · desktop + CLI</p>
+        <p class="eyebrow">Local coding agent for macOS and Linux</p>
         <h1>Grow code.<span>With care.</span></h1>
         <p class="hero-lede">
-          Bonsai is a local-first coding agent that can <strong>inspect, plan, edit, run,
-          diagnose, verify, review, remember, and coordinate</strong>. Switch models without
-          losing the conversation, choose how much runs without asking, and run it in your
-          terminal, browser, desktop app, Zed or VS Code.
+          Ask Bonsai to trace a bug, edit the code and run the tests.
+          <strong>Review each change</strong> in the desktop app or your terminal.
+          Switch models mid-conversation and decide which actions need your approval.
         </p>
 
         <div class="hero-actions">
-          <a class="button primary" href="#install">Install the CLI ↓</a>
-          <a class="button secondary" href="#desktop">Bonsai Desktop ↓</a>
+          <a class="button primary" href="#desktop">Get Bonsai Desktop ↓</a>
+          <a class="button secondary" href="#cli">Install the CLI ↓</a>
         </div>
 
         <div class="hero-install">
@@ -1087,7 +1096,7 @@
 
         <div class="hero-meta" aria-label="Platform summary">
           <span>CLI includes web UI</span>
-          <span>macOS + Linux</span>
+          <span>Desktop includes the agent</span>
           <span>24 connections</span>
           <span>18 themes</span>
           <span>Zed + VS Code</span>
@@ -1525,7 +1534,7 @@ Updated the greeting in main.rs and listed the files.
       <div class="section-head reveal">
         <p class="eyebrow">use it your way</p>
         <h2>Interactive when you want it. Scriptable when you need it.</h2>
-        <p>The TUI, headless mode, and editor threads share the same agent, persistence, permissions, budgets, and verification semantics.</p>
+        <p>Desktop, the terminal, the browser and your editor share the same agent, project history and permission rules.</p>
       </div>
 
       <div class="example-tabs reveal" role="tablist" aria-label="Usage examples">
@@ -1634,44 +1643,50 @@ Updated the greeting in main.rs and listed the files.
       </div>
     </section>
 
-    <section class="shell content" id="install">
-      <div class="install-card reveal">
-        <div>
-          <p class="eyebrow">Terminal · Browser · Editor</p>
-          <h2>Install the CLI</h2>
-          <p>The CLI runs the agent directly. No desktop app or background service required. The installer verifies the latest signed CLI release, including prereleases, and puts it in <code>~/.local/bin</code>. Open a new terminal in your project and run <code>bonsai</code> or <code>bonsai web</code>.</p>
+    <section class="shell content" id="install" aria-labelledby="install-title">
+      <div class="install-card">
+        <header class="install-heading">
+          <h2 id="install-title">Install Bonsai</h2>
+          <p>Install either or both. Each includes the agent and updates independently. Both share history, connections and workspace trust.</p>
+        </header>
+        <section id="desktop" aria-labelledby="desktop-title">
+          <h3 id="desktop-title">Bonsai Desktop</h3>
+          <p>Open a folder, choose whether to trust it and connect a provider. The app starts the agent in the background. No terminal setup required.</p>
+          <ul id="desktop-packages" aria-label="Desktop installers">
+            <li data-suffix="aarch64-apple-darwin.dmg"><span>macOS · Apple Silicon · DMG</span></li>
+            <li data-suffix="x86_64-apple-darwin.dmg"><span>macOS · Intel · DMG</span></li>
+            <li data-suffix="x86_64-unknown-linux-gnu.deb"><span>Debian / Ubuntu · x86_64 · DEB</span></li>
+            <li data-suffix="aarch64-unknown-linux-gnu.deb"><span>Debian / Ubuntu · arm64 · DEB</span></li>
+          </ul>
+          <p class="mac-notice">On macOS, Gatekeeper may block this ad hoc signed app because it lacks Apple notarization.</p>
+          <p id="desktop-status">Check <a href="https://github.com/strozynskiw/bonsai/releases">GitHub Releases</a> for available installers.</p>
+          <p class="install-guide"><a href="https://docs.bonsaicode.ai/desktop.html#install">Desktop guide</a> · <a href="https://github.com/strozynskiw/bonsai#install-bonsai-desktop">README</a></p>
+        </section>
+        <section id="cli" aria-labelledby="cli-title">
+          <h3 id="cli-title">Bonsai CLI</h3>
+          <p>Work in a terminal, open the browser UI with <code>bonsai web</code> or connect an editor. The installer verifies the release and puts <code>bonsai</code> in <code>~/.local/bin</code>.</p>
           <div class="install-options">
-            <strong>Prebuilt CLI</strong>
+            <strong>Install the prebuilt CLI</strong>
             <div class="install-option"><code>curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh</code><button class="copy" type="button" aria-label="Copy CLI installer command" data-copy="curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh">copy</button></div>
-            <ul class="install-targets">
+            <ul class="install-targets" aria-label="CLI platforms">
               <li>macOS · Apple Silicon</li>
               <li>macOS · Intel</li>
               <li>Linux · x86_64 (glibc)</li>
               <li>Linux · arm64 (glibc)</li>
             </ul>
-            <strong>Build the CLI from source with Rust</strong>
+            <strong>Build from source with Rust</strong>
             <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.0 --locked</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.0 --locked">copy</button></div>
           </div>
-        </div>
-        <aside class="install-aside" id="desktop" aria-labelledby="desktop-title">
-          <h3 id="desktop-title">Bonsai Desktop</h3>
-          <p>One app includes the local agent. Choose a folder, review workspace trust and connect a provider. No separate CLI required.</p>
-          <ul id="desktop-packages" aria-label="Desktop installers">
-            <li data-suffix="aarch64-apple-darwin.dmg">macOS · Apple Silicon · DMG</li>
-            <li data-suffix="x86_64-apple-darwin.dmg">macOS · Intel · DMG</li>
-            <li data-suffix="x86_64-unknown-linux-gnu.deb">Debian / Ubuntu · x86_64 · DEB</li>
-            <li data-suffix="aarch64-unknown-linux-gnu.deb">Debian / Ubuntu · arm64 · DEB</li>
-          </ul>
-          <a class="button secondary" href="https://github.com/strozynskiw/bonsai#install-bonsai-desktop">Get Bonsai Desktop ↗</a>
-        </aside>
-        <div id="apt" hidden>
-          <h3>Debian and Ubuntu · APT</h3>
-          <p><a href="https://docs.bonsaicode.ai/apt.html#add-the-repository">Add the Bonsai repository once</a>, then install either interface or both. Each includes the same agent and updates through APT.</p>
+          <p class="install-guide">Run <code>bonsai</code> in your project. <a href="https://docs.bonsaicode.ai/getting-started.html#install-the-cli">CLI guide</a></p>
+        </section>
+        <section id="apt" aria-labelledby="apt-title" hidden>
+          <h3 id="apt-title">Debian and Ubuntu</h3>
+          <p><a href="https://docs.bonsaicode.ai/apt.html#add-the-repository">Add the Bonsai repository once</a>, then choose a package below. APT handles future updates.</p>
           <div class="install-options">
-            <div class="install-option"><code>sudo apt install bonsai-cli</code><button class="copy" type="button" aria-label="Copy CLI package command" data-copy="sudo apt install bonsai-cli">copy</button></div>
             <div class="install-option"><code>sudo apt install bonsai-desktop</code><button class="copy" type="button" aria-label="Copy Desktop package command" data-copy="sudo apt install bonsai-desktop">copy</button></div>
+            <div class="install-option"><code>sudo apt install bonsai-cli</code><button class="copy" type="button" aria-label="Copy CLI package command" data-copy="sudo apt install bonsai-cli">copy</button></div>
           </div>
-        </div>
+        </section>
       </div>
     </section>
   </main>
@@ -1999,7 +2014,7 @@ Updated the greeting in main.rs and listed the files.
         if (draft || !/^v\d+\.\d+\.\d+$/.test(tag)) continue;
         const names = new Set(assets.filter(asset => asset.state === "uploaded").map(asset => asset.name));
         const files = rows.map(row => `bonsai-desktop-${tag}-${row.dataset.suffix}`);
-        if (!["desktop-manifest.json", "desktop-manifest.json.sig", ...files].every(file => names.has(file))) continue;
+        if (!["SHA256SUMS", "SHA256SUMS.sig", "desktop-manifest.json", "desktop-manifest.json.sig", ...files].every(file => names.has(file))) continue;
         rows.forEach((row, i) => {
           const link = document.createElement("a");
           link.href = `https://github.com/${repository}/releases/download/${tag}/${files[i]}`;
@@ -2007,7 +2022,10 @@ Updated the greeting in main.rs and listed the files.
           row.replaceChildren(link);
         });
         document.querySelector("#desktop-title").textContent = `Bonsai Desktop ${tag}`;
-        document.querySelector("#desktop .button").textContent = "Installation guide ↗";
+        const notes = document.createElement("a");
+        notes.href = `https://github.com/${repository}/releases/tag/${tag}`;
+        notes.textContent = "release notes and checksums";
+        document.querySelector("#desktop-status").replaceChildren("Before installing, see the ", notes, ".");
         break;
       }
     }
@@ -2025,14 +2043,20 @@ Updated the greeting in main.rs and listed the files.
       }
     }
 
+    function loadInstallOptions() {
+      // Keep the static guide available if either host is unreachable.
+      showAptPackages().catch(() => {});
+      showDesktopDownloads().catch(() => {});
+    }
     if ("IntersectionObserver" in window) {
       const downloads = new IntersectionObserver(([entry]) => {
         if (!entry.isIntersecting) return;
         downloads.disconnect();
-        showAptPackages().catch(() => {});
-        showDesktopDownloads().catch(() => {}); // The static guide remains available.
+        loadInstallOptions();
       });
-      downloads.observe(document.querySelector("#desktop"));
+      downloads.observe(document.querySelector("#install"));
+    } else {
+      loadInstallOptions();
     }
   </script>
 </body>

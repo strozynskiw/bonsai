@@ -1,9 +1,11 @@
 # Architecture
 
-bonsai is a single Rust binary (edition 2024, tokio, ratatui) — deliberately
-a binary crate with no `lib.rs`. This page maps the modules, the startup
-sequence, the agent loop, and the abstractions that hold the system
-together.
+The Rust agent lives in a binary crate (edition 2024, Tokio, ratatui).
+The CLI runs it as `bonsai`. The separate Tauri app under `desktop/`
+ships a private copy named `bonsai-agent`. Each open folder gets its own
+local server. The app and its agent exchange the [workspace trust
+decision](desktop.md#workspace-trust) through private pipes before project
+configuration loads. See [Distribution](distribution.md) for package layout.
 
 ## Module map
 

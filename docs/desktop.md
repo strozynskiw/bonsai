@@ -11,16 +11,18 @@ repository](apt.md#add-the-repository) and install `bonsai-desktop`.
 You can also install Desktop entirely through your graphical software
 installer. The downloaded DEB leaves APT sources unchanged.
 
-For a direct download, choose the `bonsai-desktop-` installer in
-[GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
-Use a release that includes the installer. Older CLI-only tags do not
-provide Desktop. Compare the file's SHA-256 with the release's `SHA256SUMS`
+For a direct download, choose your operating system and processor on the
+[Bonsai Desktop download page](https://bonsaicode.ai/#desktop). You can
+also find the `bonsai-desktop-` installers in [GitHub Releases](https://github.com/strozynskiw/bonsai/releases)
+starting with v0.9.1. Compare the file's SHA-256 with the release's `SHA256SUMS`
 using `shasum -a 256` on macOS or `sha256sum` on Linux.
 
 - **macOS 13+** — Choose `aarch64-apple-darwin.dmg` for Apple Silicon or
   `x86_64-apple-darwin.dmg` for Intel. Open the image, drag **Bonsai** into
-  Applications and eject the image. macOS may block downloaded builds
-  without Developer ID signing and notarization.
+  Applications and eject the image. **The v0.9.1 DMGs contain an ad hoc
+  signed app without Apple Developer ID signing or notarization.** If
+  Gatekeeper blocks it, [build locally](#build-from-source) or use
+  [the CLI](getting-started.md#install-the-cli).
 - **Debian and Ubuntu** — Choose `x86_64-unknown-linux-gnu.deb` for amd64
   or `aarch64-unknown-linux-gnu.deb` for arm64. Open it with the software
   installer, or run `sudo apt install ./filename.deb` from Downloads with

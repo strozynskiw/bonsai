@@ -1,8 +1,9 @@
 # Compatibility and upgrades
 
-This document is the compatibility contract for Bonsai 1.x. The repository has one
-public pre-1.0 release lineage, `v0.1.0-alpha.1`; its persisted config/session shapes
-are frozen under `tests/fixtures/upgrade/v0.1.0-alpha.1/` and tested on every build.
+Bonsai is currently pre-1.0. Desktop and the CLI install independently
+and share one database. Before downgrading, read [upgrade and rollback](#automatic-upgrade-backup-and-rollback).
+The following compatibility commitments apply to 1.x. Fixtures under
+`tests/fixtures/upgrade/v0.1.0-alpha.1/` also cover the original public alpha.
 
 ## 1.x compatibility surface
 
