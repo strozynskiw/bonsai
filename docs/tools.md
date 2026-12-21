@@ -1,39 +1,39 @@
 # Tools
 
-Complete reference for the built-in tools the model can call. Tools are the
-agent's only way to act; every tool declares a static **effect policy** and a
-**parallel policy**, and mutating tools authorize through the same permission
-engine regardless of which tool fired.
+The model acts through tools. Each tool declares an **effect policy** for
+authorization and a **parallel policy** for scheduling.
 
-The coding agent gets a small surface: `read`, `edit`, `write`, `bash`,
-`terminal`, `glob`, `grep`, `agent`, `todowrite`, `tasks`, `skill`, `question`,
-`webfetch`, `recall`, plus the feature tools (`memory_write`,
-`set_session_title`, `start_new_plan`, `peers`). `git`, `project_info`,
-`symbol_search`, `read_region` and `read_symbol` remain on the planning and
-subagent surfaces, and `apply_patch` only for custom subagents that grant it;
-the coding agent uses `bash` and `read` for the same jobs (#265).
+The coding registry includes `read`, `edit`, `write`, `bash`, `terminal`,
+`glob`, `grep`, `todowrite`, `tasks`, `skill`, `question`, `webfetch`,
+`set_session_title` and `start_new_plan`. Depending on configuration it
+also offers `agent`, `websearch`, `recall`, `memory_write` and `peers`.
+Planning and subagent profiles include `git`, `project_info`, `symbol_search`,
+`read_region` and `read_symbol`. The `apply_patch` implementation belongs
+to the custom subagent registry. The list of tools grantable through agent
+frontmatter is narrower and lives in `src/tool/agent/catalog.rs`.
 
-Only the core schemas are sent up front. `webfetch`, `tasks`, `terminal`,
-`question`, `recall`, `memory_write`, `peers`, the `plan_*` tools and every MCP
-tool are listed by name in `discover_tools`, and their schemas load when the
-model asks for them. They stay callable by name the whole time; hiding them
-saves about 900 tokens on every request.
+## `discover_tools`
+
+Search by `query` for a tool name, server or advertised capability such as
+`background jobs`. Up to eight matching schemas load on the next model turn.
+Discovery covers `webfetch`, `tasks`, `terminal`, `question`, `recall`,
+`memory_write`, `peers`, `plan_*` and MCP tools when present. Planning
+exposes `question` and the plan tools up front. Granted tools remain callable
+by name even before discovery. Discovery never expands the registry.
 
 ## Concepts
 
-**Effect policy** — the authorization boundary, declared per tool (a new tool
-cannot compile without one):
+Each tool declares one of these effect policies.
 
 | Policy | Meaning |
 | --- | --- |
-| `ReadOnly` | No side effects beyond reading; never prompts |
-| `LocalState` | Mutates only bonsai-owned state (todos, titles, memory); no external prompt |
+| `ReadOnly` | Reads without changing project state |
+| `LocalState` | Manages Bonsai state and interaction. Code execution such as `terminal send` still requires authorization |
 | `SelfAuthorized` | Builds a typed action plan and authorizes it before the first side effect |
-| `Delegated` | Wrapper grants nothing; the child's own tools enforce their contracts |
+| `Delegated` | The child's tools enforce their own contracts |
 
-**Parallel batching** — non-conflicting calls in one model turn run
-concurrently; conflicting calls serialize. Classification (see
-`src/agent/batching.rs`):
+**Parallel batching** lets non-conflicting calls in one turn run concurrently.
+The scheduler in `src/agent/batching.rs` serializes conflicts.
 
 - `ReadPath` — read-only, conflicts only on overlapping paths.
 - `WritePath` — write-scoped to a path (in yolo these serialize globally).
@@ -41,33 +41,32 @@ concurrently; conflicting calls serialize. Classification (see
   state).
 - `ParallelBash` — `bash` with `parallel:true`/`run_in_background:true`;
   batches only with other parallel bash calls.
-- `Independent` — never conflicts (`git`, `project_info`, `skill`, web tools).
+- `Independent` — no path conflicts (`git`, `project_info`, `skill`, web tools).
 
-Path conflicts are detected by prefix overlap, not exact match. Any call with
+Path conflicts use prefix overlap. Scheduling includes accepted aliases,
+Markdown link targets and each root in a multi-path grep. Any call with
 unparseable arguments, an unknown name, or a matching blocking `PreToolUse`
 hook is serialized defensively.
 
-**Registries.** Four tool registries exist: **coding** (core set up front,
-optional tools through `discover_tools`),
-**planning** (read-only + plan canvas), **smol** (minimal set for cheap
-side-model turns), and per-run **subagent** registries (built-in subagents
-get the read-only core; custom subagents may be granted more — see
-[Agents and modes](agents.md)). Tool ordering on the wire is byte-stable so
-the cached prompt prefix survives restarts.
+**Registries.** Five profiles control tool availability and order.
+**Coding** exposes the core editing tools. **Planning** provides reading and
+the plan canvas. **SMOL** keeps a minimal set for side-model turns.
+**Built-in subagents** get a read-only core. **Custom subagents** can also
+receive explicit grants. Tool ordering stays stable across restarts for
+prompt caching. See [Agents and modes](agents.md).
 
-**Output.** Tool results are `Text`, `Read` (with read evidence),
-`Command`, `Edit {summary, diff}`, `Image`, task/subagent markers, or one of
-two context forms: `TrustedContext` (harness-authored, may become a system
-message — only skills use this) and `UntrustedContext` (framed external data,
-**never** promoted to instructions — web, MCP, recall). Every textual field
-passes secret redaction at a single choke point before the model, the
-transcript, or storage sees it.
+**Output** includes text, images, read evidence, edit diffs, command results,
+usage metadata and activity markers for background work, subagents and waits.
+Skills return `TrustedContext`, which may become instructions. Bonsai frames
+`UntrustedContext` as data, including web, MCP, recall and grep content.
+The normal output path redacts sensitive textual fields before delivery.
 
 ---
 
 ## Reading and navigation
 
-All `ReadOnly`; none prompt. Paths are confined to the project root.
+These tools are `ReadOnly`. Paths normally stay inside the project root.
+Plan turns can also read explicitly attached documentation via `read_docs`.
 
 ### `read`
 Read a file or directory. Files return line-numbered content and record
@@ -82,7 +81,15 @@ of the read-before-write guard. Directories return listings or a tree
   line-by-line and marked as *partial* reads (a partial read does not satisfy
   the write guard); long lines clipped at 4000 chars; directory listings
   capped at 200 entries / 300 tree entries.
-- Images (≤5 MiB) return as `Image`; binary/non-UTF-8 files are rejected.
+- Supported images up to 32 MiB can be read from disk. Bonsai fits the
+  attachment to 5 MiB and 8,000 pixels per side, reporting any downscaling
+  or inability to attach it. SVG files are read as source text.
+
+### `read_docs`
+Use an absolute `path` under a directory attached by the user for the current
+Plan turn. Set `operation` to `list`, `read` or `search`. Search requires
+a regex `pattern`. List and search accept a relative `glob`, and reads accept
+`offset` and `limit`. The attachment expires with the turn.
 
 ### `read_region`
 Read an exact 1-based line range (`path`, `start_line`, `end_line`). Use
@@ -96,7 +103,9 @@ built-in tree-sitter extractors — Rust, TypeScript/JavaScript, Python, Go.
 Regex content search. Params: `pattern` (required), `path` (space-separated
 for multiple), `glob`, `type`, `mode` (`files_with_matches` default,
 `content`, `count`), `multiline`, `limit`, `context_lines` (≤20),
-`max_chars` (default 30,000). Matched files are marked as read.
+`max_chars` (default 30,000). Only visible file contents in `content`
+mode contribute partial read evidence. Counts, paths and files hidden by the
+output cap give no read credit.
 
 ### `glob`
 File-name pattern matching (`pattern` required, `path`, `limit`), sorted
@@ -111,11 +120,13 @@ Output capped at 20,000 chars.
 Read-only git: `op` ∈ `status | diff | log | blame | show`, with `path`,
 `target`, `staged`, `stat_only`, `limit` (log ≤200). Mutation ops are
 rejected — pushes and commits go through `bash` where risk classification
-applies. Never conflicts in batching.
+applies. A path filter can include a deleted file. An empty staged diff
+indicates when unstaged changes remain.
 
 ### `project_info`
 Compact orientation: cwd, ecosystems, git summary, steering files, available
-tools, likely commands. No parameters. Each registry binds its own instance,
+tools, likely commands. Set `include_git: false` to skip Git subprocesses.
+Each registry binds its own instance,
 so a subagent's `project_info` advertises only its own toolset.
 
 ---
@@ -126,12 +137,12 @@ All `SelfAuthorized` through one shared guard: path confinement,
 **read-before-write** (the file must have been read this session, and be
 unchanged since — digest/mtime/length), workspace write-lock acquisition,
 `PreFileWrite`/`PostFileWrite` hooks, then a typed action-plan authorization.
-Only `yolo` autonomy skips these checks. All return `Edit {summary, diff}`
+The read requirement depends on autonomy. Successful mutations return `Edit {summary, diff}`
 so the TUI renders a diff card.
 
 ### `write`
 Create or overwrite one file (`path`, `content`). Creates parent
-directories; overwriting an existing file requires a prior read; emptying a
+directories; overwriting an existing file requires a full, current read when guarded; emptying a
 non-empty file is classified as a truncation effect. Replayed elision markers
 (from compacted history) are rejected as content.
 
@@ -139,11 +150,13 @@ non-empty file is classified as a truncation effect. Replayed elision markers
 Exact-string replacement: single `old_string`/`new_string`, an `edits` array
 applied atomically, or `replace_all`. Empty `new_string` deletes text. Rich
 recovery paths repair near-miss matches and common argument mistakes.
+Targeted changes preserve partial coverage until the whole file is read.
 
 ### `apply_patch`
 One V4A patch (`*** Begin Patch` … `*** End Patch`) creating/updating/moving/
 deleting several files atomically — if any hunk fails, nothing is written.
-Updated files must have been read. Serializes globally in batching.
+The guard accepts a partial read for targeted updates. Deleting a file
+requires a full, current read. Patch calls serialize globally.
 
 ---
 
@@ -154,7 +167,7 @@ Execute a shell command from the project root (or `workdir` within it) with
 persistent shell state (`cd` carries over between calls).
 
 - Params: `command` (required), `timeout` (1–900 s; defaults 45 foreground /
-  900 background), `workdir`, `run_in_background`, `interactive`, `parallel`.
+  900 background or interactive), `workdir`, `run_in_background`, `interactive`, `parallel`.
 - **Risk-classified per command**, not per tool: each command (and every
   segment, substitution, and redirect inside it) is classified into
   read-only/low/medium/high/destructive, then gated by the current
@@ -169,25 +182,27 @@ persistent shell state (`cd` carries over between calls).
   persistent cwd. `interactive: true` allocates a PTY and returns a `pty-N`
   id (see `terminal`). An `escape_sandbox` argument requests a one-off,
   user-approved unconfined run (foreground only; never persisted).
-- `cat`/`head`/`tail`/`grep` invocations mark their targets as read, feeding
-  the read-before-write guard.
+- Recognized simple `cat` commands can record full coverage. `head`, `tail`
+  and `grep` contribute partial evidence for their file operands.
 
 ### `terminal`
 Control the interactive PTYs started by `bash interactive:true`:
-`action` ∈ `list | read | send | resize | interrupt | stop`, with `input`
-(≤8 KiB, secret-looking input refused), `append_enter`, `rows`/`cols`,
-`terminal_id`. PTY output is redacted and framed as untrusted command data.
+`action` ∈ `list | read | wait | send | resize | interrupt | stop`.
+Supply `terminal_id` for every operation except `list`. Send accepts `input`
+(≤8 KiB, secret-looking input refused) and `append_enter`. Resize accepts
+`rows` and `cols`. Wait accepts `observed_version`, `output_threshold` and
+`wait_seconds` up to 60. PTY output is redacted and framed as untrusted command data.
 A resumed session marks previously running PTYs as lost rather than
 pretending to reattach.
 
 ### `tasks`
 List/wait/tail/stop background work: `bg-N` bash tasks, `pty-N` terminals,
-and `sub-N` background subagents. In the interactive TUI, waiting on a
+and `sub-N` background subagents. Only Bash and terminal tasks support
+`stop`. Waits reject `wait_seconds` above 60. In the interactive TUI, waiting on a
 concrete `bg-N` parks atomically at its current semantic version and wakes the
 model once when the process finishes; output progress continues in the TUI
 without provider turns. `output_threshold` can request an earlier semantic
-wake. Headless waits and interactive-terminal deadlines accept
-`wait_seconds` ≤60 per call.
+wake.
 
 ---
 
@@ -208,32 +223,40 @@ usage and delegated read evidence. Subagents cannot spawn subagents. See
 
 ## Planning, state, and interaction
 
-All `LocalState`, serialized, unprompted.
+These tools coordinate session state and user interaction.
 
 ### `todowrite`
-Replace the agent's task list (`todos` array with content + status). Renders
-in the TODO sidebar.
+Replace the full `todos` array, preserving tasks you want to keep. Each item
+needs nonblank `content` and a `status` of `pending`, `in_progress`,
+`completed` or `cancelled`. At most one item can be `in_progress`. The
+tool reports dropped unfinished work and skips identical updates.
 
 ### `question`
-Ask the user a multiple-choice question (`question`, `header`, `options` of
-2–4 `{label, description}`, `allow_multiple`) and block for the answer. In
-headless mode this fails instead of blocking.
+Supply `question` and 2–4 `options` with distinct, nonblank `label` values
+and optional `description` text. Use `header` for a short title and
+`multi_select` for multiple answers. `wait_for_answer` defaults to true
+outside goal mode. On timeout, Bonsai assumes `recommended_index` (zero-based,
+default 0). `timeout_seconds` accepts 1–3600 and defaults to 60 in goal mode.
+An assumed answer never grants permission.
 
 ### `set_session_title`
-Set the session title (3–8 words) with an `episode_action` hint
-(`new_topic` closes the current [task episode](context.md#task-episodes);
-`same_topic` continues it).
+Set a distinct, nonempty `title` of at most 80 characters, usually 3–8 words.
+Use `episode_action: new_topic` to close the current
+[task episode](context.md#task-episodes) for a new goal or `same_topic`
+to rename the current one.
 
 ### `peers`
 Inter-agent coordination between concurrent bonsai sessions in the same
 project: `list`, `send` (bounded, redacted, rate-limited), `wake_when_done`,
-`claim`/`release` advisory claims. See [Sessions](sessions.md#peer-sessions).
+`claim`/`release` advisory claims. Include `session_id` for a direct message
+or a wake request. Omitting it on `send` broadcasts to all peers. See [Sessions](sessions.md#peer-sessions).
 
 ### `memory_write`
-Save/update/forget a durable fact in the [memory](memory.md) stores
-(`action`, `tier` user/project, `type`, `name`, `summary` ≤160 chars,
-`body`). Auto-approved — writes are confined to the two memory directories
-and always surfaced as a diff.
+Use `action: save` with `tier` (`user` or `project`), `type`, `description`
+(≤160 chars) and `body`. Pass an existing `name` to update an entry.
+Saves return a diff. Use `action: forget` with `name` to delete an entry.
+An explicit tier confines deletion to that store. When both stores have
+the same name, the tier is required. See [Memory](memory.md).
 
 ### `recall`
 Page archived context back in: `{episode: N}` restores an archived episode's
@@ -253,9 +276,10 @@ The lever a coding turn uses to start fresh planning work on the plan canvas.
 Absent from the planning profile, subagents, and SMOL.
 
 ### `goal_complete` (only while a goal is active)
-Claim that the active [goal](slash-commands.md#persistent-goals) is complete,
-with brief `evidence`. Called alone, after all other work; the completion gate
-still checks outstanding work and verification before the goal closes.
+Call alone after all other work to claim completion of the active
+[goal](slash-commands.md#persistent-goals). Supply nonblank `evidence` up to
+4,096 characters. The completion gate checks outstanding work and verification
+before the goal closes.
 
 ### Plan-canvas tools (planning registry only)
 Four `plan_*` tools maintain the live plan canvas:
@@ -264,11 +288,10 @@ Four `plan_*` tools maintain the live plan canvas:
 | --- | --- |
 | `plan_replace_draft` | write the whole draft atomically: title, sections (with a non-empty `Implementation details`), and flat tasks or phases; review findings are preserved |
 | `plan_patch_section` | `replace`, `append`, `prepend`, `replace_text`, `remove`, `move` one section by heading |
-| `plan_tasks` | `insert` (optionally into a phase), `update`, `remove`, `check`, `uncheck` a task; `remove_phase`, `move_phase` |
+| `plan_tasks` | `insert` (requires `phase` for a phased plan), `update`, `remove`, `check`, `uncheck` a task; `remove_phase`, `move_phase` |
 | `plan_findings` | `add`, `associate` (link to a task), `resolve` a review finding; findings are kept on record, never deleted |
 
-Each call names one `operation`; missing operands are rejected with the field
-name. Phases enter through `plan_replace_draft`'s phased form. Review mode gets
+Calls that select an `operation` report missing operands by field name. Phases enter through `plan_replace_draft`'s phased form. Review mode gets
 `plan_findings` only. Plans never hold open questions (ask with `question`
 instead); a legacy canvas that still has some is cleared by the next
 `plan_replace_draft`.
@@ -293,8 +316,10 @@ Each site's `robots.txt` is read once per session and honored for the
 clear message. A missing or unreadable `robots.txt` allows the fetch.
 
 ### `websearch` (aliases `web_search`, `WebSearch`)
-Search via Brave, Tavily, or SearXNG (`query` ≤400 chars, `count` ≤10,
-`domains` filter ≤8). Returns bounded titles/URLs/dates/snippets. Search
+Search via Brave, Tavily, or SearXNG (`query` ≤400 chars and ≤50 words,
+`count` 1–10, `include_domains` ≤8). Use `freshness` for an age filter
+(`any`, `day`, `week`, `month` or `year`) and `provider` to override the
+configured default. Returns bounded titles, URLs, dates and snippets. Search
 never implicitly fetches result pages — the search-provider domain and each
 source domain get separate network permission checks. Provider selection:
 Brave → Tavily → SearXNG, or `BONSAI_WEB_SEARCH_PROVIDER` explicitly. See
@@ -320,9 +345,9 @@ collision with a built-in visibly degrades that server rather than shadowing.
 
 | Class | Tools |
 | --- | --- |
-| `ReadPath` | read, read_region, read_symbol, glob, grep, symbol_search; read-only `agent` delegations |
-| `WritePath` | write, edit (→ `GlobalWrite` in yolo or without a canonical `path` argument) |
-| `GlobalWrite` | apply_patch, bash (default), terminal, todowrite, set_session_title, tasks, peers, question, memory_write, recall, start_new_plan, goal_complete, all `plan_*`, write-capable/unresolvable `agent`, unparseable/unknown calls, blocking-hook-matched tools |
+| `ReadPath` | read, read_region, read_symbol, read_docs, glob, grep, symbol_search; read-only `agent` delegations |
+| `WritePath` | write, edit (→ `GlobalWrite` in yolo or without a resolvable path) |
+| `GlobalWrite` | discover_tools, apply_patch, bash (default), terminal, todowrite, set_session_title, tasks, peers, question, memory_write, recall, start_new_plan, goal_complete, all `plan_*`, write-capable/unresolvable `agent`, unparseable/unknown calls, blocking-hook-matched tools |
 | `ParallelBash` | bash with `parallel:true` or `run_in_background:true` |
 | `Independent` | project_info, git, skill, webfetch, websearch |
 

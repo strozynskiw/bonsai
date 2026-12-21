@@ -14,6 +14,9 @@ Each skill is a directory containing a `SKILL.md` with YAML frontmatter:
 ---
 name: deploy
 description: Build, verify, and publish this project
+activation:
+  markers: [Cargo.toml]
+  extensions: [rs]
 ---
 Follow the repository release runbook. Stop before an external write unless it is
 authorized by the current permission policy.
@@ -21,15 +24,17 @@ authorized by the current permission policy.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `name` | yes | matches the directory name |
-| `description` | yes | the one-liner shown in the index and `/skills` |
-| `activation` | no | `{ markers = [...], extensions = [...] }` — the skill is active if any marker file exists at the project root **or** any file with a listed extension exists in the tree; omitted = always active |
+| `name` | yes | use the directory name, on one line, without surrounding whitespace or `#` |
+| `description` | yes | nonblank routing hint shown in the index and `/skills` |
+| `activation` | no | any root marker or matching extension in the bounded project scan activates the skill. Omit for unconditional activation |
 | `allowed-tools`, `model`, `effort` | recognized | **rejected** — a skill declaring them is skipped rather than silently un-enforced |
 
-Bodies are capped at 16 KiB. Unknown frontmatter keys are ignored
-(cross-tool compatibility).
-Required string fields reject YAML null values (`null`, `~`, or an empty value).
-Quote `"null"` or `""` when that literal text is intended.
+The instruction body must contain text and is capped at 16 KiB. Unknown
+frontmatter keys are ignored for compatibility. Required strings reject
+YAML nulls (`null`, `~` or an empty value). Quote `"null"` to use the word
+literally. For a disk-based skill the loaded instructions identify the
+directory containing `SKILL.md` as the base for relative links and scripts.
+Loading a skill grants no extra filesystem or execution permissions.
 
 ## Discovery and precedence
 
@@ -41,17 +46,15 @@ skills activate only after the workspace is trusted and bonsai restarts.
 
 ## Built-in skills
 
-Twelve built-ins ship in the binary:
+Two skills ship in the binary and are active by default.
 
-- **`customize`** and **`provider-setup`** — always active. They teach the
-  agent every bonsai extension surface ("add my Ollama models", "make me a
-  darker theme", "write a deploy skill"); their examples are CI-checked
-  against the real schemas so they can't drift from the binary.
+- **`customize`** covers agents, themes, hooks, MCP, memory, skills and settings.
+- **`provider-setup`** covers connections, models, local endpoints and credentials.
 
-There are no built-in language style guides: current models write idiomatic
-code without them, and project conventions belong in the project's own
-steering files or skills. A project or global skill can still carry an
-`activation` rule to scope itself to matching projects.
+Bonsai's own checkout adds four contributor workflows under `.agents/skills/`.
+Use `add-bonsai-provider` for catalog integrations, `refresh-models` to audit
+bundled data, `verifier-tui` for isolated terminal checks and `verifier-web`
+for the server, browser and desktop fixtures. These require project trust.
 
 ## How the model uses skills
 
