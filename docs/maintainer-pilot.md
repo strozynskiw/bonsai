@@ -1,0 +1,189 @@
+# Maintainer first use and return pilot
+
+Use this protocol for [#275](https://github.com/strozynskiw/bonsai/issues/275).
+The preparation in [#258](https://github.com/strozynskiw/bonsai/issues/258)
+includes one synthetic rehearsal below. No external participant has been
+counted. Run the later issue-to-PR study separately.
+
+## Before the session
+
+Recruit five external maintainers who have two real, reproducible bugs,
+an existing coding harness and permission to use both tools on their
+chosen project. Use their usual terminal or editor on a supported host.
+Set a 60-minute limit per tool and agree on a provider spend limit with
+the participant. Let them choose an approved provider. Do not collect
+credentials, provision access on their behalf or share a workspace.
+
+Read this consent request before observing anything.
+
+> We want to see where setup, verification and recovery get difficult.
+> Participation is optional. You can pause, skip a question or stop at
+> any time. We will take anonymous timing and outcome notes only. We
+> will not record your screen, prompts, repository, code or credentials.
+> Your tools may send project data to the providers you choose. Use only
+> approved data and pause sharing for sign-in. We will delete individual
+> notes within 30 days after the follow-up. You can request deletion
+> before aggregation using your participant code. May we observe and
+> take notes? May we include your results in a public aggregate? May we
+> contact you once in 14 days?
+
+Record each answer separately. Without observation consent, stop.
+Use codes P1 through P5 in an access-restricted study folder. Store any
+follow-up contact separately, delete it after follow-up and remove notes
+on withdrawal. Do not capture raw output, private paths, names, quotations
+or screenshots. Report only consented aggregates, suppress identifying
+combinations and show missing or withheld counts. Do not infer success
+from missing data. Pause on accidental disclosure, stop recording notes
+and remove the exposed detail before resuming with permission.
+
+### Pair the tasks
+
+Choose two independent bugs of comparable scope in the same project.
+Match affected layers, expected file count, build time, test difficulty
+and prior familiarity. Avoid shared fixes and tasks already solved by
+the participant. Agree on expected behavior and an independent check
+for each **before** assigning tools. Run each check on its starting
+checkout and confirm the expected failure. Keep the check outside the
+agent's writable scope or verify its original bytes before grading.
+Use isolated copies with the agreed starting revision and dirty state.
+Keep sources and the mapping from local fixture labels to revisions
+with the maintainer. Record only non-sensitive labels on the sheet.
+
+Flip a coin to assign bug A to Bonsai or the existing harness. Alternate
+which tool goes first by participant number. If either baseline passes,
+the tasks share a solution or the setup differs materially, replace the
+pair before starting. If a pair cannot be completed, keep the single
+observation and mark paired comparison missing.
+
+## Observe without directing
+
+1. Give the participant the public [getting-started guide](getting-started.md)
+   and the agreed task. Say “Use this tool as you normally would to fix
+   the bug. Tell me when the change is ready for independent verification.”
+   Start the first-use clock at installation. Record a separate task clock
+   once the tool is ready for each bug. Include sign-in time without
+   observing secrets. Pause both clocks for non-study interruptions.
+2. Observe installation, launch, authorization, model selection, trust and
+   sandbox choices, the first edit and any confusion. Participants may
+   consult public docs independently. Repeating the task verbatim, fixing
+   an observer timer or asking “What did you expect?” is neutral. Suggesting
+   a command, setting, prompt, file or diagnosis, or taking over, is coaching.
+   Timestamp first help and mark the task assisted even if it later passes.
+3. On each proposed diff, have the maintainer run the pre-agreed independent
+   check on the current bytes. Count time to first verified diff only when
+   the diff addresses the expected behavior, preserves unrelated edits and
+   passes that check. A successful prompt, passing old result or model claim
+   is insufficient. Recheck after further edits. Record failures and timeouts.
+   Time active human review of diffs, evidence and corrections separately
+   from tool waits, installation and unattended test execution for both tools.
+4. After grading, use a disposable copy for a recovery exercise. Interrupt
+   after an edit, inspect the partial diff, add an unrelated local change,
+   resume and recheck. Confirm the local change survives. If using an editor,
+   observe a denied action and cancellation, whether work actually stops,
+   and whether a fresh permission is requested on retry. Record unavailable
+   features explicitly. Never rewind a participant's real checkout.
+5. Stop immediately for unauthorized access, secret exposure, unexpected
+   destructive commands, changes outside the copy, a spend limit, withdrawal
+   or uncertainty about safety. Stop at the time limit. Preserve a safe copy
+   for the maintainer and log the blocker without sensitive detail. Do not
+   bypass safeguards or count an unfinished attempt as a pass.
+
+## Blank observation sheet
+
+Copy once per participant. Use elapsed minutes and mark unknown or N/A.
+
+```text
+Code ___   Day 0 ___   Day 14 due ___   Observe ___  Aggregate ___  Contact ___
+Host family ___   Terminal/editor ___   Approved provider/model ___
+Spend cap ___   Tool order ___   Random assignment ___   Pair rationale ___
+                                            Bonsai       Existing harness
+Version / installation method               ___          ___
+Bug label / starting snapshot / dirty state ___          ___
+Expected behavior / independent check label ___          ___
+Baseline failed as expected                 ___          ___
+Installation to ready / authorization       ___          ___
+Task to first edit / task to verified diff  ___          ___
+First-use start to verified diff            ___          ___
+First confusion and time / first help       ___          ___
+Coaching given / unaided verified change    ___          ___
+Independent check and final recheck         ___          ___
+Active review minutes / corrections         ___          ___
+Unrelated changes preserved / recovery      ___          ___
+Editor permission denial / cancel / retry   ___          ___
+Failure, blocker, timeout or safety stop    ___          ___
+```
+
+## Day 14 and decision
+
+At the end of day 0 invite a second real task without requiring any tool
+choice. On day 14 ask those who consented, “Was another real task available
+within 14 days? Which tool did you actually use for it, and why? Did you
+start work on that task in Bonsai? What got in the way?” Count a return
+only for actual use on another real task within the window. A launch,
+the practice recovery and continued work on the first bug do not count.
+
+```text
+Code ___   Response received ___   Opportunity yes/no/unknown ___
+Day of second task ___   Tool chosen ___   Bonsai used within 14 days ___
+Reason category ___   Blocker ___   Missing/withheld ___
+```
+
+Publish using this blank aggregate template. Keep the denominator fixed
+and distinguish missing responses from explicit choices.
+
+```text
+Round ___   Consented observations __/5   Withheld or missing __/5
+Unaided verified __/5   Assisted __/5   Unfinished __/5
+Median first-use minutes ___ (n=__)   Median task-only minutes ___ (n=__)
+Paired active review minutes, median within-pair difference ___ (pairs=__)
+First confusion ___   Recovery failures ___   Editor observations ___
+Returned __/5   Other tool only __/5   No opportunity __/5
+Missing/withheld follow-up __/5   Reasons ___   Blockers ___
+Decision ___   Limits ___   Next action and owner ___
+```
+
+Proceed only with **at least 4/5 unaided verified changes and 3/5 returns**.
+If first use falls short, address the blocking step before expanding.
+If initial success is strong but maintainers prefer their existing tool,
+revisit direction before further investment in #29, #47 or #49. If missing
+responses or lack of opportunity prevent a decision, report insufficient
+evidence and hold expansion. Keep synthetic runs out of every count.
+
+## Synthetic rehearsal only
+
+From a repository checkout on a supported host with Git, stable Rust,
+Python 3, curl, tar and Ed25519-capable OpenSSL, run the following in a
+fresh shell. The installer uses the public release. The test uses a
+loopback scripted provider with synthetic credentials and temporary homes.
+No personal provider account is required.
+
+```sh
+set -eu
+pilot=$(mktemp -d)
+HOME="$pilot" BONSAI_INSTALL_DIR="$pilot/bin" BONSAI_VERSION=v0.8.2 \
+  BONSAI_NO_MODIFY_PATH=1 sh ./install.sh
+HOME="$pilot" "$pilot/bin/bonsai" --version
+HOME="$pilot" "$pilot/bin/bonsai" --help >"$pilot/help.txt"
+HOME="$pilot" "$pilot/bin/bonsai" completions bash >"$pilot/bonsai.bash"
+bash -n "$pilot/bonsai.bash"
+BONSAI_SURFACE_BINARY="$pilot/bin/bonsai" cargo test --locked --test surface_smoke \
+  interrupted_fix_resumes_verifies_and_rewinds -- --exact --nocapture
+```
+
+Confirm **one test** ran. The [fixture](../eval/fixtures/interrupted-fix/)
+uses a staged producer with an unstaged annotation and an untracked consumer.
+The scripted edit is interrupted after updating the producer. The independent
+Python check must fail before and after the partial change, pass on resume
+and fail on rewind. A second rewind must recover the initial bytes and
+index and keep the unrelated file. Remove the disposable install when done.
+
+**Completed sample sheet, synthetic S0, 2026-12-21.** macOS arm64 terminal,
+signed v0.8.2 binary installed to a private directory in 3.69 seconds.
+Signature, hashes, version, help and Bash completion syntax passed.
+The installer explained the temporary PATH requirement. Scripted local
+authentication only. The public-field repair above passed the independent
+check and both rewinds preserved user changes. The test process took 1.30 s
+excluding compilation. First verified diff time was not instrumented.
+No blocker or safety stop. Consent, coaching, human review time, editor
+prompts, paired harness and return are N/A. No conclusion about real setup,
+authentication or adoption follows from this rehearsal.

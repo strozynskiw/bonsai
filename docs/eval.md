@@ -27,6 +27,9 @@ resumed turn. A second rewind restores the interrupted turn's original bytes,
 index and conversation. Other harnesses can run the same grader in the
 fixture workspace when comparing resume and fresh restart.
 
+The [maintainer pilot guide](maintainer-pilot.md) uses this fixture for a
+synthetic rehearsal and keeps it separate from participant outcomes.
+
 ## Experimental language matrix
 
 Run `cargo run --locked -- eval --suite eval/suites/language_acceptance.toml --qualification --mode mock --out target/qualification`
