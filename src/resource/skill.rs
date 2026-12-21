@@ -62,13 +62,17 @@ impl SkillDef {
         let mut out = String::new();
         out.push_str(&format!("# Skill: {}\n", self.name));
         match self.provenance {
-            Provenance::Global { .. } => out.push_str(
-                "(Loaded from your global ~/.bonsai skills — not part of this project's git history.)\n",
-            ),
-            Provenance::Builtin => out.push_str(
-                "(Built-in bonsai skill, active because this project matches its activation rules.)\n",
-            ),
+            Provenance::Global { .. } => out.push_str("(Loaded from your global bonsai skills.)\n"),
+            Provenance::Builtin => out.push_str("(Built-in bonsai skill.)\n"),
             Provenance::Project { .. } => {}
+        }
+        if !self.is_builtin()
+            && let Some(dir) = self.source_path.parent()
+        {
+            out.push_str(&format!(
+                "Resolve relative skill resources from {:?}.\n",
+                dir
+            ));
         }
         out.push_str(
             "(Trusted project instructions loaded on demand. Follow them for this task.)\n\n",
@@ -525,7 +529,17 @@ fn parse_skill(
     let content = std::fs::read_to_string(&resource.path)?;
     let Parsed { frontmatter, body } = parse_frontmatter::<SkillFrontmatter>(&content)?;
     frontmatter.validate_supported_capabilities()?;
+    let name = &frontmatter.name;
+    anyhow::ensure!(
+        !name.is_empty() && name.trim() == name && !name.contains(['\r', '\n', '#']),
+        "skill name must be a nonempty single line without surrounding whitespace or #"
+    );
+    anyhow::ensure!(
+        !frontmatter.description.trim().is_empty(),
+        "skill description is empty"
+    );
     let (body, truncated) = cap_body(body);
+    anyhow::ensure!(!body.trim().is_empty(), "skill instructions are empty");
     let def = SkillDef {
         name: frontmatter.name,
         description: frontmatter.description,
@@ -559,6 +573,11 @@ mod tests {
         let skill = registry.get("deploy").expect("deploy skill");
         assert_eq!(skill.description, "Ship the release");
         assert_eq!(skill.body, "Run the deploy script.");
+        assert!(
+            skill
+                .render_for_context()
+                .contains(&format!("{:?}", root.path().join(".bonsai/skills/deploy")))
+        );
         assert!(!skill.is_global());
     }
 
@@ -598,6 +617,29 @@ mod tests {
         let registry = SkillRegistry::load_from(root.path(), home.path());
         assert!(registry.get("broken").is_none());
         assert!(registry.get("ok").is_some());
+    }
+
+    #[test]
+    fn skips_unusable_skills_without_shadowing_builtins() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home = tempfile::TempDir::new().unwrap();
+        for (folder, name, description, body) in [
+            ("blank", " ", "desc", "body"),
+            ("multi", "one\\ntwo", "desc", "body"),
+            ("comment", "name#comment", "desc", "body"),
+            ("empty", "empty", " ", "body"),
+            ("customize", "customize", "desc", "  "),
+        ] {
+            write(
+                &root
+                    .path()
+                    .join(format!(".bonsai/skills/{folder}/SKILL.md")),
+                &format!("---\nname: \"{name}\"\ndescription: \"{description}\"\n---\n{body}"),
+            );
+        }
+        let registry = SkillRegistry::load_from(root.path(), home.path());
+        assert!(!registry.has_user_skills());
+        assert!(registry.get("customize").unwrap().is_builtin());
     }
 
     #[test]
@@ -870,7 +912,8 @@ mod tests {
         let skill = registry.get("g").unwrap();
         assert!(skill.is_global());
         let rendered = skill.render_for_context();
-        assert!(rendered.contains("global ~/.bonsai skills"));
+        assert!(rendered.contains("global bonsai skills"));
+        assert!(rendered.contains(&format!("{:?}", home.path().join("skills/g"))));
         assert!(rendered.contains("the body"));
     }
 
