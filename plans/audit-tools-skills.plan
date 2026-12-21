@@ -1,0 +1,204 @@
+# Bonsai tool and skill review
+
+20 December 2026 · Audited by the `/code-audit` skill
+
+## Summary
+
+The review covered the 30 descriptors in `src/tool/profile.rs`, their five
+registry profiles, discovery, active goals, extension dispatch and six skills.
+The highest risks were loss of unseen file content, deleting the wrong memory
+and unintentionally broadcasting a message. The findings below describe the
+original behavior and the fixes in the working tree. Line ranges refer to the
+revised files.
+
+## Critical (2)
+
+### Partial reads could authorize destructive file changes
+
+**Correctness · M** — `src/tool/apply_patch.rs:L1000-L1014`,
+`src/tool/file_mutation.rs:L136-L180` and `L303-L366`
+
+Patch deletion used the targeted edit guard. A successful targeted edit could
+also give an incomplete read full coverage. Deletion now checks the entire
+current baseline. Edits carry forward full coverage only for the version
+already read. Tests check stale deletes, partial reads and multi-file failure.
+
+### Forget could remove a memory from the wrong tier
+
+**Data integrity · S** — `src/tool/memory_write.rs:L26-L41` and `L125-L151`
+
+Forgetting by name ignored the tier. Explicit requests now use exact lookup.
+An ambiguous name requires a tier, and misspelled fields fail before deletion.
+
+## High (5)
+
+### A mistyped recipient could turn a direct message into a broadcast
+
+**Privacy · S** — `src/tool/peers.rs:L20-L31` and `L692-L723`
+
+Unknown fields were discarded before deciding whom to contact. The schema
+and parser now reject them. Omitting `session_id` deliberately still broadcasts.
+
+### Search could give credit for hidden results
+
+**Correctness and performance · M** — `src/tool/grep.rs:L420-L511` and
+`L647-L715`, `src/tool/read_region.rs:L319-L344`, `src/tool/read.rs:L308-L352`
+
+Grep buffered matching lines and recorded files before truncating output.
+The content sink now stops at the character budget. Only visible file
+content supplies partial evidence. A failed read or an empty window past EOF
+also leaves no new read credit.
+
+### Search followed file symlinks during directory walks
+
+**Path handling · S** — `src/tool/search.rs:L179-L202`
+
+A metadata lookup followed individual links even with directory traversal
+configured to skip links. The walker now checks entry types directly and
+disables following links at the walk root. A Unix test covers both link kinds.
+
+### Batching could miss a conflicting path
+
+**Concurrency · M** — `src/agent/batching.rs:L250-L285`,
+`src/tool/arg_repair.rs:L219-L256`, `src/agent/tests/batching.rs:L325-L366`
+
+The scheduler interpreted fewer argument forms than dispatch. It now covers
+path aliases, Markdown link targets, double-encoded arguments and both
+literal and whitespace-separated grep roots. Disjoint paths remain parallel.
+
+### The TUI helper could use shared state and shut down unrelated sessions
+
+**Isolation · M** — `.agents/skills/verifier-tui/tui.sh:L14-L68` and
+`.agents/skills/verifier-tui/smoke-execution-modes.sh:L1-L11`
+
+The tmux helper now launches through `e2e/verifier.sh` and stops only its
+named session. The smoke script delegates to the maintained execution-mode
+case. The guide uses the actual Ask marker and JSON key escapes.
+
+## Medium (7)
+
+### Patch placement and line endings could change unintended text
+
+**Correctness · M** — `src/tool/apply_patch.rs:L343-L412` and `L615-L631`
+
+Explicit EOF markers anchor the final occurrence. Fuzzy matching respects
+the search cursor. Updates retain CRLF in CRLF files and preserve a lone
+blank line. Create and replacement paths reject replayed omission markers.
+
+### Wait and interaction inputs disagreed with the advertised behavior
+
+**Validation · S** — `src/tool/tasks.rs:L162-L180`,
+`src/tool/terminal.rs:L330-L336`, `src/tool/question.rs:L122-L151`,
+`src/tool/plan.rs:L394-L414`
+
+Waits reject durations over 60 seconds consistently. Questions reject empty
+and duplicate labels. Inserting a task into a phased draft requires the phase
+before the draft changes.
+
+### Git output could misidentify a line author or hide changes
+
+**Correctness · M** — `src/tool/git.rs:L175-L193`, `L317-L331` and
+`L398-L458`, `src/tool/project_info.rs:L330-L370`
+
+Line porcelain supplies author details for repeated commits. Diff supports
+deleted paths and reports remaining unstaged changes. Detached checkouts
+retain their Git summary.
+
+### Discovery missed advertised phrases and mixed-case names
+
+**Usability · S** — `src/tool/discovery.rs:L50-L78` and `L154-L192`,
+`src/tool/registry_assembly.rs:L861-L906`
+
+Discovery searches the advertised capability labels and preserves the exact
+MCP wire name. Registry tests check descriptions, required fields, item
+schemas and bounds alongside effect and batching policies.
+
+### Skill guides and examples had drifted from their runtime
+
+**Documentation and validation · M** — `src/resource/skill.rs:L63-L79` and
+`L526-L552`, `src/resource/drift_tests.rs:L89-L117`,
+`skills/builtin/customize/SKILL.md:L114-L186`,
+`skills/builtin/provider-setup/SKILL.md:L22-L73`,
+`.agents/skills/add-bonsai-provider/SKILL.md:L18-L45`
+
+The guides now use grantable tools and documented catalog, discovery and
+authentication paths. The loader rejects unusable definitions and identifies
+the base directory for references. Tests load contributor skills and verify
+agent examples against the real grant list.
+
+### Catalog audit could silently substitute stale data
+
+**Reliability · M** — `.agents/skills/refresh-models/audit.py:L123-L170`
+and `L293-L340`
+
+A forced refresh now fails when fresh metadata is unavailable. Invalid input
+exits with status 2. Live coverage requires current, well-formed rows for the
+requested connection. Offline tests cover foreign targets and exclusions.
+
+### Web verification could pass after a failed request
+
+**Reliability and isolation · M** — `.agents/skills/verifier-web/web.sh:L165-L232`
+and `L261-L280`, `.agents/skills/verifier-web/checks/launcher.sh:L1-L56`
+
+The launcher checks the API authority, propagates HTTP and transport errors,
+removes temporary headers, isolates the scratch shell and stops processes
+after a failed start. A separate smoke check exercises these behaviors
+without replacing an existing verification run.
+
+## Low (2)
+
+### CI checked only the first shell script in each syntax command
+
+**Testing · S** — `.github/workflows/rust.yml:L33-L41`, `L80-L90` and `L190-L204`
+
+Bash treats additional script names after the first as arguments. Each script
+now gets its own syntax check. CI also runs the offline model tests, the
+launcher regression and the TUI execution-mode case.
+
+
+
+### Reference pages described obsolete parameters and skill counts
+
+**Documentation · S** — `docs/tools.md:L6-L23` and `L199-L267`,
+`docs/skills.md:L11-L57`
+
+The reference now separates project workflows from the two bundled skills
+and documents deferred tools, Plan attachments, evidence, waits, questions,
+memory, peer targeting and search filters.
+
+## Already tracked
+
+The permission engine, autonomy levels and sandbox review are covered in
+[the permissions audit](audit-permissions.plan). This review kept the
+existing authorization policy and registry grants. It used offline and
+loopback fixtures for verification. Live provider integration and native
+desktop behavior remain outside those checks.
+
+## Verification
+
+- The final `cargo test --locked` run passed 5,482 tests, including integration
+  tests. The suite marked 13 tests ignored. macOS printed pasteboard warnings
+  during the run, with no test failures.
+- All 78 focused Rust regressions passed. The first complete run detected a
+  stale description in the synthetic stream fixtures. After regeneration,
+  the tools, retry and cancellation replays passed. A byte comparison verified
+  that only the discovery query description changed in those three files.
+- Formatting, Clippy across all targets and features with warnings denied,
+  ShellCheck, actionlint and Git whitespace checks passed.
+- All six skill definitions passed frontmatter validation. All 11 offline
+  model audit tests passed. The repository test also loaded contributor
+  skills through Bonsai without body truncation.
+- All 48 web module checks passed against both source and compiled assets.
+  The asset builder checks and isolated launcher smoke test passed.
+- The rebuilt server used a loopback mock to run two reads, grep and glob.
+  The exported transcript contained the expected untrusted grep frame.
+  The same session switched to planning and produced a two-phase draft.
+- The real TUI passed the execution-mode smoke case. Stopping the helper
+  left an unrelated session on the same tmux socket running.
+
+## Recommended refactoring order
+
+1. Preserve the full-read and exact-tier regressions whenever changing mutations.
+2. Keep scheduling and read evidence aligned with accepted arguments and visible output.
+3. Validate registry contracts and skill examples alongside tool changes.
+4. Exercise each verifier with its isolated smoke check when its launcher changes.
