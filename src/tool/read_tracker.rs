@@ -20,12 +20,8 @@ pub struct ReadState {
     /// time so an in-place edit that preserves length and mtime granularity can
     /// still be detected as a change.
     pub file_digest: Option<blake3::Hash>,
-    /// Whether the read is treated as covering the entire file. Only the read
-    /// tool's *explicit partial window* (an offset/limit that doesn't span the
-    /// file, or large-file paging) sets this `false`, so a `write` that would
-    /// clobber the unseen remainder is rejected. Bash reads (`cat`/`head`/etc.)
-    /// and the generic marker assume full coverage — `cat` is the common case
-    /// and over-blocking it would be a false positive.
+    /// Full coverage permits a whole-file replacement or deletion. A window,
+    /// search match or targeted edit alone only supports further targeted edits.
     pub full: bool,
 }
 
@@ -41,17 +37,12 @@ impl ReadTracker {
         }
     }
 
-    /// Record a read with no file digest, treated as full coverage. Used by
-    /// bash read-tracking (`cat`/`head`/`tail`/`grep`) and as the generic "was
-    /// read" marker. Coverage is assumed full because `cat` (the common case) is
-    /// a whole-file read and over-blocking it would be a false positive; the
-    /// rare grep-then-write hole is accepted.
+    /// Record a whole-file read when no file digest is available.
     pub async fn mark_read(&self, path: &std::path::Path) {
         self.mark_read_with_coverage(path, true).await;
     }
 
-    /// Record an explicitly *partial* read (a read-tool large-file page) — leaves
-    /// coverage `false` so a later `write` is rejected.
+    /// Record a partial read so a later whole-file write is rejected.
     pub async fn mark_read_partial(&self, path: &std::path::Path) {
         self.mark_read_with_coverage(path, false).await;
     }

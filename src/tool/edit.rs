@@ -573,7 +573,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
             canonical,
             &new_content,
             WritePrecondition::Exact(&old_content),
-            WriteContentContext::WriteFile,
+            WriteContentContext::TargetedEdit,
             ParentDirs::Keep,
         )
         .with_workspace_lock(workspace_lock.as_deref())
@@ -957,10 +957,11 @@ impl EditTool {
         content: &str,
         overwrite: OverwriteExisting,
     ) -> Result<ToolOutput> {
+        reject_replayed_elision_marker(content, args_path)?;
         let write_path = target.canonical_path.unwrap_or(target.path);
         let old_content = if target.path.exists() || target.canonical_path.is_some() {
             if let Some(canonical) = target.canonical_path {
-                guard.ensure_not_directory(canonical, args_path)?;
+                guard.ensure_regular_file(canonical, args_path)?;
             }
             if matches!(overwrite, OverwriteExisting::Reject) {
                 anyhow::bail!(
@@ -1758,6 +1759,39 @@ mod tests {
 
         assert!(output.contains("Lines added: 1, Lines removed: 1"));
         assert_eq!(std::fs::read_to_string(file_path).unwrap(), "Hello ");
+    }
+
+    #[tokio::test]
+    async fn create_refuses_an_elided_body() {
+        let fixture = TestFixture::new();
+        let tool = EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let err = tool.execute(json!({
+            "path": "new.txt", "old_string": "", "new_string": "<omitted: 9053 bytes, 296 lines>"
+        })).await.unwrap_err();
+        assert!(err.to_string().contains("context-elision"), "{err}");
+        assert!(!fixture.project_root.join("new.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn targeted_edit_cannot_promote_a_partial_read_to_a_whole_file_write() {
+        let fixture = TestFixture::new();
+        let file = fixture
+            .create_file("test.txt", "old\nunseen\n")
+            .canonicalize()
+            .unwrap();
+        fixture.read_tracker.mark_read_partial(&file).await;
+        let tool = EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        tool.execute(json!({"path":"test.txt", "old_string":"old", "new_string":"new"}))
+            .await
+            .unwrap();
+        let write =
+            crate::tool::WriteTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let err = write
+            .execute(json!({"path":"test.txt","content":"new"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("only read in part"), "{err}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "new\nunseen\n");
     }
 
     #[tokio::test]

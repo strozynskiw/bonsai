@@ -790,7 +790,7 @@ async fn commit_planned_action(
                 if *label == 'A' {
                     WriteContentContext::CreateFile
                 } else {
-                    WriteContentContext::WriteFile
+                    WriteContentContext::TargetedEdit
                 },
                 *parent_dirs,
             )
@@ -966,7 +966,7 @@ impl ApplyPatchTool {
         let guard = self.ctx.guard(FileMutationAction::Write);
         let resolved = guard.resolve_path(path)?;
         if let Some(canonical) = resolved.canonical_path.as_deref() {
-            guard.ensure_not_directory(canonical, path)?;
+            guard.ensure_regular_file(canonical, path)?;
             let existing = tokio::fs::read(canonical).await?;
             if existing == content.as_bytes() {
                 plan.actions.push(Planned::Unchanged);
@@ -999,13 +999,13 @@ impl ApplyPatchTool {
 
     /// Delete a file the model has read.
     async fn plan_delete(&self, plan: &mut PatchPlan, path: &String) -> Result<()> {
-        let guard = self.ctx.guard(FileMutationAction::Edit);
+        // A delete has no old-text hunk to match, so require the same complete,
+        // current baseline as a whole-file overwrite.
+        let guard = self.ctx.guard(FileMutationAction::Write);
         let resolved = guard.resolve_path(path)?;
         let Some(canonical) = resolved.canonical_path else {
             anyhow::bail!("apply_patch: cannot delete '{path}': file not found.");
         };
-        // Reading first is required — it proves the model has seen
-        // what it is destroying (same rule as editing).
         let old_content = guard.read_existing_content(&canonical, path).await?;
         plan.summary.push(format!("D {path}"));
         let diff = build_deleted_file_diff(path.clone(), &old_content);
@@ -1040,6 +1040,7 @@ impl ApplyPatchTool {
         let old_content = guard.read_existing_content(&canonical, path).await?;
         let applied = apply_hunks(&old_content, hunks, path, allow_fuzzy_edit_fallback)?;
         let new_content = applied.content;
+        reject_replayed_elision_marker(&new_content, path)?;
         if !applied.relaxed_matches.is_empty() {
             plan.summary
                 .push(format!("~ {path} ({})", applied.relaxed_matches.join("; ")));
@@ -1155,7 +1156,7 @@ impl Tool for ApplyPatchTool {
         "Atomically create or change several already-understood files with a V4A patch. Use \
          '*** Begin Patch', per-file Add/Update/Delete sections with +/-/context lines, then \
          '*** End Patch'. Reserve this for new-file creation or multi-file changes whose existing \
-         targets were read in the current turn; use edit for a targeted single-file replacement."
+         targets were read in the current turn. Read the full file before deletion. Use edit for a targeted single-file replacement."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -1687,6 +1688,43 @@ mod tests {
         let block = ["old();", "keep();"];
 
         assert_eq!(find_block(&lines, 0, &block, false), None);
+    }
+
+    #[tokio::test]
+    async fn update_rejects_an_elided_body_before_other_files_are_created() {
+        let fixture = TestFixture::new();
+        let file = fixture.create_file("old.txt", "old\n");
+        mark_read(&fixture, &file).await;
+        let err = tool(&fixture).execute(json!({
+            "input": "*** Add File: other\n+new\n*** Update File: old.txt\n-old\n+<omitted: 9053 bytes, 296 lines>"
+        })).await.unwrap_err();
+        assert!(err.to_string().contains("context-elision"), "{err}");
+        assert!(!fixture.project_root.join("other").exists());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "old\n");
+    }
+
+    #[tokio::test]
+    async fn delete_rejects_partial_and_stale_reads_before_writing_other_files() {
+        let fixture = TestFixture::new();
+        let file = fixture
+            .create_file("old.txt", "old\n")
+            .canonicalize()
+            .unwrap();
+        let tool = tool(&fixture);
+        let patch = json!({"input": "*** Add File: new.txt\n+new\n*** Delete File: old.txt"});
+        fixture.read_tracker.mark_read_partial(&file).await;
+        let error = tool.execute(patch.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("only read in part"), "{error}");
+        assert!(!fixture.project_root.join("new.txt").exists());
+        fixture
+            .read_tracker
+            .mark_read_with_content(&file, b"old\n", true)
+            .await;
+        std::fs::write(&file, "new\n").unwrap();
+        let error = tool.execute(patch).await.unwrap_err();
+        assert!(error.to_string().contains("changed after"), "{error}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "new\n");
+        assert!(!fixture.project_root.join("new.txt").exists());
     }
 
     #[test]

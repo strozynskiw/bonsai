@@ -138,21 +138,21 @@ impl<'a> FileMutationGuard<'a> {
         canonical_path: &Path,
         args_path: &str,
     ) -> Result<String> {
-        self.ensure_not_directory(canonical_path, args_path)?;
+        self.ensure_regular_file(canonical_path, args_path)?;
         let requires_read = self.yolo_mode.level().requires_read_before_write();
         if requires_read && !self.read_tracker.is_read(canonical_path).await {
             anyhow::bail!(self.action.read_required_message(args_path));
         }
-        // `edit` and `apply_patch` are content-addressed: their old-string/hunk
+        // Targeted edits and patch updates are content-addressed: their old-string/hunk
         // context must match the on-disk text read below, so stale input becomes
-        // a targeted mismatch rather than silent corruption. A whole-file write
+        // a targeted mismatch rather than silent corruption. A whole-file write or delete
         // has no such context, so it must retain the exact read baseline.
         if requires_read
             && matches!(self.action, FileMutationAction::Write)
             && !self.read_tracker.was_fully_read(canonical_path).await
         {
             anyhow::bail!(
-                "File '{args_path}' was only read in part (a windowed or large-file read), so overwriting it could discard unseen content.\nRead the whole file first (without offset/limit), then write again — or use the edit tool for a targeted change."
+                "File '{args_path}' was only read in part. Replacing or deleting it could discard unseen content.\nRead the whole file first (without offset/limit), or use the edit tool for a targeted change."
             );
         }
         if requires_read
@@ -163,7 +163,7 @@ impl<'a> FileMutationGuard<'a> {
                 .await
         {
             anyhow::bail!(
-                "File '{args_path}' changed after it was read, so overwriting it could discard newer work. Read the current file again, then retry the write."
+                "File '{args_path}' changed after it was read. Read the current file again before replacing or deleting it."
             );
         }
         fs::read_to_string(canonical_path)
@@ -171,14 +171,12 @@ impl<'a> FileMutationGuard<'a> {
             .with_context(|| format!("Failed to read file: {args_path}"))
     }
 
-    pub(crate) fn ensure_not_directory(
-        &self,
-        canonical_path: &Path,
-        args_path: &str,
-    ) -> Result<()> {
-        if canonical_path.is_dir() {
+    pub(crate) fn ensure_regular_file(&self, canonical_path: &Path, args_path: &str) -> Result<()> {
+        let metadata = std::fs::metadata(canonical_path)?;
+        if metadata.is_dir() {
             anyhow::bail!("Path is a directory, not a file: {}", args_path);
         }
+        anyhow::ensure!(metadata.is_file(), "Expected a regular file: {args_path}");
         Ok(())
     }
 
@@ -317,6 +315,21 @@ impl<'a> FileMutationGuard<'a> {
             write_context,
             parent_dirs,
         } = request;
+        // A targeted change reveals only the changed region. Carry full
+        // coverage forward only when it applied to the version the model saw.
+        let full = match (write_context, mark_read_path, precondition) {
+            (WriteContentContext::TargetedEdit, Some(path), WritePrecondition::Exact(old)) => {
+                match self.read_tracker.last_read_state(path).await {
+                    Some(state) if state.full => match state.file_digest {
+                        Some(digest) => digest == crate::tool::digest_content(old.as_bytes()),
+                        None => self.read_tracker.is_unchanged_since_read(path).await,
+                    },
+                    _ => false,
+                }
+            }
+            (WriteContentContext::TargetedEdit, _, _) => false,
+            _ => true,
+        };
         #[cfg(unix)]
         let rewind = crate::recovery::rewind::PendingMutation::prepare(
             self.project_root,
@@ -344,7 +357,13 @@ impl<'a> FileMutationGuard<'a> {
             .map(Path::to_path_buf)
             .or_else(|| write_path.canonicalize().ok())
         {
-            self.read_tracker.mark_read(&canonical).await;
+            self.read_tracker
+                .mark_read_with_file_digest(
+                    &canonical,
+                    crate::tool::digest_content(content.as_bytes()),
+                    full,
+                )
+                .await;
         }
         Ok(())
     }
@@ -936,13 +955,14 @@ pub(crate) enum ParentDirs {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum WriteContentContext {
     WriteFile,
+    TargetedEdit,
     CreateFile,
 }
 
 impl WriteContentContext {
     fn message(self, args_path: &str) -> String {
         match self {
-            Self::WriteFile => format!("Failed to write file: {args_path}"),
+            Self::WriteFile | Self::TargetedEdit => format!("Failed to write file: {args_path}"),
             Self::CreateFile => format!("Failed to create file: {args_path}"),
         }
     }
