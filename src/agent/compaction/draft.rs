@@ -4,6 +4,28 @@
 
 use super::*;
 
+// File reads often end with the result the caller was looking for. Split the
+// existing preview allowance without increasing the amount of retained text.
+fn read_preview(original: &str) -> String {
+    let text = original.trim();
+    let budget = COMPACTION_TOOL_OUTPUT_STUB_PREVIEW_CHARS;
+    let count = text.chars().count();
+    if count <= budget {
+        return text.to_owned();
+    }
+    let head = text.char_indices().nth(budget / 2).map_or(0, |(i, _)| i);
+    let tail = text
+        .char_indices()
+        .nth_back(budget - budget / 2 - 1)
+        .map_or(text.len(), |(i, _)| i);
+    format!(
+        "{}\n...({} chars omitted)...\n{}",
+        &text[..head],
+        count - budget,
+        &text[tail..]
+    )
+}
+
 impl Agent {
     /// Find the retained, fresh read behind an earlier compact reuse when it
     /// already covers this incoming structured read. The run loop uses this to
@@ -362,7 +384,6 @@ impl Agent {
         reason: Option<ContextStubReason>,
     ) -> String {
         let detail = self.tool_context_details.get(call_id);
-        let preview = evidence_preview(original, COMPACTION_TOOL_OUTPUT_STUB_PREVIEW_CHARS);
         let mut lines = vec![
             "[Compacted tool output]".to_string(),
             format!("call_id: {call_id}"),
@@ -388,7 +409,11 @@ impl Agent {
             }
             Some(ContextStubReason::OldSuccessfulToolOutput) | None => {
                 lines.push("evidence_preview:".to_string());
-                lines.push(preview);
+                lines.push(if detail.is_some_and(|tool| tool.name == "read") {
+                    read_preview(original)
+                } else {
+                    evidence_preview(original, COMPACTION_TOOL_OUTPUT_STUB_PREVIEW_CHARS)
+                });
             }
         }
         lines.join("\n")

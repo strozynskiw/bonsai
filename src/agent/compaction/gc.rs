@@ -61,9 +61,18 @@ impl Agent {
     /// point on, so we pay that cost once per pressure episode rather than every
     /// turn. Returns the number of controls whose stub state changed.
     pub(in crate::agent) fn apply_context_gc(&mut self, reclaim_old_outputs: bool) -> usize {
+        // The maintenance pass only reasserts or clears existing controls.
+        // Avoid walking, serializing and estimating a whole untouched history.
+        if !reclaim_old_outputs && self.context_controls.is_empty() {
+            return 0;
+        }
         let read_reuse_targets = self.read_reuse_target_indices();
         let decisions = self.context_gc_decisions(reclaim_old_outputs, &read_reuse_targets);
         self.clear_stale_automatic_gc_controls(&read_reuse_targets);
+        if decisions.is_empty() {
+            self.prune_context_controls_to_current_messages();
+            return 0;
+        }
         let plan = self.context_gc_plan(&decisions);
         if !self.should_apply_context_gc_plan(&plan) {
             return 0;

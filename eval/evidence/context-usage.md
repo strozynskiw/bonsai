@@ -197,3 +197,28 @@ The smaller window kept all four brief fields. It explicitly reported the
 first two checkpoints as unavailable after GC reclaimed 3,570 and 3,573
 estimated tokens. This is a failure of the requested task even though the
 agent completed normally. These individual timings are descriptive only.
+
+### File preview follow-up (#280)
+
+Using the same 32,768-token command and fixture after splitting each old
+read preview between the beginning and end, GPT-6.1 Sol recovered **9/9
+fields in each of three runs**. Each had six reads, no rereads, two GC
+rewrites, zero episode evictions and zero compactions.
+
+| Run | Input tokens | Cached share | Estimated USD | Time |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 71,367 | 38.1% | 0.092591 | 16.51 s |
+| 2 | 71,444 | 38.1% | 0.092967 | 19.98 s |
+| 3 | 71,436 | 38.1% | 0.092951 | 20.08 s |
+
+The change retained the file endings at roughly the same input cost.
+The preview can still omit facts in the middle. Explicitly hidden and
+superseded reads continue to omit evidence.
+
+For the CPU check, run
+`cargo test --locked --bin bonsai measure_context_gc_idle_preflight -- --ignored --nocapture`.
+With 100 read exchanges and no controls, the median time for 30 maintenance
+passes in the local test profile was 1.54 s before the early return. The
+new path took less than 1 µs in each of three samples because it skips
+all message scans. The timer dominates at that scale. This isolates
+one part of preflight and cannot predict end-to-end provider latency.

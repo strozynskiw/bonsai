@@ -2593,6 +2593,69 @@ async fn context_gc_keeps_tiny_superseded_read_below_threshold() {
 }
 
 #[tokio::test]
+async fn context_gc_preserves_both_ends_of_old_file_reads() {
+    let fixture = TestFixture::new();
+    let (mut agent, _) = gc_agent(&fixture);
+    agent.set_context_budget_tokens(33_000);
+    let original = format!(
+        "HEADER {}MIDDLE{} 終了",
+        "line\n".repeat(12_000),
+        "λ".repeat(12_000)
+    );
+    push_read(&mut agent, "old", "log.txt", &original);
+    for idx in 0..4 {
+        push_read(
+            &mut agent,
+            &format!("recent-{idx}"),
+            &format!("{idx}.rs"),
+            "ok",
+        );
+    }
+    assert!(agent.apply_context_gc(true) > 0);
+    let sent = agent.outgoing_messages_for(&agent.messages);
+    let stub = tool_content_for_call(&sent, "old").unwrap();
+    let preview = stub.split_once("evidence_preview:\n").unwrap().1;
+    let (preview, _) = preview.rsplit_once("\nretention_hint:").unwrap();
+    assert!(preview.starts_with("HEADER"));
+    assert!(preview.ends_with("終了"));
+    for reason in [
+        crate::agent::ContextStubReason::User,
+        crate::agent::ContextStubReason::SupersededRead,
+    ] {
+        let hidden = agent.compacted_tool_output_text_with_reason("old", &original, Some(reason));
+        assert!(!hidden.contains("HEADER") && !hidden.contains("終了"));
+    }
+    assert!(!preview.contains("MIDDLE"));
+    assert!(
+        preview.chars().count() <= crate::agent::COMPACTION_TOOL_OUTPUT_STUB_PREVIEW_CHARS + 40
+    );
+    assert_eq!(
+        tool_content_for_call(&agent.messages, "old").unwrap(),
+        original
+    );
+}
+
+#[tokio::test]
+#[ignore = "local GC preflight microbenchmark"]
+async fn measure_context_gc_idle_preflight() {
+    let fixture = TestFixture::new();
+    let (mut agent, _) = gc_agent(&fixture);
+    for idx in 0..100 {
+        push_read(
+            &mut agent,
+            &format!("call-{idx}"),
+            &format!("{idx}.rs"),
+            &"example line\n".repeat(100),
+        );
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..30 {
+        assert_eq!(std::hint::black_box(&mut agent).apply_context_gc(false), 0);
+    }
+    eprintln!("30 idle GC passes: {:?}", start.elapsed());
+}
+
+#[tokio::test]
 async fn context_gc_stubs_old_successful_bash_output() {
     let fixture = TestFixture::new();
     let (mut agent, _requests) = gc_agent(&fixture);
