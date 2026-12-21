@@ -61,9 +61,10 @@ reasoning_codec = "mimo-thinking"
 max_tokens = 16000
 context_window = 1048576
 output_limit = 131072
-# models.dev's xiaomi row omits MiMo's cache-write rate (writes are free);
-# keep the explicit 0 instead of falling back to the input rate.
-pinned_fields = ["pricing"]
+# The December 2026 Xiaomi snapshot only lists V2.6. Preserve the V2.5
+# direct API fallback, including free cache writes. Gateway limits and
+# subscription rates do not describe this endpoint.
+pinned = true
 pricing = { input_micros_per_million = 435000, output_micros_per_million = 870000, cache_read_micros_per_million = 3600, cache_write_micros_per_million = 0 }
 
 [[targets.reasoning_options]]
@@ -83,9 +84,10 @@ reasoning_codec = "mimo-thinking"
 max_tokens = 16000
 context_window = 1048576
 output_limit = 131072
-# models.dev's xiaomi row omits MiMo's cache-write rate (writes are free);
-# keep the explicit 0 instead of falling back to the input rate.
-pinned_fields = ["pricing"]
+# The December 2026 Xiaomi snapshot only lists V2.6. Preserve the V2.5
+# direct API fallback, including free cache writes. Gateway limits and
+# subscription rates do not describe this endpoint.
+pinned = true
 pricing = { input_micros_per_million = 140000, output_micros_per_million = 280000, cache_read_micros_per_million = 2800, cache_write_micros_per_million = 0 }
 
 [[targets.reasoning_options]]

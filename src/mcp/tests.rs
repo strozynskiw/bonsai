@@ -275,6 +275,15 @@ async fn server_spawn_failure_degrades_visibly() {
 
 #[tokio::test]
 async fn expired_oauth_login_degrades_only_that_server_at_startup() {
+    assert_oauth_reauthorization(true).await;
+}
+
+#[tokio::test]
+async fn legacy_oauth_login_without_an_issuer_requires_reauthorization() {
+    assert_oauth_reauthorization(false).await;
+}
+
+async fn assert_oauth_reauthorization(recorded_issuer: bool) {
     let remote = MockServer::start().await;
     let resource_url = format!("{}/mcp", remote.uri());
     Mock::given(method("GET"))
@@ -315,6 +324,7 @@ async fn expired_oauth_login_degrades_only_that_server_at_startup() {
     ));
     let expired = serde_json::from_value(serde_json::json!({
         "client_id": "expired-client",
+        "issuer": recorded_issuer.then(|| remote.uri()),
         "token_response": {
             "access_token": "expired-access-token",
             "token_type": "Bearer",
@@ -365,6 +375,12 @@ async fn expired_oauth_login_degrades_only_that_server_at_startup() {
     };
     assert!(error.contains("authorize again"), "{error}");
     assert!(error.contains("/mcp auth expired"), "{error}");
+    if recorded_issuer {
+        assert!(error.contains("handshake failed"), "{error}");
+    } else {
+        assert!(error.contains("Cannot restore"), "{error}");
+        assert!(!oauth_store.has_credentials().await.unwrap());
+    }
 }
 
 #[test]

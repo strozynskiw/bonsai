@@ -165,7 +165,9 @@ impl McpConnection {
     ) -> Result<Self> {
         let manager = super::auth::stored_authorization_manager(url, store)
             .await?
-            .context("MCP OAuth authorization is required")?;
+            .context(
+                "Cannot restore the saved MCP OAuth login for this server. Please authorize again",
+            )?;
         let http_client = super::auth::pinned_resource_client(url).await?;
         let client = AuthClient::new(http_client, manager);
         let config = http_transport_config(url, headers)?;

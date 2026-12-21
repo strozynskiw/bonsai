@@ -109,7 +109,7 @@ token_counter = "tiktoken"
 pinned_fields = ["context-window"]
 context_window = 272000
 output_limit = 128000
-pricing = { input_micros_per_million = 4000000, output_micros_per_million = 20000000, cache_read_micros_per_million = 400000, cache_write_micros_per_million = 5000000 }
+pricing = { input_micros_per_million = 5000000, output_micros_per_million = 30000000, cache_read_micros_per_million = 500000, cache_write_micros_per_million = 6250000 }
 
 [[targets.reasoning_options]]
 type = "effort"

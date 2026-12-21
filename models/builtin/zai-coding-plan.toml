@@ -70,11 +70,14 @@ values = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 [[targets]]
 connection = "zai-coding-plan"
 model = "zai-coding-plan/glm-5-turbo"
-metadata_model = "zai-coding-plan/glm-5-turbo"
+# The plan no longer has a models.dev row for this generation. Use
+# Z.AI's own model limits while keeping the flat subscription price.
+pinned_fields = ["pricing"]
+metadata_model = "zai/glm-5-turbo"
 remote_model = "glm-5-turbo"
 token_counter = "heuristic"
 reasoning_codec = "zai-thinking"
-context_window = 200000
+context_window = 202752
 output_limit = 131072
 pricing = { input_micros_per_million = 0, output_micros_per_million = 0, cache_read_micros_per_million = 0, cache_write_micros_per_million = 0 }
 
@@ -84,11 +87,14 @@ type = "toggle"
 [[targets]]
 connection = "zai-coding-plan"
 model = "zai-coding-plan/glm-4.7"
-metadata_model = "zai-coding-plan/glm-4.7"
+# The plan no longer has a models.dev row for this generation. Use
+# Z.AI's own model limits while keeping the flat subscription price.
+pinned_fields = ["pricing"]
+metadata_model = "zai/glm-4.7"
 remote_model = "glm-4.7"
 token_counter = "heuristic"
 reasoning_codec = "zai-thinking"
-context_window = 204800
+context_window = 202752
 output_limit = 131072
 pricing = { input_micros_per_million = 0, output_micros_per_million = 0, cache_read_micros_per_million = 0, cache_write_micros_per_million = 0 }
 

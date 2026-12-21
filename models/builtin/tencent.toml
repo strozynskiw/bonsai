@@ -45,7 +45,9 @@ metadata_model = "tencent-tokenhub/hy4-preview"
 display_name = "Hy4 Preview"
 recommended_effort = "high"
 token_counter = "heuristic"
-pinned_fields = ["display-name", "context-window", "output-limit", "pricing", "features", "reasoning"]
+# TokenHub dropped the preview metadata row. Retain the distinct preview
+# contract for saved selections without importing another gateway's rates.
+pinned = true
 context_window = 1024000
 output_limit = 64000
 features = ["tool-call", "reasoning", "structured-output", "temperature"]

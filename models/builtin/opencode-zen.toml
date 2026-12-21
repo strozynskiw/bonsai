@@ -1,3 +1,4 @@
+# not-shipped: kimi-k2.7-code — deprecated 2026-12-01 and absent from the December Go and Zen listings
 [[targets]]
 context_window = 256000
 output_limit = 256000
@@ -336,7 +337,7 @@ max = 63999
 
 [[targets]]
 context_window = 1000000
-output_limit = 64000
+output_limit = 128000
 connection = "opencode-zen"
 model = "opencode-zen/claude-sonnet-4-6"
 metadata_model = "opencode/claude-sonnet-4-6"
@@ -445,7 +446,7 @@ type = "effort"
 values = ["minimal", "low", "medium", "high"]
 
 [[targets]]
-context_window = 204800
+context_window = 202752
 output_limit = 131072
 connection = "opencode-zen"
 model = "opencode-zen/glm-4.6"
@@ -458,7 +459,7 @@ pricing = { input_micros_per_million = 600000, output_micros_per_million = 22000
 type = "toggle"
 
 [[targets]]
-context_window = 204800
+context_window = 202752
 output_limit = 131072
 connection = "opencode-zen"
 model = "opencode-zen/glm-4.7"
@@ -471,7 +472,7 @@ pricing = { input_micros_per_million = 600000, output_micros_per_million = 22000
 type = "toggle"
 
 [[targets]]
-context_window = 204800
+context_window = 202752
 output_limit = 131072
 connection = "opencode-zen"
 model = "opencode-zen/glm-4.7-free"
@@ -481,7 +482,7 @@ pricing = { input_micros_per_million = 0, output_micros_per_million = 0, cache_r
 reasoning_options = []
 
 [[targets]]
-context_window = 204800
+context_window = 202752
 output_limit = 131072
 connection = "opencode-zen"
 model = "opencode-zen/glm-5"
@@ -494,7 +495,7 @@ pricing = { input_micros_per_million = 1000000, output_micros_per_million = 3200
 type = "toggle"
 
 [[targets]]
-context_window = 204800
+context_window = 202752
 output_limit = 131072
 connection = "opencode-zen"
 model = "opencode-zen/glm-5-free"
@@ -1131,18 +1132,6 @@ model = "opencode-zen/hy3-free"
 metadata_model = "opencode/hy3-free"
 remote_model = "hy3-free"
 pricing = { input_micros_per_million = 0, output_micros_per_million = 0, cache_read_micros_per_million = 0 }
-
-[[targets.reasoning_options]]
-type = "toggle"
-
-[[targets]]
-context_window = 262144
-output_limit = 262144
-connection = "opencode-zen"
-model = "opencode-zen/kimi-k2.7-code"
-metadata_model = "opencode/kimi-k2.7-code"
-remote_model = "kimi-k2.7-code"
-pricing = { input_micros_per_million = 950000, output_micros_per_million = 4000000, cache_read_micros_per_million = 190000 }
 
 [[targets.reasoning_options]]
 type = "toggle"

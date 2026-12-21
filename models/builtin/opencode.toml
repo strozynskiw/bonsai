@@ -11,6 +11,7 @@
 # not-shipped: gpt-6-luna — requires the gateway Responses transport
 # not-shipped: gemini-4-argon — requires the gateway native GenerateContent transport
 
+# not-shipped: kimi-k2.7-code — deprecated 2026-12-01 and absent from the December Go and Zen listings
 [[targets]]
 connection = "opencode"
 model = "opencode/qwen3.8-max"
@@ -189,14 +190,6 @@ connection = "opencode"
 model = "opencode/iceman-contributor-free"
 metadata_model = "opencode-go/iceman-contributor-free"
 remote_model = "iceman-contributor-free"
-token_counter = "tiktoken"
-reasoning_codec = "openai-chat-completions"
-
-[[targets]]
-connection = "opencode"
-model = "opencode/kimi-k2.7-code"
-metadata_model = "opencode-go/kimi-k2.7-code"
-remote_model = "kimi-k2.7-code"
 token_counter = "tiktoken"
 reasoning_codec = "openai-chat-completions"
 

@@ -344,7 +344,10 @@ mod tests {
         let search = PathSearch::start(temp.path().to_path_buf()).expect("path search");
         write_file(&temp.path().join("src/new_file.rs"), "");
 
-        for _ in 0..20 {
+        // FSEvents can take several seconds to deliver the initial change
+        // under load. This checks eventual indexing, not native event latency.
+        let attempts = if cfg!(target_os = "macos") { 100 } else { 20 };
+        for _ in 0..attempts {
             if search
                 .search("new_file", 10)
                 .iter()

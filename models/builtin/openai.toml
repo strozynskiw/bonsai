@@ -286,8 +286,8 @@ pinned_fields = ["context-window"]
 context_window = 272000
 output_limit = 128000
 features = ["tool-call", "reasoning", "structured-output", "attachment"]
-pricing = { input_micros_per_million = 4000000, output_micros_per_million = 20000000, cache_read_micros_per_million = 400000, cache_write_micros_per_million = 5000000 }
-pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 8000000, output_micros_per_million = 30000000, cache_read_micros_per_million = 800000, cache_write_micros_per_million = 10000000 } }]
+pricing = { input_micros_per_million = 5000000, output_micros_per_million = 30000000, cache_read_micros_per_million = 500000, cache_write_micros_per_million = 6250000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 10000000, output_micros_per_million = 45000000, cache_read_micros_per_million = 1000000, cache_write_micros_per_million = 12500000 } }]
 
 [[targets.reasoning_options]]
 type = "toggle"
@@ -308,8 +308,8 @@ pinned_fields = ["display-name", "context-window"]
 context_window = 1050000
 output_limit = 128000
 features = ["tool-call", "reasoning", "structured-output", "attachment"]
-pricing = { input_micros_per_million = 4000000, output_micros_per_million = 20000000, cache_read_micros_per_million = 400000, cache_write_micros_per_million = 5000000 }
-pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 8000000, output_micros_per_million = 30000000, cache_read_micros_per_million = 800000, cache_write_micros_per_million = 10000000 } }]
+pricing = { input_micros_per_million = 5000000, output_micros_per_million = 30000000, cache_read_micros_per_million = 500000, cache_write_micros_per_million = 6250000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 10000000, output_micros_per_million = 45000000, cache_read_micros_per_million = 1000000, cache_write_micros_per_million = 12500000 } }]
 
 [[targets.reasoning_options]]
 type = "toggle"

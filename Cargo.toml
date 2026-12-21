@@ -170,6 +170,6 @@ cssparser = { version = "0.38", default-features = false }
 # Rust-only embedded UI optimization; Oxc requires Rust 1.98 or newer.
 anyhow = "1"
 zopfli = { version = "0.8.4", default-features = false, features = ["gzip", "std"] }
-oxc = { version = "0.162.0", default-features = false, features = ["minifier", "codegen", "ast_visit"] }
+oxc = { version = "0.163.0", default-features = false, features = ["minifier", "codegen", "ast_visit"] }
 rolldown = "1.5.0"
 tokio = { version = "1", features = ["rt-multi-thread"] }

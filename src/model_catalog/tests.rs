@@ -17,7 +17,7 @@ fn builtin_toml_parses_and_preserves_explicit_empty_reasoning() {
     let catalog = load_builtin_catalog().unwrap();
 
     assert_eq!(catalog.connections.len(), 24);
-    assert_eq!(catalog.targets.len(), 255);
+    assert_eq!(catalog.targets.len(), 253);
     assert!(
         catalog
             .connections
@@ -859,7 +859,7 @@ fn builtin_resolver_resolves_exact_targets() {
     }
 
     let catalog = ModelCatalog::load_builtin().unwrap();
-    assert_eq!(catalog.list_resolved_models().unwrap().len(), 255);
+    assert_eq!(catalog.list_resolved_models().unwrap().len(), 253);
 
     let cases = [
         EquivalenceCase {
@@ -2569,8 +2569,8 @@ fn openai_builtin_matches_current_chat_completions_lineup() {
         ("openai/gpt-6-sol-1m", 1_050_000, 4_000_000, 15_000_000),
         ("openai/gpt-6-luna", 272_000, 100_000, 500_000),
         ("openai/gpt-6-luna-1m", 1_050_000, 200_000, 750_000),
-        ("openai/gpt-5.6-sol", 272_000, 4_000_000, 20_000_000),
-        ("openai/gpt-5.6-1m", 1_050_000, 8_000_000, 30_000_000),
+        ("openai/gpt-5.6-sol", 272_000, 5_000_000, 30_000_000),
+        ("openai/gpt-5.6-1m", 1_050_000, 10_000_000, 45_000_000),
         ("openai/gpt-5.6-terra", 272_000, 2_000_000, 12_000_000),
         ("openai/gpt-5.6-terra-1m", 1_050_000, 4_000_000, 18_000_000),
         ("openai/gpt-5.6-luna", 272_000, 200_000, 1_200_000),
@@ -4158,4 +4158,63 @@ fn unknown_reasoning_are_rejected_instead_of_normalized() {
     );
 
     assert!(matches!(result, Err(CatalogError::Toml { .. })));
+}
+
+#[test]
+fn refreshed_sol_pricing_covers_cache_rates_and_long_context_boundary() {
+    let catalog = ModelCatalog::load_builtin().unwrap();
+    let base = ModelPricing {
+        input_micros_per_million: 5_000_000,
+        output_micros_per_million: 30_000_000,
+        cache_read_micros_per_million: Some(500_000),
+        cache_write_micros_per_million: Some(6_250_000),
+    };
+    let long = ModelPricing {
+        input_micros_per_million: 10_000_000,
+        output_micros_per_million: 45_000_000,
+        cache_read_micros_per_million: Some(1_000_000),
+        cache_write_micros_per_million: Some(12_500_000),
+    };
+    for model in ["openai/gpt-5.6-sol", "openai/gpt-5.6-1m"] {
+        let target = catalog
+            .resolve(&connection_id("openai"), &model_id(model))
+            .unwrap();
+        let schedule = target.pricing_schedule.unwrap();
+        assert_eq!(schedule.pricing_for_prompt_tokens(272_000), base);
+        assert_eq!(schedule.pricing_for_prompt_tokens(272_001), long);
+    }
+    let codex = catalog
+        .resolve(&connection_id("codex"), &model_id("openai/gpt-5.6-sol"))
+        .unwrap();
+    assert_eq!(codex.pricing, Some(base));
+}
+
+#[test]
+fn plan_aliases_keep_zero_prices_when_metered_model_metadata_refreshes() {
+    let metadata = parse_models_dev_catalog(
+        "metered",
+        r#"{"zai":{"models":{
+            "glm-4.7":{"id":"glm-4.7","cost":{"input":1,"output":2},"limit":{"context":202752,"output":131072}},
+            "glm-5-turbo":{"id":"glm-5-turbo","cost":{"input":2,"output":3},"limit":{"context":202752,"output":131072}}
+        }}}"#,
+    ).unwrap();
+    let catalog =
+        ModelCatalog::from_spec(load_builtin_catalog().unwrap().with_models_dev(metadata));
+    for model in ["zai-coding-plan/glm-4.7", "zai-coding-plan/glm-5-turbo"] {
+        let target = catalog
+            .resolve(&connection_id("zai-coding-plan"), &model_id(model))
+            .unwrap();
+        assert_eq!(target.context_window, Some(202_752));
+        assert_eq!(
+            target.metadata_sources.context_window,
+            Some(ModelMetadataSource::ModelsDev)
+        );
+        assert_eq!(
+            target.metadata_sources.pricing,
+            Some(ModelMetadataSource::Catalog)
+        );
+        let price = target.pricing.unwrap();
+        assert_eq!(price.input_micros_per_million, 0);
+        assert_eq!(price.output_micros_per_million, 0);
+    }
 }
