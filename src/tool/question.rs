@@ -127,6 +127,17 @@ impl QuestionTool {
             anyhow::bail!("at least two options are required");
         }
         anyhow::ensure!(args.options.len() <= 4, "at most four options are allowed");
+        // Answers identify choices by label, even when descriptions differ.
+        for (index, option) in args.options.iter().enumerate() {
+            let label = option.label.trim();
+            anyhow::ensure!(!label.is_empty(), "option labels must not be empty");
+            anyhow::ensure!(
+                !args.options[..index]
+                    .iter()
+                    .any(|other| other.label.trim() == label),
+                "option labels must be distinct"
+            );
+        }
         anyhow::ensure!(
             args.recommended_index < args.options.len(),
             "recommended_index is out of range"
@@ -245,7 +256,9 @@ impl Tool for QuestionTool {
                                     [
                                         (
                                             "label",
-                                            string_property("Choice label shown to the user"),
+                                            string_property(
+                                                "Distinct, nonempty choice label shown to the user",
+                                            ),
                                         ),
                                         (
                                             "description",
@@ -290,6 +303,20 @@ impl Tool for QuestionTool {
 mod tests {
     use super::*;
     use crate::interaction::InteractionRequest;
+
+    #[tokio::test]
+    async fn rejects_ambiguous_choices_before_asking() {
+        let tool = QuestionTool::new(Arc::new(InteractionService::noninteractive()));
+        for label in ["  ", " A "] {
+            let err = tool
+                .execute(serde_json::json!({
+                    "question": "Which option?", "options": [{"label": "A"}, {"label": label}]
+                }))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("option labels"), "{err}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn goal_question_returns_pending_then_delivers_recommended_timeout_once() {
