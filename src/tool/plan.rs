@@ -402,6 +402,7 @@ impl TasksArgs {
                 let text = require_operand(text, "text")?;
                 let position = position.map_or(InsertPosition::End, Into::into);
                 match phase {
+                    None if doc.is_phased() => anyhow::bail!("insert requires phase for a phased plan"),
                     Some(phase) => {
                         doc.edit()
                             .insert_task_to_phase(&phase, &text, position, target.as_deref())
@@ -888,7 +889,7 @@ plan_tool!(
             (
                 "phase",
                 string_property(
-                    "Phase name: the checklist for insert, or the phase for remove_phase/move_phase",
+                    "Phase name, required for insert in a phased plan and for remove_phase/move_phase",
                 ),
             ),
             ("id", string_property("Stable task id to assign; existing IDs cannot change")),
@@ -1507,6 +1508,30 @@ mod tests {
                 .to_string()
                 .contains("No plan section")
         );
+    }
+
+    #[tokio::test]
+    async fn inserting_into_phased_plan_requires_a_phase_before_mutating() {
+        let store = store();
+        PlanAddPhaseTool::new(store.clone())
+            .execute(serde_json::json!({"name":"Storage","tasks":["Create table"]}))
+            .await
+            .unwrap();
+        let revision = store.lock().await.revision;
+        let tool = PlanTasksTool::new(store.clone());
+        for phase in [None, Some("  ")] {
+            let err = tool
+                .execute(serde_json::json!({
+                    "operation":"insert","text":"Add index","phase":phase
+                }))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("requires phase"), "{err}");
+        }
+        let doc = store.lock().await;
+        assert_eq!(doc.revision, revision);
+        assert!(doc.tasks.is_empty());
+        assert_eq!(doc.phases[0].tasks.len(), 1);
     }
 
     #[tokio::test]
