@@ -502,6 +502,7 @@ jobs:
       - name: Publish GitHub prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AD_HOC_MAC: ${{ secrets.APPLE_CERTIFICATE == '' && secrets.APPLE_SIGNING_IDENTITY == '' }}
         run: |
           desktop=()
           if [ -f dist/desktop-manifest.json ]; then
@@ -512,6 +513,19 @@ jobs:
                 dist/bonsai-desktop-*.AppImage.sig dist/bonsai-desktop-*.app.tar.gz.sig)
             fi
           fi
+          notes=$(cat <<'NOTES'
+          ## Install Bonsai
+
+          Choose [Desktop](https://bonsaicode.ai/#desktop) or the [CLI](https://bonsaicode.ai/#cli). Each includes the agent and updates independently. Both share your connections, project history and workspace trust.
+
+          - **Desktop** — Choose a folder, review trust and connect a provider in the app. No CLI setup required.
+          - **CLI** — Run `bonsai` in a terminal, `bonsai web` for the browser or `bonsai acp` from your editor.
+          - **Debian and Ubuntu** — [Set up APT](https://docs.bonsaicode.ai/apt.html) for `bonsai-cli` or `bonsai-desktop`. Direct DEB downloads are also available below.
+          NOTES
+          )
+          if [[ "$AD_HOC_MAC" == true ]]; then
+            notes+=$'\n- **macOS** — The app is ad hoc signed without Apple notarization. Gatekeeper may block it. See the [installation guide](https://docs.bonsaicode.ai/desktop.html#install).'
+          fi
           gh release create "${{ github.ref_name }}" \
             dist/*.tar.gz dist/bonsai-cli-*.deb dist/*.sha256 dist/SHA256SUMS dist/SHA256SUMS.sig \
             dist/release-manifest.json dist/release-manifest.json.sig \
@@ -519,7 +533,7 @@ jobs:
             dist/bonsai.bash dist/_bonsai dist/bonsai.fish \
             "dist/bonsai-${{ github.ref_name }}.spdx.json" \
             "${desktop[@]}" \
-            --prerelease --generate-notes
+            --verify-tag --prerelease --notes "$notes" --generate-notes
       - name: Record Homebrew release metadata
         env:
           TAG: ${{ github.ref_name }}
