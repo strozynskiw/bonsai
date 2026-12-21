@@ -55,7 +55,7 @@ assert.equal(picker.children[1].label,'Saved projects');
 assert.equal(tree.children.length,2);
 const [actions,list]=tree.children[0].children;
 const [header,manage,add]=actions.children;
-add.click();assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:'new'});
+assert.match(add['aria-label'], /Pear/);
 manage.click();assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:'history'});
 tree.children[1].querySelectorAll('.icon-button')[1].click();
 assert.deepEqual(events.at(-1),{type:'switch',label:'saved-3',destination:'new'});
@@ -63,6 +63,9 @@ assert.equal(header.title,'Pear · Open · 4');
 assert.equal(header.children[1].hidden,true,'expanded projects show requests on their chats');
 assert.match(tree.children[1].querySelector('.project-name').title,/Saved/);
 header.click();assert.equal(list.hidden,true);
+add.click();
+assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:'new'});
+assert.equal(list.hidden,true,'creating a chat leaves the project collapsed');
 assert.equal(header.children[1].hidden,false);
 assert.equal(header.children[1].textContent,'1 waiting');
 header.click();
@@ -98,6 +101,8 @@ assert.ok(picker.children[0].children.some(n=>n.value==='saved-3'));
 filter.value='';filter.dispatchEvent(new Event('input'));
 peers[1].loading=true;await refresh();
 assert.equal(tree.children[0].querySelector('.project-name').children.at(-1).textContent,'Opening…');
+const openingActions=tree.children[0].querySelectorAll('button');
+assert.equal(openingActions.find(button=>button.dataset.key==='b:new').disabled,true);
 assert.equal(picker.options.find(n=>n.value==='b').disabled,true);
 bridge.scope('needs');assert.equal(tree.children.length,0,'opening projects do not establish live status');
 peers[1].loading=false;bridge.scope('all');await refresh();
@@ -114,4 +119,38 @@ assert.equal(events.at(-1).agents[1].progress_done,2);
 bridge.selected(9);assert.deepEqual(events.at(-1),{type:'selected',id:9});
 location.pathname='/';bridge.publish(local);assert.equal(location.pathname,'/','polling cannot reopen a chat');
 home=true;picker.change('b');assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:'board'});assert.equal(picker.value,'a');
+
+// The project switcher opens the current composer locally and routes peers
+// through the desktop shell, including folders without a running server.
+for (const id of ['#project-switch', '#sidebar-back', '#sidebar-options']) nodes.set(id, new Element('button'));
+get('#session-panel').append(new Element('div', 'side-head'));
+peers[2].saved = true;
+let starts = 0;
+const switcher = window.__BONSAI_DESKTOP__.projects(() => {}, matchesSessionScope, () => starts++);
+await refresh();
+switcher.mode('projects');
+const choices = get('#session-panel').children.at(-1);
+for (const project of peers) {
+  const create = choices.querySelectorAll('button').find(b => b.dataset.key === project.label + ':new');
+  assert.ok(create['aria-label'].includes(project.name));
+  const before = events.length;
+  create.click();
+  assert.deepEqual(events.slice(before), project.current ? [] : [
+    {type:'switch', label:project.label, destination:'new'},
+  ]);
+}
+assert.equal(starts, 1);
+
+// An explicit /new route takes precedence even with a remembered chat.
+for (const [sessions, resume] of [[[], 0], [local, 0], [local, 7]]) {
+  location.pathname = '/new';
+  window.__BONSAI_DESKTOP__.resume = resume;
+  const cold = window.__BONSAI_DESKTOP__.projects(() => {}, matchesSessionScope);
+  cold.publish(null);
+  cold.publish(sessions);
+  assert.equal(location.pathname, '/new');
+  location.pathname = '/';
+  cold.publish(sessions);
+  assert.equal(location.pathname, '/', 'polling respects navigation away from the composer');
+}
 console.log('project navigation checks passed');

@@ -5,6 +5,7 @@ const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/
 const { parseRoute, routePath, stepSession, stepPrompt, isPlainKey } = await import(`${dir}/route.js`);
 
 assert.deepEqual(parseRoute('/'), { session: null, review: false, plan: false });
+assert.deepEqual(parseRoute('/new'), { session: null, review: false, plan: false, fresh: true });
 assert.deepEqual(parseRoute('/s/592'), { session: 592, review: false, plan: false });
 assert.deepEqual(parseRoute('/s/592/review'), { session: 592, review: true, plan: false });
 for (const bad of ['/s/', '/s/0', '/s/01', '/s/x', '/s/1/', '/s/1/reviews', '/ui/app.js', '/s/12345678901234567']) {
