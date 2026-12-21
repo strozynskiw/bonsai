@@ -151,6 +151,8 @@ struct Hunk {
     /// Optional `@@ <text>` locator naming a line near the hunk (e.g. a fn
     /// signature). A hint for placement, not a hard requirement.
     locator: Option<String>,
+    /// An explicit EOF marker anchors the old block to the file's tail.
+    at_eof: bool,
     /// A later Update section starts its own forward search.
     restart_search: bool,
     lines: Vec<HunkLine>,
@@ -256,7 +258,7 @@ fn parse_added_content(lines: &mut PatchLines<'_>, path: &str) -> Result<String>
         }
     }
     let mut content = content_lines.join("\n");
-    if !content.is_empty() {
+    if !content_lines.is_empty() {
         content.push('\n');
     }
     Ok(content)
@@ -269,7 +271,8 @@ fn parse_hunks(lines: &mut PatchLines<'_>, path: &str) -> Result<Vec<Hunk>> {
     let mut current = Hunk::default();
     while let Some(&body) = lines.peek() {
         let body_trimmed = body.trim_end();
-        if body_trimmed.trim() == EOF_MARKER {
+        if body_trimmed == EOF_MARKER {
+            current.at_eof = true;
             lines.next();
             continue;
         }
@@ -339,6 +342,10 @@ fn apply_hunks(
     allow_fuzzy_edit_fallback: bool,
 ) -> Result<AppliedHunks> {
     let had_trailing_newline = original.ends_with('\n') || original.is_empty();
+    let newline = match original.split_once('\n') {
+        Some((first, _)) if first.ends_with('\r') => "\r\n",
+        _ => "\n",
+    };
     let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
     let mut cursor = 0usize;
     let mut relaxed_matches = Vec::new();
@@ -370,6 +377,9 @@ fn apply_hunks(
             continue;
         }
 
+        if hunk.at_eof {
+            cursor = cursor.max(lines.len().saturating_sub(old.len()));
+        }
         let matched = find_block(
             &lines,
             cursor,
@@ -389,16 +399,13 @@ fn apply_hunks(
         if let Some(note) = relaxed_match_note(&matched, hunk_index, old.len()) {
             relaxed_matches.push(note);
         }
-        lines.splice(
-            matched.start..matched.start + old.len(),
-            new.iter().cloned(),
-        );
         cursor = matched.start + new.len();
+        lines.splice(matched.start..matched.start + old.len(), new);
     }
 
-    let mut result = lines.join("\n");
-    if had_trailing_newline && !result.is_empty() {
-        result.push('\n');
+    let mut result = lines.join(newline);
+    if had_trailing_newline && !lines.is_empty() {
+        result.push_str(newline);
     }
     Ok(AppliedHunks {
         content: result,
@@ -614,7 +621,7 @@ fn find_block(
         return None;
     }
     let expected = block.join("\n");
-    let mut candidates = (0..=lines.len() - block.len())
+    let mut candidates = (from..=lines.len() - block.len())
         .map(|start| {
             let actual = lines[start..start + block.len()].join("\n");
             (start, normalized_levenshtein(&actual, &expected))
@@ -1682,6 +1689,36 @@ mod tests {
         assert_eq!(find_block(&lines, 0, &block, false), None);
     }
 
+    #[test]
+    fn fuzzy_fallback_respects_the_locator() {
+        let lines = [
+            "return old_value();".into(),
+            "fn target() {".into(),
+            "}".into(),
+        ];
+        let old = ["return old_values();"];
+        assert!(find_block(&lines, 0, &old, true).is_some());
+        assert_eq!(find_block(&lines, 1, &old, true), None);
+    }
+
+    #[tokio::test]
+    async fn patch_preserves_single_blank_lines_and_crlf_endings() {
+        let fixture = TestFixture::new();
+        let file = fixture.create_file("old.txt", "old\r\n");
+        mark_read(&fixture, &file).await;
+        tool(&fixture)
+            .execute(json!({
+                "input": "*** Add File: new.txt\n+\n*** Update File: old.txt\n-old\n+"
+            }))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "\r\n");
+        assert_eq!(
+            std::fs::read_to_string(fixture.project_root.join("new.txt")).unwrap(),
+            "\n"
+        );
+    }
+
     #[tokio::test]
     async fn delete_and_move_work_after_read() {
         let fixture = TestFixture::new();
@@ -1931,7 +1968,7 @@ mod tests {
     #[tokio::test]
     async fn eof_marker_and_patch_alias_are_accepted() {
         let fixture = TestFixture::new();
-        let file = fixture.create_file("tail.txt", "start\nend\n");
+        let file = fixture.create_file("tail.txt", "end\r\nstart\r\nend\r\n");
         mark_read(&fixture, &file).await;
         let tool = tool(&fixture);
         let patch = "*** Begin Patch\n\
@@ -1944,7 +1981,7 @@ mod tests {
         tool.execute(json!({ "patch": patch })).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(file).unwrap(),
-            "start\nend\nappended\n"
+            "end\r\nstart\r\nend\r\nappended\r\n"
         );
     }
 }
