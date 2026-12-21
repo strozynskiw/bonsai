@@ -2228,6 +2228,9 @@ pub(crate) struct MockScript {
     /// exclusive with the legacy `read`/`write` shorthand.
     #[serde(default)]
     pub(crate) tool_turns: Vec<MockToolTurn>,
+    /// Extract tagged fixture evidence instead of using a scripted answer.
+    #[serde(default)]
+    pub(crate) evidence: Option<MockEvidence>,
     /// Synthetic assistant text added to every scripted tool turn to create
     /// deterministic context pressure without a large fixture artifact.
     #[serde(default)]
@@ -3988,6 +3991,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                         final_request_contains: Vec::new(),
                         final_request_forbidden_substrings: Vec::new(),
                         tool_turns: Vec::new(),
+                        evidence: None,
                         tool_turn_content_chars: 0,
                         simulate_prompt_cache: false,
                         wait_for_cancellation: false,
@@ -4034,6 +4038,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                         final_request_contains: Vec::new(),
                         final_request_forbidden_substrings: Vec::new(),
                         tool_turns: Vec::new(),
+                        evidence: None,
                         tool_turn_content_chars: 0,
                         simulate_prompt_cache: false,
                         wait_for_cancellation: false,
@@ -4098,6 +4103,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                     final_request_contains: Vec::new(),
                     final_request_forbidden_substrings: Vec::new(),
                     tool_turns: Vec::new(),
+                    evidence: None,
                     tool_turn_content_chars: 0,
                     simulate_prompt_cache: false,
                     wait_for_cancellation: false,
@@ -4156,6 +4162,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                     final_request_contains: Vec::new(),
                     final_request_forbidden_substrings: Vec::new(),
                     tool_turns: Vec::new(),
+                    evidence: None,
                     tool_turn_content_chars: 0,
                     simulate_prompt_cache: false,
                     wait_for_cancellation: false,
@@ -4225,6 +4232,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                     final_request_contains: Vec::new(),
                     final_request_forbidden_substrings: Vec::new(),
                     tool_turns: Vec::new(),
+                    evidence: None,
                     tool_turn_content_chars: 0,
                     simulate_prompt_cache: false,
                     wait_for_cancellation: false,
@@ -4443,6 +4451,80 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
 
         assert_eq!((outcome.passed_tasks, outcome.total_tasks), (5, 5));
         assert!(!outcome.should_fail_process());
+    }
+
+    #[tokio::test]
+    async fn context_continuity_grades_rolling_summaries_and_detects_lost_evidence() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("eval/suites/context_continuity.toml");
+        let suite = EvalSuite::load(&path).unwrap();
+        let storage = Storage::open_at(temp.path().join("bonsai.db"))
+            .await
+            .unwrap();
+        let mut control = suite
+            .tasks
+            .iter()
+            .find(|task| task.id == "rolling_summary")
+            .unwrap()
+            .clone();
+        control.id = "dropped_evidence".into();
+        control.mock.as_mut().unwrap().evidence = Some(MockEvidence::DropOnUpdate);
+
+        assert_eq!(suite.tasks.len(), 3);
+        for task in suite.tasks.iter().chain([&control]) {
+            let report = run_task(
+                &suite,
+                task,
+                &task.id,
+                suite.seed,
+                temp.path(),
+                &storage,
+                (&ProviderSetup::Mock, None),
+            )
+            .await
+            .unwrap();
+            let expected = match task.id.as_str() {
+                "uncompacted" => 0,
+                "single_summary" => 1,
+                "rolling_summary" | "dropped_evidence" => 3,
+                other => panic!("unexpected context case {other}"),
+            };
+            assert_eq!(
+                report.status,
+                TaskStatus::Completed,
+                "{}: {:?}",
+                task.id,
+                report.run_error
+            );
+            assert_eq!(report.compactions, expected);
+            assert_eq!(report.episode_evictions, 0);
+            assert_eq!(
+                report
+                    .usage_turns
+                    .iter()
+                    .filter(|turn| turn.lane_kind == crate::agent::ExecutionLaneKind::Compaction)
+                    .count(),
+                expected
+            );
+            let reads = &report.budget.metrics.read_paths;
+            assert_eq!(reads.len(), 1);
+            assert_eq!(reads[0].path, "brief.md");
+            assert_eq!((reads[0].attempts, reads[0].executed), (1, 1));
+            assert!(report.budget.passed(), "{:?}", report.budget.violations);
+            if task.id == control.id {
+                assert!(!report.passed);
+                assert_eq!(report.output, "No marked evidence remains.");
+                assert!(
+                    report
+                        .graders
+                        .iter()
+                        .any(|g| g.grader_type == "assertion" && !g.passed)
+                );
+            } else {
+                assert!(report.passed, "{}: {:?}", task.id, report.graders);
+            }
+        }
     }
 
     #[tokio::test]

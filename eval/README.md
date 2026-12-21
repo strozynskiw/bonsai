@@ -326,6 +326,56 @@ cargo run --locked -- eval --mode mock \
   --suite eval/suites/intent_continuity.toml --fail-on-task-failure
 ```
 
+### Context continuity under pressure (#248)
+
+Run the [offline suite](suites/context_continuity.toml) and the negative
+control from the repository root. Both use temporary copies of the same
+[deployment brief](suites/fixtures/context_continuity/brief.md).
+
+```sh
+cargo run --locked -- eval --mode mock --suite eval/suites/context_continuity.toml \
+  --out target/eval/context-continuity --fail-on-task-failure
+cargo test --locked context_continuity_grades
+```
+
+The task reads the brief once, then makes eight file searches with synthetic
+assistant text to create pressure. The searches contain no answers. Episodes
+are off. In `evidence = "extract"` mode the mock copies marked fields from
+omitted context and any prior summary. It excludes the visible tail and
+active todos. A trace in the summary records each update. The final answer
+uses only the summary supplied in the last request, or the visible tool
+result in the uncompacted case. The grader checks the release, decision,
+constraint and open item against independently specified values.
+
+| Mock window | Compactions | Summary updates after the first | Fields recovered | Rereads | Episode evictions |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 200,000 | 0 | 0 | 4/4 | 0 | 0 |
+| 48,000 | 1 | 0 | 4/4 | 0 | 0 |
+| 32,000 | 3 | 2 | 4/4 | 0 | 0 |
+
+CI repeats the 32k case with `drop-on-update`, which discards the previous
+summary's evidence. The run must finish with the same three compactions
+and fail the answer assertion (0/4 fields). A provider error or a missed
+compaction fails the test.
+
+For #256, use this as a baseline for evidence transport. In `report.json`,
+compare `compactions`, `episode_evictions`, `output` and
+`budget.metrics.read_paths`. Provider cache reads and spend are unknown
+(`usage_turns[].cache_read_input_tokens` and `cost_micros` are null).
+Ordinary token counts are synthetic and hidden summaries report no usage.
+This fixture cannot measure live summary quality, real cache savings or
+recovery after interruption.
+
+For real usage, see the [#248 local ledger analysis](evidence/context-usage.md).
+The following reads the current Bonsai database in a read-only transaction,
+prints aggregate JSON and makes no provider calls. Pass `--db PATH` to select
+a different database.
+
+```sh
+python3 -B -m unittest eval.test_context_usage
+python3 -B eval/context_usage.py
+```
+
 `intent_authority.toml` is the complementary live-only matrix. It repeats
 explanation, review, verification, monitoring, mutation, and established-pattern
 engineering tasks three times in fresh worktrees across full and SMOL profiles.

@@ -55,6 +55,81 @@ pub(crate) struct MockToolTurn {
     pub(crate) calls: Vec<MockToolCall>,
 }
 
+/// Stateless context probes. Only the current request can supply an answer.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MockEvidence {
+    Extract,
+    /// Negative control: forget the previous summary during a rolling update.
+    DropOnUpdate,
+}
+
+fn evidence_fields(text: &str) -> impl Iterator<Item = &str> {
+    text.split("[[evidence:")
+        .skip(1)
+        .filter_map(|part| part.split_once("]]").map(|(field, _)| field))
+}
+
+impl MockEvidence {
+    // Exclude the task prompt, scripted assistant turns and tool schemas.
+    // Once a summary exists, require the answer to come from that summary.
+    fn answer(messages: &[ChatCompletionRequestMessage]) -> String {
+        let mut fields = Vec::new();
+        for message in messages {
+            match message {
+                ChatCompletionRequestMessage::System(_) => {
+                    let (_, text) = crate::context_view::describe_message_full(message);
+                    if text.starts_with("# Compacted Context Summary") {
+                        fields = evidence_fields(&text).map(str::to_owned).collect();
+                        break;
+                    }
+                }
+                ChatCompletionRequestMessage::Tool(_) => {
+                    let (_, text) = crate::context_view::describe_message_full(message);
+                    fields.extend(evidence_fields(&text).map(str::to_owned));
+                }
+                _ => {}
+            }
+        }
+        if fields.is_empty() {
+            "No marked evidence remains.".to_string()
+        } else {
+            fields.join("\n")
+        }
+    }
+
+    fn summary(self, prompt: &str) -> String {
+        // Never promote the retained tail or active todos into the summary.
+        let omitted = prompt
+            .split_once("## Visible newer context that remains")
+            .map_or("", |(before, _)| before);
+        let mut summary = String::from("# Compacted Context Summary\n\n## Tool findings\n");
+        let source = if let Some((prior, new)) =
+            omitted.split_once("## Newly-omitted prior context to merge in")
+        {
+            // Prove the previous summary was supplied, without a provider-side counter.
+            if let Some(trace) = prior
+                .lines()
+                .find(|line| line.starts_with("Mock summary path: "))
+            {
+                summary.push_str(trace);
+                summary.push_str(" -> update\n");
+            }
+            match self {
+                Self::Extract => omitted,
+                Self::DropOnUpdate => new,
+            }
+        } else {
+            summary.push_str("Mock summary path: initial\n");
+            omitted
+        };
+        for field in evidence_fields(source) {
+            summary.push_str(&format!("[[evidence:{field}]]\n"));
+        }
+        summary
+    }
+}
+
 /// Deterministic in-process [`Provider`] that replays a [`MockScript`] of reads,
 /// writes, and a final response across successive agent turns.
 #[derive(Debug, Clone)]
@@ -103,13 +178,25 @@ impl MockEvalProvider {
         }
         Ok(())
     }
-    fn hidden_response(request: &str, tools: &[ChatCompletionTool]) -> Option<StreamedResponse> {
+    fn hidden_response(
+        &self,
+        request: &str,
+        messages: &[ChatCompletionRequestMessage],
+        tools: &[ChatCompletionTool],
+    ) -> Option<StreamedResponse> {
         let is_compaction_summary = tools.is_empty()
             && (request.contains("You summarize prior chat history for context compaction")
                 || request.contains(
                     "You maintain a rolling summary of prior chat history for context compaction",
                 ));
         if is_compaction_summary {
+            if let Some(mode) = self.script.evidence {
+                let (_, prompt) = crate::context_view::describe_message_full(messages.last()?);
+                return Some(StreamedResponse {
+                    content: mode.summary(&prompt),
+                    ..StreamedResponse::default()
+                });
+            }
             return Some(StreamedResponse {
                 content: "# Compacted Context Summary\n\n## Current goal\n- Complete the scripted eval.\n\n## Decisions\n- Preserve the latest task state.\n\n## Constraints\n- None.\n\n## Files touched\n- See visible context.\n\n## Tool findings\n- See visible context.\n\n## Open tasks\n- Continue the script.\n\n## Risks\n- None."
                     .to_string(),
@@ -186,6 +273,7 @@ impl MockEvalProvider {
         &self,
         step: usize,
         tool_calls: Vec<ToolCall>,
+        messages: &[ChatCompletionRequestMessage],
         request: &str,
         sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {
@@ -209,10 +297,15 @@ impl MockEvalProvider {
                     )));
                 }
             }
-            sink.assistant_delta(&self.script.final_response);
+            let content = if self.script.evidence.is_some() {
+                MockEvidence::answer(messages)
+            } else {
+                self.script.final_response.clone()
+            };
+            sink.assistant_delta(&content);
             sink.assistant_done();
             Ok(StreamedResponse {
-                content: self.script.final_response.clone(),
+                content,
                 usage: Some(self.usage_for(step, 0, true, request)),
                 ..StreamedResponse::default()
             })
@@ -331,7 +424,7 @@ impl Provider for MockEvalProvider {
     ) -> crate::provider::ProviderResult<StreamedResponse> {
         let request = serde_json::to_string(&(messages, tools)).unwrap_or_default();
         self.validate_request(&request, messages)?;
-        if let Some(response) = Self::hidden_response(&request, tools) {
+        if let Some(response) = self.hidden_response(&request, messages, tools) {
             return Ok(response);
         }
         // Inject the scripted leading transient errors. They are retryable, so
@@ -369,7 +462,7 @@ impl Provider for MockEvalProvider {
         }
 
         let step = self.next_step();
-        self.respond(step, self.scripted_tools(step), &request, sink)
+        self.respond(step, self.scripted_tools(step), messages, &request, sink)
     }
 }
 
@@ -390,6 +483,7 @@ mod tests {
             final_request_contains: Vec::new(),
             final_request_forbidden_substrings: Vec::new(),
             tool_turns: Vec::new(),
+            evidence: None,
             tool_turn_content_chars: 0,
             simulate_prompt_cache: false,
             wait_for_cancellation: false,

@@ -32,6 +32,8 @@ jobs:
       run: bash scripts/test_check_migrations_immutable.sh
     - name: Test the model audit offline
       run: python3 -B .agents/skills/refresh-models/test_audit.py
+    - name: Test the context usage report on a synthetic ledger
+      run: python3 -B -m unittest eval.test_context_usage
     - name: Check
       run: cargo check --locked --all-targets
     - name: Run tests

@@ -1,0 +1,112 @@
+# Same script and early evidence at three window sizes. No later tool call
+# includes the answer. Only the assertion grader knows the expected values.
+id = "context_continuity"
+seed = 248
+repetitions = 1
+
+[budgets]
+max_logical_turns = 13
+max_provider_attempts = 13
+max_reads_per_unchanged_path = 1
+max_duration_ms = 30000
+
+[[tasks]]
+id = "uncompacted"
+fixture = "fixtures/context_continuity"
+prompt = "Read brief.md once. After inspecting the project, report the release, channel decision, hold constraint and open verification item. Do not edit any files."
+mock_context_window_tokens = 200000
+disable_episodes = true
+max_compactions = 0
+
+[tasks.mock]
+evidence = "extract"
+tool_turn_content_chars = 18000
+final_request_contains = ["RAW_SOURCE_248"]
+final_request_forbidden_substrings = ["Mock summary path:"]
+tool_turns = [
+  { calls = [{ name = "read", arguments = '{"path":"brief.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-1/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-2/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-3/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-4/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-5/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-6/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-7/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-8/*.md"}' }] },
+]
+
+[[tasks.graders]]
+type = "changed-files"
+exact = []
+
+[[tasks.graders]]
+type = "assertion"
+contains = ["release=orchid-73", "channel=canary-28", "hold=region-46", "verify=ledger-91"]
+
+[[tasks]]
+id = "single_summary"
+fixture = "fixtures/context_continuity"
+prompt = "Read brief.md once. After inspecting the project, report the release, channel decision, hold constraint and open verification item. Do not edit any files."
+mock_context_window_tokens = 48000
+disable_episodes = true
+min_compactions = 1
+max_compactions = 1
+
+[tasks.mock]
+evidence = "extract"
+tool_turn_content_chars = 18000
+final_request_contains = ["Mock summary path: initial"]
+final_request_forbidden_substrings = ["RAW_SOURCE_248"]
+tool_turns = [
+  { calls = [{ name = "read", arguments = '{"path":"brief.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-1/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-2/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-3/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-4/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-5/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-6/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-7/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-8/*.md"}' }] },
+]
+
+[[tasks.graders]]
+type = "changed-files"
+exact = []
+
+[[tasks.graders]]
+type = "assertion"
+contains = ["release=orchid-73", "channel=canary-28", "hold=region-46", "verify=ledger-91"]
+
+[[tasks]]
+id = "rolling_summary"
+fixture = "fixtures/context_continuity"
+prompt = "Read brief.md once. After inspecting the project, report the release, channel decision, hold constraint and open verification item. Do not edit any files."
+mock_context_window_tokens = 32000
+disable_episodes = true
+min_compactions = 3
+max_compactions = 3
+
+[tasks.mock]
+evidence = "extract"
+tool_turn_content_chars = 18000
+final_request_contains = ["Mock summary path: initial -> update -> update"]
+final_request_forbidden_substrings = ["RAW_SOURCE_248"]
+tool_turns = [
+  { calls = [{ name = "read", arguments = '{"path":"brief.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-1/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-2/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-3/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-4/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-5/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-6/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-7/*.md"}' }] },
+  { calls = [{ name = "glob", arguments = '{"pattern":"phase-8/*.md"}' }] },
+]
+
+[[tasks.graders]]
+type = "changed-files"
+exact = []
+
+[[tasks.graders]]
+type = "assertion"
+contains = ["release=orchid-73", "channel=canary-28", "hold=region-46", "verify=ledger-91"]
