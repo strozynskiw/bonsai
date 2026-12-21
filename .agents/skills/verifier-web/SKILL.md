@@ -1,76 +1,76 @@
 ---
 name: verifier-web
-description: Build, launch and drive the bonsai web UI (`bonsai web` / `bonsai serve`) and the desktop app against a scratch project, an isolated bonsai home and a scriptable mock model, then run the UI checks. Use when changing anything under src/server/ui/assets, the server API in src/server/, the parallel-agent pool, or desktop/, or when a web or GUI change needs evidence from the running app rather than green unit tests.
+description: Verify Bonsai web UI, server API, parallel agent and desktop changes against an isolated scratch project and a loopback mock model. Use for browser behavior, compiled assets and live integration checks.
 ---
 
-# verifier-web
+# Verify web and desktop behavior
 
-The web UI is plain ES modules in `src/server/ui/assets/`. Cargo's `build.rs`
-optimizes and precompresses them, then generates the embedded registry used by
-`src/server/ui/mod.rs`. Unit tests cover the server, the
-node checks cover the UI's pure modules, and neither proves the page works.
-The page has to be loaded and driven against a running server. This skill
-covers that loop:
-- with no real provider;
-- with no access to the user's `~/.bonsai`;
-- without touching their sessions.
+Run from the repository root with Rust, Git, Python 3 with sqlite3, Node 20+
+and curl 7.76+ available. Use a fresh run for each independent scenario.
+The web UI lives in `src/server/ui/assets/`. Cargo's `build.rs` optimizes
+and embeds the assets, so rebuild after every change.
 
-Everything lives next to this file:
+## Run the checks
 
-| File | What it is |
-| --- | --- |
-| `web.sh` | Starts and stops an isolated run, calls the API, opens the desktop app |
-| `mock_model.py` | Loopback OpenAI-compatible model whose behaviour the message picks |
-| `checks/*.mjs`, `checks/run.sh` | Node checks for the UI's pure modules (Node 20+, no npm) |
+```sh
+driver=.agents/skills/verifier-web/web.sh
+bash .agents/skills/verifier-web/checks/run.sh
+bash .agents/skills/verifier-web/checks/compiled.sh
+if [ -L target/web-verification/current ]; then "$driver" status; fi
+"$driver" start
+```
 
-## The loop
+Keep the printed **one-time sign-in link** private. Open it in a browser
+within about two minutes, exercise the changed flow and capture the observable
+result. Check a narrow viewport when layout changes. For a fresh link,
+`web.sh restart` cancels current work while preserving files and sessions.
+Use `--no-build` with `start` only for an up-to-date binary. `--fast` and
+`--release` select alternate profiles.
 
-1. **Edit** the assets or the server.
-2. **Check** the pure modules (a second or two):
-   ```sh
-   .agents/skills/verifier-web/checks/run.sh
-   bash .agents/skills/verifier-web/checks/compiled.sh
-   ```
-3. **Start** a run. This builds the debug binary first, because assets are
-   compiled in. A server started before an edit keeps serving the old files.
-   ```sh
-   .agents/skills/verifier-web/web.sh start            # --fast, --release, --no-build, --agents N, --untrusted
-   ```
-   It prints the run directory, the scratch project and a **one-time sign-in
-   link**.
-4. **Open** the link in the built-in browser pane (`mcp__Claude_Browser__navigate`).
-   The code in the link is single-use and expires after about 2 minutes. For
-   another tab or a later visit, use `web.sh restart`, which prints a fresh
-   link. A restart stops the server, so it cancels runs in progress and keeps
-   sessions and files.
-5. **Drive** the page:
-   - Read it with `read_page` / `get_page_text` / `find`.
-   - Act with `form_input` and `computer` clicks, batched with
-     `browser_batch`.
-   - Take a screenshot at the end of each batch, at `scale: 0.5–0.6` unless
-     detail matters.
-6. **Inspect** the server side without the UI:
-   ```sh
-   .agents/skills/verifier-web/web.sh api GET /sessions
-   .agents/skills/verifier-web/web.sh api POST /sessions '{"request_id":"c1"}'
-   .agents/skills/verifier-web/web.sh shell git status --short   # in the scratch project
-   ```
-   `api` reads the token from the run's token file and never prints it.
-7. **Stop** the run, then run the Rust gates before committing:
-   ```sh
-   .agents/skills/verifier-web/web.sh stop
-   cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings && cargo test --locked
-   ```
-   For server-only work, `cargo test --locked server::` is the fast inner
-   loop.
+Compare the displayed state with the API and scratch checkout when relevant.
 
-Each run sits in `target/web-verification/run-<time>/`:
-- `project/`: a git repo with one commit and one uncommitted change;
-- `bonsai/`: the isolated home and database;
-- `web.log`, `mock.log`: the logs;
-- `current`: a link to the newest run.
+```sh
+"$driver" api GET /sessions
+"$driver" shell git status --short
+"$driver" stop
+```
 
-Runs are kept for evidence; delete old ones when done.
+The API helper reads the run token, requires a leading slash and returns a
+nonzero status on transport or HTTP errors. The shell uses the run's isolated
+environment. Always stop your own run, including after a failed check.
+Keep existing runs owned by others intact.
+
+`target/web-verification/current` links to the latest run. It holds
+`project/` (a Git fixture with a pending change), `bonsai/` (state and
+credentials), `web.log` and `mock.log`. Keep evidence local and redact
+sensitive data before sharing results. Run `cargo test --locked server::`
+for the server tests.
+
+For a launcher change, run `cargo build --locked` and
+`bash .agents/skills/verifier-web/checks/launcher.sh`. This smoke check uses
+its own temporary copy of the launcher. It checks API failures, header
+cleanup, environment isolation, restart and shutdown, then removes its run.
+
+## Drive a turn through the API
+
+For a fresh run, inspect `web.sh api GET /models` and verify the default
+is `openai-compatible/mock-model`. Use the provider-qualified model ID for
+explicit selection. A newly created session must be resumed before it accepts
+a message. The example uses the configured default and a new scratch session.
+
+```sh
+driver=.agents/skills/verifier-web/web.sh
+session=$("$driver" api POST /sessions '{"request_id":"create-1"}' |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
+"$driver" api POST "/sessions/$session/resume" '{"request_id":"resume-1"}'
+"$driver" api POST "/sessions/$session/messages" '{"request_id":"inspect-1","text":"inspect files"}'
+"$driver" api GET /sessions
+```
+
+An accepted message only starts the run. Once `working` is false, check
+`web.sh api GET "/sessions/$session/export"` for two reads, grep, glob and
+the final response. Use fresh request IDs for new operations. Stop the
+run with `web.sh stop` when finished.
 
 ## The mock model
 
@@ -79,7 +79,7 @@ The text of the latest user message picks what the model does:
 | Message contains | Model does | Use it to test |
 | --- | --- | --- |
 | `write notes.txt` (any `write <file.ext>`) | Calls the `write` tool on that file, then says "Done." | Permission prompts, edit cards, diffs, review, worktree landing |
-| `plan` (Plan agent) | Discovers the plan tool and drafts a two-phase plan | Canvas, task toggles, Save, saved library and Start coding |
+| `plan` (Plan agent) | Drafts a two-phase plan using `plan_replace_draft` | Canvas, task toggles, Save, saved library and Start coding |
 | Canvas selection comment | Revises the selected section or records a finding through plan tools | Exact selections, pending comments, stale revisions and finding links |
 | `slow` | Streams 20 chunks over ~10 s | Streaming, Stop, the running state, reconnects |
 | `burst` | Streams 1,500 tiny chunks at once | Event-stream load |
@@ -110,7 +110,7 @@ the first model confirms the number of images received; the second refuses
 image sending while keeping the draft. Inspect `mock-last-request.json` to
 verify the actual user-role image part, then reload to check the thumbnail.
 
-In the default Ask autonomy, a `write` waits on a permission prompt until
+With autonomy set to Ask, a `write` waits on a permission prompt until
 it is answered. That holds an agent busy for as long as needed, which is
 the way to test parallel agents:
 1. Start agent A with "write a.txt".
@@ -135,12 +135,10 @@ answers "Done." once a tool has run in the current turn.
   isolation, project skills and steering need a trusted Git workspace.
 - `--untrusted` keeps the project restricted. Use it to test the fallbacks:
   agents wait for the checkout (`slot_busy`) instead of getting worktrees.
-- The server runs under `env -i`. It gets the run's `HOME` and
+- The server and scratch shell run under `env -i`. It gets the run's `HOME` and
   `BONSAI_HOME`, keyring and dotenv are off, and the only provider is the
   mock. Never point a run at the user's `~/.bonsai`, never copy credentials
   into a run, and never trust a folder outside the run.
-- To try a real model, the user has to run `bonsai web` themselves in a
-  folder they chose. Ask first, and do not change trust on their behalf.
 
 ## Desktop app (GUI)
 
@@ -154,9 +152,7 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
 
 - The first build of `desktop/` takes several minutes. Later builds are
   incremental. Use `--no-build` when nothing in `desktop/` changed.
-- The window is a native app, so drive it with computer use (`request_access`
-  for "bonsai-desktop", then `app_screenshot` / `app_click`), not the
-  browser tools.
+- Use native window controls to interact with the app and capture screenshots.
 - UI logic is the same as in the browser, so verify most things in the
   browser pane and keep the desktop pass for native behaviour: windows, the
   folder dialog, notifications, the updater prompt.
@@ -173,11 +169,10 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
 
 - **Rebuild and restart after every asset edit.** `include_bytes!` means the
   running server serves the files it was built with. `web.sh start` builds;
-  `web.sh restart` does not, so run `cargo build` first.
+  `web.sh restart` does not, so rebuild the matching profile with `--locked` first.
 - **New asset file?** Cargo discovers JavaScript, CSS, HTML and SVG files in
   the assets directory. Imports must name literal `./*.js` modules; the build
-  rejects missing or unreachable modules and a gzip total of 132,000 bytes
-  or more. Import new modules from the `app.js` graph. Cargo bundles them into
+  rejects missing or unreachable modules and excess compressed output. Import new modules from the `app.js` graph. Cargo bundles them into
   that entry and keeps the theme bootstrap separate. Run `checks/compiled.sh`
   to test the optimized modules and the bundler.
 - **Browser dialogs block automation.** `window.confirm` and `alert` hang
@@ -186,14 +181,12 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   is not in a text field. Press Escape first.
 - **Notifications** are blocked in the pane. Test their logic with
   `checks/notify.mjs`, and their native form in the desktop app.
-- **Viewport:** check narrow layouts with
-  `resize_window {preset: "mobile"}` and reset with `preset: "desktop"`.
 - **Ports change on every restart.** Always use the link the last
   `start`/`restart` printed.
 - **Several agents at once:** `--agents N` (1–8; default 3) sets the pool
   size. Agents beyond it queue in the page (`agents_busy`).
 
-## Preserving CSS appearance
+## Live scenarios and appearance checks
 
 For Mission Control, start a fresh trusted mock run with `web.sh start --agents 2`.
 Run `node .agents/skills/verifier-web/checks/mission-control.cjs` with

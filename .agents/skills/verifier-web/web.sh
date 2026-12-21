@@ -28,7 +28,12 @@ run_dir() {
   (cd "$CURRENT" && pwd -P)
 }
 
-alive() { [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
+alive() {
+  local pid
+  [[ -f "$1" ]] || return 1
+  pid="$(cat "$1")"
+  [[ "$pid" =~ ^[1-9][0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
 
 stop_pid() {
   local file="$1" signal="${2:-INT}"
@@ -74,7 +79,8 @@ env_args() {
 start_mock() {
   local root="$1"
   rm -f "$root/mock-url"
-  python3 "$HERE/mock_model.py" "$root/mock-url" > "$root/mock.log" 2>&1 &
+  env -i PATH="$PATH" HOME="$root/home" TMPDIR="$root/tmp" \
+    python3 "$HERE/mock_model.py" "$root/mock-url" > "$root/mock.log" 2>&1 &
   echo $! > "$root/mock.pid"
   for _ in $(seq 1 50); do [[ -s "$root/mock-url" ]] && break; sleep 0.1; done
   [[ -s "$root/mock-url" ]] || die "mock model did not start; see $root/mock.log"
@@ -98,17 +104,18 @@ launch_server() {
 }
 
 trust_project() {
-  local root="$1" path
-  local db="$root/bonsai/bonsai.db"
-  path="$(cd "$root/project" && pwd -P)"
-  command -v sqlite3 >/dev/null || die "sqlite3 is needed to trust the scratch project"
-  sqlite3 "$db" <<SQL
-INSERT INTO projects (path, display_name) VALUES ('$path', 'project')
-  ON CONFLICT(path) DO NOTHING;
-INSERT OR IGNORE INTO permission_rules (project_id, pattern, decision, scope, kind, created_at_ms)
-  SELECT id, 'workspace.trust.v1', 'allow', 'project', 'workspace_trust', CAST(strftime('%s','now') AS INTEGER) * 1000
-  FROM projects WHERE path = '$path';
-SQL
+  local root="$1"
+  python3 -I - "$root/bonsai/bonsai.db" "$root/project" <<'PYTHON'
+import os, sqlite3, sys
+path = os.path.realpath(sys.argv[2])
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("""INSERT INTO projects (path, display_name) VALUES (?, 'project')
+        ON CONFLICT(path) DO NOTHING""", (path,))
+    db.execute("""INSERT OR IGNORE INTO permission_rules
+        (project_id, pattern, decision, scope, kind, created_at_ms)
+        SELECT id, 'workspace.trust.v1', 'allow', 'project', 'workspace_trust',
+        CAST(strftime('%s','now') AS INTEGER) * 1000 FROM projects WHERE path = ?""", (path,))
+PYTHON
 }
 
 seed_project() {
@@ -125,9 +132,10 @@ EOF
 def add(a, b):
     return a + b
 EOF
-  git -C "$dir" init -q -b main
-  git -C "$dir" -c user.name=verifier -c user.email=verifier@localhost add -A
-  git -C "$dir" -c user.name=verifier -c user.email=verifier@localhost commit -qm init
+  local git_cmd=(env -i PATH="$PATH" HOME="$dir/../home" GIT_CONFIG_NOSYSTEM=1 git -C "$dir")
+  "${git_cmd[@]}" init -q -b main
+  "${git_cmd[@]}" add -A
+  "${git_cmd[@]}" -c user.name=verifier -c user.email=verifier@localhost commit -qm init
   # One uncommitted change, so worktree snapshots have something to carry.
   printf '\ndef sub(a, b):\n    return a - b\n' >> "$dir/calc.py"
 }
@@ -149,12 +157,12 @@ prepare_opener() {
   for opener in open xdg-open; do
     # The opener reads its own argument when the CLI invokes it.
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\nprintf "%%s" "$1" > "%s/url"\n' "$root" > "$root/shim/$opener"
+    printf '#!/bin/sh\nprintf "%%s" "$1" > "$HOME/../url"\n' > "$root/shim/$opener"
     chmod +x "$root/shim/$opener"
   done
 }
 
-cmd_start() {
+cmd_start() (
   local profile=debug build=1 agents=3 trusted=1
   while (( $# )); do
     case "$1" in
@@ -167,18 +175,20 @@ cmd_start() {
     esac
     shift
   done
-  if [[ -d "$CURRENT" ]] && { alive "$(run_dir)/web.pid" || alive "$(run_dir)/desktop.pid"; }; then
+  [[ "$agents" =~ ^[1-8]$ ]] || die "--agents must be between 1 and 8"
+  if [[ -d "$CURRENT" ]] && { alive "$CURRENT/web.pid" || alive "$CURRENT/desktop.pid" || alive "$CURRENT/mock.pid"; }; then
     die "a run is active; web.sh stop first"
   fi
   if (( build )); then
-    cargo build --profile "$([[ $profile == debug ]] && echo dev || echo "$profile")" \
+    cargo build --locked --profile "$([[ $profile == debug ]] && echo dev || echo "$profile")" \
       --manifest-path "$REPO/Cargo.toml" >&2
   fi
   local binary="$REPO/target/$profile/bonsai"
   [[ -x "$binary" ]] || die "missing $binary"
 
   local root
-  root="$RUNS/run-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$RUNS"
+  root="$(mktemp -d "$RUNS/run-$(date +%Y%m%d-%H%M%S)-XXXXXXXX")"
   mkdir -p "$root"/{home,bonsai,tmp,shim}
   chmod 700 "$root" "$root/bonsai"
   root="$(cd "$root" && pwd -P)"
@@ -206,6 +216,7 @@ features = ["tool-call"]
 pinned_fields = ["features"]
 TOML
 
+  trap 'stop_pid "$root/web.pid"; stop_pid "$root/mock.pid" TERM' EXIT
   start_mock "$root"
 
   launch_server "$root"
@@ -217,7 +228,8 @@ TOML
     launch_server "$root"
   fi
   report "$root"
-}
+  trap - EXIT
+)
 
 cmd_restart() {
   local root; root="$(run_dir)"
@@ -243,26 +255,29 @@ cmd_status() {
   echo "app:   $(alive "$root/desktop.pid" && echo running || echo stopped)"
   echo "web:   $(alive "$root/web.pid" && echo running || echo stopped)"
   echo "mock:  $(alive "$root/mock.pid" && echo running || echo stopped)"
-  git -C "$root/project" status --short | sed 's/^/       /'
+  cmd_shell git status --short | sed 's/^/       /'
 }
 
-cmd_api() {
+cmd_api() (
   local root method path body base token_file header
   root="$(run_dir)"
   method="${1:?METHOD}"; path="${2:?PATH}"; body="${3:-}"
+  [[ "$path" == /* ]] || die "API path must start with /"
   local line log="$root/web.log"
   if alive "$root/desktop.pid"; then log="$root/desktop.log"; fi
   line="$(grep -m1 'Experimental server' "$log")" || die "server not ready"
-  base="$(sed -E 's/.*(http:[^;]*);.*/\1/' <<< "$line")/api/experimental/v0"
+  base="$(sed -E 's/.*(http:[^;]*);.*/\1/' <<< "$line")"
+  [[ "$base" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]+$ ]] || die "expected a loopback server"
   token_file="$(sed -E 's/.* in (.*)$/\1/' <<< "$line")"
   header="$(mktemp "$root/tmp/auth.XXXXXX")"
+  trap 'rm -f "$header"' EXIT
+  [[ -s "$token_file" ]] || die "missing run token"
   printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" > "$header"
-  local args=(-sS -X "$method" -H @"$header")
+  local args=(-q --noproxy '*' --globoff --fail-with-body --connect-timeout 5 --max-time 60 -sS -X "$method" -H @"$header")
   [[ -n "$body" ]] && args+=(-H 'Content-Type: application/json' --data "$body")
-  curl "${args[@]}" "$base$path" || true
-  rm -f "$header"
+  curl "${args[@]}" "$base/api/experimental/v0$path"
   echo
-}
+)
 
 # The desktop app runs its own `bonsai serve` per project, with the run's CLI
 # and environment, so it shares the run's sessions, mock model and project.
@@ -271,7 +286,7 @@ cmd_desktop() {
   root="$(run_dir)"
   [[ "${1:-}" == --no-build ]] && build=0
   if (( build )); then
-    cargo build --manifest-path "$REPO/desktop/Cargo.toml" >&2
+    cargo build --locked --manifest-path "$REPO/desktop/Cargo.toml" >&2
   fi
   local app="$REPO/desktop/target/debug/bonsai-desktop"
   [[ -x "$app" ]] || die "missing $app"
@@ -302,7 +317,8 @@ cmd_desktop() {
 
 cmd_shell() {
   local root; root="$(run_dir)"
-  (cd "$root/project" && "$@")
+  env_args "$root"
+  (cd "$root/project" && exec env -i "${ENV_ARGS[@]}" "$@")
 }
 
 # Separate from "current" so a check never stops another verifier run.
