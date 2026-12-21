@@ -47,20 +47,25 @@ struct DiscoverTools {
     enabled: Arc<Mutex<BTreeSet<String>>>,
 }
 
+// Keep the terms advertised in the discovery prompt searchable too.
+fn capability(name: &str) -> &str {
+    match name {
+        name if name.starts_with("mcp__") => "MCP (search by server name)",
+        name if name.starts_with("plan_") => "plan",
+        "tasks" => "tasks (background jobs)",
+        "terminal" => "terminal (interactive shells)",
+        "question" => "question (multiple-choice ask)",
+        name => name,
+    }
+}
+
 // Only advertise tools from this run's filtered registry. Keep MCP tools as
 // one capability so descriptions stay bounded even with large remote catalogs.
 fn discovery_description(available: &[String], enabled: &BTreeSet<String>) -> String {
     let capabilities = available
         .iter()
         .filter(|name| !enabled.contains(*name))
-        .map(|name| match name.as_str() {
-            name if name.starts_with("mcp__") => "MCP (search by server name)",
-            name if name.starts_with("plan_") => "plan",
-            "tasks" => "tasks (background jobs)",
-            "terminal" => "terminal (interactive shells)",
-            "question" => "question (multiple-choice ask)",
-            name => name,
-        })
+        .map(|name| capability(name))
         .collect::<BTreeSet<_>>();
     if capabilities.is_empty() {
         return "All additional tools granted for this task are already loaded.".to_string();
@@ -133,7 +138,7 @@ impl Tool for DiscoverTools {
         object(
             [(
                 "query",
-                string_property("Tool name, namespace, or words from a tool name"),
+                string_property("Tool name, namespace, or advertised capability"),
             )],
             &["query"],
         )
@@ -149,7 +154,7 @@ impl Tool for DiscoverTools {
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<ToolOutput> {
         let args: DiscoverArgs = parse_args(DISCOVERY_NAME, args)?;
-        let query = args.query.to_ascii_lowercase();
+        let query = args.query.trim().to_ascii_lowercase();
         let terms: Vec<_> = query
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|part| !part.is_empty())
@@ -161,28 +166,34 @@ impl Tool for DiscoverTools {
         // Any term may match: models describe a capability in several words
         // ("background tasks wait"), and requiring all of them finds nothing.
         // Names matching more terms rank first.
-        let hits = |name: &str| terms.iter().filter(|term| name.contains(*term)).count();
         let mut matches: Vec<_> = self
             .available
             .iter()
-            .filter(|name| hits(name) > 0)
-            .collect();
-        matches.sort_by(|left, right| {
-            (
-                left.as_str() != query,
-                std::cmp::Reverse(hits(left)),
-                left.len(),
-                left.as_str(),
-            )
-                .cmp(&(
-                    right.as_str() != query,
-                    std::cmp::Reverse(hits(right)),
-                    right.len(),
-                    right.as_str(),
+            .filter_map(|name| {
+                let normalized = name.to_ascii_lowercase();
+                let label = capability(name);
+                let hits = terms
+                    .iter()
+                    .filter(|term| {
+                        normalized.contains(**term)
+                            || (!name.starts_with("mcp__") && label.contains(**term))
+                    })
+                    .count();
+                (hits > 0).then_some((
+                    normalized != query,
+                    std::cmp::Reverse(hits),
+                    name.len(),
+                    name,
                 ))
-        });
+            })
+            .collect();
+        matches.sort_unstable();
         let total = matches.len();
-        matches.truncate(MAX_MATCHES);
+        let matches: Vec<_> = matches
+            .into_iter()
+            .take(MAX_MATCHES)
+            .map(|(_, _, _, name)| name)
+            .collect();
         if matches.is_empty() {
             let namespaces: BTreeSet<_> = self
                 .available
@@ -249,6 +260,34 @@ mod tests {
 
         async fn execute(&self, _: serde_json::Value) -> anyhow::Result<ToolOutput> {
             Ok(ToolOutput::Text("No peers".to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_finds_advertised_capabilities_and_preserves_mcp_case() {
+        let tool = DiscoverTools {
+            available: ["tasks", "terminal", "question", "mcp__Repo__ReadIssue"]
+                .map(String::from)
+                .into(),
+            description: String::new(),
+            enabled: Default::default(),
+        };
+        for (query, expected) in [
+            ("background jobs", "tasks"),
+            ("shell", "terminal"),
+            ("multiple choice", "question"),
+            (" readissue ", "mcp__Repo__ReadIssue"),
+        ] {
+            let result = tool
+                .execute(serde_json::json!({"query":query}))
+                .await
+                .unwrap();
+            assert!(
+                result
+                    .rendered_summary()
+                    .ends_with(&format!(": {expected}.")),
+                "{result:?}"
+            );
         }
     }
 
