@@ -12,6 +12,7 @@ use crate::symbol::{
 };
 use crate::tool::digest_content;
 use crate::tool::output::{LARGE_LINE_CHARS, cap_text, truncate_line};
+use crate::tool::read::read_utf8_file;
 use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, path_property, string_enum_property,
     string_property,
@@ -269,19 +270,8 @@ fn ensure_regular_file(path: &Path, display_path: &str) -> Result<()> {
     if path.is_dir() {
         anyhow::bail!("Path is a directory, not a file: {display_path}");
     }
+    anyhow::ensure!(path.is_file(), "Not a regular file: {display_path}");
     Ok(())
-}
-
-async fn read_utf8_file(path: &Path, display_path: &str) -> Result<String> {
-    match fs::read_to_string(path).await {
-        Ok(content) => Ok(content),
-        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
-            anyhow::bail!(
-                "File is not valid UTF-8: {display_path} (it appears to be binary or to use a non-UTF-8 text encoding)."
-            );
-        }
-        Err(err) => Err(err).with_context(|| format!("Failed to read file: {display_path}")),
-    }
 }
 
 async fn read_file_region(
@@ -331,14 +321,18 @@ async fn read_file_region(
         requested_was_line_capped,
     );
     let total_lines = scan.reached_eof.then_some(scan.line_no);
-    let file_digest = record_region(
-        read_tracker,
-        canonical_path,
-        full,
-        scan.digest_bytes,
-        metadata.len(),
-    )
-    .await;
+    let file_digest = if full || visible_end_line.is_some() {
+        record_region(
+            read_tracker,
+            canonical_path,
+            full,
+            scan.digest_bytes,
+            metadata.len(),
+        )
+        .await
+    } else {
+        None
+    };
     let evidence = ReadEvidence::new(
         display_path.to_string(),
         canonical_path.to_path_buf(),
@@ -790,6 +784,22 @@ mod tests {
             fixture
                 .read_tracker
                 .was_fully_read(&file.canonicalize().unwrap())
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn region_beyond_eof_does_not_grant_read_coverage() {
+        let fixture = TestFixture::new();
+        let file = fixture.create_file("short", "one\n");
+        let tool = ReadRegionTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        tool.execute(json!({"path":"short","start_line":2,"end_line":5}))
+            .await
+            .unwrap();
+        assert!(
+            !fixture
+                .read_tracker
+                .is_read(&file.canonicalize().unwrap())
                 .await
         );
     }

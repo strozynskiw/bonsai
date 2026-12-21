@@ -197,24 +197,29 @@ impl GrepTool {
 impl GrepTool {
     fn render_hits(
         args: &GrepArgs,
-        matches: &[String],
-        truncated: bool,
+        hits: &GrepHits,
         skipped_missing_paths: &[String],
         reused_missing_paths: &[crate::tool::MissingPathEvidence],
     ) -> ToolOutput {
-        if matches.is_empty() {
+        if hits.matches.is_empty() {
             let mut result = "No matches found".to_string();
             append_skipped_missing_paths(&mut result, skipped_missing_paths);
             append_reused_missing_paths(&mut result, reused_missing_paths);
             return ToolOutput::Text(result);
         }
-        let body = matches.join("\n");
-        let mut result = output::cap_text(
-            body,
-            args.max_chars.max(1),
-            "Narrow the pattern, lower limit, or add a path/glob filter.",
-        );
-        if truncated {
+        let body = hits.matches.join("\n");
+        let hint = "Narrow the pattern, lower limit, or add a path/glob filter.";
+        let mut result = if hits.char_truncated {
+            let mut result = body;
+            result.push_str(&output::truncation_note(&format!(
+                "showing the first {} chars of matching output. {hint}",
+                args.max_chars.max(1)
+            )));
+            result
+        } else {
+            output::cap_text(body, args.max_chars.max(1), hint)
+        };
+        if hits.truncated {
             result.push_str(&search::format_truncation(args.limit, None));
         }
         append_skipped_missing_paths(&mut result, skipped_missing_paths);
@@ -366,30 +371,23 @@ impl Tool for GrepTool {
             mode: args.mode,
             multiline: args.multiline,
             limit: args.limit,
+            max_chars: args.max_chars.max(1),
             context_lines: args.context_lines.min(MAX_CONTEXT_LINES),
         };
-        let mode = search.mode;
-        let GrepHits {
-            matches,
-            truncated,
-            read_paths,
-        } = tokio::task::spawn_blocking(move || run_grep_search(&search)).await?;
+        let hits = tokio::task::spawn_blocking(move || run_grep_search(&search)).await?;
 
         // Only content mode returns file contents, so only it can satisfy
         // read-before-edit; file-name/count modes return no content. Coverage is
         // *partial* — grep shows matching lines and context, not the whole file —
         // so an edit (content-addressed) is allowed but a whole-file write is not
         // (P4), matching bash `grep` read-tracking.
-        if mode == GrepMode::Content {
-            for path in &read_paths {
-                self.read_tracker.mark_read_partial(path).await;
-            }
+        for path in &hits.read_paths {
+            self.read_tracker.mark_read_partial(path).await;
         }
 
         Ok(Self::render_hits(
             &args,
-            &matches,
-            truncated,
+            &hits,
             &skipped_missing_paths,
             &reused_missing_paths,
         ))
@@ -412,15 +410,18 @@ struct GrepSearch {
     mode: GrepMode,
     multiline: bool,
     limit: usize,
+    max_chars: usize,
     context_lines: usize,
 }
 
 /// One rendered entry per matching file, whether the limit cut the walk
 /// short, and (content mode) every file whose content was returned, so those
 /// matches can satisfy read-before-edit.
+#[derive(Default)]
 struct GrepHits {
     matches: Vec<String>,
     truncated: bool,
+    char_truncated: bool,
     read_paths: Vec<PathBuf>,
 }
 
@@ -432,9 +433,8 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
         .after_context(search.context_lines)
         .build();
 
-    let mut matches: Vec<String> = Vec::new();
-    let mut read_paths: Vec<PathBuf> = Vec::new();
-    let mut truncated = false;
+    let mut hits = GrepHits::default();
+    let mut remaining = search.max_chars;
     'roots: for (walk_root, display_base, glob_base, gitignore) in &search.walk_roots {
         for file in search::walk_project_files(
             walk_root,
@@ -459,67 +459,62 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
                 continue;
             }
 
-            let Some((mut file_result, count)) =
-                search_file(&mut searcher, search, &file.absolute, &relative_path)
-            else {
-                continue;
+            // Reserve the separator used by render_hits before the next file.
+            let separator = usize::from(!hits.matches.is_empty());
+            let mut sink = GrepContentSink {
+                mode: search.mode,
+                relative_path: &relative_path,
+                out: String::new(),
+                match_count: 0,
+                remaining: remaining.saturating_sub(separator),
+                first_content: None,
+                truncated: false,
             };
-            if matches.len() >= search.limit {
-                truncated = true;
+            if searcher
+                .search_path(&search.matcher, &file.absolute, &mut sink)
+                .is_err()
+                || sink.match_count == 0
+            {
+                continue;
+            }
+            if hits.matches.len() >= search.limit {
+                hits.truncated = true;
                 break 'roots;
             }
 
             match search.mode {
                 GrepMode::Count => {
-                    matches.push(format!("{}:{}", relative_path.display(), count));
+                    hits.matches
+                        .push(format!("{}:{}", relative_path.display(), sink.match_count));
                 }
                 GrepMode::Content => {
-                    let trimmed_len = file_result.trim_end().len();
-                    file_result.truncate(trimmed_len);
-                    matches.push(file_result);
-                    read_paths.push(file.absolute);
+                    if !sink.truncated {
+                        sink.out.truncate(sink.out.trim_end().len());
+                    }
+                    if sink
+                        .first_content
+                        .is_some_and(|start| start < sink.out.len())
+                    {
+                        hits.read_paths.push(file.absolute);
+                    }
+                    if remaining >= separator {
+                        remaining -= separator + sink.out.chars().count();
+                        hits.matches.push(sink.out);
+                    }
+                    if sink.truncated {
+                        hits.char_truncated = true;
+                        break 'roots;
+                    }
                 }
                 GrepMode::FilesWithMatches => {
-                    matches.push(relative_path.display().to_string());
+                    hits.matches.push(relative_path.display().to_string());
                 }
             }
         }
     }
-    GrepHits {
-        matches,
-        truncated,
-        read_paths,
-    }
-}
-fn search_file(
-    searcher: &mut Searcher,
-    search: &GrepSearch,
-    absolute: &Path,
-    relative_path: &Path,
-) -> Option<(String, usize)> {
-    let mut file_result = String::new();
-    let mut count = 0usize;
-    let matched = searcher.search_path(
-        &search.matcher,
-        absolute,
-        GrepContentSink {
-            mode: search.mode,
-            relative_path,
-            out: &mut file_result,
-            match_count: &mut count,
-        },
-    );
-
-    if matched.is_err() {
-        return None;
-    }
-    if count == 0 {
-        return None;
-    }
-    Some((file_result, count))
+    hits
 }
 
-#[derive(Debug)]
 struct ResolvedSearchRoots {
     roots: Vec<ExistingProjectPath>,
     skipped_missing_paths: Vec<String>,
@@ -652,8 +647,43 @@ fn append_skipped_missing_paths(result: &mut String, skipped_missing_paths: &[St
 struct GrepContentSink<'a> {
     mode: GrepMode,
     relative_path: &'a Path,
-    out: &'a mut String,
-    match_count: &'a mut usize,
+    out: String,
+    match_count: usize,
+    remaining: usize,
+    first_content: Option<usize>,
+    truncated: bool,
+}
+
+impl GrepContentSink<'_> {
+    fn append(&mut self, line: u64, separator: char, bytes: &[u8]) {
+        if self.truncated {
+            return;
+        }
+        // A final newline is not displayed. Charge it only when another
+        // line follows to avoid a spurious truncation notice at the limit.
+        let join = if self.out.is_empty() { "" } else { "\n" };
+        let prefix = format!(
+            "{join}{}{separator}{line}{separator}",
+            self.relative_path.display()
+        );
+        self.first_content
+            .get_or_insert(self.out.len() + prefix.len());
+        // Keep only the visible prefix, even for one very large matching line.
+        let bytes = bytes
+            .strip_suffix(b"\r\n")
+            .or_else(|| bytes.strip_suffix(b"\n"))
+            .unwrap_or(bytes);
+        let text = String::from_utf8_lossy(bytes);
+        for part in [prefix.as_str(), text.as_ref()] {
+            if let Some((end, _)) = part.char_indices().nth(self.remaining) {
+                self.out.push_str(&part[..end]);
+                self.truncated = true;
+                break;
+            }
+            self.out.push_str(part);
+            self.remaining -= part.chars().count();
+        }
+    }
 }
 
 impl Sink for GrepContentSink<'_> {
@@ -664,20 +694,11 @@ impl Sink for GrepContentSink<'_> {
         _searcher: &Searcher,
         mat: &SinkMatch<'_>,
     ) -> Result<bool, std::io::Error> {
-        *self.match_count += 1;
+        self.match_count += 1;
         if self.mode == GrepMode::Content {
-            let line_num = mat.line_number().unwrap_or(0);
-            // `bytes()` already carries the line terminator.
-            let text = String::from_utf8_lossy(mat.bytes());
-            let _ = write!(
-                self.out,
-                "{}:{}:{}",
-                self.relative_path.display(),
-                line_num,
-                text
-            );
+            self.append(mat.line_number().unwrap_or(0), ':', mat.bytes());
         }
-        Ok(true)
+        Ok(self.mode != GrepMode::FilesWithMatches && !self.truncated)
     }
 
     fn context(
@@ -686,17 +707,10 @@ impl Sink for GrepContentSink<'_> {
         ctx: &SinkContext<'_>,
     ) -> Result<bool, std::io::Error> {
         if self.mode == GrepMode::Content {
-            let line_num = ctx.line_number().unwrap_or(0);
-            let text = String::from_utf8_lossy(ctx.bytes());
-            let _ = write!(
-                self.out,
-                "{}-{}-{}",
-                self.relative_path.display(),
-                line_num,
-                text
-            );
+            self.append(ctx.line_number().unwrap_or(0), '-', ctx.bytes());
         }
-        Ok(true)
+        // Before-context may exhaust the budget before the first match.
+        Ok(self.match_count == 0 || !self.truncated)
     }
 }
 
@@ -941,6 +955,42 @@ mod tests {
         assert!(output.contains("a.txt:3:GAMMA"), "{output}");
         assert!(output.contains("a.txt-2-beta"), "{output}");
         assert!(output.contains("a.txt-4-delta"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn grep_tracks_only_files_with_visible_content_after_unicode_capping() {
+        let fixture = TestFixture::new();
+        let first = fixture
+            .create_file("a.txt", "éneedle\n")
+            .canonicalize()
+            .unwrap();
+        let second = fixture
+            .create_file("b.txt", "needle\n")
+            .canonicalize()
+            .unwrap();
+        let tool = GrepTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let shown = "a.txt:1:éneedle\nb.txt:1:";
+        let output = grep_body(
+            tool.execute(json!({
+                "path": "a.txt b.txt", "pattern": "needle", "mode": "content",
+                "max_chars": shown.chars().count()
+            }))
+            .await
+            .unwrap(),
+        );
+        assert!(output.contains(shown), "{output}");
+        assert!(output.contains("[Truncated:"), "{output}");
+        assert!(fixture.read_tracker.is_read(&first).await);
+        assert!(!fixture.read_tracker.is_read(&second).await);
+        let exact = grep_body(
+            tool.execute(json!({
+                "path": "a.txt", "pattern": "needle", "mode": "content",
+                "max_chars": "a.txt:1:éneedle".chars().count()
+            }))
+            .await
+            .unwrap(),
+        );
+        assert!(!exact.contains("[Truncated:"), "{exact}");
     }
 
     #[tokio::test]

@@ -15,9 +15,8 @@ use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, path_property, string_property,
 };
 use crate::tool::{
-    FileOrDirectoryKind, PathEvidence, ProjectPathResolver, ReadCoverage, ReadEvidence,
-    ReadTracker, ReadWindow, Tool, ToolOutput, ToolPathError, file_or_directory_kind, output,
-    search,
+    PathEvidence, ProjectPathResolver, ReadCoverage, ReadEvidence, ReadTracker, ReadWindow, Tool,
+    ToolOutput, ToolPathError, output, search,
 };
 
 #[derive(Deserialize)]
@@ -102,7 +101,7 @@ fn coerce_line_range_aliases(args: &mut serde_json::Value) -> Vec<RepairNote> {
             let offset = object.get("offset").and_then(line_number).unwrap_or(1);
             // An inverted range maps to limit 0, which execute rejects with
             // its existing "limit must be greater than 0" guidance.
-            let limit = (end + 1).saturating_sub(offset);
+            let limit = end.saturating_sub(offset.saturating_sub(1));
             object.insert("limit".to_string(), limit.into());
         }
         notes.push(mapped("end_line"));
@@ -169,9 +168,11 @@ impl ReadTool {
         let full = start == 0 && end == total_lines && !char_truncated && !line_truncated;
         // Reuse the digest just computed for the freshness ledger rather than
         // digesting the same bytes inside the tracker.
-        self.read_tracker
-            .mark_read_with_file_digest(canonical_path, file_digest, full)
-            .await;
+        if full || visible_end_line.is_some() {
+            self.read_tracker
+                .mark_read_with_file_digest(canonical_path, file_digest, full)
+                .await;
+        }
 
         // Stat after the read so the recorded mtime and file digest
         // describe the same bytes, and take `len` from the read buffer for the
@@ -314,7 +315,10 @@ impl Tool for ReadTool {
         let canonical_path = resolved_path.canonical_path();
         let canonical_root = resolved_path.canonical_root();
 
-        if file_or_directory_kind(canonical_path) == FileOrDirectoryKind::Directory {
+        let metadata = fs::metadata(canonical_path)
+            .await
+            .with_context(|| format!("Failed to read file: {}", args.path))?;
+        if metadata.is_dir() {
             if let Some(depth) = args.depth {
                 check_tree_depth(depth)?;
                 return self
@@ -324,12 +328,12 @@ impl Tool for ReadTool {
             return self.list_directory(canonical_path, canonical_root).await;
         }
 
+        anyhow::ensure!(metadata.is_file(), "Not a regular file: {}", args.path);
         if self.is_image_path(canonical_path) {
             return self.read_image(canonical_path).await;
         }
 
         if is_binary(canonical_path).await? {
-            let metadata = fs::metadata(canonical_path).await?;
             anyhow::bail!(
                 "Binary file detected: {} ({} bytes)",
                 args.path,
@@ -340,9 +344,6 @@ impl Tool for ReadTool {
         check_line_window(args.offset, args.limit)?;
         let effective_limit = args.limit.min(MAX_READ_LINES);
 
-        let metadata = fs::metadata(canonical_path)
-            .await
-            .with_context(|| format!("Failed to read file: {}", args.path))?;
         let offset = args.offset.saturating_sub(1);
 
         // Files above the slurp ceiling are paged from disk one line at a time
@@ -386,7 +387,7 @@ fn check_line_window(offset: usize, limit: usize) -> Result<()> {
 
 /// Read a whole text file, naming non-UTF-8 content rather than surfacing a
 /// bare I/O error.
-async fn read_utf8_file(path: &Path, display_path: &str) -> Result<String> {
+pub(super) async fn read_utf8_file(path: &Path, display_path: &str) -> Result<String> {
     match fs::read_to_string(path).await {
         Ok(content) => Ok(content),
         Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
@@ -493,12 +494,11 @@ impl ReadTool {
             .with_context(|| format!("Failed to read file: {display_path}"))?;
         let lines = tokio::io::BufReader::new(file).lines();
 
-        // Marked by len+mtime, and as a *partial* read: we only paged a window,
-        // so a later `write` that would clobber the rest is rejected.
-        self.read_tracker.mark_read_partial(canonical_path).await;
-
         let (result, emitted, more, line_no) =
             Self::page_lines(lines, display_path, offset, limit).await?;
+        if emitted > 0 {
+            self.read_tracker.mark_read_partial(canonical_path).await;
+        }
         let evidence = ReadEvidence::new(
             display_path.to_string(),
             canonical_path.to_path_buf(),
@@ -1941,9 +1941,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_page_cannot_count_as_read() {
+        let fixture = TestFixture::new();
+        let path = fixture.create_file("bad.txt", "").canonicalize().unwrap();
+        std::fs::write(&path, [0xff]).unwrap();
+        let tool = ReadTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        assert!(
+            tool.read_large_file_window(&path, "bad.txt", 0, 1, 1)
+                .await
+                .is_err()
+        );
+        assert!(!fixture.read_tracker.is_read(&path).await);
+    }
+
+    #[test]
+    fn final_representable_line_has_a_one_line_window() {
+        let mut args = json!({"start_line":u64::MAX,"end_line":u64::MAX.to_string()});
+        coerce_line_range_aliases(&mut args);
+        assert_eq!(args["limit"], 1);
+    }
+
+    #[tokio::test]
     async fn test_read_huge_offset_does_not_panic() {
         let fixture = TestFixture::new();
-        fixture.create_file("test.txt", "Line 1\nLine 2\nLine 3");
+        let file = fixture.create_file("test.txt", "Line 1\nLine 2\nLine 3");
 
         let tool = ReadTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
         let result = tool
@@ -1960,6 +1981,12 @@ mod tests {
         // An offset past EOF yields no lines, and crucially no overflow panic
         // from the previously unchecked `offset + limit` addition.
         assert!(output.is_empty());
+        assert!(
+            !fixture
+                .read_tracker
+                .is_read(&file.canonicalize().unwrap())
+                .await
+        );
         assert_eq!(evidence.coverage(), ReadCoverage::Partial);
         assert_eq!(evidence.window().end_line, None);
     }
