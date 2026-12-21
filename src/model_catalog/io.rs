@@ -85,33 +85,6 @@ fn load_catalog_dir_layer(
     Ok(())
 }
 
-pub(crate) fn load_catalog_with_user_dirs_and_models_dev(
-    provider_dir: &Path,
-    model_dir: &Path,
-    models_dev_path: &Path,
-) -> Result<CatalogSpec, CatalogError> {
-    let spec = load_catalog_with_user_dirs(provider_dir, model_dir)?;
-    let models_dev = load_models_dev_cache(models_dev_path)?;
-    Ok(spec.with_models_dev(models_dev))
-}
-
-fn load_catalog_with_user_and_project_dirs_and_models_dev(
-    provider_dir: &Path,
-    model_dir: &Path,
-    project_provider_dir: &Path,
-    project_model_dir: &Path,
-    models_dev_path: &Path,
-) -> Result<CatalogSpec, CatalogError> {
-    let spec = load_catalog_with_user_and_project_dirs(
-        provider_dir,
-        model_dir,
-        project_provider_dir,
-        project_model_dir,
-    )?;
-    let models_dev = load_models_dev_cache(models_dev_path)?;
-    Ok(spec.with_models_dev(models_dev))
-}
-
 #[cfg(test)]
 pub(crate) fn load_catalog_from_home(home_dir: &Path) -> Result<ModelCatalog, CatalogError> {
     load_catalog_from_home_and_project(home_dir, None)
@@ -127,7 +100,21 @@ pub(crate) fn load_catalog_from_home_and_project(
     let paths = CatalogPaths::from_home_dir(home_dir);
     transaction::with_recovered_catalog_lock(home_dir, || {
         ensure_user_catalog_scaffold(&paths)?;
-        load_catalog_from_paths_and_project_unlocked(&paths, trusted_project_root)
+        let config = ModelsDevConfig::from_env(|key| std::env::var(key).ok());
+        let source = config.load_path(&paths.models_dev_cache_path);
+        // Keep local providers and workspace trust intact even when downloaded
+        // metadata is damaged. An online launch can refill the cache in back.
+        let metadata = load_models_dev_cache(source);
+        let (models, failure) = match metadata {
+            Ok(models) => (models, None),
+            Err(error) => (ModelsDevCatalog::default(), Some(error)),
+        };
+        let catalog = catalog_from_paths(&paths, trusted_project_root, models)?;
+        if let Some(error) = failure {
+            tracing::warn!(%error, "could not load cached Models.dev metadata");
+            catalog.record_models_dev_refresh_failure(&error);
+        }
+        Ok(catalog)
     })
 }
 
@@ -165,9 +152,7 @@ pub(crate) async fn load_catalog_from_home_and_project_with_refresh(
     };
     transaction::with_recovered_catalog_lock(home_dir, || {
         ensure_user_catalog_scaffold(&paths)?;
-        let spec =
-            load_catalog_spec_from_paths(&paths, trusted_project_root)?.with_models_dev(models_dev);
-        catalog_from_spec_and_paths(spec, &paths, trusted_project_root)
+        catalog_from_paths(&paths, trusted_project_root, models_dev)
     })
 }
 
@@ -196,8 +181,13 @@ pub(crate) fn load_catalog_with_builtin_fallback(
 /// success, record the failure on the catalog otherwise (surfaced by
 /// `/refresh` and doctor rather than the terminal).
 pub(crate) fn spawn_models_dev_refresh(home_dir: PathBuf, catalog: std::sync::Arc<ModelCatalog>) {
+    let config = ModelsDevConfig::from_env(|key| std::env::var(key).ok());
+    let path = CatalogPaths::from_home_dir(&home_dir).models_dev_cache_path;
+    if !config.needs_background_refresh(&path, &catalog) {
+        return;
+    }
     tokio::spawn(async move {
-        match refresh_models_dev_cache_from_home(&home_dir).await {
+        match refresh_models_dev_cache(&config, &path).await {
             Ok(models_dev) => catalog.replace_models_dev_metadata(models_dev),
             Err(err) => {
                 catalog.record_models_dev_refresh_failure(&err);
@@ -209,16 +199,6 @@ pub(crate) fn spawn_models_dev_refresh(home_dir: PathBuf, catalog: std::sync::Ar
             }
         }
     });
-}
-
-/// Refresh the cached Models.dev snapshot and return its metadata.
-pub(crate) async fn refresh_models_dev_cache_from_home(
-    home_dir: &Path,
-) -> Result<ModelsDevCatalog, CatalogError> {
-    let paths = CatalogPaths::from_home_dir(home_dir);
-    transaction::with_recovered_catalog_lock(home_dir, || ensure_user_catalog_scaffold(&paths))?;
-    let config = ModelsDevConfig::from_env(|var| std::env::var(var).ok());
-    refresh_models_dev_cache(&config, &paths.models_dev_cache_path).await
 }
 
 /// Force an explicit Models.dev refresh without the startup freshness skip.
@@ -239,44 +219,27 @@ pub(crate) async fn force_refresh_models_dev_cache_from_home(
 pub(super) fn load_catalog_from_paths_unlocked(
     paths: &CatalogPaths,
 ) -> Result<ModelCatalog, CatalogError> {
-    load_catalog_from_paths_and_project_unlocked(paths, None)
+    let metadata = load_models_dev_cache(&paths.models_dev_cache_path)?;
+    catalog_from_paths(paths, None, metadata)
 }
 
-fn load_catalog_from_paths_and_project_unlocked(
+/// Combine independently selected metadata and trusted configuration once.
+/// Reading the default cache again would also defeat offline path overrides.
+fn catalog_from_paths(
     paths: &CatalogPaths,
     trusted_project_root: Option<&Path>,
+    metadata: ModelsDevCatalog,
 ) -> Result<ModelCatalog, CatalogError> {
-    let spec = load_catalog_spec_from_paths(paths, trusted_project_root)?;
-    catalog_from_spec_and_paths(spec, paths, trusted_project_root)
-}
-
-fn load_catalog_spec_from_paths(
-    paths: &CatalogPaths,
-    trusted_project_root: Option<&Path>,
-) -> Result<CatalogSpec, CatalogError> {
-    let Some(project_root) = trusted_project_root else {
-        return load_catalog_with_user_dirs_and_models_dev(
+    let spec = match trusted_project_root {
+        None => load_catalog_with_user_dirs(&paths.provider_dir, &paths.model_dir)?,
+        Some(root) => load_catalog_with_user_and_project_dirs(
             &paths.provider_dir,
             &paths.model_dir,
-            &paths.models_dev_cache_path,
-        );
-    };
-    let project_provider_dir = project_root.join(".bonsai/providers");
-    let project_model_dir = project_root.join(".bonsai/models");
-    load_catalog_with_user_and_project_dirs_and_models_dev(
-        &paths.provider_dir,
-        &paths.model_dir,
-        &project_provider_dir,
-        &project_model_dir,
-        &paths.models_dev_cache_path,
-    )
-}
-
-fn catalog_from_spec_and_paths(
-    spec: CatalogSpec,
-    paths: &CatalogPaths,
-    trusted_project_root: Option<&Path>,
-) -> Result<ModelCatalog, CatalogError> {
+            &root.join(".bonsai/providers"),
+            &root.join(".bonsai/models"),
+        )?,
+    }
+    .with_models_dev(metadata);
     let live_availability = load_live_availability_dir(&paths.live_models_dir);
     Ok(ModelCatalog::from_spec_with_live_availability(
         spec,
@@ -396,6 +359,13 @@ impl ModelsDevConfig {
         self.path_override.as_deref().unwrap_or(default_cache_path)
     }
 
+    fn needs_background_refresh(&self, path: &Path, loaded: &ModelCatalog) -> bool {
+        !self.fetch_disabled
+            && self.path_override.is_none()
+            && (loaded.models_dev_read().is_empty()
+                || !models_dev_cache_is_fresh(path, self.refresh_ttl))
+    }
+
     fn force_refresh(mut self) -> Self {
         self.refresh_ttl = Duration::ZERO;
         self
@@ -449,6 +419,9 @@ pub(crate) async fn refresh_models_dev_cache(
     )
     .await?;
     let catalog = parse_models_dev_catalog(&config.url, &content)?;
+    if catalog.is_empty() {
+        return Err(CatalogError::EmptyModelsDevResponse);
+    }
     atomic_write(default_cache_path, &content)?;
     Ok(catalog)
 }
@@ -1147,30 +1120,59 @@ mod tests {
     }
 
     #[test]
-    fn load_catalog_with_user_dirs_and_models_dev_uses_cache_file() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let provider_dir = temp.path().join("providers");
-        let model_dir = temp.path().join("models");
-        let cache_path = temp.path().join("cache").join("models-dev.json");
-        write_models_dev_cache(
-            &cache_path,
-            r#"
-            {
-              "openai": {
-                "models": {
-                  "gpt-5": { "id": "gpt-5", "name": "GPT-5" }
-                }
-              }
-            }
-            "#,
-        )
-        .unwrap();
+    fn loaded_metadata_is_reused_and_offline_sources_are_authoritative() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = CatalogPaths::from_home_dir(home.path());
+        ensure_user_catalog_scaffold(&paths).unwrap();
+        let valid = r#"{"openai":{"models":{"gpt-5":{"id":"gpt-5","name":"GPT-5"}}}}"#;
+        let alternate = home.path().join("offline.json");
+        write_models_dev_cache(&alternate, valid).unwrap();
+        let cache = &paths.models_dev_cache_path;
+        atomic_write(cache, "corrupt").unwrap();
+        let mut config = ModelsDevConfig::from_env(|_| None);
+        config.path_override = Some(alternate);
+        let models = load_models_dev_cache(config.load_path(cache)).unwrap();
+        let catalog = catalog_from_paths(&paths, Some(home.path()), models).unwrap();
+        assert!(
+            catalog
+                .models_dev_read()
+                .model(&model_id("openai/gpt-5"))
+                .is_some()
+        );
+        assert!(!config.needs_background_refresh(cache, &catalog));
+        config.path_override = None;
+        let empty = ModelCatalog::load_builtin().unwrap();
+        assert!(config.needs_background_refresh(cache, &empty));
+        write_models_dev_cache(cache, valid).unwrap();
+        assert!(!config.needs_background_refresh(cache, &catalog));
+        config.refresh_ttl = Duration::ZERO;
+        assert!(config.needs_background_refresh(cache, &catalog));
+        config.fetch_disabled = true;
+        assert!(!config.needs_background_refresh(cache, &empty));
+    }
 
-        let spec =
-            load_catalog_with_user_dirs_and_models_dev(&provider_dir, &model_dir, &cache_path)
-                .unwrap();
-
-        assert!(spec.models_dev.model(&model_id("openai/gpt-5")).is_some());
+    #[tokio::test]
+    async fn empty_download_cannot_replace_a_working_catalog() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"{"bad":{"models":{"broken":false}}}"#),
+            )
+            .mount(&server)
+            .await;
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join("models-dev.json");
+        let valid = r#"{"openai":{"models":{"gpt-5":{"id":"gpt-5","name":"GPT-5"}}}}"#;
+        write_models_dev_cache(&cache, valid).unwrap();
+        let mut config = ModelsDevConfig::from_env(|_| None).force_refresh();
+        config.url = server.uri();
+        assert!(matches!(
+            refresh_models_dev_cache(&config, &cache).await,
+            Err(CatalogError::EmptyModelsDevResponse)
+        ));
+        assert_eq!(fs::read_to_string(cache).unwrap(), valid);
     }
 
     #[test]

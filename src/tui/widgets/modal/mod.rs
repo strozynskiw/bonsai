@@ -250,7 +250,7 @@ fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState)
             let report = &view.report;
             render_context(f, modal, app, report)
         }
-        DetailModal::Episodes { report, cursor } => render_episodes(f, modal, app, report, *cursor),
+        DetailModal::Episodes { rows, cursor } => render_episodes(f, modal, app, rows, *cursor),
         DetailModal::PastePreview(lines) => render_paste_preview(f, modal, app, lines),
         DetailModal::PerfReport { title, lines } => render_perf_report(f, modal, app, title, lines),
         DetailModal::ToolDetail { tool_id } => render_tool_detail(f, modal, app, tool_id),

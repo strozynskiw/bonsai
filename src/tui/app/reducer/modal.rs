@@ -104,6 +104,7 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
         ModalAction::SubtaskListTogglePane => subtask_list_toggle_pane(app),
         ModalAction::SubtaskClearModelOverride => subtask_clear_model_override(app),
         ModalAction::EpisodesMove(delta) => episodes_move(app, delta),
+        ModalAction::DraftEpisodeRecall => draft_episode_recall(app),
         ModalAction::OpenModal(kind) => open_modal(app, kind),
         ModalAction::CloseModal => close_modal(app),
         ModalAction::PromptDecision { .. } => {
@@ -150,8 +151,8 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
 /// (`ModelPicker`, `ModePicker`) — fall through untouched.
 fn clamp_open_cursor(kind: &mut ModalKind) {
     let (cursor, max) = match kind {
-        ModalKind::Detail(crate::tui::event::DetailModal::Episodes { report, cursor }) => {
-            (cursor, report.episodes.len().saturating_sub(1))
+        ModalKind::Detail(crate::tui::event::DetailModal::Episodes { rows, cursor }) => {
+            (cursor, rows.len().saturating_sub(1))
         }
         ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(picker)) => {
             let max = picker.rows().len().saturating_sub(1);
@@ -480,10 +481,34 @@ fn subtask_clear_model_override(app: &mut AppState) {
     }
 }
 
+fn draft_episode_recall(app: &mut AppState) {
+    let Some(ModalKind::Detail(crate::tui::event::DetailModal::Episodes { rows, cursor })) =
+        &app.modal
+    else {
+        return;
+    };
+    let Some(row) = rows.get(*cursor).filter(|row| row.archived_messages > 0) else {
+        return;
+    };
+    // Only the numeric identifier crosses into the composer. Titles, cards
+    // and tool output are historical data and must never become instructions.
+    let seq = row.seq;
+    app.dismiss_modal();
+    if !app.input().is_empty() {
+        app.set_session_toast("Draft kept. Clear it before drafting a recall request.");
+        return;
+    }
+    app.focus = crate::tui::app::Focus::Input;
+    app.composer.insert_text(&format!(
+        "Recall episode #{seq} and summarize its decisions, evidence and unfinished work. "
+    ));
+    app.recompute_completion();
+}
+
 fn episodes_move(app: &mut AppState, delta: i16) {
-    if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Episodes { report, cursor })) =
+    if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Episodes { rows, cursor })) =
         &mut app.modal
-        && step_cursor(cursor, delta, report.episodes.len())
+        && step_cursor(cursor, delta, rows.len())
     {
         app.modal_ui.modal_scroll = 0;
     }
@@ -492,9 +517,6 @@ fn episodes_move(app: &mut AppState, delta: i16) {
 fn open_modal(app: &mut AppState, mut kind: ModalKind) {
     if let ModalKind::Detail(crate::tui::event::DetailModal::Context(report)) = &kind {
         app.latest_context_report = Some(report.report.clone());
-    }
-    if let ModalKind::Detail(crate::tui::event::DetailModal::Episodes { report, .. }) = &kind {
-        app.latest_context_report = Some((**report).clone());
     }
     if let ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries, state }) =
         &mut kind

@@ -5,6 +5,16 @@ set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 e2e_begin "00_startup: boots to chat"
 E2E_OPENCODE_API_KEY=""
+mkdir -p "$E2E_HOME/project"
+cd "$E2E_HOME/project" || exit 1
+
+quit_compact_view() {
+  # Bonsai ignores typing while the composer is hidden. Bring it back
+  # before /quit so the verifier can finish the current launch cleanly.
+  tx resize-window -t "$E2E_SESSION" -x 140 -y 40
+  expect_meta "resizing brings the composer back" "Coding ·"
+  tui_quit
+}
 
 echo "wide terminal (140x40): full chat view"
 tui_start 140 40 || e2e_done
@@ -13,16 +23,40 @@ expect_meta "agent axis is shown"      "Coding ·"
 expect_meta "active model needs authorization" "⚠ not authorized"
 forbid      "no panic in pane"         "panicked"
 
+# A fresh session can show its empty ledger before the token counter is warm.
+tui_keys "/episodes" Enter
+expect "episode picker is available at startup" "No episodes tracked yet"
+forbid "no missing report error" "Context report is not available"
+tui_keys Escape
+tui_quit || e2e_done
+
 echo "short terminal (120x8): compact header pill instead of composer"
 # The meta line is hidden on short terminals, so wait on the header instead.
 tui_start 120 8 "✦ bonsai" || e2e_done
 expect "compact authorization warning" "⚠ not authorized"
 expect "compact header names the app"  "bonsai"
+quit_compact_view || e2e_done
 
 echo "short terminal (120x8): authorized model"
 E2E_OPENCODE_API_KEY="enabled"
 tui_start 120 8 "✦ bonsai" || e2e_done
 expect "compact ready pill" "● ready"
 forbid "no authorization warning for the authorized model" "⚠ not authorized"
+quit_compact_view || e2e_done
+
+echo "offline launch with interrupted catalog download"
+mkdir -p "$E2E_BONSAI_HOME/cache"
+printf '{"unfinished":' > "$E2E_BONSAI_HOME/cache/models-dev.json"
+tui_start 140 40 || e2e_done
+tui_keys "/model" Enter
+expect "picker opens despite damaged metadata" "Filter models:"
+tui_keys Left End Right
+tui_keys "mock-model"
+expect "configured provider remains available" "OpenAI Compatible · mock-model"
+tui_keys Escape
+tui_keys "/ctx" Enter
+expect "initial context report becomes available" "LEDGER"
+tui_keys Escape
+tui_quit
 
 e2e_done

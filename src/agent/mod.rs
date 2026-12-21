@@ -462,7 +462,10 @@ pub(crate) struct ReadEvidenceMap {
 
 type ProviderFallbackModelObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
+type MutationTranscript = Box<dyn Fn() -> Vec<crate::protocol::TranscriptItem> + Send + Sync>;
+
 pub struct Agent {
+    mutation_transcript: Option<MutationTranscript>,
     session_storage: Option<crate::storage::Storage>,
     #[cfg(unix)]
     rewind: rewind::TurnCheckpointState,
@@ -1351,7 +1354,25 @@ impl Agent {
         if self.advisories.last_execution_policy_snapshot.as_deref() == Some(snapshot.content()) {
             return false;
         }
+        // On resume, compare with the current runtime's independently built
+        // policy. Repeating an identical System row inside an ongoing task
+        // would make that whole episode ineligible for archival.
+        let already_live = self.advisories.last_execution_policy_snapshot.is_none()
+            && self
+                .messages
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, message)| is_execution_policy_message(message))
+                .is_some_and(|(index, message)| {
+                    !self.message_has_control(index, message, |state| {
+                        state.stubbed || state.drop_next_turn
+                    }) && message_content_string(message) == snapshot.content()
+                });
         self.advisories.last_execution_policy_snapshot = Some(snapshot.content().to_string());
+        if already_live {
+            return false;
+        }
         self.push_message(execution_policy_message(snapshot.content()));
         true
     }
@@ -1376,7 +1397,9 @@ impl Agent {
         self.native_response_bindings.clear();
         self.messages = vec![system];
         self.message_ids = vec![format_context_message_id(0)];
-        self.next_message_id = 1;
+        // A same-session hard boundary discards live rows but keeps the
+        // ledger. Reusing an old ID could attach that episode to a new task.
+        self.next_message_id = self.next_message_id.max(1);
         self.advisories.last_volatile_context_message = None;
         self.advisories.last_execution_policy_snapshot = None;
         self.read_evidence.inspection_events.clear();

@@ -70,6 +70,16 @@ impl Agent {
             let Some(message_id) = self.message_ids.get(index) else {
                 continue;
             };
+            // Only observations need content hashes. Large assistant replies,
+            // unrelated tool results and images are often most of the session.
+            let read = tool_message_call_id(message).and_then(|call_id| {
+                let detail = self.tool_context_details.get(&call_id)?;
+                Some((call_id, detail, detail.read_evidence.as_ref()?))
+            });
+            let mentions = self.read_evidence.mention_read_evidence.get(message_id);
+            if read.is_none() && mentions.is_none() {
+                continue;
+            }
             let target_stubbed = self.message_has_control(index, message, |state| state.stubbed);
             let target_live = !self.message_has_control(index, message, |state| {
                 state.stubbed || state.drop_next_turn
@@ -77,10 +87,7 @@ impl Agent {
             let target_content_digest =
                 crate::tool::digest_content(message_content_string(message).as_bytes());
 
-            if let Some(call_id) = tool_message_call_id(message)
-                && let Some(detail) = self.tool_context_details.get(&call_id)
-                && let Some(evidence) = detail.read_evidence.as_ref()
-            {
+            if let Some((call_id, detail, evidence)) = read {
                 let returned_chars = evidence.observation().visible_chars();
                 let admission = self.read_evidence.inspection_events.get(&call_id);
                 records.push(ReadEvidenceRecord {
@@ -112,7 +119,7 @@ impl Agent {
                 });
             }
 
-            if let Some(evidence) = self.read_evidence.mention_read_evidence.get(message_id) {
+            if let Some(evidence) = mentions {
                 for (mention_index, evidence) in evidence.iter().enumerate() {
                     let returned_chars = evidence.observation().visible_chars();
                     records.push(ReadEvidenceRecord {
@@ -309,11 +316,27 @@ impl Agent {
 
     fn persisted_evidence_path_is_valid(&self, record: &ReadEvidenceRecord) -> bool {
         let stored = record.evidence.observation().canonical_path();
-        let raw_path = stored.to_string_lossy();
+        if record.evidence.freshness_baseline().canonical_path() != stored {
+            return false;
+        }
+        // A missing leaf must survive long enough to show the deletion on
+        // resume. Never trust a renamed parent or a dangling replacement link.
+        let candidate = match stored.symlink_metadata() {
+            Ok(_) => stored,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(parent) = stored.parent() else {
+                    return false;
+                };
+                if stored.file_name().is_none() {
+                    return false;
+                }
+                parent
+            }
+            Err(_) => return false,
+        };
         ProjectPathResolver::new(&self.project_root)
-            .resolve_existing(&raw_path)
-            .is_ok_and(|resolved| resolved.canonical_path() == stored)
-            && record.evidence.freshness_baseline().canonical_path() == stored
+            .resolve_existing(&candidate.to_string_lossy())
+            .is_ok_and(|resolved| resolved.canonical_path() == candidate)
     }
 
     fn persisted_inspection_target_index(&self, record: &InspectionEventRecord) -> Option<usize> {

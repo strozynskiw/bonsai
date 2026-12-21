@@ -8,12 +8,12 @@ pub(super) fn render_episodes(
     f: &mut Frame,
     area: Rect,
     app: &AppState,
-    report: &ContextReport,
+    episodes: &[EpisodeReport],
     cursor: usize,
 ) {
     let footer_lines = vec![
-        Line::from(Span::styled(episode_summary(report), theme::dim())),
-        footer_hint_line(EPISODE_HINTS),
+        Line::from(Span::styled(episode_summary(episodes), theme::dim())),
+        footer_hint_line(super::hints::episode_hints(episodes, cursor)),
     ];
     render_list_detail_modal(
         f,
@@ -28,7 +28,6 @@ pub(super) fn render_episodes(
             modal_scroll: app.modal_ui.modal_scroll,
         },
         |frame, table_area, _detail_area| {
-            let episodes = &report.episodes;
             let columns = episode_columns();
             let widths = table_widths(table_area.width as usize, episodes, &columns);
             let mut lines = vec![table_header(&columns, &widths)];
@@ -54,7 +53,10 @@ pub(super) fn render_episodes(
             episodes
                 .get(cursor.min(episodes.len().saturating_sub(1)))
                 .map(episode_detail_lines)
-                .unwrap_or_else(|| vec![Line::from(Span::styled(empty_state(), theme::dim()))])
+                .unwrap_or_else(|| vec![Line::from(Span::styled(
+                    "After a task is archived, select it here to see its outcome and how to recall the original messages.",
+                    theme::muted(),
+                ))])
         },
     );
 }
@@ -67,29 +69,26 @@ fn empty_state() -> &'static str {
     }
 }
 
-fn episode_summary(report: &ContextReport) -> String {
-    if report.episodes.is_empty() {
-        return empty_state().to_string();
+fn episode_summary(episodes: &[EpisodeReport]) -> String {
+    if episodes.is_empty() {
+        return String::new();
     }
-    let active = report
-        .episodes
+    let active = episodes
         .iter()
         .filter(|episode| episode.status_label == "active")
         .count();
-    let archived = report
-        .episodes
+    let archived = episodes
         .iter()
         .map(|episode| episode.archived_messages)
         .sum::<usize>();
-    let tokens = report
-        .episodes
+    let tokens = episodes
         .iter()
         .filter_map(|episode| episode.evicted_tokens)
         .sum::<usize>();
     format!(
         "{} episode{} · {active} active · {archived} archived messages · {tokens} tokens evicted",
-        report.episodes.len(),
-        if report.episodes.len() == 1 { "" } else { "s" },
+        episodes.len(),
+        if episodes.len() == 1 { "" } else { "s" },
     )
 }
 
@@ -149,18 +148,52 @@ fn episode_span_label(episode: &EpisodeReport) -> String {
 }
 
 pub(super) fn episode_detail_lines(episode: &EpisodeReport) -> Vec<Line<'static>> {
-    let fields = [
-        ("Sequence", format!("#{}", episode.seq)),
-        ("Status", episode.status_label.clone()),
-        (
-            "Title",
-            if episode.title.is_empty() {
-                "(untitled)".to_string()
-            } else {
-                episode.title.clone()
-            },
-        ),
-        ("Goal", episode.goal.clone()),
+    let mut fields = Vec::new();
+    if !episode.goal.is_empty() {
+        fields.push(("Goal", episode.goal.clone()));
+    }
+    if episode.archived_messages > 0 {
+        fields.push((
+            "Recall",
+            format!(
+                "Ask Bonsai to recall episode #{} for the original messages.",
+                episode.seq
+            ),
+        ));
+    }
+    // The title and state are already visible in the selected table row.
+    // Lead with the outcome and decisions, leaving counters below the work.
+    for line in episode.card.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line);
+        if line.is_empty() || line == "## Episode card" || line.starts_with("Goal:") {
+            continue;
+        }
+        let (label, value) = line
+            .split_once(": ")
+            .filter(|(label, _)| {
+                matches!(
+                    *label,
+                    "Outcome" | "Decisions" | "Gotchas" | "Files touched" | "Completion signal"
+                )
+            })
+            .unwrap_or(("Summary", line));
+        if !matches!(value, "-" | "none recorded") {
+            fields.push((label, value.chars().filter(|ch| !ch.is_control()).collect()));
+        }
+    }
+    if !episode.paths.is_empty() && !fields.iter().any(|(label, _)| *label == "Files touched") {
+        fields.push((
+            "Related files",
+            episode
+                .paths
+                .join(", ")
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect(),
+        ));
+    }
+    fields.extend([
         (
             "Live span",
             episode
@@ -193,7 +226,7 @@ pub(super) fn episode_detail_lines(episode: &EpisodeReport) -> Vec<Line<'static>
                 (false, false) => "none".to_string(),
             },
         ),
-    ];
+    ]);
     fields
         .into_iter()
         .map(|(label, value)| {
@@ -238,6 +271,9 @@ mod tests {
             archived_messages: 5,
             completable: true,
             repaired: true,
+            card: "## Episode card\n- Outcome: Added the picker\nDecisions: Kept the archive local"
+                .into(),
+            paths: vec!["src/picker.rs".into()],
         };
         let detail = episode_detail_lines(&episode)
             .into_iter()
@@ -245,6 +281,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
+        assert!(detail.contains("Added the picker"));
+        assert!(detail.contains("Kept the archive local"));
+        assert!(!detail.contains("Decisions: Kept"));
+        assert!(detail.contains("src/picker.rs"));
+        assert!(detail.contains("recall episode #2"));
         assert!(detail.contains("title_change"));
         assert!(detail.contains("12345"));
         assert!(detail.contains("Archived messages 5"));

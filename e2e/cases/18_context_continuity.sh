@@ -7,14 +7,19 @@ e2e_begin "18_context_continuity: memory provenance, compaction, and restore"
 
 provider_ready="$E2E_HOME/provider-url"
 provider_requests="$E2E_HOME/provider-requests.jsonl"
-mkdir -p "$E2E_BONSAI_HOME/memory"
+# Isolate retrieval from checkout memories. Read different files so a live
+# read-reuse pointer cannot legitimately pin the previous topic in context.
+mkdir -p "$E2E_BONSAI_HOME/memory" "$E2E_HOME/project"
+cd "$E2E_HOME/project" || exit 1
+printf 'Initial example evidence.\n' > topic-1.txt
+printf 'Partial commit evidence.\n' > topic-2.txt
 cat > "$E2E_BONSAI_HOME/memory/partial-commits.md" <<'EOF'
 ---
 name: partial-commits
 description: partial commits need no-verify
 type: preference
 ---
-CONTEXT_MEMORY_SENTINEL: Partial commits use a focused staged diff.
+RECALLED_MARKER: A partial commit uses a focused staged diff.
 EOF
 python3 "$E2E_LIB_DIR/mock_context_provider.py" "$provider_ready" "$provider_requests" &
 E2E_HELPER_PID=$!
@@ -55,6 +60,10 @@ expect_meta "loopback model selected" "Coding · mock-model"
 
 tui_keys "CONTEXT_TURN_1 Explain the initial example" Enter
 expect "first topic finishes" "CONTEXT_RESULT_1 complete"
+# A process boundary may refresh the execution policy before the next task.
+tui_quit || e2e_done
+E2E_BONSAI_ARGS=(-c)
+tui_start 160 48 || e2e_done
 tui_keys "CONTEXT_TURN_2 How do I commit only part of my changes" Enter
 expect "second topic with memory finishes" "CONTEXT_RESULT_2 complete"
 wait_database_value "SELECT COUNT(*) FROM episodes WHERE goal LIKE 'CONTEXT_TURN_2%'" 1 \
@@ -64,8 +73,9 @@ if python3 - "$E2E_BONSAI_HOME/bonsai.db" "$provider_requests" <<'PY'
 import json, sqlite3, sys
 requests = [json.loads(line) for line in open(sys.argv[2])]
 notes = [message for request in requests for message in request["messages"]
-         if "CONTEXT_MEMORY_SENTINEL" in str(message.get("content", ""))]
+         if "RECALLED_MARKER" in str(message.get("content", ""))]
 assert notes, "recalled memory did not reach the provider"
+assert "RECALLED_MARKER" not in json.dumps(requests[0]), "unrelated query recalled the second topic"
 assert all(message.get("role") == "user" and message.get("name") == "bonsai_memory" for message in notes), notes
 with sqlite3.connect(sys.argv[1]) as db:
     episodes = db.execute("SELECT goal, start_stable_id FROM episodes ORDER BY seq").fetchall()
@@ -76,6 +86,18 @@ PY
 then _pass "memory stays background data and the episode starts at the human request"
 else _fail "memory provenance or episode boundary is incorrect"
 fi
+
+if ! wait_database_value "SELECT COUNT(*) FROM episodes WHERE seq = 1 AND status = 'evicted'" 1; then
+  _fail "the resumed first episode was not archived"
+  e2e_done
+fi
+tui_keys "/episodes" Enter
+expect "the episode outcome is visible" "example explained"
+expect "the picker advertises recall" "draft recall"
+tui_keys r
+expect_input "recall is drafted for the selected topic" "Recall episode #1"
+tui_keys C-u
+forbid_input "the draft is editable" "Recall episode"
 
 for turn in 3 4 5 6; do
   tui_keys "CONTEXT_TURN_$turn Explain another example" Enter

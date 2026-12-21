@@ -66,9 +66,10 @@ impl Agent {
         message_id: Option<&str>,
         predicate: impl Fn(ContextControlState) -> bool,
     ) -> bool {
-        message_control_ids(index, message, message_id)
-            .into_iter()
-            .any(|id| controls.get(&id).copied().is_some_and(&predicate))
+        !controls.is_empty()
+            && message_control_ids(index, message, message_id)
+                .into_iter()
+                .any(|id| controls.get(&id).copied().is_some_and(&predicate))
     }
 
     /// Compaction/GC stub substitution only. Stale reads deliberately do NOT

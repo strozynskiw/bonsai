@@ -87,6 +87,34 @@ Use the [#248 context measurements](../eval/evidence/context-usage.md) for
 provider cache and cost evidence. The external comparison belongs to
 [#274](https://github.com/strozynskiw/bonsai/issues/274).
 
+### Headless crash recovery after a file edit
+
+Run the portable regression tests from the repository root on macOS or Linux.
+
+```sh
+cargo test --locked --test surface_smoke -- killed_after_edit edit_checkpoint_failure interrupted_fix_resumes
+```
+
+The separate handoff checker (`python3 "$HANDOFF/check_resume.py" target/debug/bonsai`
+after `cargo build --locked`) went from 4/7 to 7/7 on macOS. All three
+SIGKILL cases previously lost the task and edit history. The four SIGINT
+and HTTP 400 controls passed before and after the change.
+
+The CLI tests kill the child at the post-edit provider request. In both
+`auto` and `off`, the first resumed request contains the original task and
+one ordered edit call and result. The consumer repair passes independent
+grading in the original execution directory. Human edits and the source
+index survive. The read followed by an edit writes history twice, once
+for intent and once for settlement. When an assistant requests an edit
+and a read of that same file together, the read runs after the edit. A
+third snapshot includes those new bytes before the next provider request.
+
+SQLite and filesystem writes cannot commit together. A stop between those
+checkpoints can leave the file changed and the tool outcome unknown.
+Recovery reports the interruption, rechecks read evidence and requires a
+fresh check. It never replays the pending action automatically. Injected
+database failures cover both boundaries and stop further tool execution.
+
 ## Experimental language matrix
 
 Run `cargo run --locked -- eval --suite eval/suites/language_acceptance.toml --qualification --mode mock --out target/qualification`

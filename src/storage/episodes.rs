@@ -222,8 +222,8 @@ impl Storage {
                     continue;
                 }
             };
-            if let Some(record) = records.iter_mut().find(|record| record.seq == episode_seq) {
-                record
+            if let Ok(index) = records.binary_search_by_key(&episode_seq, |record| record.seq) {
+                records[index]
                     .archive
                     .push(ArchivedEpisodeItem { stable_id, message });
             }
@@ -235,7 +235,7 @@ impl Storage {
             ledger.mark_episode_repaired(episode_seq, now);
         }
 
-        Ok(ledger.snapshot())
+        Ok(ledger.into_episodes())
     }
     async fn persisted_episodes(&self, session_id: SessionId) -> Result<Vec<PersistedEpisode>> {
         let rows = sqlx::query(

@@ -99,6 +99,7 @@ impl Agent {
         // replaced, or the active span's end could never be resolved.
         self.close_active_episode_for_hard_boundary();
         self.reset_context_messages(self.system_message_for_mode(self.mode));
+        self.next_message_id = 1;
         self.read_tracker.clear().await;
         if let Some(store) = &self.todo_store {
             store.lock().await.clear();
@@ -239,6 +240,7 @@ impl Agent {
             return;
         }
         self.restore_context_messages_with_ids_inner(messages, ids);
+        self.restore_recall_pages();
         self.scoped_steering.reset();
         for message in &self.messages {
             if is_scoped_steering_message(message)
@@ -329,6 +331,14 @@ impl Agent {
 
     pub(super) fn absorb_usage_turns(&mut self, turns: &[UsageTurn]) {
         self.usage.absorb_turns(turns);
+    }
+
+    /// Opt a parent run into durable intent and settlement around external effects.
+    pub(crate) fn enable_mutation_checkpoints(
+        &mut self,
+        transcript: impl Fn() -> Vec<crate::protocol::TranscriptItem> + Send + Sync + 'static,
+    ) {
+        self.mutation_transcript = Some(Box::new(transcript));
     }
 
     pub(crate) fn enable_session_checkpoints(&mut self, storage: crate::storage::Storage) {
@@ -529,6 +539,7 @@ impl Agent {
         self.begin_completion_task(completion_contract);
         self.arm_self_review_for_coding_task(prompt).await;
         self.push_message(user_text_message(prompt));
+        self.open_episode_for_seeded_message(prompt);
     }
 
     /// Clear conversation context, read tracking, and transient run state at a
@@ -564,6 +575,7 @@ impl Agent {
         self.reset_for_hard_boundary().await;
         let body = build_prompt(scope, &diff);
         self.push_message(user_text_message(&body));
+        self.open_episode_for_seeded_message(&format!("Review {}", scope.label()));
         true
     }
 

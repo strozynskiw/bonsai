@@ -157,6 +157,35 @@ async fn resume_restores_only_unchanged_full_parent_reads_to_write_guard() {
         Some(ReadFreshness::Fresh)
     );
 
+    // A kill between intent and settlement need not change disk bytes. A
+    // second resume must not turn visibility into fresh read permission.
+    let mut pending = crate::persistence::AgentStateSnapshot::capture(&agent);
+    pending.mark_effects_uncertain();
+    let mut observations = pending.read_evidence().to_vec();
+    for _ in 0..2 {
+        agent
+            .restore_context_messages_with_ids(messages.clone(), ids.clone())
+            .await
+            .unwrap();
+        agent.restore_read_evidence(observations).await;
+        assert!(!fixture.read_tracker.was_fully_read(&canonical_path).await);
+        observations = agent.read_evidence_snapshot();
+        assert_eq!(observations.len(), 1);
+        assert!(!observations[0].evidence.observation_is_current());
+    }
+
+    tokio::fs::remove_file(&path).await.unwrap();
+    agent
+        .restore_context_messages_with_ids(messages.clone(), ids.clone())
+        .await
+        .unwrap();
+    agent.restore_read_evidence(vec![record.clone()]).await;
+    assert!(!fixture.read_tracker.is_read(&canonical_path).await);
+    assert_eq!(
+        agent.read_evidence_snapshot()[0].evidence.freshness(),
+        ReadFreshness::Deleted
+    );
+
     tokio::fs::write(&path, b"bravo\n").await.unwrap();
     agent
         .restore_context_messages_with_ids(messages, ids)

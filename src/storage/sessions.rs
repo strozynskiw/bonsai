@@ -87,25 +87,20 @@ impl Storage {
             .file_name()
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_else(|| path_text.clone());
-        sqlx::query(
+        sqlx::query_scalar(
             r#"
             INSERT INTO projects (path, display_name)
             VALUES (?, ?)
             ON CONFLICT(path) DO UPDATE SET
               display_name = excluded.display_name
+            RETURNING id
             "#,
         )
-        .bind(&path_text)
-        .bind(&display_name)
-        .execute(&self.pool)
+        .bind(path_text)
+        .bind(display_name)
+        .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("Failed to save project {}", path.display()))?;
-
-        sqlx::query_scalar("SELECT id FROM projects WHERE path = ?")
-            .bind(path_text)
-            .fetch_one(&self.pool)
-            .await
-            .context("Failed to load persisted project id")
+        .with_context(|| format!("Failed to save project {}", path.display()))
     }
 
     pub async fn start_session(

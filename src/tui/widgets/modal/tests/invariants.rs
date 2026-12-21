@@ -150,7 +150,7 @@ fn fixture_kinds() -> Vec<ModalKind> {
         ModalKind::Detail(DetailModal::CommandHelp),
         ModalKind::Detail(DetailModal::context(context_report_with_rows(6))),
         ModalKind::Detail(DetailModal::Episodes {
-            report: Box::new(context_report_with_rows(3)),
+            rows: context_report_with_rows(3).episodes,
             cursor: 0,
         }),
         ModalKind::Detail(DetailModal::ApiKeyPrompt {

@@ -51,6 +51,7 @@ impl RewindMode {
 pub(crate) struct RewoundSession {
     pub(crate) transcript: Vec<TranscriptItem>,
     pub(crate) conversation: Option<ContextMessageSnapshot>,
+    pub(crate) episodes: crate::storage::CheckpointEpisodes,
     pub(crate) message: String,
 }
 
@@ -145,6 +146,13 @@ pub(crate) async fn rewind_session(
     } else {
         transcript.len()
     };
+    let episodes = if let Some(context) = conversation.as_ref() {
+        storage
+            .checkpoint_episodes(session, context, checkpoints[0].episodes.take())
+            .await?
+    } else {
+        crate::storage::CheckpointEpisodes::default()
+    };
     let restored_paths = if mode.restores_code() {
         ensure!(
             trust == crate::workspace_trust::WorkspaceTrust::Trusted,
@@ -178,7 +186,12 @@ pub(crate) async fn rewind_session(
         text: message.clone(),
     });
     storage
-        .save_rewound_session(session, id, &transcript, conversation.as_ref())
+        .save_rewound_session(
+            session,
+            id,
+            &transcript,
+            conversation.as_ref().map(|context| (context, &episodes)),
+        )
         .await
         .map_err(|error| {
             if restored_paths.is_some_and(|paths| paths > 0) {
@@ -190,6 +203,7 @@ pub(crate) async fn rewind_session(
     Ok(RewoundSession {
         transcript,
         conversation,
+        episodes,
         message,
     })
 }
@@ -861,7 +875,7 @@ mod tests {
                 ids: Vec::new(),
             };
             let id = storage
-                .begin_turn_checkpoint(session, &root, 0, "Fix the problem", &conversation)
+                .begin_turn_checkpoint(session, &root, 0, "Fix the problem", &conversation, None)
                 .await
                 .unwrap();
             let journal = RewindJournal::default();

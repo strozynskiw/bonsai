@@ -62,7 +62,7 @@ pub(crate) use model_switch::{
 pub(crate) use providers::resolve_model_selection;
 pub(crate) use providers::{
     RefreshSourceState, RefreshSourceStatus, ResolvedModelSelection, authorize_provider_choices,
-    refresh_all_provider_models, refresh_stale_model_cache,
+    refresh_all_provider_models,
 };
 pub(crate) use pure::{
     PureCommandRequest, PureTarget, parse_pure_command, pure_set_message, pure_status_message,
@@ -141,8 +141,8 @@ pub enum CommandModalRequest {
     Keys,
     /// `/ctx` — a snapshot of the context window to render as a modal.
     ContextReport(Box<crate::agent::ContextReport>),
-    /// `/episodes` — task-scoped context lifecycle from the same report snapshot.
-    Episodes(Box<crate::agent::ContextReport>),
+    /// `/episodes` only needs the ledger, even before the first token estimate.
+    Episodes(Vec<crate::context_view::EpisodeReport>),
     /// `/model` — the model picker.
     ModelPicker,
     /// `/authorize` (no argument) — the provider picker.

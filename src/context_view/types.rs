@@ -258,8 +258,11 @@ pub struct EpisodeReport {
     pub close_reason_label: Option<String>,
     /// Opening user message, one line.
     pub goal: String,
-    /// Message count of the span while it still resolves in live context;
-    /// `None` once evicted or when the span no longer resolves.
+    /// Compact historical outcome for the inspector. Never include archive bodies.
+    pub card: String,
+    /// First few paths referenced by the task, including reads.
+    pub paths: Vec<String>,
+    /// Message count while the span still resolves in live context.
     pub live_span_messages: Option<usize>,
     pub evicted_tokens: Option<usize>,
     pub recall_count: usize,

@@ -749,7 +749,7 @@ async fn restore_episodes_repairs_invalid_closed_and_evicted_links() {
     );
     assert!(
         agent
-            .episodes_command_report()
+            .episodes_command_report(&agent.episode_reports())
             .contains("repaired after resume skew")
     );
 }
@@ -1003,7 +1003,7 @@ async fn context_report_and_command_surface_episode_state() {
     assert_eq!(report.episodes[0].status_label, "active");
     assert!(report.episodes[0].live_span_messages.unwrap() >= 3);
 
-    let text = agent.episodes_command_report();
+    let text = agent.episodes_command_report(&report.episodes);
     assert!(text.contains("#1"), "{text}");
     assert!(text.contains("Surface task"), "{text}");
 
@@ -1017,7 +1017,7 @@ async fn context_report_and_command_surface_episode_state() {
     )
     .build()
     .unwrap();
-    assert!(unwired.episodes_command_report().contains("disabled"));
+    assert!(unwired.episodes_command_report(&[]).contains("disabled"));
     assert!(unwired.context_report().episodes.is_empty());
 }
 
@@ -1283,6 +1283,17 @@ async fn eviction_replaces_closed_episode_with_card_marker() {
         archived.card_md().contains("topic A landed"),
         "provider polish used"
     );
+
+    let reports = agent.episode_reports();
+    assert!(reports[0].card.contains("topic A landed"));
+    assert!(reports[0].paths.contains(&"src/a.rs".to_string()));
+    assert!(
+        agent
+            .episodes_command_report(&reports)
+            .contains("recall episode #1")
+    );
+    let copied = episodes_of(&store);
+    assert!(std::ptr::eq(archived.archive(), copied[0].archive()));
 
     // The marker is self-describing: sentinel, card, recall + /ctx recovery.
     let marker_id = archived.marker_stable_id().unwrap().to_string();
@@ -2270,7 +2281,7 @@ async fn deterministic_card_extracts_goal_outcome_files_and_gotchas() {
     agent
         .episode_ledger()
         .expect("episode ledger wired")
-        .mark_active_completable();
+        .set_active_completable(true);
     push_user_turn(&mut agent, "next topic");
     set_title(&mut agent, "call-tb", "Next");
 
@@ -2287,7 +2298,14 @@ async fn deterministic_card_extracts_goal_outcome_files_and_gotchas() {
         .position(|id| Some(id.as_str()) == episode.end_stable_id())
         .unwrap();
     let span = agent.messages[start..=end].to_vec();
-    let card = agent.deterministic_episode_card(&episode, &span).await;
+    let todos = Arc::new(tokio::sync::Mutex::new(crate::todo::TodoStore::new()));
+    todos.lock().await.set_todos(vec![crate::todo::TodoItem {
+        content: "FUTURE_TASK_DO_NOT_ARCHIVE".into(),
+        status: crate::todo::TodoStatus::InProgress,
+    }]);
+    agent.set_todo_store(todos);
+    let card = agent.deterministic_episode_card(&episode, &span);
+    assert!(!card.contains("FUTURE_TASK_DO_NOT_ARCHIVE"));
 
     assert!(card.starts_with("## Episode card"), "{card}");
     assert!(
@@ -2600,5 +2618,228 @@ async fn reused_recall_protects_original_through_gc_and_resume() {
             .context_controls()
             .get("tool-recall-1")
             .is_some_and(|state| state.stubbed)
+    );
+}
+
+#[tokio::test]
+async fn focused_run_starts_a_distinct_live_episode_and_does_not_reuse_prior_ids() {
+    let (mut agent, store, _fixture) = episode_agent();
+    close_bulky_episode(&mut agent, 40);
+    let previous = agent.message_ids[1..].to_vec();
+    agent
+        .begin_focused_coding_run(
+            "Audit the release",
+            crate::agent::TaskCompletionContract::informational(),
+        )
+        .await;
+    for i in 0..6 {
+        push_tool_group(&mut agent, &format!("focused-{i}"), "src/new.rs");
+    }
+    let episodes = episodes_of(&store);
+    assert_eq!(episodes.len(), 3);
+    assert!(
+        agent.message_ids[1..]
+            .iter()
+            .all(|id| !previous.contains(id))
+    );
+    assert_eq!(episodes[2].status(), EpisodeStatus::Active);
+    assert_eq!(episodes[2].goal(), "Audit the release");
+    assert_eq!(agent.episode_reports()[0].live_span_messages, None);
+}
+
+#[tokio::test]
+async fn reopening_todos_before_the_final_answer_cancels_the_completion_boundary() {
+    let (mut agent, store, _fixture) = episode_agent();
+    push_user_turn(&mut agent, "verify a release");
+    let todos = Arc::new(tokio::sync::Mutex::new(crate::todo::TodoStore::new()));
+    agent.set_todo_store(todos.clone());
+    for status in [
+        crate::todo::TodoStatus::Completed,
+        crate::todo::TodoStatus::InProgress,
+    ] {
+        todos.lock().await.set_todos(vec![crate::todo::TodoItem {
+            content: "check release".into(),
+            status,
+        }]);
+        agent.observe_todowrite_result().await;
+    }
+    agent.push_message(assistant_text_message_for_tests("Still checking"));
+    agent.apply_episode_completion_boundary();
+    let rows = episodes_of(&store);
+    assert_eq!(rows[0].status(), EpisodeStatus::Active);
+    assert!(!rows[0].is_completable());
+}
+
+#[tokio::test]
+async fn resumed_recall_recognizes_shortened_framing_but_never_changed_content() {
+    let (mut agent, _store, _fixture) = episode_agent();
+    push_user_turn(&mut agent, "retrieve prior evidence");
+    let args = r#"{"episode":3}"#;
+    let page = crate::tool::wrap_untrusted_content("episode:3", "original evidence");
+    let short = crate::tool::compact_untrusted_frame(&page).unwrap();
+    push_recall_result(&mut agent, "recall-1", args, &short);
+    let snapshot = agent.context_message_snapshot();
+    agent
+        .restore_context_messages_with_ids(snapshot.messages, snapshot.ids)
+        .await
+        .unwrap();
+    let call = test_tool_call("recall-2", "recall", args);
+    let reuse = agent.recall_reuse_pointer(&call, &page).unwrap();
+    assert_eq!(reuse.target_call_id, "recall-1");
+    assert!(
+        agent
+            .recall_reuse_pointer(&call, &page.replace("original", "changed"))
+            .is_none()
+    );
+    assert!(agent.read_evidence_snapshot().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conversation_rewind_keeps_only_archives_available_at_the_checkpoint() {
+    let (mut agent, store, _fixture) = episode_agent_with_responses(vec![
+        card_response("## Episode card\n- Outcome: first evidence"),
+        card_response("## Episode card\n- Outcome: later evidence"),
+    ]);
+    close_bulky_episode(&mut agent, 20_000);
+    agent
+        .apply_episode_evictions(
+            &capture_sink(),
+            CancellationToken::new(),
+            EpisodeEvictionPass::CloseTime,
+        )
+        .await
+        .unwrap();
+    let before = episodes_of(&store);
+    assert_eq!(before[0].status(), EpisodeStatus::Evicted);
+    assert_eq!(before[1].status(), EpisodeStatus::Active);
+    let fixture = crate::storage::test_utils::TestStorage::new().await;
+    let session = fixture.start_session().await;
+    let storage = &fixture.storage;
+    let id = storage
+        .begin_turn_checkpoint(
+            session,
+            fixture.project_path(),
+            0,
+            "later task",
+            &agent.context_message_snapshot(),
+            Some(&before),
+        )
+        .await
+        .unwrap();
+    push_bulky_tool_group(&mut agent, "call-b1", "src/c.rs", 20_000);
+    push_bulky_tool_group(&mut agent, "call-b2", "src/d.rs", 20_000);
+    agent.push_message(assistant_text_message_for_tests("LATER_ARCHIVE_NONCE"));
+    push_user_turn(&mut agent, "move to topic C");
+    set_title(&mut agent, "call-tc", "Topic C");
+    agent
+        .apply_episode_evictions(
+            &capture_sink(),
+            CancellationToken::new(),
+            EpisodeEvictionPass::CloseTime,
+        )
+        .await
+        .unwrap();
+    let after = episodes_of(&store);
+    assert_eq!(after[1].status(), EpisodeStatus::Evicted);
+    storage
+        .replace_episodes_snapshot(session, &after)
+        .await
+        .unwrap();
+    assert!(
+        !storage
+            .search_episode_archive(session, "LATER_ARCHIVE_NONCE", 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let restored = crate::recovery::rewind::rewind_session(
+        storage,
+        session,
+        id,
+        fixture.project_path(),
+        &[],
+        crate::workspace_trust::WorkspaceTrust::Trusted,
+        crate::recovery::rewind::RewindMode::Conversation,
+    )
+    .await
+    .unwrap();
+    agent
+        .restore_checkpoint_conversation(restored.conversation.unwrap(), restored.episodes)
+        .await;
+    assert_eq!(episodes_of(&store), before);
+    assert_eq!(storage.load_episodes(session).await.unwrap(), before);
+    assert!(
+        storage
+            .search_episode_archive(session, "LATER_ARCHIVE_NONCE", 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        agent.summary_sources()[before[0].marker_stable_id().unwrap()].len(),
+        before[0].archive().len()
+    );
+}
+
+#[tokio::test]
+async fn resumed_topic_archives_work_but_keeps_current_policy_and_new_request_live() {
+    let (mut agent, store, _fixture) = episode_agent_with_responses(vec![card_response(
+        "## Episode card\n- Outcome: old result",
+    )]);
+    assert!(agent.refresh_execution_policy_snapshot());
+    push_user_turn(&mut agent, "review old evidence");
+    set_title(&mut agent, "title-a", "Evidence");
+    push_bulky_tool_group(&mut agent, "read-a", "old.rs", 20_000);
+    push_bulky_tool_group(&mut agent, "read-b", "test.rs", 20_000);
+    let context = agent.context_message_snapshot();
+    let saved = episodes_of(&store);
+    agent
+        .restore_context_messages_with_ids(context.messages, context.ids)
+        .await
+        .unwrap();
+    agent.restore_episodes(saved);
+    assert!(!agent.refresh_execution_policy_snapshot());
+    let policy = agent.push_message(super::super::execution_policy_message("updated policy"));
+    let next = push_user_turn(&mut agent, "prepare release");
+    set_title(&mut agent, "title-b", "Release");
+    let count = agent
+        .apply_episode_evictions(
+            &capture_sink(),
+            CancellationToken::new(),
+            EpisodeEvictionPass::CloseTime,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let rows = episodes_of(&store);
+    assert_eq!(rows[0].status(), EpisodeStatus::Evicted);
+    assert!(
+        rows[0]
+            .archive()
+            .iter()
+            .all(|item| !matches!(item.message, ChatCompletionRequestMessage::System(_)))
+    );
+    assert_eq!(rows[1].start_stable_id(), next);
+    assert!(agent.message_ids.contains(&policy));
+    assert!(agent.message_ids.contains(&next));
+    assert_wire_valid(&agent.messages);
+}
+
+#[tokio::test]
+async fn episode_starts_on_human_turn_before_no_commands_reminder() {
+    let (mut agent, store, _fixture) =
+        episode_agent_with_responses(vec![card_response("I won't run commands.")]);
+    let prompt = "Do not run commands.";
+    agent
+        .run(prompt, CancellationToken::new(), capture_sink())
+        .await
+        .unwrap();
+    let user = agent.last_human_user_message_index().unwrap();
+    let rows = episodes_of(&store);
+    assert_eq!(rows[0].start_stable_id(), agent.message_ids[user]);
+    assert_eq!(rows[0].goal(), prompt);
+    assert!(
+        message_content(&agent.messages[user + 1]).contains("explicitly requested no commands")
     );
 }

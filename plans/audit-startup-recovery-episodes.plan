@@ -1,0 +1,167 @@
+# Code audit of startup, headless recovery and task episodes
+
+21 December 2026 · Audited with /code-audit · Working tree based on `0b2eddc4`
+
+## Summary
+
+The review reproduced a missing edit in resumed model history and a resumed
+task that could close but never leave the prompt. The working tree fixes both
+paths and moves tokenizer initialization off the first interactive frame.
+
+## Critical (1)
+
+### An abrupt exit could lose the edit from model history
+
+`src/agent/run_loop.rs:852–947` and `src/agent/run_loop/settlement.rs:223–249` · Persistence · L · Fixed
+
+SIGKILL skipped the final flush. Headless runs now save the request and a
+balanced intent before effects, then save actual replies before another
+provider request. An ambiguous intent grants no fresh read or passing check.
+A required checkpoint failure stops execution.
+
+## High (3)
+
+### A read after a write could report pre-edit contents
+
+`src/agent/run_loop.rs:852–919` and `src/agent/read_persistence.rs:317–340` · Read freshness · M · Fixed
+
+The planner could decide to reuse a read before an earlier wave edited the
+file. Discarding those decisions after a possible effect forces the later
+read to see current bytes. Resume also accounts for a missing file whose
+parent still resolves to the same directory.
+
+### The next session could prevent the previous task from archiving
+
+`src/agent/mod.rs:1347–1381` and `src/agent/episodes/boundary.rs:371–405` · Task boundaries · M · Fixed
+
+A separate CLI process appended its execution policy inside the prior
+episode. Bonsai now skips an identical live policy and keeps a changed policy
+immediately before a new request outside the previous archive. A system
+instruction inside the work still prevents eviction.
+
+### Rewinding the conversation could expose later task evidence
+
+`src/storage/rewind.rs:190–272` and `src/storage/rewind.rs:347–379` · State management · L · Fixed
+
+Rewind updated the conversation without realigning its episode ledger.
+Checkpoints now carry metadata and reuse matching archive bytes. Rewind
+and fork rebuild direct archive sources from the checkpoint. Older two-field
+checkpoints retain only archives with a matching direct marker.
+
+## Medium (5)
+
+### The first terminal frame waited for token counting
+
+`src/tui/run/event_loop.rs:2645–2653` and `src/tui/run/event_loop/driver.rs:412–435` · Performance · M · Fixed
+
+A local sample showed the tokenizer being built on the first report path.
+A fresh session now starts the work in the background. The idle loop fills
+the report after initialization. The first model request still uses the
+configured token counter.
+
+### Catalog startup repeated work and could lose good metadata
+
+`src/model_catalog/io.rs:133–154` and `src/model_catalog/io.rs:392–428` · Error handling · M · Fixed
+
+Startup reuses already parsed metadata and skips unnecessary refreshes.
+An empty download cannot replace a usable local cache. Explicit offline
+sources take precedence.
+
+### Task boundaries could point at a runtime reminder
+
+`src/agent/message_injection.rs:76–93` and `src/agent/episodes/boundary.rs:87–108` · State management · S · Fixed
+
+The opening ID now belongs to the human request, including queued messages
+that add a reminder. Reopening a todo also disarms completion before the
+final answer.
+
+### Finding and reusing evidence required extra work
+
+`src/agent/episodes/mod.rs:270–370` and `src/tui/app/reducer/modal.rs:484–510` · Usability and performance · M · Fixed
+
+The picker shows outcomes, decisions and related files. Pressing `r` drafts
+a request using only the selected archive number and preserves existing text.
+A resumed agent can reference a still-visible, unchanged recall page. Changed,
+removed or compacted content requires a fresh result.
+
+### A startup command could require an unfinished token report
+
+`src/tui/app/reducer/context_view.rs:54–65` and `src/tui/run/event_loop/slash/idle.rs:410–418` · Responsiveness · S · Fixed
+
+Issuing `/episodes` immediately after first paint could produce a missing
+report error. The picker now takes only the episode rows. The empty view
+opens while the tokenizer warms without inventing token counts or copying
+an entire prompt preview.
+
+## Low (1)
+
+### The macOS development binary crossed the compact unwind limit
+
+`Cargo.toml:29–40` · Build configuration · S · Fixed
+
+Apple's linker reported a 16 MiB limit on offsets in the debug CLI.
+The `__eh_frame` section fell from 16.13 to 9.74 MiB and the warning
+disappeared. The development profile now uses optimization level 1 for
+the Bonsai package, retaining full debug information and incremental
+compilation. This can increase
+clean development build times. Release settings are unchanged.
+
+## Already Tracked
+
+[Tool and skill audit](audit-tools-skills.plan) covers read coverage for
+editing and deletion. [Permission audit](audit-permissions.plan) covers
+authorization and sandbox behavior. Recovery continues to use those checks.
+
+## Recommended Refactoring Order
+
+1. Preserve intent, the applied result and fresh read evidence at effect boundaries.
+2. Keep the episode ledger and model history consistent across process changes.
+3. Remove repeated startup work, then measure first paint separately from model time.
+4. Verify recall from the picker through a second resume.
+
+## Startup measurements
+
+Median time from launch to the first visible welcome or chat text on an
+Apple silicon Mac. Both binaries used the same Cargo test profile. The
+baseline included the earlier headless recovery work.
+
+| Fresh session | Before | After | Time saved |
+| --- | ---: | ---: | ---: |
+| No cached Models.dev file | 1,282 ms | 116 ms | 91.0% |
+| 7 MiB Models.dev file | 1,735 ms | 496 ms | 71.4% |
+
+For each condition, one warmup per binary preceded seven measured launches
+per binary, alternating which ran first. Each launch had a new home,
+database and empty project, a 140 × 40 pseudo-terminal and disabled network
+model discovery. These figures measure first paint. Token counting can
+finish later. Release builds and live provider latency were outside this
+comparison.
+
+## Verification
+
+- **Build.** Locked debug build, formatting, Clippy on all targets and
+  features with warnings denied, migration guard and whitespace checks
+  passed. The locked Rust suite passed 5,503 tests with 14 ignored and
+  zero failures. Nine Python unit tests passed.
+- **Headless recovery.** The supplied checker passed 7/7 cases, including all
+  three SIGKILL cases that failed before the fix. The independent recovery
+  evaluator passed all eight scenarios, including its negative controls.
+  [Reproduction and assertions](../docs/eval.md#headless-crash-recovery-after-a-file-edit).
+- **Task continuity.** Four CLI launches used one isolated SQLite database,
+  a disposable project and a loopback provider. Two reads introduced a unique
+  value into the first task. After resume and a change of topic, the earlier
+  build sent the value again and created no card. The revised build produced
+  one card, omitted the value from the new prompt and returned it once in
+  an untrusted frame when asked. Repeating the recall on the fourth launch
+  added a 218-character reference instead of another 20,334-character page.
+  This measures prompt content. It does not estimate provider billing.
+- **Mock evaluations.** The release suite passed 10/10 and intent continuity
+  passed 5/5. These runs used scripted responses.
+- **Terminal.** Startup, execution modes, slash commands, pinned model
+  resume, context continuity and interface polish passed in isolated tmux
+  sessions. The continuity test now restarts between topics, checks actual
+  provider history and verifies that the recall draft can be edited. The
+  startup case covers an interrupted cache download and small terminals.
+
+Run the most relevant terminal checks from the repository root with
+`bash e2e/run.sh cases/00_startup.sh cases/18_context_continuity.sh`.

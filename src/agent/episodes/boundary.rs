@@ -99,11 +99,9 @@ impl Agent {
         } else {
             false
         };
-        if !all_done {
-            return;
-        }
+        // A follow-up verification step can reopen a previously terminal list.
         if let Some(mut ledger) = self.episode_ledger() {
-            ledger.mark_active_completable();
+            ledger.set_active_completable(all_done);
         }
     }
 
@@ -309,7 +307,7 @@ impl Agent {
         let group_complete = groups
             .iter()
             .find(|group| group.indices.first() == Some(&group_start))
-            .is_some_and(|group| tool_group_is_complete(&self.messages, group));
+            .is_some_and(|group| message_group_is_complete(&self.messages, group));
         if !group_complete {
             if let Some(mut ledger) = self.episode_ledger() {
                 ledger.set_pending_title_signal(signal);
@@ -374,16 +372,24 @@ impl Agent {
             }
             return;
         };
-        if !span_earns_close(&self.messages, groups, start_index, boundary) {
+        // begin_run installs a changed policy immediately before the new
+        // human request. Keep it live between tasks, outside the old archive.
+        // System instructions inside actual work still block eviction.
+        let mut previous_end = boundary;
+        while previous_end > start_index
+            && is_execution_policy_message(&self.messages[previous_end - 1])
+        {
+            previous_end -= 1;
+        }
+        if !span_earns_close(&self.messages, groups, start_index, previous_end) {
             if let Some(mut ledger) = self.episode_ledger() {
                 ledger.rename_active(signal.title);
             }
             return;
         }
 
-        // Close [start ..= boundary-1] and open the successor at the boundary.
-        let end_stable_id = self.message_ids[boundary - 1].clone();
-        let files_touched = files_touched_in_span(&self.messages[start_index..boundary]);
+        let end_stable_id = self.message_ids[previous_end - 1].clone();
+        let files_touched = files_touched_in_span(&self.messages[start_index..previous_end]);
         if let Some(mut ledger) = self.episode_ledger()
             && let Some(seq) = ledger.close_active(
                 crate::episode::EpisodeCloseReason::TitleChange,
@@ -462,18 +468,6 @@ fn message_group_is_complete(
     calls == 0 || group.indices.len() == calls.saturating_add(1)
 }
 
-/// A group is complete when an assistant turn with N tool calls is followed
-/// by all N results; a plain message group is always complete.
-fn tool_group_is_complete(
-    messages: &[ChatCompletionRequestMessage],
-    group: &compaction::types::MessageGroup,
-) -> bool {
-    let calls = assistant_tool_calls(&messages[group.indices[0]])
-        .map(|calls| calls.len())
-        .unwrap_or(0);
-    calls == 0 || group.indices.len() == calls + 1
-}
-
 /// Size guard for a title-change close of `[start_index, boundary)`: the
 /// span must hold at least [`EPISODE_MIN_CLOSED_GROUPS`] completed groups, one
 /// of them real work — a group whose assistant turn called something other
@@ -502,7 +496,7 @@ fn span_earns_close(
         .collect::<Vec<_>>();
     let complete_span_groups = span_groups
         .iter()
-        .filter(|group| tool_group_is_complete(messages, group))
+        .filter(|group| message_group_is_complete(messages, group))
         .count();
     let has_work_group = span_groups.iter().any(|group| {
         let has_tool_result = group

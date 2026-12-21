@@ -317,30 +317,50 @@ fn init_tracing_to_sink() {
 }
 
 fn tracing_filter(default_level: &str) -> tracing_subscriber::EnvFilter {
-    use tracing_subscriber::EnvFilter;
+    configured_filter(
+        default_level,
+        std::env::var("BONSAI_LOG").ok().as_deref(),
+        std::env::var("RUST_LOG").ok().as_deref(),
+    )
+}
 
-    let default_level =
-        if std::env::var_os("BONSAI_LOG").is_some() || std::env::var_os("RUST_LOG").is_some() {
-            "info"
-        } else {
-            default_level
-        };
-    EnvFilter::try_from_default_env()
-        // An env-provided filter can be arbitrarily verbose; still cap rmcp's
-        // chatty auth transport at warn unless the filter names it itself.
-        .map(|filter| match "rmcp::transport::auth=warn".parse() {
-            Ok(directive) => filter.add_directive(directive),
-            Err(_) => filter,
-        })
-        .unwrap_or_else(|_| EnvFilter::new(tracing_filter_directive(default_level)))
+fn configured_filter(
+    default_level: &str,
+    bonsai: Option<&str>,
+    rust: Option<&str>,
+) -> tracing_subscriber::EnvFilter {
+    use tracing_subscriber::EnvFilter;
+    if let Some(value) = bonsai.map(str::trim)
+        && matches!(value, "off" | "error" | "warn" | "info" | "debug" | "trace")
+    {
+        return EnvFilter::new(tracing_filter_directive(value));
+    }
+    for value in [bonsai, rust]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(filter) = EnvFilter::try_new(value) {
+            // Keep the auth transport quiet even with a verbose global filter.
+            if !value.contains("rmcp::transport::auth")
+                && matches!(filter.max_level_hint(), Some(level) if level > tracing::level_filters::LevelFilter::WARN)
+                && let Ok(cap) = "rmcp::transport::auth=warn".parse()
+            {
+                return filter.add_directive(cap);
+            }
+            return filter;
+        }
+    }
+    EnvFilter::new(tracing_filter_directive(default_level))
 }
 
 fn tracing_filter_directive(default_level: &str) -> String {
     // Dependencies never log louder than warn — and at the error-only stderr
     // default they follow bonsai down, so a stray dependency warn can't leak
     // onto the terminal either.
-    let deps_level = if default_level == "error" {
-        "error"
+    let deps_level = if matches!(default_level, "error" | "off") {
+        default_level
     } else {
         "warn"
     };
@@ -489,5 +509,13 @@ mod tests {
             super::tracing_filter_directive("error"),
             "bonsai=error,error"
         );
+    }
+    #[test]
+    fn application_filter_respects_explicit_levels_and_rust_fallback() {
+        let filter = |app, rust| super::configured_filter("error", app, rust).to_string();
+        assert_eq!(filter(Some("off"), Some("debug")), "bonsai=off,off");
+        assert!(filter(Some("bonsai=debug"), None).contains("bonsai=debug"));
+        assert!(filter(None, Some("bonsai::startup=trace")).contains("bonsai::startup=trace"));
+        assert_eq!(filter(Some("info"), None), "bonsai=info,warn");
     }
 }

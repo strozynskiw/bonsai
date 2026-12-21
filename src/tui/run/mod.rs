@@ -137,6 +137,8 @@ impl TuiRunContext {
 /// Complete runtime consumed by the interactive event loop.
 pub(crate) struct TuiRuntime {
     agent: Agent,
+    workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
+    run_budget: crate::run_budget::RunBudget,
     run_session: crate::runtime::run_session::RunSession,
     session_store: Arc<Mutex<SessionStore>>,
     registry: Arc<ProviderRegistry>,
@@ -170,6 +172,7 @@ impl TuiRuntime {
         interaction_rx: mpsc::UnboundedReceiver<InteractionRequest>,
         resume: Option<crate::cli::ResumeTarget>,
         run_context: TuiRunContext,
+        workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
         accessibility: crate::tui::accessibility::TuiAccessibility,
     ) -> Self {
         let RuntimeCore {
@@ -201,6 +204,8 @@ impl TuiRuntime {
         } = run_context;
         Self {
             agent,
+            workspace_trust,
+            run_budget: runtime.run_budget,
             run_session,
             session_store,
             registry,

@@ -188,7 +188,7 @@ pub(super) fn render_episodes_to_buffer(
     app.modal_ui.modal_scroll = scroll;
     terminal
         .draw(|frame| {
-            render_episodes(frame, area, &app, &report, cursor);
+            render_episodes(frame, area, &app, &report.episodes, cursor);
         })
         .expect("episodes modal should render");
     terminal.backend().buffer().clone()

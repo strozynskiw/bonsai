@@ -79,6 +79,7 @@ pub(super) struct TuiLoop {
     pub(super) pending_peer_wake: Option<PendingPeerWake>,
     pub(super) pending_peer_wait_recheck: Option<PendingPeerWaitRecheck>,
     pub(super) repo_map: RepoMapInjector,
+    pub(super) initial_tokenizer: Option<tokio::task::JoinHandle<()>>,
     pub(super) ctrl_c_prompt: Option<CtrlCExitPrompt>,
     pub(super) deferred_ui_event: Option<UiEvent>,
     pub(super) terminal_input: TerminalInput,
@@ -408,10 +409,28 @@ impl TuiLoop {
         // after every runtime drain so a completion observed on an earlier frame
         // still closes a transcript row that arrives later.
         frame.needs_redraw |= apply_completed_subagent_tool_calls(&mut self.app, &self.subagents);
-        // Inject the async-built repo map as soon as the agent is free.
+        // The repo map also builds a report. Defer both until the local
+        // tokenizer is warm, but never block input or send a stale report.
+        if self
+            .initial_tokenizer
+            .as_ref()
+            .is_some_and(|job| !job.is_finished())
+        {
+            return;
+        }
         if let Some(report) = self.repo_map.try_apply_when_idle(&self.agent) {
             self.app.latest_context_report = Some(report);
             frame.needs_redraw = true;
+        }
+        if self.initial_tokenizer.is_some() {
+            if self.app.latest_context_report.is_none() {
+                let Ok(agent) = self.agent.try_lock() else {
+                    return;
+                };
+                self.app.latest_context_report = Some(agent.context_report());
+                frame.needs_redraw = true;
+            }
+            self.initial_tokenizer = None;
         }
     }
 

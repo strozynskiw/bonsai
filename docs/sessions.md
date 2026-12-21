@@ -42,8 +42,11 @@ refuses on overlapping newer edits or workspace changes it could not
 attribute safely. Running a shell command during a turn makes its code
 checkpoint unavailable because shell writes bypass the file journal. Rewind
 also refuses a restore if Git would change the file’s Unix permissions.
-Conversation rewind remains available in either case. Rewind requires the session and its background work to
-be idle.
+Conversation rewind remains available in either case. It also rolls back the
+episode ledger so later work cannot turn up in recall. A code-only rewind
+keeps the conversation and its episodes. Older checkpoints without a ledger
+can retain archives through matching markers in the saved conversation.
+Rewind requires the session and its background work to be idle.
 
 ## Lifecycle
 

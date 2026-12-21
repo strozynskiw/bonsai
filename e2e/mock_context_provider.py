@@ -50,7 +50,7 @@ class ContextHandler(CompletionHandler):
                     {
                         "index": 1, "id": f"context-read-{turn}", "type": "function",
                         "function": {"name": "read", "arguments": json.dumps({
-                            "path": "lib.sh", "offset": turn, "limit": 5,
+                            "path": f"topic-{turn}.txt",
                         })},
                     },
                 ]}

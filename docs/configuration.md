@@ -241,7 +241,7 @@ variables are listed in [Providers](providers.md#built-in-connections).
 | `BONSAI_CODEX_CLIENT_VERSION`, `BONSAI_CODEX_REASONING_PERSIST` | Codex transport tuning |
 | `BONSAI_COLOR_MODE`, `NO_COLOR` | [Terminal color](theming.md#terminal-color-modes) |
 | `BONSAI_NOTIFY` | `bell` (default), `desktop`, or `off` — [run-end and approval notifications](tui.md#notifications) |
-| `BONSAI_LOG` / `RUST_LOG` | Tracing verbosity (defaults `warn`) |
+| `BONSAI_LOG` / `RUST_LOG` | `BONSAI_LOG` takes precedence. Use `info` for startup timings, `bonsai=debug` for detail or `off` to silence tracing. The default terminal level is error and session logs use info. |
 | `BONSAI_TRANSCRIPT_LOG` | Write every request/response to disk (debugging; large) |
 | `BONSAI_SYMBOL_RESPECT_GITIGNORE`, `BONSAI_REPO_MAP_RESPECT_GITIGNORE` | Symbol/repo-map gitignore handling |
 

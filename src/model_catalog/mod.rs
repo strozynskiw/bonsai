@@ -207,6 +207,8 @@ pub(crate) enum CatalogError {
     ModelsDevFetch { url: String, source: reqwest::Error },
     #[error("Models.dev catalog `{url}` exceeded the {limit_bytes} byte response limit")]
     ModelsDevResponseTooLarge { url: String, limit_bytes: usize },
+    #[error("Models.dev returned no usable model rows")]
+    EmptyModelsDevResponse,
     #[error("Models.dev catalog `{url}` returned HTTP {status}")]
     ModelsDevHttpStatus { url: String, status: u16 },
     #[error(
@@ -901,6 +903,7 @@ impl ModelCatalog {
     /// fallback. The detailed error remains in tracing logs.
     pub(crate) fn record_models_dev_refresh_failure(&self, error: &CatalogError) {
         let reason = match error {
+            CatalogError::EmptyModelsDevResponse => "no usable models returned".to_string(),
             CatalogError::ModelsDevFetch { .. } => "network request failed".to_string(),
             CatalogError::ModelsDevResponseTooLarge { .. } => {
                 "downloaded metadata exceeded the response limit".to_string()

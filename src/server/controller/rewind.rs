@@ -302,7 +302,7 @@ impl Controller {
         };
         if let Some(conversation) = rewound.conversation {
             core.agent
-                .restore_checkpoint_conversation(conversation)
+                .restore_checkpoint_conversation(conversation, rewound.episodes)
                 .await;
         } else {
             core.agent.invalidate_after_code_rewind().await;

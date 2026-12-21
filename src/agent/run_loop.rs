@@ -388,7 +388,6 @@ impl Agent {
         .await;
         self.push_live_user_message(input).await?;
         self.remind_explicit_no_commands(&input.text);
-        self.observe_user_turn_for_episodes(&input.text);
         self.last_retryable_turn = true;
         // Memory recall runs only after the live user message is
         // accepted. If mention expansion fails, no background note or dedup
@@ -712,9 +711,6 @@ impl Agent {
             if crate::task_intent::requests_current_task_status(&message.input.text) {
                 self.push_harness_note("The latest queued human message requests a status update. For the next response to that message only, before issuing more tool calls, briefly report the current observed state and next step; then continue any work the user asked to continue. Do not invent progress. Once answered, do not repeat this reminder; follow later human corrections.");
             }
-            // Mid-run steering only moves the episode boundary anchor (and
-            // opens a span when none is active); it never closes an episode.
-            self.observe_user_turn_for_episodes(&message.input.text);
             sink.queued_user_message_sent(message.id, &message.transcript_text);
         }
         self.emit_context_updated(sink);
@@ -817,6 +813,7 @@ impl Agent {
         let mut batches = std::collections::VecDeque::from(planned_batches);
         let mut deferred = DeferredTurnMessages::default();
         let mut changed_scoped_steering = HashSet::new();
+        let mut checkpoint_turn = false;
         while let Some(mut batch) = batches.pop_front() {
             // Reserve only for this wave. After settlement the ledger includes
             // actual charges, so unused shares return to the next wave.
@@ -856,6 +853,37 @@ impl Agent {
                     break;
                 }
             };
+            // Reuse decisions were made before the first wave. A write in
+            // this wave can invalidate a later full read or partial delta.
+            let pending = if self.mutation_transcript.is_some()
+                || !tool_rejections.precomputed_read.is_empty()
+                || !tool_rejections.precomputed_read_delta.is_empty()
+            {
+                batch
+                    .iter()
+                    .filter(|call| {
+                        may_change_external_state(call, batch_context.tool_registry, &self.hooks)
+                    })
+                    .filter(|call| tool_rejections.message_for(call).is_none())
+                    .map(|call| call.id.as_str())
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let may_change_state = !pending.is_empty();
+            let checkpoint = may_change_state && self.mutation_transcript.is_some();
+            if checkpoint && let Err(error) = Box::pin(self.checkpoint_effects(&pending)).await {
+                self.stop_batches(
+                    BatchStop::Interrupted,
+                    batch,
+                    batches,
+                    sink,
+                    &mut deferred,
+                    &mut outcome,
+                )
+                .await?;
+                return Err(error.context("Could not checkpoint tool intent before execution"));
+            }
             let results = self
                 .run_timed_batch(
                     batch,
@@ -876,6 +904,29 @@ impl Agent {
                 )
                 .await?;
 
+            if may_change_state {
+                tool_rejections.precomputed_read.clear();
+                tool_rejections.precomputed_read_delta.clear();
+            }
+            checkpoint_turn |= checkpoint;
+            // Settle writes before another wave can start. The last write is
+            // settled below, with the remaining reads and deferred messages.
+            if checkpoint
+                && !batches.is_empty()
+                && let Err(error) = Box::pin(self.checkpoint_effects(&[])).await
+            {
+                self.stop_batches(
+                    BatchStop::Interrupted,
+                    Vec::new(),
+                    batches,
+                    sink,
+                    &mut deferred,
+                    &mut outcome,
+                )
+                .await?;
+                return Err(error.context("Could not checkpoint tool results after execution"));
+            }
+
             let stop = self.stop_after_batch(
                 batch_wait_reason,
                 &mut outcome,
@@ -890,6 +941,11 @@ impl Agent {
             }
         }
         self.flush_deferred_turn_messages(deferred, sink);
+        if checkpoint_turn {
+            Box::pin(self.checkpoint_effects(&[]))
+                .await
+                .context("Could not checkpoint tool results after execution")?;
+        }
         Ok(outcome)
     }
 
@@ -1744,6 +1800,34 @@ impl Agent {
             stall_turns,
             "turn"
         );
+    }
+}
+
+/// A permission prompt and a durable effect are separate properties. Web
+/// reads need network approval, while a terminal or memory tool can write
+/// through a previously authorized session.
+fn may_change_external_state(
+    call: &ToolCall,
+    registry: &ToolRegistry,
+    hooks: &crate::hooks::HookEngine,
+) -> bool {
+    use crate::tool::ToolEffectPolicy;
+    let Some(tool) = registry.get(&call.name) else {
+        return false;
+    };
+    match tool.effect_policy() {
+        ToolEffectPolicy::ReadOnly => false,
+        ToolEffectPolicy::LocalState => matches!(tool.name(), "terminal" | "memory_write"),
+        ToolEffectPolicy::SelfAuthorized => !matches!(tool.name(), "webfetch" | "websearch"),
+        // A blocking hook can redirect a nominally read-only delegation
+        // to a writer before execution. Its original arguments cannot prove safety.
+        ToolEffectPolicy::Delegated => {
+            hooks.tool_may_rewrite(tool.hook_match_name())
+                || serde_json::from_str(&call.arguments)
+                    .ok()
+                    .and_then(|args| tool.delegation_is_read_only(&args))
+                    != Some(true)
+        }
     }
 }
 

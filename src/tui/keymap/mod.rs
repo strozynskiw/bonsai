@@ -3976,11 +3976,17 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::Episodes {
-                report: Box::new(context_report()),
+                rows: Vec::new(),
                 cursor: 0,
             },
         ));
         app.focus = Focus::Modal;
+
+        let recall = map_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE), &app);
+        assert!(matches!(
+            recall,
+            KeyIntent::Action(AppAction::Modal(ModalAction::DraftEpisodeRecall))
+        ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(

@@ -134,7 +134,7 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         &storage,
     )
     .await;
-    release_resources(current_session_id, app, agent, storage, shutdown_started_at).await;
+    release_resources(current_session_id, app, agent, shutdown_started_at);
     restore
 }
 
@@ -391,11 +391,10 @@ async fn persist_final_state(
     }
 }
 
-async fn release_resources(
+fn release_resources(
     current_session_id: SessionId,
     app: AppState,
     agent: Arc<Mutex<Agent>>,
-    storage: Storage,
     shutdown_started_at: Instant,
 ) {
     let app_drop_started_at = Instant::now();
@@ -415,19 +414,6 @@ async fn release_resources(
         elapsed_ms = elapsed_ms(agent_drop_started_at),
         total_elapsed_ms = elapsed_ms(shutdown_started_at),
         "TUI agent handle dropped"
-    );
-
-    // Close the SQLite pool explicitly, on a measured await, before returning.
-    // Left to an implicit `Drop`, the last-connection WAL checkpoint (seconds on
-    // a large WAL) runs untimed after the runtime is gone and stalls process
-    // exit invisibly. Here it is bounded, logged, and attributable.
-    let storage_close_started_at = Instant::now();
-    storage.close().await;
-    tracing::info!(
-        session_id = %current_session_id,
-        elapsed_ms = elapsed_ms(storage_close_started_at),
-        total_elapsed_ms = elapsed_ms(shutdown_started_at),
-        "TUI storage pool closed"
     );
 }
 

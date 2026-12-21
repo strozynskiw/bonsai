@@ -870,7 +870,7 @@ fn parse_model_row(
     model_key: &str,
     raw_value: &serde_json::Value,
 ) -> Result<Option<ModelsDevModel>, CatalogError> {
-    let raw_model: RawModelsDevModel = match serde_json::from_value(raw_value.clone()) {
+    let raw_model: RawModelsDevModel = match RawModelsDevModel::deserialize(raw_value) {
         Ok(raw_model) => raw_model,
         Err(err) => {
             tracing::debug!(

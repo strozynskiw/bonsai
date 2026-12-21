@@ -11,6 +11,11 @@ struct ReportRows {
 }
 
 impl Agent {
+    /// Prepare local token counting for the first interactive context report.
+    pub(crate) fn warm_local_tokenizer(&self) -> tokio::task::JoinHandle<()> {
+        self.prompt_estimator.warm_local_tokenizer()
+    }
+
     /// Snapshot the context window for the `/ctx` view: one entry per message
     /// the model currently sees (post-compaction), with role, estimated tokens,
     /// and a readable content preview.

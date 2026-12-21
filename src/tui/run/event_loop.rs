@@ -2310,26 +2310,20 @@ fn spawn_startup_background_tasks(
 /// Persisted preferences and onboarding state read before the first frame.
 struct StartupSettings {
     credential_persistence: crate::session::CredentialPersistence,
-    workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
     first_run_step: Option<crate::onboarding::FirstRunStep>,
     serenity_mode: bool,
     support_log_enabled: bool,
-    run_budget: crate::run_budget::RunBudget,
 }
 
 async fn load_startup_settings(
     storage: &crate::storage::Storage,
     session_store: &Arc<Mutex<SessionStore>>,
     registry: &ProviderRegistry,
-    session_project_root: &std::path::Path,
+    workspace_trust: &crate::workspace_trust::WorkspaceTrustGate,
 ) -> Result<StartupSettings> {
     let credential_persistence_preference = storage.credential_persistence().await?;
     let credential_persistence = credential_persistence_preference.unwrap_or_default();
     let first_run_progress = storage.first_run_progress().await?;
-    let workspace_project_id = storage.ensure_project(session_project_root).await?;
-    let workspace_trust =
-        crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), workspace_project_id)
-            .await?;
     let has_authorized_provider = {
         let session = session_store.lock().await;
         registry.all().iter().any(|factory| {
@@ -2351,19 +2345,11 @@ async fn load_startup_settings(
     // already installed, so flipping the gate is all "enabled" means.
     let support_log_enabled = storage.support_log_enabled().await.unwrap_or(false);
     crate::logging::set_support_log_enabled(support_log_enabled);
-    let run_budget = storage.run_budget().await.unwrap_or_else(|error| {
-        tracing::warn!(error = %error, "failed to restore run budget preference");
-        // Unknown preference state: fall back to the soft-warning defaults so
-        // the session still cannot silently pass a warning threshold.
-        crate::run_budget::RunBudget::soft_alert_defaults()
-    });
     Ok(StartupSettings {
         credential_persistence,
-        workspace_trust,
         first_run_step,
         serenity_mode,
         support_log_enabled,
-        run_budget,
     })
 }
 
@@ -2400,6 +2386,8 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     let mut startup = crate::startup::StartupTimer::new("tui-surface");
     let TuiRuntime {
         mut agent,
+        workspace_trust,
+        run_budget,
         run_session,
         session_store,
         registry,
@@ -2471,12 +2459,10 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     );
     let StartupSettings {
         credential_persistence,
-        workspace_trust,
         first_run_step,
         serenity_mode,
         support_log_enabled,
-        run_budget,
-    } = load_startup_settings(&storage, &session_store, &registry, &session_project_root).await?;
+    } = load_startup_settings(&storage, &session_store, &registry, &workspace_trust).await?;
     let mut app = {
         let guard = session_store.lock().await;
         let provider = guard.current_kind_id().to_string();
@@ -2659,6 +2645,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     // (busy-path /memory, manager actions) must reach the service without the
     // agent lock, which a running turn holds for its entire duration.
     let memory = agent.memory().cloned();
+    // A fresh window has no usage to restore. Warm its local tokenizer on
+    // the blocking pool without holding the agent lock across the first frame.
+    let initial_tokenizer = resume.is_none().then(|| agent.warm_local_tokenizer());
     let agent = Arc::new(Mutex::new(agent));
     let sink: SharedSink = Arc::new(TuiSink {
         sender: ui_sender.clone(),
@@ -2764,13 +2753,10 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
                 .await?;
             }
         }
-    } else {
-        app.latest_context_report = Some(agent.lock().await.context_report());
-        if !interrupted_sessions.is_empty() {
-            // Actionable orientation hint, kept as an ephemeral banner rather than
-            // a persisted transcript row so it can't pile up across resumes.
-            app.set_session_hint(format_interrupted_sessions(&interrupted_sessions));
-        }
+    } else if !interrupted_sessions.is_empty() {
+        // Actionable orientation hint, kept as an ephemeral banner rather than
+        // a persisted transcript row so it can't pile up across resumes.
+        app.set_session_hint(format_interrupted_sessions(&interrupted_sessions));
     }
 
     push_startup_notices(&mut app, &registry, &session_store, &agent).await;
@@ -2838,6 +2824,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         pending_peer_wake,
         pending_peer_wait_recheck,
         repo_map,
+        initial_tokenizer,
         ctrl_c_prompt,
         deferred_ui_event,
         terminal_input,

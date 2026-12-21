@@ -641,7 +641,13 @@ async fn run_inner_with_provider_runtime(
     environment: HeadlessRunEnvironment,
     provider_runtime: Option<HeadlessProviderRuntime>,
 ) -> Result<HeadlessRunOutcome, HeadlessError> {
-    let prepared = setup::prepare(&config, environment, provider_runtime).await?;
+    let mut prepared = setup::prepare(&config, environment, provider_runtime).await?;
+    let prefix = Arc::clone(&prepared.transcript_prefix);
+    let recorder = Arc::clone(&sink);
+    prepared
+        .runtime
+        .agent
+        .enable_mutation_checkpoints(move || recorder.checkpoint_transcript(&prefix));
     HeadlessRun {
         config,
         sink,

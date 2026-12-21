@@ -330,6 +330,27 @@ pub(super) const TASK_HINTS: &[(&str, &str)] = &[
 ];
 pub(super) const EPISODE_HINTS: &[(&str, &str)] =
     &[("Up/Down", "move"), ("PgUp/PgDn", "page"), ("Esc", "close")];
+pub(super) const ARCHIVED_EPISODE_HINTS: &[(&str, &str)] = &[
+    ("Up/Down", "move"),
+    ("PgUp/PgDn", "page"),
+    ("r", "draft recall"),
+    ("Esc", "close"),
+];
+
+pub(super) fn episode_hints(
+    rows: &[crate::context_view::EpisodeReport],
+    cursor: usize,
+) -> &'static [(&'static str, &'static str)] {
+    if rows
+        .get(cursor)
+        .is_some_and(|row| row.archived_messages > 0)
+    {
+        ARCHIVED_EPISODE_HINTS
+    } else {
+        EPISODE_HINTS
+    }
+}
+
 pub(super) const SKILL_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("PgUp/PgDn", "page"),
@@ -555,7 +576,7 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         }
         DetailModal::Context(_) => context_hints(app),
         DetailModal::Refresh { .. } => REFRESH_HINTS,
-        DetailModal::Episodes { .. } => EPISODE_HINTS,
+        DetailModal::Episodes { rows, cursor } => episode_hints(rows, *cursor),
         DetailModal::UsageDashboard { .. } => USAGE_HINTS,
         DetailModal::BusyCommand { .. } => BUSY_HINTS,
     }

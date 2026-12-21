@@ -267,6 +267,7 @@ async fn rewind_api_refuses_busy_stale_and_foreign_selections() {
                     messages: Vec::new(),
                     ids: Vec::new(),
                 },
+                None,
             )
             .await
             .unwrap();

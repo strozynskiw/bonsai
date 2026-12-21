@@ -72,7 +72,9 @@ pub(super) async fn apply_rewind_picker(
         )
         .await?;
         if let Some(conversation) = rewound.conversation {
-            agent.restore_checkpoint_conversation(conversation).await;
+            agent
+                .restore_checkpoint_conversation(conversation, rewound.episodes)
+                .await;
         } else {
             agent.invalidate_after_code_rewind().await;
         }

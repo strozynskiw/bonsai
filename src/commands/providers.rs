@@ -299,24 +299,28 @@ pub(crate) async fn refresh_stale_authorized_provider_models(
         .iter()
         .filter_map(|factory| {
             let provider_id = factory.metadata().id.as_ref();
-            let session = session_store.providers.get(provider_id)?.clone();
+            let session = session_store.providers.get(provider_id)?;
             factory
-                .is_authorized(&session)
+                .is_authorized(session)
                 .then_some((provider_id, session))
         })
         .collect();
 
-    futures::future::join_all(providers.iter().map(|(provider_id, session)| async move {
-        if let Err(err) =
-            refresh_stale_model_cache(registry, provider_id, session, Some(catalog)).await
-        {
-            tracing::warn!(
-                provider = %provider_id,
-                error = %err,
-                "failed to refresh stale live models at startup"
-            );
-        }
-    }))
+    futures::future::join_all(
+        providers
+            .into_iter()
+            .map(|(provider_id, session)| async move {
+                if let Err(err) =
+                    refresh_stale_model_cache(registry, provider_id, session, Some(catalog)).await
+                {
+                    tracing::warn!(
+                        provider = %provider_id,
+                        error = %err,
+                        "failed to refresh stale live models at startup"
+                    );
+                }
+            }),
+    )
     .await;
 }
 

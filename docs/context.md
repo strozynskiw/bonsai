@@ -2,9 +2,9 @@
 
 bonsai treats the context window as a managed budget: cache-stable prefixes,
 token estimation per provider family, continuous garbage collection,
-graduated compaction, and default-on **task episodes** that archive finished
-work into compact, recallable cards. `/ctx` shows exactly where the window
-is going and gives you manual control.
+graduated compaction, and default-on **task episodes** that turn earlier
+work into short cards. Use `/episodes` to recall the original evidence
+and `/ctx` to see and manage what fills the window.
 
 ## How context is assembled
 
@@ -135,29 +135,39 @@ runs or previews one manually.
 
 ## Task episodes
 
-Enabled by default; `BONSAI_EPISODES=0` is the emergency opt-out (zero
-tracking, byte-identical disabled tool arrays, no persistence).
+Open **`/episodes`** to find earlier work in this session. Use the arrow keys
+to select a task and Page Up or Page Down to scroll its details. For an
+archived task, press **r** to draft a recall request. Edit the question
+before sending it, for example “Recall episode #2. Which test exposed the
+race?” Bonsai preserves an existing draft and never submits a request for you.
 
-- The parent lane is partitioned into **episodes** — contiguous topic spans.
-  Boundaries are deterministic, not classifier-based: `set_session_title`
-  and `plan_replace_draft` carry an `episode_action` (`new_topic` closes the
-  span at the last human message; `same_topic` renames in place), and hard
-  resets (`/clear`, `/start`, `/review`) close unconditionally. Tiny spans
-  never close — a `new_topic` on a span without real work just renames.
-- A closed episode may be **evicted**: its messages are replaced wholesale
-  by one compact `[Episode archived] #N "title"` card (≤1,600 chars) with
-  recall instructions. Eviction is all-or-nothing per episode and batched
-  (one wire mutation per pass), and only happens when the **rewrite
-  economics** clear — ≥8,000 tokens or ≥8% saved, or the pressure batch
-  resolves pressure by itself. A cancelled provider call leaves context
-  untouched.
-- The **`recall` tool** pages an archived episode's real messages and tool
-  outputs back in (`{episode: N}`, cursor-paged) or searches the transcript
-  and archives (`{query: …}`) — always inside an untrusted-data frame.
-  Repeat recalls of an unchanged page collapse to a pointer. Restoring from
-  `/ctx` re-splices originals; restored episodes are never re-evicted.
-- `/episodes` shows the ledger; resume repairs any inconsistent episode
-  state conservatively (demoted to non-evictable, archives preserved).
+- **Active** means work is still in the live conversation. A distinct human
+  request plus a `new_topic` title or plan change can close a task that has
+  done substantive work. A `same_topic` correction renames it. A completed
+  or cancelled todo list closes the task after the final answer, unless work
+  reopens first. A long task can span several episodes.
+- **Closed** means the boundary has been recorded. Closing does not itself
+  shorten the prompt. A reset such as `/review` can discard unarchived work.
+- **Evicted** means the original messages are archived. A short card stays
+  in context with the goal, outcome and a way to retrieve evidence. A card
+  can describe unfinished work. Ordinary topic changes need an estimated
+  saving of 8,000 tokens or 8% of the prompt. Under pressure, Bonsai can
+  archive several episodes together or split a large task while keeping
+  its recent work live. Pinned messages and live cross-references can defer
+  archival. Cancelling card generation leaves the original context intact.
+- **Restored** means the episode is no longer eligible for automatic
+  eviction. Use `/ctx` on an archive marker to put its original messages
+  back in context. Resume also uses this status to protect inconsistent
+  historical entries and labels repaired rows.
+
+The **`recall` tool** retrieves one page of original evidence with
+`{"episode":2}` or searches this session with `{"query":"race"}`. The
+model receives historical data in an untrusted frame. Repeating an
+unchanged page that is still visible returns a short reference, including
+after resume. Inspect current files again before editing them.
+
+Episodes are enabled by default. Set `BONSAI_EPISODES=0` to disable tracking,
+the recall tool and episode persistence.
 
 ## Smol mode
 

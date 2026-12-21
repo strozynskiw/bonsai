@@ -96,6 +96,16 @@ impl HeadlessSink {
         self.recorder.user_message(text);
     }
 
+    /// A crash checkpoint must not consume the recorder used by final delivery.
+    pub(super) fn checkpoint_transcript(
+        &self,
+        prefix: &[crate::protocol::TranscriptItem],
+    ) -> Vec<crate::protocol::TranscriptItem> {
+        let mut transcript = prefix.to_vec();
+        transcript.extend(self.recorder.snapshot_with_attempt().0);
+        transcript
+    }
+
     pub(crate) fn take_transcript(&self) -> Vec<crate::protocol::TranscriptItem> {
         self.recorder.take()
     }

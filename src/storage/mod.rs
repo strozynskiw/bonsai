@@ -57,6 +57,8 @@ mod read_evidence;
 mod recovery;
 #[cfg(unix)]
 mod rewind;
+#[cfg(unix)]
+pub(crate) use rewind::CheckpointEpisodes;
 mod self_review;
 pub(crate) mod server_api;
 mod server_commands;

@@ -271,12 +271,7 @@ fn episodes_signature(episodes: Option<&[crate::episode::Episode]>) -> u64 {
         episode.recall_count().hash(&mut hasher);
         episode.is_completable().hash(&mut hasher);
         episode.archive().len().hash(&mut hasher);
-        for item in episode.archive() {
-            item.stable_id.hash(&mut hasher);
-            if let Ok(raw) = serde_json::to_string(&item.message) {
-                raw.hash(&mut hasher);
-            }
-        }
+        episode.archive_signature().hash(&mut hasher);
     }
     hasher.finish()
 }

@@ -1,8 +1,8 @@
 //! Episode tracking hooks on [`Agent`]: opening spans on user turns, hard
 //! boundaries on context resets, snapshot/restore for persistence, and the
 //! `/episodes` + `/ctx` reporting surface. Boundary-signal observation and
-//! close resolution live in [`boundary`]. P1 is tracking only — nothing in
-//! this module mutates a single wire byte.
+//! close resolution live in [`boundary`]. Only [`evict`] replaces completed
+//! work with an archive marker.
 //!
 //! Every hook is inert when `episode_store` is `None` (feature disabled,
 //! subagents, tests without explicit wiring).
@@ -23,25 +23,29 @@ const EPISODE_GOAL_MAX_CHARS: usize = 280;
 /// Collapse `text` to one whitespace-normalized line capped at
 /// [`EPISODE_GOAL_MAX_CHARS`] characters, for `Episode::goal`.
 pub(super) fn episode_goal_line(text: &str) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= EPISODE_GOAL_MAX_CHARS {
-        return collapsed;
-    }
-    collapsed.chars().take(EPISODE_GOAL_MAX_CHARS).collect()
+    text.split_whitespace()
+        .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+        .take(EPISODE_GOAL_MAX_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
-/// Given `(start, end, seq)` spans, return the seqs of every span that overlaps
-/// an adjacent one. Spans are sorted by `(start, end)` and swept with
-/// `windows(2)`: two spans overlap when the later start falls on or before the
-/// earlier end. Callers use this to make overlapping episode rows non-evictable
-/// / repaired rather than splicing overlapping descending ranges.
+/// Track the furthest end, not just the preceding row. A long corrupt span
+/// can contain several shorter spans that do not overlap one another.
 fn overlapping_span_seqs(mut spans: Vec<(usize, usize, usize)>) -> HashSet<usize> {
     spans.sort_unstable_by_key(|(start, end, _seq)| (*start, *end));
     let mut overlapping = HashSet::new();
-    for pair in spans.windows(2) {
-        if pair[1].0 <= pair[0].1 {
-            overlapping.insert(pair[0].2);
-            overlapping.insert(pair[1].2);
+    let mut furthest = None;
+    for (start, end, seq) in spans {
+        if let Some((prior_end, prior_seq)) = furthest
+            && start <= prior_end
+        {
+            overlapping.insert(prior_seq);
+            overlapping.insert(seq);
+        }
+        if furthest.is_none_or(|(prior_end, _)| end > prior_end) {
+            furthest = Some((end, seq));
         }
     }
     overlapping
@@ -66,8 +70,8 @@ impl Agent {
     }
 
     /// Record a freshly pushed human user turn and open a new episode when
-    /// none is active. Called from `begin_run` and `drain_queued_messages`
-    /// right after the push; boundary resolution scans the stable live ids.
+    /// none is active. Call immediately after pushing the user row, before
+    /// any harness notes, so the opening ID belongs to the actual request.
     pub(super) fn observe_user_turn_for_episodes(&mut self, text: &str) {
         if self.episode_store.is_none() {
             return;
@@ -76,12 +80,11 @@ impl Agent {
             return;
         };
         let now = crate::util::time::now_ms();
-        let goal = episode_goal_line(text);
         let Some(mut ledger) = self.episode_ledger() else {
             return;
         };
         if ledger.active().is_none() {
-            ledger.open_episode(last_id, String::new(), goal, now);
+            ledger.open_episode(last_id, String::new(), episode_goal_line(text), now);
         }
     }
 
@@ -169,7 +172,7 @@ impl Agent {
         let Some(mut ledger) = self.episode_ledger() else {
             return;
         };
-        ledger.restore(restored.snapshot());
+        *ledger = restored;
         if let Some((start_id, goal)) = reopen_at {
             ledger.open_episode(start_id, String::new(), goal, now);
         }
@@ -263,6 +266,52 @@ impl Agent {
         self.messages.iter().rposition(is_human_user_message)
     }
 
+    /// Recover only completed, framed recall replies. The tool metadata lets
+    /// dedup and context GC recognize the page after a restart. It carries no
+    /// read evidence and cannot authorize a workspace edit.
+    pub(super) fn restore_recall_pages(&mut self) {
+        if self.episode_store.is_none() {
+            return;
+        }
+        let mut pending = HashMap::new();
+        for message in &self.messages {
+            if let Some(calls) = assistant_tool_calls(message) {
+                pending.clear();
+                pending.extend(
+                    calls
+                        .into_iter()
+                        .filter(|call| call.name == "recall")
+                        .map(|call| (call.call_id, call.arguments)),
+                );
+                continue;
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            let Some(call_id) = tool_message_call_id(message) else {
+                pending.clear();
+                continue;
+            };
+            let Some(arguments) = pending.remove(&call_id) else {
+                continue;
+            };
+            let rendered = message_content_string(message);
+            if crate::tool::is_untrusted_frame(&rendered) {
+                self.tool_context_details.insert(
+                    call_id.clone(),
+                    ToolContextDetail {
+                        call_id,
+                        arguments,
+                        name: "recall".into(),
+                        result: ToolContextResult::Text { rendered },
+                        read_evidence: None,
+                        reuse_target_call_id: None,
+                    },
+                );
+            }
+        }
+    }
+
     /// Repeat-recall dedup (anti-cascade): when the model re-requests a recall
     /// page whose identical prior result is still LIVE and un-stubbed in
     /// context, the fresh bytes are replaced with a compact pointer. The check
@@ -307,7 +356,10 @@ impl Agent {
             {
                 continue;
             }
-            if text == content {
+            if text == content
+                || (crate::tool::is_untrusted_frame(content)
+                    && crate::tool::compact_untrusted_frame(content).as_deref() == Some(&text))
+            {
                 return Some(ReadReuse {
                     pointer: format!(
                         "[reused previous recall] The identical recall page (call {call_id}) is \
@@ -485,6 +537,8 @@ impl Agent {
                         .close_reason()
                         .map(|reason| reason.as_db_str().to_string()),
                     goal: episode.goal().to_string(),
+                    card: episode.card_md().to_string(),
+                    paths: episode.files_touched().iter().take(6).cloned().collect(),
                     live_span_messages,
                     evicted_tokens: episode.evicted_tokens(),
                     recall_count: episode.recall_count(),
@@ -499,19 +553,20 @@ impl Agent {
     }
 
     /// Text report for the `/episodes` command.
-    pub(crate) fn episodes_command_report(&self) -> String {
+    pub(crate) fn episodes_command_report(&self, reports: &[EpisodeReport]) -> String {
         if self.episode_store.is_none() {
             return "Episodes are disabled. Unset BONSAI_EPISODES or set it to 1 to enable them."
                 .to_string();
         }
-        let reports = self.episode_reports();
         if reports.is_empty() {
             return "No episodes tracked yet — one opens on the next user turn.".to_string();
         }
         use std::fmt::Write as _;
         let mut out = String::from("Episodes:");
-        for report in &reports {
-            let title = if report.title.is_empty() {
+        for report in reports {
+            let title = if report.title.is_empty() && !report.goal.is_empty() {
+                report.goal.clone()
+            } else if report.title.is_empty() {
                 "(untitled)".to_string()
             } else {
                 format!("\"{}\"", report.title)
@@ -529,9 +584,16 @@ impl Agent {
             if report.archived_messages > 0 {
                 let _ = write!(
                     out,
-                    " · {} archived · recall(episode={})",
+                    " · {} archived · ask to recall episode #{}",
                     report.archived_messages, report.seq
                 );
+            }
+            if let Some(outcome) = report
+                .card
+                .lines()
+                .find_map(|line| line.strip_prefix("- Outcome: "))
+            {
+                let _ = write!(out, "\n    {}", episode_goal_line(outcome));
             }
             if report.completable {
                 let _ = write!(out, " · todos complete");
@@ -754,4 +816,15 @@ fn episode_archive_occurrence_start(
                 && (start..end).all(|index| !claimed.contains(&index)))
             .then_some(start)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overlapping_span_seqs;
+
+    #[test]
+    fn all_rows_inside_a_corrupt_wider_span_are_quarantined() {
+        let overlaps = overlapping_span_seqs(vec![(1, 10, 1), (2, 4, 2), (7, 9, 3), (11, 12, 4)]);
+        assert_eq!(overlaps, [1, 2, 3].into_iter().collect());
+    }
 }

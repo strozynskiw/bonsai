@@ -423,6 +423,17 @@ pub(crate) struct PromptEstimatorCacheKey {
 }
 
 impl PromptEstimator {
+    /// Initialize only the local counting tables. No provider or credentials
+    /// are moved into the worker. Requests still use the normal exact counter.
+    pub(crate) fn warm_local_tokenizer(&self) -> tokio::task::JoinHandle<()> {
+        let key = self.cache_key();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = local_tokenizer_for_counter(key.kind, &key.model) {
+                tracing::warn!(%error, "could not initialize local tokenizer");
+            }
+        })
+    }
+
     /// Count the exact prepared provider shape. Local opaque allowances use
     /// reported output or the original cap; absent evidence reserves a window.
     ///
@@ -1189,9 +1200,9 @@ fn serialized_prompt(
     .context("Failed to serialize prompt")
 }
 
-static O200K_BPE: OnceLock<tiktoken_rs::CoreBPE> = OnceLock::new();
-static CL100K_BPE: OnceLock<tiktoken_rs::CoreBPE> = OnceLock::new();
-static QWEN3_TOKENIZER: OnceLock<Tokenizer> = OnceLock::new();
+static O200K_BPE: OnceLock<Result<tiktoken_rs::CoreBPE, String>> = OnceLock::new();
+static CL100K_BPE: OnceLock<Result<tiktoken_rs::CoreBPE, String>> = OnceLock::new();
+static QWEN3_TOKENIZER: OnceLock<Result<Tokenizer, String>> = OnceLock::new();
 
 const QWEN3_TOKENIZER_JSON: &[u8] = include_bytes!("../../models/tokenizers/qwen3/tokenizer.json");
 
@@ -1257,32 +1268,30 @@ fn tiktoken_bpe_for_model(model: &str) -> Result<&'static tiktoken_rs::CoreBPE> 
 }
 
 fn cached_bpe(
-    cache: &'static OnceLock<tiktoken_rs::CoreBPE>,
+    cache: &'static OnceLock<Result<tiktoken_rs::CoreBPE, String>>,
     load: fn() -> Result<tiktoken_rs::CoreBPE, anyhow::Error>,
     label: &str,
 ) -> Result<&'static tiktoken_rs::CoreBPE> {
-    if cache.get().is_none() {
-        let bpe = load().with_context(|| format!("Failed to load {label} tokenizer"))?;
-        let _ = cache.set(bpe);
-    }
     cache
-        .get()
-        .with_context(|| format!("Failed to cache {label} tokenizer"))
+        .get_or_init(|| {
+            load().map_err(|error| format!("Failed to load {label} tokenizer: {error}"))
+        })
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn cached_huggingface_tokenizer(
-    cache: &'static OnceLock<Tokenizer>,
+    cache: &'static OnceLock<Result<Tokenizer, String>>,
     bytes: &'static [u8],
     label: &str,
 ) -> Result<&'static Tokenizer> {
-    if cache.get().is_none() {
-        let tokenizer = Tokenizer::from_bytes(bytes)
-            .map_err(|err| anyhow::anyhow!("Failed to load {label} tokenizer: {err}"))?;
-        let _ = cache.set(tokenizer);
-    }
     cache
-        .get()
-        .with_context(|| format!("Failed to cache {label} tokenizer"))
+        .get_or_init(|| {
+            Tokenizer::from_bytes(bytes)
+                .map_err(|error| format!("Failed to load {label} tokenizer: {error}"))
+        })
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn heuristic_text_tokens(text: &str) -> usize {

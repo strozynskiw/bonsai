@@ -12,7 +12,7 @@ completion popup; `Tab` completes names and arguments.
 | `/help` | — | command list popup | yes |
 | `/keys` | — | keyboard-shortcut popup | yes |
 | `/ctx` | — | context-window breakdown (see [Context](context.md#ctx)) | yes |
-| `/episodes` | — | task-episode ledger | no |
+| `/episodes` | — | inspect task history and outcomes, press **r** on an archive to draft a recall request | no |
 | `/perf` (alias `/cost`) | — | session performance/usage report | yes |
 | `/usage` | — | cross-project usage dashboard (6 tabs + heatmap) | no |
 | `/doctor` | `[json] [online]` | runtime diagnostics ([Troubleshooting](troubleshooting.md)) | yes |

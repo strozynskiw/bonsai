@@ -220,6 +220,34 @@ impl Agent {
         results
     }
 
+    /// Write only at effect boundaries. Placeholders live exclusively in the
+    /// snapshot and are replaced atomically by the applied results.
+    pub(super) async fn checkpoint_effects(&self, pending: &[&str]) -> Result<()> {
+        let transcript = self
+            .mutation_transcript
+            .as_ref()
+            .context("missing checkpoint recorder")?;
+        let storage = self
+            .session_storage
+            .as_ref()
+            .context("missing checkpoint storage")?;
+        let session = self
+            .parent_session_id()
+            .context("missing checkpoint session")?;
+        let ticket = crate::persistence::SnapshotTicket::new(storage, session);
+        let mut state = crate::persistence::AgentStateSnapshot::capture(self);
+        self.balance_checkpoint_calls(state.context_mut(), &[], pending)?;
+        if !pending.is_empty() {
+            state.mark_effects_uncertain();
+        }
+        let rows = transcript();
+        let writer = ticket
+            .lock()
+            .await
+            .context("mutation checkpoint was superseded")?;
+        writer.persist_agent_checkpoint(&state, Some(&rows)).await
+    }
+
     async fn checkpoint_delegations(
         &self,
         settled: &[(usize, ToolCallResult)],
@@ -247,8 +275,8 @@ impl Agent {
             }
             let mut state = crate::persistence::AgentStateSnapshot::capture(self);
             state.set_usage_totals(totals);
-            self.balance_checkpoint_calls(state.context_mut(), settled)?;
-            writer.persist_agent_checkpoint(&state).await
+            self.balance_checkpoint_calls(state.context_mut(), settled, &[])?;
+            writer.persist_agent_checkpoint(&state, None).await
         }
         .await;
         ledger.checkpointed = result.is_ok();
@@ -263,6 +291,7 @@ impl Agent {
         &self,
         context: &mut ContextMessageSnapshot,
         settled: &[(usize, ToolCallResult)],
+        pending: &[&str],
     ) -> Result<()> {
         let Some(index) = context
             .messages
@@ -283,12 +312,15 @@ impl Agent {
             if answered.contains(&call.call_id) {
                 continue;
             }
+            let interrupted = if pending.contains(&call.call_id.as_str()) {
+                "Error: interrupted during tool execution, outcome unknown. Do not replay this action. Re-read affected files, preserve human edits and report any conflict. Verify the current workspace before claiming success."
+            } else {
+                INTERRUPTED_TOOL_MESSAGE
+            };
             let content = settled
                 .iter()
                 .find(|(_, (tool, _, _))| tool.id == call.call_id)
-                .map_or(INTERRUPTED_TOOL_MESSAGE, |(_, (_, output, _))| {
-                    output.rendered_summary()
-                });
+                .map_or(interrupted, |(_, (_, output, _))| output.rendered_summary());
             let reply = ChatCompletionRequestToolMessageArgs::default()
                 .content(content)
                 .tool_call_id(call.call_id)

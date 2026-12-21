@@ -144,17 +144,20 @@ impl RecallTool {
         // because persisted transcript messages have no durable episode
         // mapping — and remember: tool bytes never enter that index.
         for (role, snippet) in &transcript_hits {
-            if seen.insert(snippet.clone()) {
+            if seen.insert(snippet) {
                 lines.push(format!("- [transcript {role}] {snippet}"));
             }
         }
         // Archive hits in episode/item order, each with its recall follow-up.
-        for (episode_seq, snippet) in &archive_hits {
-            if seen.insert(snippet.clone()) {
-                lines.push(format!(
-                    "- [episode {episode_seq}] {snippet} → recall {{\"episode\":{episode_seq}}}"
-                ));
-            }
+        let mut sources = std::collections::HashSet::new();
+        for (episode_seq, snippet) in archive_hits
+            .iter()
+            .filter(|hit| sources.insert(*hit))
+            .take(RECALL_SEARCH_ARCHIVE_LIMIT as usize)
+        {
+            lines.push(format!(
+                "- [episode {episode_seq}] {snippet} → recall {{\"episode\":{episode_seq}}}"
+            ));
         }
         let body = if lines.is_empty() {
             format!("No transcript or archived-episode matches for \"{query}\".")
@@ -451,8 +454,12 @@ mod tests {
     }
 
     fn evicted_episode(archive: Vec<ArchivedEpisodeItem>) -> Episode {
+        numbered_episode(1, archive)
+    }
+
+    fn numbered_episode(seq: usize, archive: Vec<ArchivedEpisodeItem>) -> Episode {
         Episode::from_persisted(PersistedEpisode {
-            seq: 1,
+            seq,
             title: "Archived task".to_string(),
             status: EpisodeStatus::Evicted,
             goal: "the goal".to_string(),
@@ -690,13 +697,16 @@ mod tests {
     #[tokio::test]
     async fn query_searches_fresh_in_memory_archive_before_persistence() {
         let store = SharedEpisodeStore::default();
-        store
-            .lock()
-            .unwrap()
-            .restore(vec![evicted_episode(vec![archived_user(
-                "msg-1",
-                "fresh archive has SAME_RUN_NONCE",
-            )])]);
+        store.lock().unwrap().restore(
+            (1..=2)
+                .map(|seq| {
+                    numbered_episode(
+                        seq,
+                        vec![archived_user("msg-1", "fresh archive has SAME_RUN_NONCE")],
+                    )
+                })
+                .collect(),
+        );
         let temp = tempfile::TempDir::new().unwrap();
         let storage = Storage::open_at(temp.path().join("bonsai.db"))
             .await
@@ -712,5 +722,6 @@ mod tests {
         };
         assert!(content.contains("SAME_RUN_NONCE"), "{content}");
         assert!(content.contains("[episode 1]"), "{content}");
+        assert!(content.contains("[episode 2]"), "{content}");
     }
 }

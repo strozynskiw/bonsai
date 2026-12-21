@@ -1,7 +1,47 @@
 use std::io::{Read, Write};
 
 use super::*;
+use crate::episode::Episode;
 use crate::recovery::rewind::WorkspaceJournal;
+
+// Older checkpoints were two-element tuples. Keep them readable and never
+// pull a later task into a rewind just because it has the same session ID.
+#[derive(serde::Deserialize)]
+struct CheckpointData(
+    Vec<ChatCompletionRequestMessage>,
+    Vec<String>,
+    #[serde(default)] Option<Vec<Episode>>,
+);
+
+#[derive(Debug, Default)]
+pub(crate) struct CheckpointEpisodes {
+    pub(crate) ledger: Vec<Episode>,
+    pub(crate) sources: HashMap<String, Vec<ChatCompletionRequestMessage>>,
+    pub(crate) source_ids: HashMap<String, Vec<String>>,
+}
+
+fn has_direct_marker(context: &ContextMessageSnapshot, episode: &Episode) -> bool {
+    let Some(marker) = episode.marker_stable_id() else {
+        return false;
+    };
+    let Some(index) = context.ids.iter().position(|id| id == marker) else {
+        return false;
+    };
+    let Some(ChatCompletionRequestMessage::User(user)) = context.messages.get(index) else {
+        return false;
+    };
+    let async_openai::types::chat::ChatCompletionRequestUserMessageContent::Text(text) =
+        &user.content
+    else {
+        return false;
+    };
+    user.name.as_deref() == crate::agent::MessageProvenance::Harness.wire_name()
+        && text.starts_with(&format!(
+            "Harness note: {} #{} ",
+            crate::agent::EPISODE_MARKER_PREFIX,
+            episode.seq()
+        ))
+}
 
 const RETAINED_CHECKPOINTS: i64 = 10;
 
@@ -11,6 +51,7 @@ pub(crate) struct TurnCheckpoint {
     pub(crate) workspace: PathBuf,
     pub(crate) transcript_position: usize,
     pub(crate) conversation: ContextMessageSnapshot,
+    pub(crate) episodes: Option<Vec<Episode>>,
     pub(crate) workspace_journal: Option<WorkspaceJournal>,
 }
 
@@ -50,8 +91,9 @@ impl Storage {
         transcript_position: usize,
         prompt: &str,
         conversation: &ContextMessageSnapshot,
+        episodes: Option<&[Episode]>,
     ) -> Result<i64> {
-        let payload = encode((&conversation.messages, &conversation.ids))?;
+        let payload = encode((&conversation.messages, &conversation.ids, episodes))?;
         let mut tx = self.begin_write().await?;
         let id = sqlx::query_scalar(
             "INSERT INTO turn_checkpoints
@@ -126,7 +168,7 @@ impl Storage {
         .await?;
         rows.into_iter()
             .map(|row| {
-                let (messages, ids) = decode(row.try_get("conversation")?)?;
+                let CheckpointData(messages, ids, episodes) = decode(row.try_get("conversation")?)?;
                 let journal: Option<&[u8]> = row.try_get("workspace_journal")?;
                 Ok(TurnCheckpoint {
                     id: row.try_get("id")?,
@@ -135,10 +177,96 @@ impl Storage {
                         row.try_get::<i64, _>("transcript_position")?,
                     )?,
                     conversation: ContextMessageSnapshot { messages, ids },
+                    episodes,
                     workspace_journal: journal.map(decode).transpose()?,
                 })
             })
             .collect()
+    }
+
+    /// Rebuild the checkpoint ledger and direct /ctx sources before any file
+    /// rollback. Only the metadata is stored per turn, never another copy of
+    /// every archived message.
+    pub(crate) async fn checkpoint_episodes(
+        &self,
+        session: SessionId,
+        context: &ContextMessageSnapshot,
+        metadata: Option<Vec<Episode>>,
+    ) -> Result<CheckpointEpisodes> {
+        if !crate::episode::episodes_enabled() {
+            return Ok(CheckpointEpisodes::default());
+        }
+        let ledger = match metadata {
+            Some(mut saved) => {
+                if saved.iter().any(|row| row.evicted_at_ms().is_some()) {
+                    let persisted = self.load_episodes(session).await?;
+                    for row in &mut saved {
+                        if let Ok(index) = persisted.binary_search_by_key(&row.seq(), Episode::seq)
+                        {
+                            row.attach_checkpoint_archive(&persisted[index]);
+                        }
+                    }
+                }
+                saved
+            }
+            None => self
+                .load_episodes(session)
+                .await?
+                .into_iter()
+                .filter(|row| has_direct_marker(context, row))
+                .collect(),
+        };
+        let mut sources = HashMap::new();
+        let mut source_ids = HashMap::new();
+        for row in &ledger {
+            if let Some(marker) = row.marker_stable_id()
+                && has_direct_marker(context, row)
+                && !row.archive().is_empty()
+            {
+                sources.insert(
+                    marker.to_owned(),
+                    row.archive()
+                        .iter()
+                        .map(|item| item.message.clone())
+                        .collect(),
+                );
+                source_ids.insert(
+                    marker.to_owned(),
+                    row.archive()
+                        .iter()
+                        .map(|item| item.stable_id.clone())
+                        .collect(),
+                );
+            }
+        }
+        Ok(CheckpointEpisodes {
+            ledger,
+            sources,
+            source_ids,
+        })
+    }
+
+    async fn replace_checkpoint_episodes(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        session: SessionId,
+        episodes: &CheckpointEpisodes,
+        now: i64,
+    ) -> Result<()> {
+        self.replace_context_control_snapshot_in_tx(
+            tx,
+            session,
+            &HashMap::new(),
+            &episodes.sources,
+            &episodes.source_ids,
+            now,
+        )
+        .await?;
+        if crate::episode::episodes_enabled() {
+            self.replace_episodes_snapshot_in_tx(tx, session, &episodes.ledger, now)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Publish a fork only once its history, images, worktree and receipt agree.
@@ -161,8 +289,9 @@ impl Storage {
         let prefix = transcript
             .get(..limit)
             .context("Incomplete fork transcript")?;
-        let (messages, ids) = decode(row.try_get("conversation")?)?;
+        let CheckpointData(messages, ids, metadata) = decode(row.try_get("conversation")?)?;
         let context = ContextMessageSnapshot { messages, ids };
+        let episodes = self.checkpoint_episodes(parent, &context, metadata).await?;
         let cache_key = self.conversation_cache_key(parent).await?;
         let now = now_ms();
         let mut tx = self.begin_write().await?;
@@ -180,6 +309,8 @@ impl Storage {
         self.replace_transcript_snapshot_in_tx(&mut tx, child, prefix, now)
             .await?;
         self.replace_context_snapshot_in_tx(&mut tx, child, &context, now)
+            .await?;
+        self.replace_checkpoint_episodes(&mut tx, child, &episodes, now)
             .await?;
         let mut images = std::collections::BTreeSet::new();
         for item in prefix {
@@ -222,29 +353,21 @@ impl Storage {
         session: SessionId,
         id: i64,
         transcript: &[TranscriptItem],
-        conversation: Option<&ContextMessageSnapshot>,
+        conversation: Option<(&ContextMessageSnapshot, &CheckpointEpisodes)>,
     ) -> Result<()> {
         self.with_session_snapshot_tx("rewind", async move |tx, now| {
             self.replace_transcript_snapshot_in_tx(tx, session, transcript, now)
                 .await?;
             self.replace_read_evidence_snapshot_in_tx(tx, session, &[], now).await?;
             self.replace_inspection_events_snapshot_in_tx(tx, session, &[], now).await?;
-            if let Some(conversation) = conversation {
+            if let Some((conversation, episodes)) = conversation {
                 self.replace_context_snapshot_in_tx(tx, session, conversation, now)
                     .await?;
                 self.replace_tool_call_identities_in_tx(tx, session, &[])
                     .await?;
                 self.replace_native_replay_in_tx(tx, session, &Default::default())
                     .await?;
-                self.replace_context_control_snapshot_in_tx(
-                    tx,
-                    session,
-                    &HashMap::new(),
-                    &HashMap::new(),
-                    &HashMap::new(),
-                    now,
-                )
-                .await?;
+                self.replace_checkpoint_episodes(tx, session, episodes, now).await?;
                 sqlx::query("DELETE FROM turn_checkpoints WHERE session_id = ? AND id >= ?")
                     .bind(session.as_i64())
                     .bind(id)
@@ -278,4 +401,18 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     let mut decoded = Vec::new();
     decoder.read_to_end(&mut decoded)?;
     Ok(serde_json::from_slice(&decoded)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_checkpoint_has_no_episode_metadata() {
+        let ids = vec!["msg-0".to_owned()];
+        let bytes = encode((Vec::<ChatCompletionRequestMessage>::new(), &ids)).unwrap();
+        let CheckpointData(_, saved, metadata) = decode(&bytes).unwrap();
+        assert_eq!(saved, ids);
+        assert!(metadata.is_none());
+    }
 }

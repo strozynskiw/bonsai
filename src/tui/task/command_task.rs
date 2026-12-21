@@ -204,8 +204,8 @@ impl CommandJob {
             CommandModalRequest::ContextReport(report) => {
                 ModalKind::Detail(DetailModal::context(*report))
             }
-            CommandModalRequest::Episodes(report) => {
-                ModalKind::Detail(DetailModal::Episodes { report, cursor: 0 })
+            CommandModalRequest::Episodes(rows) => {
+                ModalKind::Detail(DetailModal::Episodes { rows, cursor: 0 })
             }
             CommandModalRequest::ModelPicker => ModalKind::Picker(PickerModal::ModelPicker {
                 entries,

@@ -113,12 +113,19 @@ pub(super) fn project_state_message(text: &str) -> ChatCompletionRequestMessage 
     provenance_message(MessageProvenance::ProjectState, text)
 }
 
+const EXECUTION_POLICY_NAME: &str = "bonsai_execution_policy";
+
+pub(super) fn is_execution_policy_message(message: &ChatCompletionRequestMessage) -> bool {
+    matches!(message, ChatCompletionRequestMessage::System(system)
+        if system.name.as_deref() == Some(EXECUTION_POLICY_NAME))
+}
+
 /// Append-only trusted runtime-policy note. A newer note explicitly supersedes
 /// older ones without changing the stable system-message prefix.
 pub(super) fn execution_policy_message(content: &str) -> ChatCompletionRequestMessage {
     ChatCompletionRequestMessage::System(ChatCompletionRequestSystemMessage {
         content: content.to_string().into(),
-        name: Some("bonsai_execution_policy".to_string()),
+        name: Some(EXECUTION_POLICY_NAME.to_string()),
     })
 }
 

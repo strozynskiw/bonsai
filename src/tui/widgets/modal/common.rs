@@ -390,11 +390,9 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::Context(_) => {
             context_modal_metrics(app, area).map(|metrics| metrics.max_scroll)
         }
-        DetailModal::Episodes { report, cursor } => Some(max_episode_detail_scroll(
-            modal,
-            &report.episodes,
-            (*cursor).min(report.episodes.len().saturating_sub(1)),
-        )),
+        DetailModal::Episodes { rows, cursor } => {
+            Some(max_episode_detail_scroll(modal, rows, *cursor))
+        }
         DetailModal::PastePreview(lines) => Some(paste_preview_max_scroll(modal, lines)),
         DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
         DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),

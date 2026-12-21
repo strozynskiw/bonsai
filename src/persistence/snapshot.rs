@@ -49,6 +49,25 @@ impl AgentStateSnapshot {
         }
     }
 
+    /// A crash between intent and settlement leaves filesystem effects unknown.
+    /// Keep observations for freshness checks, but grant no edit access from
+    /// those reads and never carry a passing verdict across the uncertain gap.
+    pub(crate) fn mark_effects_uncertain(&mut self) {
+        use crate::verification::VerificationRunStatus;
+        for read in &mut self.read_evidence {
+            read.evidence.invalidate_observation();
+        }
+        for run in &mut self.verification_runs {
+            if matches!(
+                run.status,
+                VerificationRunStatus::Passed | VerificationRunStatus::Unstable
+            ) {
+                run.status = VerificationRunStatus::Stale;
+                run.observed_final_workspace = None;
+            }
+        }
+    }
+
     pub(crate) fn set_usage_totals(&mut self, usage: UsageTotals) {
         self.usage = usage;
     }

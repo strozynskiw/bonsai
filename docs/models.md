@@ -23,9 +23,10 @@ overrides fields of a user or built-in one.
 
 Model facts are sourced from `https://models.dev/api.json`, cached at
 `$BONSAI_HOME/cache/models-dev.json` with a one-hour TTL. The TUI serves the
-cache immediately and refreshes in the background; fetch failures preserve
-the existing cache. Per-row parsing is fault-isolated — one malformed model
-entry is skipped, not fatal.
+cache immediately and refreshes stale metadata in the background. A failed
+fetch or a response with zero usable models leaves the previous cache intact.
+Bonsai skips malformed rows individually. A local `BONSAI_MODELS_DEV_PATH`
+takes precedence over the default cache from the first request onward.
 
 Merging: explicit TOML values win; models.dev backfills `output_limit`,
 `context_window`, `pricing`, `features`, `reasoning_options`, and

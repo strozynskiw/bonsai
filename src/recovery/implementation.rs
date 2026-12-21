@@ -487,7 +487,9 @@ pub(crate) async fn run_tui(
     mode: RecoveryMode,
     accessibility: crate::tui::accessibility::TuiAccessibility,
 ) -> Result<()> {
+    let mut startup = crate::startup::StartupTimer::new("interactive");
     let storage = Storage::open().await?;
+    startup.record("storage");
     let source_path = std::env::current_dir().context("Failed to determine current directory")?;
     let autonomy = storage
         .approval_level()
@@ -508,8 +510,27 @@ pub(crate) async fn run_tui(
             workspace.id()
         );
     }
-    let run_result = crate::bootstrap::run_tui(resume, context, accessibility).await;
-    if let Some(workspace) = recovery.as_mut() {
+    let context =
+        context.unwrap_or_else(|| crate::bootstrap::TuiRunContext::for_project(source_path));
+    let run_result =
+        crate::bootstrap::run_tui(resume, context, storage.clone(), autonomy, accessibility).await;
+    let result = finish_interactive_recovery(recovery.as_mut(), run_result).await;
+    // The TUI and recovery share a single pool. Finalization still needs it,
+    // and explicitly timing the final WAL checkpoint keeps exit stalls visible.
+    let closing = std::time::Instant::now();
+    storage.close().await;
+    tracing::info!(
+        elapsed_ms = closing.elapsed().as_millis() as u64,
+        "TUI storage pool closed"
+    );
+    result
+}
+
+async fn finish_interactive_recovery(
+    recovery: Option<&mut RecoveryWorkspace>,
+    run_result: Result<()>,
+) -> Result<()> {
+    if let Some(workspace) = recovery {
         if let Err(finalize_err) = workspace.finalize().await {
             if run_result.is_ok() {
                 return Err(finalize_err);

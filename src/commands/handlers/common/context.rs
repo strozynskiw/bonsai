@@ -45,16 +45,14 @@ pub(in crate::commands) fn episodes<'a>(context: SharedCommandContext<'a>) -> Co
     Box::pin(async move {
         let SharedCommandContext { agent, .. } = context;
         let mut outcome = CommandOutcome::default();
-        agent.refresh_read_evidence_freshness().await;
-        outcome.modal = Some(CommandModalRequest::Episodes(Box::new(
-            agent.context_report(),
-        )));
+        let rows = agent.episode_reports();
         // Headless callers ignore modal requests; keep the text report as
         // their command result. The TUI suppresses this duplicate status
         // when it opens the richer Episodes modal.
         outcome
             .messages
-            .push(status(agent.episodes_command_report()));
+            .push(status(agent.episodes_command_report(&rows)));
+        outcome.modal = Some(CommandModalRequest::Episodes(rows));
         Ok(outcome)
     })
 }

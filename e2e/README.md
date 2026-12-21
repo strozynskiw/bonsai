@@ -119,7 +119,7 @@ e2e/
     terminal_latency.py   # key echo measurements on the verifier pane
     terminal_disconnect.py # startup hangup and redirected stdin
   cases/
-    00_startup.sh          # boots to chat; compact header on a short terminal
+    00_startup.sh          # first-frame episodes, compact header, damaged offline catalog
     01_execution_modes.sh  # /autonomy, /yolo, Alt+M  (idle-/yolo regression guard)
     02_slash_commands.sh   # /help modal, /theme status, bad-arg no-op
     03_model_picker.sh     # /model opens picker, Esc returns to chat
@@ -133,7 +133,7 @@ e2e/
     13_truncated_response.sh # length-truncated answers recover before completion
     14_repeated_tool_ids.sh # repeated wire IDs retain distinct finished tool cards
     15_literal_think_tags.sh # literal examples survive rendering and follow-up history
-    18_context_continuity.sh # memory provenance, rolling compaction, restore, fallback, resume
+    18_context_continuity.sh # memory provenance, episode recall drafts, compaction, restore, resume
     25_composer_emacs_keys.sh # composer shortcuts, multiline edits, Unicode, /keys
     36_tui_polish.sh       # onboarding skip/resume and grouped settings at two sizes
     39_followup_delivery.sh # resume, explicit restore, no automatic resend

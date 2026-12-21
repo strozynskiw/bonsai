@@ -246,6 +246,7 @@ impl Agent {
         } = initial;
         let mode = AgentMode::Coding;
         Self {
+            mutation_transcript: None,
             session_storage: None,
             #[cfg(unix)]
             rewind: Default::default(),

@@ -412,15 +412,7 @@ pub(crate) fn episodes<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandF
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
-        if app.latest_context_report.is_some() {
-            app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
-        } else {
-            push_command_message(
-                app,
-                CommandOutputKind::Status,
-                "Context report is not available yet.",
-            );
-        }
+        app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
     })
 }
 

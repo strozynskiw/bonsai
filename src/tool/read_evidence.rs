@@ -448,6 +448,12 @@ impl ReadEvidence {
         self.freshness() == ReadFreshness::Fresh && self.freshness_baseline.observation_is_current()
     }
 
+    /// Retain the old bytes for comparison, but do not grant reuse or edit
+    /// access from an observation that predates an unsettled operation.
+    pub(crate) fn invalidate_observation(&mut self) {
+        self.freshness_baseline.observation_is_current = false;
+    }
+
     pub async fn refresh_freshness(&mut self) {
         let snapshot = FileSnapshot {
             len: self.freshness_baseline.len(),

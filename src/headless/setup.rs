@@ -24,7 +24,7 @@ pub(super) struct PreparedRun {
     pub(super) prompt: String,
     pub(super) selection: ProviderSelection,
     pub(super) current_session_id: SessionId,
-    pub(super) transcript_prefix: Vec<crate::protocol::TranscriptItem>,
+    pub(super) transcript_prefix: Arc<[crate::protocol::TranscriptItem]>,
     pub(super) write_scope: Option<WriteScope>,
 }
 
@@ -132,7 +132,7 @@ pub(super) async fn prepare(
         prompt,
         selection,
         current_session_id,
-        transcript_prefix,
+        transcript_prefix: transcript_prefix.into(),
         write_scope,
     };
     prepared
@@ -361,7 +361,7 @@ struct SelectedSession {
 
 impl SessionPreparation<'_> {
     async fn prepare(mut self, prompt: &str) -> Result<SelectedSession, HeadlessError> {
-        let snapshot = match self.config.resume {
+        let mut snapshot = match self.config.resume {
             Some(target) => {
                 Some(resolve_resume_snapshot(self.storage, self.project_root, target).await?)
             }
@@ -383,8 +383,8 @@ impl SessionPreparation<'_> {
             None => self.create_session(&selection, prompt).await?,
         };
         let transcript_prefix = snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.transcript.clone())
+            .as_mut()
+            .map(|snapshot| std::mem::take(&mut snapshot.transcript))
             .unwrap_or_default();
         Ok(SelectedSession {
             selection,

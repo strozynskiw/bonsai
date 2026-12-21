@@ -100,7 +100,35 @@ pub struct ArchivedEpisodeItem {
     pub message: ChatCompletionRequestMessage,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Immutable archive and the change detector used by periodic persistence.
+/// Hashing here avoids reserializing old tool output on every snapshot.
+#[derive(Debug, Default, PartialEq)]
+struct EpisodeArchive {
+    items: Vec<ArchivedEpisodeItem>,
+    signature: u64,
+}
+
+impl EpisodeArchive {
+    fn shared(items: Vec<ArchivedEpisodeItem>) -> Arc<Self> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if items.is_empty() {
+            return Arc::default();
+        }
+        let mut hasher = DefaultHasher::new();
+        for item in &items {
+            item.stable_id.hash(&mut hasher);
+            if let Ok(bytes) = serde_json::to_vec(&item.message) {
+                bytes.hash(&mut hasher);
+            }
+        }
+        Arc::new(Self {
+            items,
+            signature: hasher.finish(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Episode {
     /// 1-based per session.
     seq: usize,
@@ -126,7 +154,10 @@ pub struct Episode {
     /// complete-group preflight closes the episode at this natural boundary.
     completable: bool,
     /// Populated at evict; the recall tool's source. Empty while live.
-    archive: Vec<ArchivedEpisodeItem>,
+    // Immutable after eviction. Snapshots share the bytes, and turn checkpoints
+    // store only the ledger. The session archive owns the original messages.
+    #[serde(skip)]
+    archive: Arc<EpisodeArchive>,
 }
 
 /// Storage-boundary representation. Runtime code receives an [`Episode`]
@@ -184,7 +215,7 @@ impl Episode {
             evicted_tokens: None,
             recall_count: 0,
             completable: false,
-            archive: Vec::new(),
+            archive: Arc::default(),
         }
     }
 
@@ -208,7 +239,20 @@ impl Episode {
             evicted_tokens: record.evicted_tokens,
             recall_count: record.recall_count,
             completable: record.completable,
-            archive: record.archive,
+            archive: EpisodeArchive::shared(record.archive),
+        }
+    }
+
+    /// Attach only the immutable archive of the exact eviction that existed
+    /// at the checkpoint. A later eviction of a formerly active row is distinct.
+    #[cfg(unix)]
+    pub(crate) fn attach_checkpoint_archive(&mut self, persisted: &Self) {
+        if self.seq == persisted.seq
+            && self.opened_at_ms == persisted.opened_at_ms
+            && self.evicted_at_ms.is_some()
+            && self.evicted_at_ms == persisted.evicted_at_ms
+        {
+            self.archive = Arc::clone(&persisted.archive);
         }
     }
 
@@ -277,7 +321,11 @@ impl Episode {
     }
 
     pub(crate) fn archive(&self) -> &[ArchivedEpisodeItem] {
-        &self.archive
+        &self.archive.items
+    }
+
+    pub(crate) fn archive_signature(&self) -> u64 {
+        self.archive.signature
     }
 
     fn rename(&mut self, title: String) {
@@ -289,10 +337,6 @@ impl Episode {
         self.title = title;
         self.goal = goal;
         self.completable = false;
-    }
-
-    fn mark_completable(&mut self) {
-        self.completable = true;
     }
 
     fn close(&mut self, reason: EpisodeCloseReason, end_stable_id: String, now_ms: i64) -> bool {
@@ -341,12 +385,12 @@ impl Episode {
         self.evicted_at_ms = Some(record.evicted_at_ms.max(self.opened_at_ms));
         self.evicted_tokens = Some(record.evicted_tokens);
         self.card_md = record.card_md;
-        self.archive = record.archive;
+        self.archive = EpisodeArchive::shared(record.archive);
     }
 
     fn restore_span(&mut self, start_stable_id: &str, end_stable_id: &str) -> bool {
         if self.status != EpisodeStatus::Evicted
-            || self.archive.is_empty()
+            || self.archive().is_empty()
             || start_stable_id.is_empty()
             || end_stable_id.is_empty()
         {
@@ -360,7 +404,7 @@ impl Episode {
     }
 
     fn record_recall(&mut self) -> bool {
-        if self.archive.is_empty() {
+        if self.archive().is_empty() {
             return false;
         }
         self.recall_count = self.recall_count.saturating_add(1);
@@ -499,7 +543,7 @@ impl EpisodeLedger {
         true
     }
 
-    pub fn mark_active_completable(&mut self) -> bool {
+    pub(crate) fn set_active_completable(&mut self, complete: bool) -> bool {
         let Some(episode) = self
             .episodes
             .iter_mut()
@@ -507,7 +551,7 @@ impl EpisodeLedger {
         else {
             return false;
         };
-        episode.mark_completable();
+        episode.completable = complete;
         true
     }
 
@@ -601,6 +645,10 @@ impl EpisodeLedger {
     pub fn restore(&mut self, episodes: Vec<Episode>) {
         self.episodes = episodes;
         self.pending_title_signal = None;
+    }
+
+    pub(crate) fn into_episodes(self) -> Vec<Episode> {
+        self.episodes
     }
 
     pub fn snapshot(&self) -> Vec<Episode> {

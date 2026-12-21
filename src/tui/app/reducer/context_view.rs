@@ -52,15 +52,17 @@ fn open_context_modal(app: &mut AppState) {
 }
 
 fn open_episodes_modal(app: &mut AppState) {
-    if let Some(report) = app.latest_context_report.clone() {
-        app.open_modal(
-            ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
-                report: Box::new(report),
-                cursor: 0,
-            }),
-            ModalReturn::Caller,
-        );
-    }
+    // The first token report is built asynchronously on fresh sessions.
+    // Open the empty ledger immediately without populating the report cache.
+    let rows = app
+        .latest_context_report
+        .as_ref()
+        .map(|report| report.episodes.clone())
+        .unwrap_or_default();
+    app.open_modal(
+        ModalKind::Detail(crate::tui::event::DetailModal::Episodes { rows, cursor: 0 }),
+        ModalReturn::Caller,
+    );
 }
 
 fn open_context_preview_modal(app: &mut AppState, report: crate::agent::ContextReport) {

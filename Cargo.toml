@@ -26,9 +26,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bonsai_perf_unbounded_layo
 # Debug scaffolding must never reach a commit; `dbg!` is a hard error.
 dbg_macro = "deny"
 
-# The large binary test harness exceeds macOS compact-unwind offsets at opt=0.
-# Optimize only this package's test builds; dependencies keep their default
-# debug settings, and development/release builds retain their existing profiles.
+# The CLI and its test harness exceed macOS compact-unwind offsets at opt=0.
+# Optimize just Bonsai. Dependencies retain their normal debug settings and
+# development builds keep full debug information and incremental compilation.
+[profile.dev.package.bonsai]
+opt-level = 1
+
 [profile.test.package.bonsai]
 opt-level = 1
 # Preserve dev-sized LLVM partitions when incremental compilation is disabled.

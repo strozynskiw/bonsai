@@ -264,7 +264,7 @@ pub enum DetailModal {
     },
     Context(Box<crate::tui::app::ContextInspector>),
     Episodes {
-        report: Box<crate::agent::ContextReport>,
+        rows: Vec<crate::context_view::EpisodeReport>,
         cursor: usize,
     },
     PerfReport {
@@ -1540,6 +1540,7 @@ pub enum ModalAction {
     MoveHelp(i16),
     InsertHelpCommand,
     EpisodesMove(i16),
+    DraftEpisodeRecall,
     OpenTaskList,
     RefreshTaskList {
         tasks: Vec<crate::background::BackgroundTaskSnapshot>,

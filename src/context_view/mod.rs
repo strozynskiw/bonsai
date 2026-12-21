@@ -1732,41 +1732,36 @@ pub(crate) struct AssistantToolCallContext {
 pub(crate) fn assistant_tool_calls(
     message: &ChatCompletionRequestMessage,
 ) -> Option<Vec<AssistantToolCallContext>> {
-    let value = serde_json::to_value(message).unwrap_or(serde_json::Value::Null);
-    let calls = value
-        .get("tool_calls")
-        .and_then(serde_json::Value::as_array)?;
+    use async_openai::types::chat::ChatCompletionMessageToolCalls;
+
+    let ChatCompletionRequestMessage::Assistant(assistant) = message else {
+        return None;
+    };
+    let calls = assistant.tool_calls.as_ref()?;
     let parsed = calls
         .iter()
-        .enumerate()
-        .map(|(index, call)| AssistantToolCallContext {
-            call_id: call
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("tool-call-{index}")),
-            name: call
-                .pointer("/function/name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("tool")
-                .to_string(),
-            arguments: call
-                .pointer("/function/arguments")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+        .map(|call| match call {
+            ChatCompletionMessageToolCalls::Function(call) => AssistantToolCallContext {
+                call_id: call.id.clone(),
+                name: call.function.name.clone(),
+                arguments: call.function.arguments.clone(),
+            },
+            // Keep the generic label for custom calls outside the function schema.
+            ChatCompletionMessageToolCalls::Custom(call) => AssistantToolCallContext {
+                call_id: call.id.clone(),
+                name: "tool".to_string(),
+                arguments: String::new(),
+            },
         })
         .collect::<Vec<_>>();
     (!parsed.is_empty()).then_some(parsed)
 }
 
 pub(crate) fn tool_message_call_id(message: &ChatCompletionRequestMessage) -> Option<String> {
-    serde_json::to_value(message).ok().and_then(|value| {
-        value
-            .get("tool_call_id")
-            .and_then(serde_json::Value::as_str)
-            .map(ToString::to_string)
-    })
+    match message {
+        ChatCompletionRequestMessage::Tool(tool) => Some(tool.tool_call_id.clone()),
+        _ => None,
+    }
 }
 
 pub(crate) fn message_control_ids(

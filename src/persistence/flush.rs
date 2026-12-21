@@ -133,15 +133,16 @@ impl SnapshotWriteGuard<'_> {
             .await
     }
 
-    /// Save the engine while a foreground delegation is still running. The
-    /// surface owns the transcript, todos and plan, so leave those groups alone.
+    /// Save the engine and, when provided by the owning surface, its transcript.
+    /// Foreground delegation progress leaves all surface groups untouched.
     pub(crate) async fn persist_agent_checkpoint(
         &self,
         agent: &super::AgentStateSnapshot,
+        transcript: Option<&[crate::protocol::TranscriptItem]>,
     ) -> anyhow::Result<()> {
         let plan = crate::plan::PlanDoc::default();
         let data = SessionSnapshotData {
-            transcript: &[],
+            transcript: transcript.unwrap_or_default(),
             plan: &plan,
             todos: &[],
             agent: Some(agent),
@@ -150,7 +151,11 @@ impl SnapshotWriteGuard<'_> {
             agent_peer_delivery_receipts: agent.peer_delivery_receipts(),
         };
         let unchanged_surface = SessionSnapshotSignatures {
-            transcript: super::transcript_signature(data.transcript),
+            transcript: if transcript.is_some() {
+                SessionSnapshotSignatures::default().transcript
+            } else {
+                super::transcript_signature(data.transcript)
+            },
             plan: super::plan_signature(data.plan),
             todo: super::todo_signature(data.todos),
             ..Default::default()

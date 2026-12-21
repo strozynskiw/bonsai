@@ -33,6 +33,7 @@ impl Agent {
                 position,
                 prompt,
                 &self.context_message_snapshot(),
+                self.episodes_snapshot().as_deref(),
             )
             .await
         {
@@ -85,6 +86,7 @@ impl Agent {
     pub(crate) async fn restore_checkpoint_conversation(
         &mut self,
         checkpoint: ContextMessageSnapshot,
+        episodes: crate::storage::CheckpointEpisodes,
     ) {
         self.rewind.active = None;
         // History changes are not a refund. Keep usage totals and task evidence
@@ -93,6 +95,9 @@ impl Agent {
         self.tool_call_identities.clear();
         self.native_replay.clear();
         self.restore_context_messages_with_ids_inner(checkpoint.messages, checkpoint.ids);
+        self.restore_context_controls(HashMap::new(), episodes.sources, episodes.source_ids);
+        self.restore_episodes(episodes.ledger);
+        self.restore_recall_pages();
         self.refresh_system_context_message();
         self.rebuild_recalled_memory_from_messages();
         self.clear_rewind_read_state().await;

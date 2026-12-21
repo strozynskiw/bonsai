@@ -1785,9 +1785,25 @@ mod tests {
     }
 
     #[test]
+    fn episodes_open_while_tokenizer_warms_without_faking_a_context_report() {
+        let mut app = app();
+        app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
+        assert!(matches!(
+            app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
+                ref rows, cursor: 0,
+            })) if rows.is_empty()
+        ));
+        assert!(app.latest_context_report.is_none());
+    }
+
+    #[test]
     fn open_episodes_modal_uses_stored_report() {
         let mut app = app();
-        let report = context_report(42);
+        let mut report = context_report(42);
+        report.episodes.push(crate::context_view::EpisodeReport {
+            seq: 5,
+            ..Default::default()
+        });
         app.focus = Focus::Todo;
         app.latest_context_report = Some(report.clone());
 
@@ -1797,11 +1813,35 @@ mod tests {
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
-                report: ref modal_report,
+                ref rows,
                 cursor: 0,
-            })) if modal_report.as_ref() == &report
+            })) if *rows == report.episodes
         ));
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Todo));
+    }
+
+    #[test]
+    fn recall_drafts_only_the_selected_archive_number_and_preserves_input() {
+        let mut app = app();
+        let mut report = context_report(42);
+        report.episodes = vec![crate::context_view::EpisodeReport {
+            seq: 4,
+            title: "never submit this".into(),
+            card: "old content".into(),
+            archived_messages: 12,
+            ..Default::default()
+        }];
+        app.latest_context_report = Some(report);
+        app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
+        app.reduce(AppAction::Modal(ModalAction::DraftEpisodeRecall));
+        assert_eq!(app.focus, Focus::Input);
+        assert!(app.modal.is_none());
+        assert!(app.input().starts_with("Recall episode #4"));
+        assert!(!app.input().contains("never submit") && !app.input().contains("old content"));
+        app.composer.set_text("keep my draft".to_string());
+        app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
+        app.reduce(AppAction::Modal(ModalAction::DraftEpisodeRecall));
+        assert_eq!(app.input(), "keep my draft");
     }
 
     #[test]

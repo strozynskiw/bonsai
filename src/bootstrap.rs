@@ -14,15 +14,13 @@ pub(crate) use crate::tui::run::TuiRunContext;
 
 pub(crate) async fn run_tui(
     resume: Option<crate::cli::ResumeTarget>,
-    run_context: Option<TuiRunContext>,
+    run_context: TuiRunContext,
+    storage: Storage,
+    approval_level: crate::tool::ApprovalLevel,
     accessibility: crate::tui::accessibility::TuiAccessibility,
 ) -> anyhow::Result<()> {
     let mut startup = crate::startup::StartupTimer::new("tui");
-    let storage = Storage::open().await?;
-    startup.record("storage");
     let run_budget = storage.run_budget().await?;
-    let default_root = std::env::current_dir()?;
-    let run_context = run_context.unwrap_or_else(|| TuiRunContext::for_project(default_root));
     let project_root = run_context.workspace_root().to_path_buf();
     let session_project_root = run_context.session_project_root().to_path_buf();
     let project_id = storage.ensure_project(&session_project_root).await?;
@@ -54,11 +52,6 @@ pub(crate) async fn run_tui(
     let (interaction, interaction_rx) = crate::interaction::InteractionService::new();
     let interaction = Arc::new(interaction);
     let active_session_id: SharedActiveSessionId = Arc::new(tokio::sync::Mutex::new(None));
-    let approval_level = storage
-        .approval_level()
-        .await
-        .unwrap_or(None)
-        .unwrap_or(crate::tool::ApprovalLevel::Balanced);
     let yolo_mode = crate::yolo::YoloMode::with_level(approval_level);
     let runtime = crate::runtime::RuntimeBuilder::new(crate::runtime::RuntimeBuildRequest {
         surface: crate::runtime::SurfaceKind::Tui,
@@ -74,7 +67,7 @@ pub(crate) async fn run_tui(
         yolo_mode,
         current_session_id: None,
         system_prompt_suffix: None,
-        workspace_trust,
+        workspace_trust: workspace_trust.clone(),
     })
     .build()
     .await?;
@@ -84,6 +77,7 @@ pub(crate) async fn run_tui(
         interaction_rx,
         resume,
         run_context,
+        workspace_trust,
         accessibility,
     );
 
@@ -109,34 +103,6 @@ fn start_tui_catalog(
     Ok(model_catalog)
 }
 
-async fn refresh_active_codex_cache_schema(
-    registry: &ProviderRegistry,
-    session_store: &SessionStore,
-    catalog: &ModelCatalog,
-) {
-    if session_store.current_kind_id() != "codex" {
-        return;
-    }
-    let Some(factory) = registry.get("codex") else {
-        return;
-    };
-    let session = session_store.session("codex");
-    if !factory.is_authorized(session) {
-        return;
-    }
-    let Some(connection_id) = crate::model_catalog::connection_id_for_provider_id("codex") else {
-        return;
-    };
-    if catalog.has_current_live_availability_schema(&connection_id) {
-        return;
-    }
-    if let Err(err) =
-        crate::commands::refresh_stale_model_cache(registry, "codex", session, Some(catalog)).await
-    {
-        tracing::warn!(error = %err, "failed to refresh legacy Codex model metadata at startup");
-    }
-}
-
 fn refresh_live_model_caches_at_startup(
     registry: Arc<ProviderRegistry>,
     session_store: SessionStore,
@@ -144,14 +110,12 @@ fn refresh_live_model_caches_at_startup(
 ) {
     tokio::spawn(async move {
         if let Err(panic) = std::panic::AssertUnwindSafe(async {
-            tokio::join!(
-                refresh_active_codex_cache_schema(&registry, &session_store, &catalog),
-                crate::commands::providers::refresh_stale_authorized_provider_models(
-                    &registry,
-                    &session_store,
-                    &catalog,
-                ),
-            );
+            crate::commands::providers::refresh_stale_authorized_provider_models(
+                &registry,
+                &session_store,
+                &catalog,
+            )
+            .await;
         })
         .catch_unwind()
         .await
@@ -170,8 +134,11 @@ fn log_loaded_session(
     session_store: &SessionStore,
     storage_path: &Path,
 ) {
-    let current_provider = session_store.current_kind_id().to_string();
-    let current_model = session_store.current_session().model.clone();
+    if !tracing::enabled!(tracing::Level::INFO) {
+        return;
+    }
+    let current_provider = session_store.current_kind_id();
+    let current_model = &session_store.current_session().model;
     let authorized_provider_ids = registry
         .all()
         .iter()

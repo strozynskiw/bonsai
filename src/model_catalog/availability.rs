@@ -60,17 +60,6 @@ impl ModelCatalog {
             .is_some_and(|availability| availability.is_fresh(ttl))
     }
 
-    pub(crate) fn has_current_live_availability_schema(
-        &self,
-        connection_id: &ConnectionId,
-    ) -> bool {
-        self.live_availability_read()
-            .get(connection_id)
-            .is_some_and(|availability| {
-                availability.schema_version == super::LIVE_MODEL_CACHE_SCHEMA_VERSION
-            })
-    }
-
     pub(crate) fn live_context_window_for_connection_model(
         &self,
         connection_id: &ConnectionId,
@@ -217,7 +206,6 @@ mod tests {
             .live_availability_write()
             .insert(connection_id.clone(), legacy);
 
-        assert!(!catalog.has_current_live_availability_schema(&connection_id));
         assert!(!catalog.has_fresh_live_availability(&connection_id, Duration::from_secs(300)));
     }
 }

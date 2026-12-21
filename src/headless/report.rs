@@ -28,7 +28,7 @@ struct FinalDelivery {
     runtime: RuntimeCore,
     sink: Arc<super::HeadlessSink>,
     session_id: SessionId,
-    transcript_prefix: Vec<crate::protocol::TranscriptItem>,
+    transcript_prefix: Arc<[crate::protocol::TranscriptItem]>,
     output: HeadlessFinalOutput,
 }
 

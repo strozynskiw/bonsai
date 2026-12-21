@@ -1428,6 +1428,40 @@ async fn stale_flagged_reread_returns_full_content_not_a_dedup_stub() {
 }
 
 #[tokio::test]
+async fn read_in_a_later_wave_of_the_edit_turn_sees_the_new_bytes() {
+    let fixture = TestFixture::new();
+    fixture.create_file("foo.rs", "fn a() {}\n");
+    let mut edit = edit_call_response("call-2", "foo.rs", "fn a() {}", "fn b() {}").unwrap();
+    edit.tool_calls
+        .extend(read_call_response("call-3", "foo.rs").unwrap().tool_calls);
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            read_call_response("call-1", "foo.rs"),
+            Ok(edit),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);
+    agent
+        .run(
+            "edit and re-read foo",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+    let tools = tool_messages(&agent.messages);
+    let result = &tools.iter().find(|(id, _)| id == "call-3").unwrap().1;
+    assert!(result.contains("fn b() {}"), "{result}");
+}
+
+#[tokio::test]
 async fn edit_advances_freshness_without_relabeling_old_displayed_bytes() {
     // The model's own edit must not leave its earlier read flagged stale (Fix 2):
     // after editing foo.rs the read of foo.rs is re-baselined to the new content,

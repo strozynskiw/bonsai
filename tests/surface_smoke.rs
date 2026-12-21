@@ -50,6 +50,7 @@ const VERIFY: &str = "python3 -B verify.py";
 #[derive(Clone)]
 struct RewindChat {
     requests: Arc<AtomicUsize>,
+    read_after_edit: bool,
 }
 
 impl Respond for RewindChat {
@@ -72,7 +73,14 @@ impl Respond for RewindChat {
         };
         let call = serde_json::json!({"index":0, "id":format!("fix-{turn}"), "type":"function",
             "function":{"name":name, "arguments":args.to_string()}});
-        let event = serde_json::json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+        let mut calls = vec![call];
+        if turn == 2 && self.read_after_edit {
+            calls.push(
+                serde_json::json!({"index":1, "id":"readback", "type":"function",
+                "function":{"name":"read", "arguments":r#"{"path":"producer.py"}"#}}),
+            );
+        }
+        let event = serde_json::json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
         response.set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
     }
 }
@@ -81,59 +89,76 @@ fn rename_field(path: &str) -> Value {
     serde_json::json!({"path":path, "old_string":"old_value", "new_string":"value"})
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
-    let server = MockServer::start().await;
-    let requests = Arc::new(AtomicUsize::new(0));
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(RewindChat {
-            requests: requests.clone(),
-        })
-        .mount(&server)
-        .await;
-    let home = tempfile::TempDir::new()?;
-    let project = tempfile::TempDir::new()?;
-    let root = project.path().canonicalize()?;
-    let bonsai_home = home.path().join("bonsai-home");
-    let git = |args: &[&str]| -> Result<()> {
-        let output = std::process::Command::new("git")
-            .current_dir(&root)
-            .args(args)
-            .output()?;
-        anyhow::ensure!(
-            output.status.success(),
-            "Git failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(())
-    };
-    git(&["init"])?;
-    std::fs::write(root.join("producer.py"), PRODUCER)?;
-    git(&["add", "--", "producer.py"])?;
-    let dirty = format!("# local annotation\r\n{PRODUCER}");
-    std::fs::write(root.join("producer.py"), &dirty)?;
-    std::fs::write(root.join("consumer.py"), CONSUMER)?;
-    std::fs::write(
-        root.join("verify.py"),
-        include_bytes!("../eval/fixtures/interrupted-fix/verify.py"),
-    )?;
-    let grade = || {
-        std::process::Command::new("python3")
-            .args(["-B", "verify.py"])
-            .current_dir(&root)
-            .output()
-    };
-    assert_eq!(grade()?.status.code(), Some(1));
+struct RecoveryFixture {
+    server: MockServer,
+    requests: Arc<AtomicUsize>,
+    home: tempfile::TempDir,
+    _project: tempfile::TempDir,
+    root: PathBuf,
+    dirty: String,
+}
 
-    let command = |prompt: &str| -> Result<tokio::process::Command> {
+impl RecoveryFixture {
+    async fn new() -> Result<Self> {
+        Self::with_readback(false).await
+    }
+
+    async fn with_readback(read_after_edit: bool) -> Result<Self> {
+        let server = MockServer::start().await;
+        let requests = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(RewindChat {
+                requests: requests.clone(),
+                read_after_edit,
+            })
+            .mount(&server)
+            .await;
+        let home = tempfile::TempDir::new()?;
+        let project = tempfile::TempDir::new()?;
+        let root = project.path().canonicalize()?;
+
+        let git = |args: &[&str]| -> Result<()> {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "Git failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(())
+        };
+        git(&["init"])?;
+        std::fs::write(root.join("producer.py"), PRODUCER)?;
+        git(&["add", "--", "producer.py"])?;
+        let dirty = format!("# local annotation\r\n{PRODUCER}");
+        std::fs::write(root.join("producer.py"), &dirty)?;
+        std::fs::write(root.join("consumer.py"), CONSUMER)?;
+        std::fs::write(
+            root.join("verify.py"),
+            include_bytes!("../eval/fixtures/interrupted-fix/verify.py"),
+        )?;
+
+        Ok(Self {
+            server,
+            requests,
+            home,
+            _project: project,
+            root,
+            dirty,
+        })
+    }
+
+    fn command(&self, prompt: &str, isolation: &str) -> Result<tokio::process::Command> {
         let mut command = tokio::process::Command::new(surface_binary()?);
         command
-            .current_dir(&root)
+            .current_dir(&self.root)
             .env_clear()
-            .env("HOME", home.path())
+            .env("HOME", self.home.path())
             .env("PATH", inherited_path())
-            .env("BONSAI_HOME", &bonsai_home)
+            .env("BONSAI_HOME", self.home.path().join("bonsai-home"))
             .env("BONSAI_DISABLE_KEYRING", "1")
             .env("BONSAI_DOTENV", "0")
             .env("BONSAI_DISABLE_MODELS_FETCH", "1")
@@ -141,7 +166,10 @@ async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
             .env("BONSAI_PROVIDER", "openai-compatible")
             .env("OPENAI_COMPATIBLE_MODEL", "acceptance-model")
             .env("OPENAI_COMPATIBLE_API_KEY", "synthetic-rewind-key")
-            .env("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri()))
+            .env(
+                "OPENAI_COMPATIBLE_BASE_URL",
+                format!("{}/v1", self.server.uri()),
+            )
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -153,47 +181,410 @@ async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
                 "--autonomy",
                 "yolo",
                 "--isolation",
-                "off",
+                isolation,
             ]);
-        Ok(command)
-    };
-    let seed = tokio::time::timeout(
-        Duration::from_secs(20),
-        command("Seed the session")?.output(),
-    )
-    .await
-    .context("seed process timed out")??;
-    anyhow::ensure!(
-        seed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&seed.stderr)
-    );
-    let seed: Value = serde_json::from_slice(&seed.stdout)?;
-    let session = seed["session_id"]
-        .as_i64()
-        .context("missing seeded session id")?
-        .to_string();
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(bonsai_home.join("bonsai.db")),
-    )
-    .await?;
-    sqlx::query(
-        "INSERT INTO permission_rules (project_id, pattern, decision, scope, kind, created_at_ms)
-         SELECT project_id, 'workspace.trust.v1', 'allow', 'project', 'workspace_trust', 0
-         FROM sessions WHERE id = ?",
-    )
-    .bind(session.parse::<i64>()?)
-    .execute(&pool)
-    .await?;
 
-    let child = command(RECOVERY_TASK)?.args(["-c", &session]).spawn()?;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while requests.load(Ordering::SeqCst) < 4 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+        Ok(command)
+    }
+
+    async fn seed(&self) -> Result<(sqlx::SqlitePool, String)> {
+        let bonsai_home = self.home.path().join("bonsai-home");
+        let seed = tokio::time::timeout(
+            Duration::from_secs(20),
+            self.command("Seed the session", "off")?.output(),
+        )
+        .await
+        .context("seed process timed out")??;
+        anyhow::ensure!(
+            seed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&seed.stderr)
+        );
+        let seed: Value = serde_json::from_slice(&seed.stdout)?;
+        let session = seed["session_id"]
+            .as_i64()
+            .context("missing seeded session id")?
+            .to_string();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(bonsai_home.join("bonsai.db")),
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO permission_rules (project_id, pattern, decision, scope, kind, created_at_ms)
+             SELECT project_id, 'workspace.trust.v1', 'allow', 'project', 'workspace_trust', 0
+             FROM sessions WHERE id = ?",
+        )
+        .bind(session.parse::<i64>()?)
+        .execute(&pool)
+        .await?;
+        Ok((pool, session))
+    }
+
+    async fn record_passing_check(&self, session: &str) -> Result<()> {
+        std::fs::write(
+            self.root.join("check_task.sh"),
+            "grep -q old_value producer.py\n",
+        )?;
+        self.server.reset().await;
+        let check = tool_response("bash", serde_json::json!({"command": "sh ./check_task.sh"}));
+        let response =
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream");
+        Mock::given(method("POST"))
+            .respond_with(response.clone().set_body_string(check))
+            .up_to_n_times(1)
+            .mount(&self.server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(response.set_body_string(COMPLETION_RESPONSE))
+            .mount(&self.server)
+            .await;
+        let result = self
+            .command("Run `sh ./check_task.sh`.", "off")?
+            .args(["-c", session])
+            .output()
+            .await?;
+        anyhow::ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        self.server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(RewindChat {
+                requests: self.requests.clone(),
+                read_after_edit: false,
+            })
+            .mount(&self.server)
+            .await;
+        Ok(())
+    }
+
+    async fn wait_for_edit(&self) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.requests.load(Ordering::SeqCst) < 4 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .context("the interrupted run never reached its post-write provider request")
+    }
+}
+
+fn grade_fix(root: &Path) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("python3")
+        .args(["-B", "verify.py"])
+        .current_dir(root)
+        .output()
+}
+
+fn assert_edit_history(messages: &Value, uncertain: bool, readback: bool) {
+    let messages = messages.as_array().unwrap();
+    let tasks = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["role"] == "user" && m["content"] == RECOVERY_TASK)
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    assert_eq!(tasks.len(), 1);
+    let mut ids = Vec::new();
+    for (index, message) in messages.iter().enumerate().skip(tasks[0]) {
+        if let Some(calls) = message["tool_calls"].as_array() {
+            assert_eq!(message["role"], "assistant");
+            assert!(index > tasks[0]);
+            for call in calls {
+                ids.push(("call", call["id"].as_str().unwrap()));
+                if call["id"] == "fix-2" {
+                    assert_eq!(call["function"]["name"], "edit");
+                    assert_eq!(
+                        serde_json::from_str::<Value>(
+                            call["function"]["arguments"].as_str().unwrap()
+                        )
+                        .unwrap(),
+                        rename_field("producer.py")
+                    );
+                }
+            }
         }
-    })
-    .await
-    .context("the interrupted run never reached its post-write provider request")?;
+        if message["role"] == "tool" {
+            let id = message["tool_call_id"].as_str().unwrap();
+            ids.push(("result", id));
+            if id == "fix-2" {
+                let content = message["content"].to_string();
+                assert_eq!(content.contains("outcome unknown"), uncertain, "{content}");
+                if !uncertain {
+                    assert!(!content.contains("interrupted"), "{content}");
+                }
+            }
+        }
+    }
+    let mut expected = vec![("call", "fix-1"), ("result", "fix-1"), ("call", "fix-2")];
+    if readback {
+        expected.push(("call", "readback"));
+    }
+    expected.push(("result", "fix-2"));
+    if readback {
+        expected.push(("result", "readback"));
+    }
+    assert_eq!(ids, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn killed_after_edit_resumes_in_original_workspace() -> Result<()> {
+    for (isolation, readback) in [("auto", false), ("off", false), ("off", true)] {
+        let fixture = RecoveryFixture::with_readback(readback).await?;
+        let (pool, session) = fixture.seed().await?;
+        let id = session.parse::<i64>()?;
+        let command = |prompt: &str| -> Result<_> {
+            let mut command = fixture.command(prompt, isolation)?;
+            command.args(["-c", &session]);
+            Ok(command)
+        };
+        sqlx::query("CREATE TABLE flushes (seq INTEGER)")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "CREATE TRIGGER count_history AFTER INSERT ON context_messages
+             WHEN NEW.seq = 0 BEGIN INSERT INTO flushes VALUES (NEW.seq); END",
+        )
+        .execute(&pool)
+        .await?;
+        let mut child = command(RECOVERY_TASK)?.spawn()?;
+        fixture.wait_for_edit().await?;
+        let execution = if isolation == "auto" {
+            let path: String = sqlx::query_scalar(
+                "SELECT worktree_path FROM recovery_points
+                 WHERE session_id=? AND state='active'",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            PathBuf::from(path)
+        } else {
+            fixture.root.clone()
+        };
+        let edited = fixture.dirty.replace("old_value", "value");
+        assert_eq!(
+            std::fs::read_to_string(execution.join("producer.py"))?,
+            edited
+        );
+        assert_eq!(grade_fix(&execution)?.status.code(), Some(1));
+        let busy = command("Continue")?.output().await?;
+        assert!(!busy.status.success(), "accepted a live session");
+        assert_eq!(fixture.requests.load(Ordering::SeqCst), 4);
+        child.kill().await?;
+        let flushes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM flushes")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            flushes,
+            if readback { 3 } else { 2 },
+            "checkpoint intent, settlement, and any trailing wave of the same turn"
+        );
+        // Simulate lease expiry only after the actual CLI has been reaped.
+        sqlx::query("UPDATE sessions SET last_heartbeat_ms=0 WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE workspace_locks SET expires_at_ms=0 WHERE owner_session_id=?")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        let updated = format!("# added during pause\n{edited}");
+        std::fs::write(execution.join("producer.py"), &updated)?;
+        std::fs::write(execution.join("unrelated.txt"), "human work\n")?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            command("Continue")?.args(["--verify", VERIFY]).output(),
+        )
+        .await??;
+        anyhow::ensure!(
+            result.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(report["session_id"], id);
+        assert_eq!(report["managed"]["verification"][0]["exit"], 0);
+        let requests = fixture
+            .server
+            .received_requests()
+            .await
+            .context("missing requests")?;
+        assert_eq!(requests.len(), 7);
+        let before: Value = serde_json::from_slice(&requests[3].body)?;
+        let resumed: Value = serde_json::from_slice(&requests[4].body)?;
+        assert_edit_history(&resumed["messages"], false, readback);
+        if readback {
+            let result = resumed["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["tool_call_id"] == "readback")
+                .unwrap();
+            let content = result["content"].to_string();
+            assert!(
+                content.contains("value") && !content.contains("old_value"),
+                "{content}"
+            );
+            assert!(before["messages"].as_array().unwrap().contains(result));
+        }
+        let result_for = |request: &Value| {
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["tool_call_id"] == "fix-2")
+                .cloned()
+        };
+        assert_eq!(result_for(&before), result_for(&resumed));
+        let edits: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(args_json,'$.path') FROM tool_calls
+             WHERE session_id=? AND name='edit' ORDER BY seq",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(edits, ["producer.py", "consumer.py"]);
+        assert_eq!(
+            std::fs::read_to_string(execution.join("producer.py"))?,
+            updated
+        );
+        assert_eq!(
+            std::fs::read_to_string(execution.join("unrelated.txt"))?,
+            "human work\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(execution.join("consumer.py"))?,
+            CONSUMER.replace("old_value", "value")
+        );
+        assert!(grade_fix(&execution)?.status.success());
+        let index = std::process::Command::new("git")
+            .current_dir(&fixture.root)
+            .args(["show", ":producer.py"])
+            .output()?;
+        assert!(index.status.success());
+        assert_eq!(index.stdout, PRODUCER.as_bytes());
+        if isolation == "auto" {
+            assert_eq!(
+                std::fs::read_to_string(fixture.root.join("producer.py"))?,
+                fixture.dirty
+            );
+            assert_eq!(
+                std::fs::read_to_string(fixture.root.join("consumer.py"))?,
+                CONSUMER
+            );
+            assert!(!fixture.root.join("unrelated.txt").exists());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_checkpoint_failure_stops_and_never_replays_uncertain_changes() -> Result<()> {
+    for after_edit in [false, true] {
+        let fixture = RecoveryFixture::new().await?;
+        let (pool, session) = fixture.seed().await?;
+        let verdict = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT status FROM verification_runs ORDER BY seq DESC LIMIT 1",
+            )
+            .fetch_one(&pool)
+        };
+        if after_edit {
+            fixture.record_passing_check(&session).await?;
+            assert_eq!(verdict().await?, "passed");
+        }
+        // Refuse the intent or the completed tool row, including any final
+        // flush. A rejected transaction must leave the preceding snapshot intact.
+        let trigger = if after_edit {
+            "CREATE TRIGGER reject_snapshot BEFORE INSERT ON tool_calls WHEN NEW.name='edit'
+             BEGIN SELECT RAISE(ABORT,'reject completed edit'); END"
+        } else {
+            "CREATE TRIGGER reject_snapshot BEFORE INSERT ON context_messages
+             WHEN json_extract(NEW.raw_json, '$.tool_calls[0].function.name') = 'edit'
+             BEGIN SELECT RAISE(ABORT,'reject edit intent'); END"
+        };
+        sqlx::query(trigger).execute(&pool).await?;
+        let failed = fixture
+            .command(RECOVERY_TASK, "off")?
+            .args(["-c", &session])
+            .output()
+            .await?;
+        assert!(!failed.status.success());
+        let diagnostic = format!(
+            "{} {}",
+            String::from_utf8_lossy(&failed.stderr),
+            String::from_utf8_lossy(&failed.stdout)
+        );
+        assert!(diagnostic.contains("checkpoint"), "{diagnostic}");
+        assert_eq!(fixture.requests.load(Ordering::SeqCst), 3);
+        let producer = fixture.root.join("producer.py");
+        if !after_edit {
+            assert_eq!(std::fs::read_to_string(producer)?, fixture.dirty);
+            continue;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&producer)?,
+            fixture.dirty.replace("old_value", "value")
+        );
+        assert_eq!(verdict().await?, "stale");
+        let changed = format!(
+            "# human conflict\n{}",
+            fixture.dirty.replace("old_value", "private")
+        );
+        std::fs::write(&producer, &changed)?;
+        sqlx::query("DROP TRIGGER reject_snapshot")
+            .execute(&pool)
+            .await?;
+        fixture.server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(COMPLETION_RESPONSE),
+            )
+            .mount(&fixture.server)
+            .await;
+        let resumed = fixture
+            .command("Continue", "off")?
+            .args(["-c", &session, "--verify", VERIFY, "--verify-retries", "0"])
+            .output()
+            .await?;
+        assert!(!resumed.status.success());
+        let requests = fixture
+            .server
+            .received_requests()
+            .await
+            .context("missing request")?;
+        assert_eq!(requests.len(), 1);
+        let request: Value = serde_json::from_slice(&requests[0].body)?;
+        assert_edit_history(&request["messages"], true, false);
+        assert!(
+            request["messages"]
+                .to_string()
+                .contains("Files changed since you read them")
+        );
+        assert_eq!(verdict().await?, "stale");
+        assert_eq!(std::fs::read_to_string(producer)?, changed);
+        assert_eq!(grade_fix(&fixture.root)?.status.code(), Some(1));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
+    let fixture = RecoveryFixture::new().await?;
+    let root = fixture.root.clone();
+    let dirty = &fixture.dirty;
+    let requests = &fixture.requests;
+    let server = &fixture.server;
+    let grade = || grade_fix(&root);
+    assert_eq!(grade()?.status.code(), Some(1));
+    let command = |prompt: &str| fixture.command(prompt, "off");
+    let (pool, session) = fixture.seed().await?;
+    let child = command(RECOVERY_TASK)?.args(["-c", &session]).spawn()?;
+    fixture.wait_for_edit().await?;
     assert_eq!(
         std::fs::read_to_string(root.join("producer.py"))?,
         dirty.replace("old_value", "value")
@@ -241,7 +632,7 @@ async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
         String::from_utf8_lossy(&resumed.stderr)
     );
     let report: Value = serde_json::from_slice(&resumed.stdout)?;
-    assert_eq!(report["session_id"], seed["session_id"]);
+    assert_eq!(report["session_id"], session.parse::<i64>()?);
     assert_eq!(report["managed"]["verification"][0]["exit"], 0, "{report}");
     assert!(grade()?.status.success());
     let calls = server

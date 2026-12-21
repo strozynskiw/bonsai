@@ -78,6 +78,9 @@ impl Agent {
         } else {
             self.push_message(user_message_with_images(&expansion.text, &input.images))
         };
+        // Open on the human row before attachments or reminders can add
+        // harness messages. This also covers queued steering.
+        self.observe_user_turn_for_episodes(&input.text);
         if !expansion.read_evidence.is_empty() {
             self.read_evidence
                 .mention_read_evidence

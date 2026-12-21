@@ -1047,6 +1047,7 @@ pub(super) fn map_episodes_key(key: KeyEvent) -> KeyIntent {
         }
         KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
         KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Char('r') => KeyIntent::Action(AppAction::Modal(ModalAction::DraftEpisodeRecall)),
         KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(i16::MIN))),
         KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(i16::MAX))),
         _ => KeyIntent::Noop,
