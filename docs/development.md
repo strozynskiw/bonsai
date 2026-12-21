@@ -176,6 +176,53 @@ Signing requires the `BONSAI_RELEASE_PUBLIC_KEY` variable and
 mismatch. `scripts/release.sh --help` is the runbook; see
 [Security model](security.md#release-integrity) for verification.
 
+### Publishing APT on the docs site
+
+The **Bonsai docs and APT** workflow publishes one Pages artifact. Jekyll
+renders `docs/` and the archive builder adds `/apt/` afterwards. Keep the
+existing `docs.bonsaicode.ai` domain and the install section on
+`bonsaicode.ai`. No additional repository, site or DNS entry is needed.
+
+1. Merge the workflows on `master`. Keep the current Pages source until
+   the **Release** workflow has published a regular `vX.Y.Z` tag with
+   `bonsai-cli` and `bonsai-desktop` for amd64 and arm64 plus signed
+   `SHA256SUMS`. Explicit release candidates stay out of APT.
+2. Run **Bonsai docs and APT** manually from `master`. While Pages still
+   serves `/docs` from the branch, this builds and verifies the artifact
+   without deploying it. Check the rendered homepage, `apt.html`,
+   `apt/bonsai.sources` and `apt/dists/stable/InRelease` in the artifact.
+3. In the existing repository, open **Settings → Pages → Build and
+   deployment**. Set **Source** to **GitHub Actions** and run the same
+   workflow again. Check the domain and HTTPS after deployment.
+4. Follow [the public setup instructions](apt.md) in clean amd64 and arm64
+   environments. Check `apt-cache policy`, install each package separately,
+   then test both, a targeted upgrade and removal. The install page shows
+   APT commands only when the public source file matches its pinned digest.
+
+The workflow checks each DEB against the signed checksums using
+`BONSAI_RELEASE_PUBLIC_KEY`. It keeps the two newest package versions.
+Before deployment, APT verifies the signatures and reads both indexes
+from the staged files. A missing package or invalid source stops the run.
+The separate `BONSAI_APT_SIGNING_KEY` environment secret in `github-pages`
+must match `packaging/bonsai-archive-keyring.asc`. Keep that environment
+restricted to `master`. Only the signing step reads the armored private
+key. For a key change, rotate the environment secret and public file,
+update the fingerprint and both source checksums in `docs/apt.md` and
+`site/index.html`, and have existing users reinstall the verified source
+file. Losing the private key also requires this procedure.
+
+The workflow runs after successful releases, on changes to the docs or
+archive builder, and weekly. Watch for failures and disabled schedules.
+The signed metadata expires after 30 days. Rerun the workflow to refresh
+it. If verification fails, the previous deployment stays live. Fix bad
+packages with a higher version so installed copies receive the fix. Monitor
+archive size and bandwidth against [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits).
+
+To test the archive locally on Debian or Ubuntu, install `apt-utils`,
+`dpkg-dev`, `gnupg`, `openssl` and `python3`. Run
+`python3 -B scripts/test_apt_repo.py`. It uses disposable test keys
+and isolated APT state.
+
 ## Documentation map
 
 These docs live in `docs/` and are split by topic — start at the

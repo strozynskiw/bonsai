@@ -6,6 +6,11 @@ or serve the same interface in a browser with `bonsai web`.
 
 ## Install
 
+For updates through your system package manager, [add the Bonsai APT
+repository](apt.md#add-the-repository) and install `bonsai-desktop`.
+You can also install Desktop entirely through your graphical software
+installer. The downloaded DEB leaves APT sources unchanged.
+
 For a direct download, choose the `bonsai-desktop-` installer in
 [GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
 Use a release that includes the installer. Older CLI-only tags do not
@@ -319,7 +324,9 @@ agent is missing or incompatible. No service is installed at login.
 
 ## Update
 
-Finish active work and quit Desktop. For direct downloads,
+Finish active work and quit Desktop. With the [APT repository](apt.md#update),
+use your system's software updater or run `sudo apt update` followed by
+`sudo apt install --only-upgrade bonsai-desktop`. For direct downloads,
 install the newer disk image or DEB over the previous version.
 The UI and agent update together.
 For a source installation, repeat `scripts/desktop.sh install` in the

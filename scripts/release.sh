@@ -28,7 +28,8 @@ the tag is missing.
 Pushing the tag starts .github/workflows/release.yml. It publishes the CLI
 archives, Desktop disk images and both Debian packages for x86_64 and ARM64
 in one GitHub prerelease with signed manifests and checksums. The Homebrew
-tap PR follows.
+tap PR follows. After the one-time setup in docs/development.md the existing
+docs site also serves regular vX.Y.Z releases via APT.
 Linux and macOS users can install the standalone CLI with
   curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh
 EOF
@@ -219,6 +220,7 @@ if [ "$push" -eq 1 ]; then
   printf 'release: pushed %s and %s to %s\n' "$current_branch" "$tag" "$remote"
   printf 'release: GitHub Actions will build and publish the release from %s\n' "$tag"
   printf 'release: after it succeeds, the Homebrew tap PR will be opened or updated\n'
+  printf 'release: see docs/apt.md for Debian packages or install.sh for the standalone CLI\n'
 else
   printf 'release: prepared %s locally; push with:\n' "$tag"
   printf '  git push %s %s\n' "$remote" "$current_branch"

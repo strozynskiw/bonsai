@@ -74,6 +74,18 @@ jobs:
         python3 scripts/test_desktop_release.py
         python3 scripts/test_desktop_install.py
 
+  apt:
+    name: Signed APT repository
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Test release verification and APT with ephemeral keys
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev gnupg
+        shellcheck scripts/package-cli-deb.sh scripts/sign-apt-repo.sh
+        python3 -B scripts/test_apt_repo.py
+
   web-ui:
     name: Web UI checks
     runs-on: ubuntu-latest

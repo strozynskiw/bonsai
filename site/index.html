@@ -928,6 +928,9 @@
       display: grid;
       place-items: center;
     }
+    #apt { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line); padding-top: 20px; }
+    #apt h3 { margin: 0 0 8px; font-size: 19px; }
+    #apt a { color: var(--leaf); text-decoration: underline; }
     .install-aside {
       padding: 21px;
       background: #09100b;
@@ -1661,6 +1664,14 @@ Updated the greeting in main.rs and listed the files.
           </ul>
           <a class="button secondary" href="https://github.com/strozynskiw/bonsai#install-bonsai-desktop">Get Bonsai Desktop ↗</a>
         </aside>
+        <div id="apt" hidden>
+          <h3>Debian and Ubuntu · APT</h3>
+          <p><a href="https://docs.bonsaicode.ai/apt.html#add-the-repository">Add the Bonsai repository once</a>, then install either interface or both. Each includes the same agent and updates through APT.</p>
+          <div class="install-options">
+            <div class="install-option"><code>sudo apt install bonsai-cli</code><button class="copy" type="button" aria-label="Copy CLI package command" data-copy="sudo apt install bonsai-cli">copy</button></div>
+            <div class="install-option"><code>sudo apt install bonsai-desktop</code><button class="copy" type="button" aria-label="Copy Desktop package command" data-copy="sudo apt install bonsai-desktop">copy</button></div>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -2001,10 +2012,24 @@ Updated the greeting in main.rs and listed the files.
       }
     }
 
+    // Only show apt commands after the live source file matches the pinned key and URL.
+    async function showAptPackages() {
+      const response = await fetch("https://docs.bonsaicode.ai/apt/bonsai.sources", {
+        credentials: "omit", referrerPolicy: "no-referrer"
+      });
+      if (!response.ok) return;
+      const hash = await crypto.subtle.digest("SHA-256", await response.arrayBuffer());
+      const digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+      if (digest === "5556aafa4df21301cee600ec0bc297545d88f8c503aadf093390969ac9e2495e") {
+        document.querySelector("#apt").hidden = false;
+      }
+    }
+
     if ("IntersectionObserver" in window) {
       const downloads = new IntersectionObserver(([entry]) => {
         if (!entry.isIntersecting) return;
         downloads.disconnect();
+        showAptPackages().catch(() => {});
         showDesktopDownloads().catch(() => {}); // The static guide remains available.
       });
       downloads.observe(document.querySelector("#desktop"));

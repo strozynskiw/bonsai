@@ -48,6 +48,10 @@ Choose **[CLI only](#install-the-cli-only)** for the terminal, browser, editor o
 or **[Bonsai Desktop](#install-bonsai-desktop)** for a native app. Each
 includes the local agent. Install both if you use both interfaces.
 
+On Debian or Ubuntu, [add the Bonsai APT repository](docs/apt.md) once
+when available. Choose `bonsai-cli` or `bonsai-desktop` for independent
+installs and updates through your system package manager.
+
 ### Install Bonsai Desktop
 
 **One app includes the UI and local agent.** Open **Bonsai**, choose a

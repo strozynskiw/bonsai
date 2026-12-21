@@ -1,0 +1,101 @@
+name: Bonsai docs and APT
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'docs/**'
+      - 'packaging/**'
+      - 'scripts/apt_repo.py'
+      - 'scripts/sign-apt-repo.sh'
+      - '.github/workflows/pages.yml'
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  schedule:
+    # Renew Release metadata even when the binaries have not changed.
+    - cron: '24 6 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  mode:
+    if: >-
+      github.repository == 'strozynskiw/bonsai' && github.ref == 'refs/heads/master' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    outputs:
+      source: ${{ steps.pages.outputs.mode }}
+    steps:
+      - name: Check existing Pages deployment mode
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mode=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          if [[ "$mode" != workflow ]]; then
+            echo "::notice::Keeping branch-based docs live. Switch Pages to GitHub Actions after the first complete DEB release."
+          fi
+
+  publish:
+    needs: mode
+    if: needs.mode.outputs.source == 'workflow' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      # Never run code from the triggering release or a workflow artifact.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Prepare the docs and check signed package downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev gnupg
+          mkdir _site
+          python3 scripts/apt_repo.py fetch --repo "$GITHUB_REPOSITORY" \
+            --release-key "$RELEASE_KEY" --output "$RUNNER_TEMP/debs"
+      - name: Render the existing documentation
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: ./docs
+          destination: ./_site
+      - name: Generate the archive outside Jekyll
+        run: |
+          test -s _site/index.html
+          test -s _site/getting-started.html
+          grep -q 'id="add-the-repository"' _site/apt.html
+          python3 scripts/apt_repo.py build --packages "$RUNNER_TEMP/debs" --output _site/apt
+      - name: Sign and verify APT metadata
+        env:
+          SIGNING_KEY: ${{ secrets.BONSAI_APT_SIGNING_KEY }}
+        run: |
+          test -n "$SIGNING_KEY"
+          printf '%s\n' "$SIGNING_KEY" | env -u SIGNING_KEY scripts/sign-apt-repo.sh _site/apt
+      - name: Check both architectures with APT before deployment
+        run: python3 scripts/apt_repo.py check _site/apt
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ./_site
+      - name: Deploy both to the existing docs site
+        id: deployment
+        if: needs.mode.outputs.source == 'workflow'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

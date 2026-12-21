@@ -13,6 +13,8 @@ agent. Install either one first and add or remove the other later.
 
 The [Bonsai website](https://bonsaicode.ai/#install) lists the available
 installers from [GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
+Once enabled, the existing docs site serves the [APT repository](apt.md)
+under `/apt/`.
 
 ## Keep the agent internal
 
@@ -51,8 +53,10 @@ An older executable may require a matching database backup.
 Each tag builds the CLI archives for glibc Linux and macOS, Desktop disk
 images for macOS and two Debian packages per Linux architecture. The
 [CLI installer](https://github.com/strozynskiw/bonsai/blob/master/install.sh)
-uses the signed CLI manifest. The CLI package includes shell completions.
-See [Desktop release checks](desktop.md#verify-a-public-release).
+uses the signed CLI manifest. APT uses the same qualified Linux executable
+and adds shell completions. Direct downloads and APT use identical DEBs.
+See [release setup](development.md#publishing-apt-on-the-docs-site)
+and [Desktop release checks](desktop.md#verify-a-public-release).
 
 | Linux package | Executables it owns | GUI libraries |
 | --- | --- | --- |

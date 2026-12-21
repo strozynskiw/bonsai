@@ -12,6 +12,9 @@ executable includes the agent and the browser UI. Run `bonsai` for the
 terminal or `bonsai web` for the browser. You can [install both](distribution.md)
 and share your project history.
 
+On Debian and Ubuntu, see [APT installation](apt.md) for the `bonsai-cli`
+and `bonsai-desktop` packages. Both use the same repository.
+
 ### Install the CLI
 
 **From binaries (recommended)** — no Rust toolchain required. The installer
@@ -61,6 +64,8 @@ bonsai completions bash > bonsai.bash   # also: zsh, fish
 ### Staying up to date
 
 For Desktop, [update the app and its bundled agent](desktop.md#update).
+Use [APT](apt.md#update) for either Debian package. The packaged CLI
+skips background updates and `bonsai update` shows the APT command.
 For the standalone signed CLI, a background task at TUI startup checks
 for a newer signed release (at most one real lookup per 20 hours), verifies
 it through the same Ed25519 manifest → archive → binary hash chain as the

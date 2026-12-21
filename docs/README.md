@@ -11,6 +11,7 @@ directory covers both interfaces, the shared runtime and its integrations.
 | [Overview](overview.md) | What bonsai is, the product contract, and a feature map |
 | [Architecture](architecture.md) | Module layout, startup sequence, the agent loop, and the key abstractions |
 | [Getting started](getting-started.md) | Installation, first-run onboarding, and the first task |
+| [Debian and Ubuntu](apt.md) | Add the APT repository and install, update or remove either interface |
 | [Distribution](distribution.md) | CLI and Desktop installs, shared data, Linux packaging and release checks |
 
 ## Using bonsai

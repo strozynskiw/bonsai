@@ -141,6 +141,10 @@ Applied at every boundary:
 
 - Tagged releases publish SHA-256 checksums, an Ed25519-signed
   `release-manifest.json`, an SPDX SBOM, and GitHub artifact attestations.
+- The [APT archive](apt.md) verifies the release signature on `SHA256SUMS`
+  and checks all four DEBs before indexing them. A separate OpenPGP key
+  signs the repository metadata. The pinned source file scopes that key
+  to Bonsai. APT owns updates to both installed packages.
 - Official binaries embed the release public key; `bonsai doctor --online`
   verifies the installed executable hash against the signed manifest before
   making any update claim. Development builds have no release identity and
