@@ -57,11 +57,21 @@ pub(crate) struct Handle {
     /// boundary and advertised as `available_commands_update`.
     pub(crate) commands: Arc<CommandRegistry>,
     pub(super) menu: Arc<super::commands::CommandMenu>,
-    switching: Arc<Mutex<()>>,
+    // Prompt projection and model replacement must own the same runtime.
+    operation: Arc<Mutex<()>>,
     workspace: Option<Arc<Mutex<RecoveryWorkspace>>>,
 }
 
 impl Handle {
+    pub(super) fn begin_operation(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, Error> {
+        self.operation.clone().try_lock_owned().map_err(|_| {
+            Error::new(
+                ErrorCode::INVALID_REQUEST,
+                "Wait for the current prompt or model switch to finish",
+            )
+        })
+    }
+
     pub(crate) fn current_selection(&self) -> SessionRunSelection {
         self.selection
             .lock()
@@ -256,7 +266,7 @@ impl Sessions {
                 mcp_hub,
                 lifecycle,
             ),
-            switching: Arc::new(Mutex::new(())),
+            operation: Arc::new(Mutex::new(())),
             controller,
             id,
             acp_id,
@@ -360,7 +370,7 @@ impl Sessions {
             .iter()
             .find(|g| g.provider_id == provider_id && g.models.iter().any(|m| m == model))
             .ok_or_else(|| invalid("model is not offered by an authorized connection"))?;
-        let _switch = handle.switching.clone().lock_owned().await;
+        let _switch = handle.begin_operation()?;
         let current = handle.current_selection();
         if current.provider_id == provider_id && current.model == model {
             return Ok(handle);
@@ -419,7 +429,7 @@ impl Sessions {
     async fn evict(&self, loaded: &mut Vec<Handle>) {
         let mut index = 0;
         while loaded.len() > MAX_LOADED && index + 1 < loaded.len() {
-            let Ok(_switch) = loaded[index].switching.clone().try_lock_owned() else {
+            let Ok(_switch) = loaded[index].begin_operation() else {
                 index += 1;
                 continue;
             };

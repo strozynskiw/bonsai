@@ -77,6 +77,9 @@ pub(crate) async fn run(
     connection: Connection,
     prompt: String,
 ) -> Result<PromptResponse, Error> {
+    // A competing prompt must not clear cancellation or consume updates from
+    // this turn. Pin the runtime until the last projected event is sent.
+    let _operation = handle.begin_operation()?;
     handle.cancelled.store(false, Ordering::Release);
     // Subscribe before admitting the message so no event of this run is missed.
     let (_, mut events) = handle.controller.subscribe().await.map_err(internal)?;
@@ -89,6 +92,11 @@ pub(crate) async fn run(
         )));
     }
     let run = command.run_id;
+    if handle.cancelled.load(Ordering::Acquire) {
+        // Cancellation may have arrived after subscribing but before the
+        // worker was admitted, when there was nothing to interrupt.
+        let _ = handle.controller.interrupt_run(handle.id, Some(&run)).await;
+    }
     let mut projector = Projector::new(&handle.display_root);
     let state = loop {
         let event = match events.recv().await {

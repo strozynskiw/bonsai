@@ -474,6 +474,15 @@ async fn cancel_stops_the_turn() -> Result<()> {
         )
         .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let busy = acp
+        .error(
+            "session/prompt",
+            json!({
+                "sessionId":session,"prompt":[{"type":"text","text":"Must not queue"}]
+            }),
+        )
+        .await?;
+    assert_eq!(busy["code"], -32600);
     let started = std::time::Instant::now();
     acp.notify("session/cancel", json!({"sessionId":session}))
         .await?;
