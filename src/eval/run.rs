@@ -1016,48 +1016,49 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
             None
         };
     let (tool_registry, planning_registry, smol_registry, subagent_runner) =
-        crate::bootstrap::build_tool_registries(crate::bootstrap::ToolRegistryDeps {
-            project_root: config.worktree_path.to_path_buf(),
-            read_tracker: read_tracker.clone(),
-            path_evidence,
-            project_info_runtime: project_info_runtime.clone(),
-            permissions,
-            domain_permissions,
-            interaction,
-            todo_store: todo_store.clone(),
-            plan_store,
-            background_tasks: background_tasks.clone(),
-            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-            background_wakes: None,
-            background_wakes_parkable: false,
-            yolo_mode: yolo_mode.clone(),
-            sandbox: crate::sandbox::CommandSandbox::disabled(),
-            workspace_locks,
-            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-            session_title: crate::bootstrap::SessionTitleToolDeps {
-                storage: config.storage.clone(),
-                active_session_id,
+        crate::tool::registry_assembly::build_tool_registries(
+            crate::tool::registry_assembly::ToolRegistryDeps {
+                project_root: config.worktree_path.to_path_buf(),
+                read_tracker: read_tracker.clone(),
+                path_evidence,
+                project_info_runtime: project_info_runtime.clone(),
+                permissions,
+                domain_permissions,
+                interaction,
+                todo_store: todo_store.clone(),
+                plan_store,
+                background_tasks: background_tasks.clone(),
+                terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
+                waits: crate::tool::waits::WaitCapability::Inline,
+                yolo_mode: yolo_mode.clone(),
+                sandbox: crate::sandbox::CommandSandbox::disabled(),
+                workspace_locks,
+                verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
+                session_title: crate::tool::registry_assembly::SessionTitleToolDeps {
+                    storage: config.storage.clone(),
+                    active_session_id,
+                },
+                skills: crate::resource::skill::shared_registry(
+                    crate::resource::skill::SkillRegistry::empty(),
+                ),
+                subagent_provider_factory: review_factory,
+                subagent_background_wake: false,
+                subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
+                custom_agents: crate::resource::agent::shared_registry(
+                    crate::resource::agent::AgentRegistry::empty(),
+                ),
+                builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(
+                ),
+                peer_bus: peer_bus.clone(),
+                memory: None,
+                mcp_tools: Vec::new(),
+                deferred_mcp: None,
+                extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
+                hooks: Arc::new(crate::hooks::HookEngine::disabled()),
+                authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
+                episode_store: episode_store.clone(),
             },
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
-            subagent_provider_factory: review_factory,
-            subagent_background_wake: false,
-            peer_wake_when_done: false,
-            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            peer_bus: peer_bus.clone(),
-            memory: None,
-            mcp_tools: Vec::new(),
-            deferred_mcp: None,
-            extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
-            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
-            episode_store: episode_store.clone(),
-        });
+        );
 
     let (tool_registry, planning_registry, smol_registry) = if config.stream.is_some() {
         (

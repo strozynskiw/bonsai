@@ -10,10 +10,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use crate::agent::WaitReason;
 use crate::interaction::{
     InteractionAnswer, InteractionOutcome, InteractionRequest, InteractionService, QuestionOption,
 };
+use crate::protocol::wait::WaitReason;
 use crate::tool::schema::{object, parse_args, string_property};
 use crate::tool::{Tool, ToolExecutionContext, ToolOutput};
 

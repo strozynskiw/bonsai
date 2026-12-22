@@ -54,9 +54,9 @@ enum SubagentWakeMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PeerWaitMode {
+enum WaitMode {
     Parkable,
-    Terminal,
+    Inline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +83,7 @@ struct RuntimeCapabilities {
     interaction: InteractionMode,
     repo_map: RepoMapMode,
     subagent_wake: SubagentWakeMode,
-    peer_wait: PeerWaitMode,
+    wait_mode: WaitMode,
     volatile_context: VolatileContextMode,
     sandbox_preferences: SandboxPreferenceMode,
     session_binding: SessionBindingMode,
@@ -96,7 +96,7 @@ impl SurfaceKind {
                 interaction: InteractionMode::Interactive,
                 repo_map: RepoMapMode::Deferred,
                 subagent_wake: SubagentWakeMode::Background,
-                peer_wait: PeerWaitMode::Parkable,
+                wait_mode: WaitMode::Parkable,
                 volatile_context: VolatileContextMode::RefreshEachTurn,
                 sandbox_preferences: SandboxPreferenceMode::PersistedInteractive,
                 session_binding: SessionBindingMode::Deferred,
@@ -105,7 +105,7 @@ impl SurfaceKind {
                 interaction: InteractionMode::Interactive,
                 repo_map: RepoMapMode::Eager,
                 subagent_wake: SubagentWakeMode::Background,
-                peer_wait: PeerWaitMode::Parkable,
+                wait_mode: WaitMode::Parkable,
                 volatile_context: VolatileContextMode::RefreshEachTurn,
                 sandbox_preferences: SandboxPreferenceMode::PersistedInteractive,
                 session_binding: SessionBindingMode::Required,
@@ -114,7 +114,7 @@ impl SurfaceKind {
                 interaction: InteractionMode::NonInteractive,
                 repo_map: RepoMapMode::Eager,
                 subagent_wake: SubagentWakeMode::Disabled,
-                peer_wait: PeerWaitMode::Terminal,
+                wait_mode: WaitMode::Inline,
                 volatile_context: VolatileContextMode::Frozen,
                 sandbox_preferences: SandboxPreferenceMode::ConfigOnly,
                 session_binding: SessionBindingMode::Required,
@@ -432,7 +432,7 @@ impl RuntimeBuilder {
 
         let episode_store =
             crate::episode::episodes_enabled().then(crate::episode::SharedEpisodeStore::default);
-        let deps = crate::bootstrap::ToolRegistryDeps {
+        let deps = crate::tool::registry_assembly::ToolRegistryDeps {
             project_root: project_root.clone(),
             read_tracker: read_tracker.clone(),
             path_evidence: path_evidence.clone(),
@@ -444,8 +444,12 @@ impl RuntimeBuilder {
             plan_store: plan_store.clone(),
             background_tasks: background_tasks.clone(),
             terminals: terminals.clone(),
-            background_wakes: Some(background_wakes.clone()),
-            background_wakes_parkable: capabilities.peer_wait == PeerWaitMode::Parkable,
+            waits: match capabilities.wait_mode {
+                WaitMode::Parkable => {
+                    crate::tool::waits::WaitCapability::Parkable(background_wakes.clone())
+                }
+                WaitMode::Inline => crate::tool::waits::WaitCapability::Inline,
+            },
             yolo_mode: yolo_mode.clone(),
             sandbox: sandbox.clone(),
             workspace_locks: crate::tool::WorkspaceLockContext::new(
@@ -462,7 +466,7 @@ impl RuntimeBuilder {
             } else {
                 crate::tool::VerificationSchedulerContext::disabled()
             },
-            session_title: crate::bootstrap::SessionTitleToolDeps {
+            session_title: crate::tool::registry_assembly::SessionTitleToolDeps {
                 storage: storage.clone(),
                 active_session_id: active_session_id.clone(),
             },
@@ -478,7 +482,6 @@ impl RuntimeBuilder {
             custom_agents: custom_agents.clone(),
             builtin_subagent_settings: builtin_subagent_settings.clone(),
             peer_bus: Some(peer_bus.clone()),
-            peer_wake_when_done: capabilities.peer_wait == PeerWaitMode::Parkable,
             memory: Some(memory.clone()),
             mcp_tools: Vec::new(),
             deferred_mcp: Some(deferred_mcp),
@@ -488,7 +491,7 @@ impl RuntimeBuilder {
             episode_store: episode_store.clone(),
         };
         let (tool_registry, planning_registry, smol_registry, subagent_runner) =
-            crate::bootstrap::build_tool_registries(deps);
+            crate::tool::registry_assembly::build_tool_registries(deps);
 
         let (provider, context_budget_tokens, prompt_estimator, model_identity) = {
             let session_store = session_store.lock().await;
@@ -702,7 +705,7 @@ mod tests {
                 interaction: InteractionMode::Interactive,
                 repo_map: RepoMapMode::Deferred,
                 subagent_wake: SubagentWakeMode::Background,
-                peer_wait: PeerWaitMode::Parkable,
+                wait_mode: WaitMode::Parkable,
                 volatile_context: VolatileContextMode::RefreshEachTurn,
                 sandbox_preferences: SandboxPreferenceMode::PersistedInteractive,
                 session_binding: SessionBindingMode::Deferred,
@@ -714,7 +717,7 @@ mod tests {
                 interaction: InteractionMode::NonInteractive,
                 repo_map: RepoMapMode::Eager,
                 subagent_wake: SubagentWakeMode::Disabled,
-                peer_wait: PeerWaitMode::Terminal,
+                wait_mode: WaitMode::Inline,
                 volatile_context: VolatileContextMode::Frozen,
                 sandbox_preferences: SandboxPreferenceMode::ConfigOnly,
                 session_binding: SessionBindingMode::Required,

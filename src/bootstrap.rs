@@ -121,10 +121,6 @@ fn refresh_live_model_caches_at_startup(
     });
 }
 
-pub(crate) use crate::tool::registry_assembly::{
-    SessionTitleToolDeps, ToolRegistryDeps, build_tool_registries,
-};
-
 fn log_loaded_session(
     registry: &ProviderRegistry,
     session_store: &SessionStore,

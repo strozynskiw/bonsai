@@ -2114,6 +2114,7 @@ mod types;
 mod usage_ledger;
 mod verification;
 
+pub use crate::protocol::wait::{PeerWait, WaitReason};
 use batching::*;
 use compaction::*;
 pub use completion::{CompletionFailureOutcome, CompletionGap, CompletionGuardFailure};
@@ -2137,9 +2138,9 @@ use types::PreparedModelRequest;
 pub use types::{
     ActiveModelIdentity, AgentRunResult, CompactionMode, CompactionReport, CompactionRequest,
     CompactionSummaryPolicy, CompactionSummarySource, ContextRewriteKind, ExecutionLane,
-    ExecutionLaneKind, ImageAttachment, InspectionBatchClass, InspectionBatchDiagnostics, PeerWait,
+    ExecutionLaneKind, ImageAttachment, InspectionBatchClass, InspectionBatchDiagnostics,
     ProviderAttemptOutcome, ProviderAttemptReport, QueuedUserMessage, QueuedUserMessageCommand,
-    UsageTotals, UsageTurn, UsageTurnStatus, UserInput, WaitReason,
+    UsageTotals, UsageTurn, UsageTurnStatus, UserInput,
 };
 pub(crate) use types::{ContextMessageSnapshot, NativeReplaySnapshot};
 use types::{context_message_seq, format_context_message_id};

@@ -3,6 +3,7 @@
 mod followup;
 mod images;
 pub mod inspection;
+pub(crate) mod wait;
 pub use followup::{FollowUpMessage, FollowUpRecovery, FollowUpState};
 pub use images::ImageReference;
 pub(crate) use images::image_message_text;

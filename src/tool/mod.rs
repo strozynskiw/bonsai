@@ -49,6 +49,7 @@ pub(crate) mod tasks;
 pub(crate) mod terminal;
 pub(crate) mod todo_write;
 mod verification_scheduler;
+pub(crate) mod waits;
 mod webfetch;
 pub(crate) mod websearch;
 mod workspace_lock;
@@ -109,9 +110,10 @@ use async_trait::async_trait;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{UsageTotals, UsageTurn, WaitReason};
+use crate::agent::{UsageTotals, UsageTurn};
 use crate::diff::FileDiff;
 use crate::output::{SharedSink, ToolExecutionStatus};
+use crate::protocol::wait::WaitReason;
 use crate::timing::{SharedTimingLedger, TimingCategory, TimingLane, TimingSpan};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

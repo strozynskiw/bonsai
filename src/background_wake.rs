@@ -908,6 +908,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_and_tasks_share_one_shot_wait_semantics() {
+        use crate::protocol::wait::WaitReason;
+        use crate::tool::{
+            ActionPolicy, Tool, ToolOutput, tasks::TasksTool, terminal::TerminalTool,
+            waits::WaitCapability,
+        };
+        for direct in [true, false] {
+            let fixture = WakeFixture::new().await;
+            let make_tool = |waits| -> Box<dyn Tool> {
+                if direct {
+                    Box::new(TerminalTool::new(
+                        fixture.terminals.clone(),
+                        ActionPolicy::testing(),
+                        waits,
+                    ))
+                } else {
+                    Box::new(TasksTool::with_subagents_and_terminals(
+                        Arc::new(BackgroundTaskRegistry::new()),
+                        Arc::new(crate::subagent::SubagentRegistry::new()),
+                        fixture.terminals.clone(),
+                        waits,
+                    ))
+                }
+            };
+            let started = fixture.start_sleep().await;
+            let id_key = if direct { "terminal_id" } else { "task_id" };
+            let args = serde_json::json!({"action":"wait",(id_key):started.id});
+            let mut inline = args.clone();
+            inline["wait_seconds"] = 0.into();
+            let inline = make_tool(WaitCapability::Inline)
+                .execute(inline)
+                .await
+                .unwrap();
+            assert!(matches!(inline, ToolOutput::UntrustedContext { .. }));
+            let tool = make_tool(WaitCapability::Parkable(fixture.coordinator.clone()));
+            let mut stale = args.clone();
+            stale["observed_version"] = u64::MAX.into();
+            assert!(matches!(
+                tool.execute(stale).await.unwrap(),
+                ToolOutput::UntrustedContext { .. }
+            ));
+            let mut unknown = args.clone();
+            unknown[id_key] = "pty-999999".into();
+            assert!(tool.execute(unknown).await.is_err());
+            let mut wakes = fixture.coordinator.subscribe();
+            let ToolOutput::WaitStarted {
+                reason: WaitReason::BackgroundWork(wait),
+                ..
+            } = tool.execute(args.clone()).await.unwrap()
+            else {
+                panic!("expected parked turn")
+            };
+            fixture.terminals.stop(&started.id).await.unwrap();
+            let wake = tokio::time::timeout(Duration::from_secs(2), wakes.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(wake.wait, wait);
+            assert!(matches!(
+                tool.execute(args).await.unwrap(),
+                ToolOutput::UntrustedContext { .. }
+            ));
+            assert!(wakes.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn process_exit_wakes_a_parked_terminal_immediately() {
         let fixture = WakeFixture::new().await;
         let started = fixture.start_terminal("sleep 0.2").await;
