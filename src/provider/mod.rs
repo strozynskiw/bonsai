@@ -1354,8 +1354,8 @@ pub(crate) fn provider_for(
     target: &RunTarget,
 ) -> Box<dyn Provider> {
     match target.transport {
-        TransportProtocol::OpenAiChat => {
-            Box::new(opencode::OpenAiCompatibleProvider::with_api_key_policy(
+        TransportProtocol::OpenAiChat => Box::new(
+            opencode::OpenAiCompatibleProvider::with_api_key_policy(
                 metadata.id.as_ref(),
                 session,
                 target,
@@ -1366,8 +1366,9 @@ pub(crate) fn provider_for(
                     | AuthRequirement::CodexCache => opencode::ApiKeyPolicy::Required,
                 },
                 metadata.capabilities,
-            ))
-        }
+            )
+            .with_auth_header(metadata.auth_header.clone()),
+        ),
         TransportProtocol::AnthropicMessages => {
             Box::new(anthropic::AnthropicCompatibleProvider::new(
                 metadata.id.as_ref(),
