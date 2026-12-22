@@ -88,13 +88,9 @@ fn start_tui_catalog(
     project_root: &std::path::Path,
     workspace_trust: &crate::workspace_trust::WorkspaceTrustGate,
 ) -> anyhow::Result<Arc<crate::model_catalog::ModelCatalog>> {
-    let workspace_trusted = matches!(
-        workspace_trust.state(),
-        crate::workspace_trust::WorkspaceTrust::Trusted
-    );
     let model_catalog = Arc::new(crate::model_catalog::load_catalog_with_builtin_fallback(
         storage.home_dir(),
-        workspace_trusted.then_some(project_root),
+        workspace_trust.admitted_project_root(project_root),
     )?);
     crate::model_catalog::spawn_models_dev_refresh(
         storage.home_dir().to_path_buf(),

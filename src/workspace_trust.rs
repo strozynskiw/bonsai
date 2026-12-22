@@ -52,6 +52,11 @@ impl WorkspaceTrustGate {
         }
     }
 
+    /// Admit project configuration only for an explicitly trusted workspace.
+    pub(crate) fn admitted_project_root<'a>(&self, root: &'a Path) -> Option<&'a Path> {
+        (self.state() == WorkspaceTrust::Trusted).then_some(root)
+    }
+
     pub(crate) fn needs_prompt(&self) -> bool {
         self.permissions.check_one(PROJECT_TRUST_PATTERN) == Permission::Ask
     }
