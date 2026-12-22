@@ -1033,58 +1033,57 @@ async fn scoped_project_info_runtime_is_per_subagent_run() {
 
 #[tokio::test]
 async fn subagent_run_registries_do_not_share_read_evidence() {
-    let project_root = tempfile::TempDir::new().unwrap();
-    let file_path = project_root.path().join("data.txt");
-    tokio::fs::write(&file_path, "one\n").await.unwrap();
-    let project_root_path = project_root.path().to_path_buf();
-    let registry_factory: SubagentToolRegistryFactory =
-        Arc::new(move |source, runtime, read_tracker| {
-            let mut registry = ToolRegistry::new();
-            for name in source.names() {
-                let tool: Arc<dyn Tool> = match name.as_str() {
-                    "project_info" => Arc::new(crate::tool::ProjectInfoTool::new(
-                        project_root_path.clone(),
-                        runtime.clone(),
-                    )),
-                    "read" => Arc::new(crate::tool::ReadTool::new(
-                        project_root_path.clone(),
-                        read_tracker.clone(),
-                    )),
-                    "write" => Arc::new(crate::tool::WriteTool::with_yolo_mode(
-                        project_root_path.clone(),
-                        read_tracker.clone(),
-                        crate::yolo::YoloMode::new(),
-                    )),
-                    _ => source.get(&name).ok_or_else(|| {
-                        anyhow!(
-                            "subagent registry entry '{name}' disappeared while preparing a run"
-                        )
-                    })?,
-                };
-                registry.register(tool);
-            }
-            Ok(Arc::new(registry))
-        });
-    let mut source = ToolRegistry::new();
-    source.register(Arc::new(DummyTool("read")));
-    source.register(Arc::new(DummyTool("write")));
-    let runner = SubagentRunner::new_with_registry_factory(
-        factory(),
-        Arc::new(source),
-        empty_sub_registry(),
-        registry_factory,
-        Arc::new(ProjectInfoRuntime::new(None)),
-        Arc::new(SubagentRegistry::new()),
-        project_root.path().to_path_buf(),
-    );
+    use crate::storage::test_utils::TestStorage;
+    use crate::tool::registry_assembly::{ToolRegistryDeps, build_tool_registries, tests::fixture};
 
+    fn child_runner(db: &TestStorage) -> SubagentRunner {
+        let (_, _, _, runner) = build_tool_registries(ToolRegistryDeps {
+            subagent_provider_factory: Some(factory()),
+            yolo_mode: crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Balanced),
+            ..fixture(db)
+        });
+        runner.unwrap()
+    }
+    let db = TestStorage::new().await;
+    tokio::fs::write(db.project_path().join("data.txt"), "one\n")
+        .await
+        .unwrap();
+    let runner = child_runner(&db);
     let (first_registry, _) = runner
-        .registry_for_run(runner.read_only_registry(), ReadTracker::new())
+        .registry_for_run(runner.full_registry(), ReadTracker::new())
         .unwrap();
     let read = first_registry.get("read").unwrap();
     read.execute(serde_json::json!({ "path": "data.txt" }))
         .await
         .unwrap();
+    assert_eq!(
+        first_registry.names().collect::<Vec<_>>(),
+        runner.full_registry().names().collect::<Vec<_>>()
+    );
+    let missing = serde_json::json!({"path":"missing.md"});
+    assert!(read.execute(missing.clone()).await.is_err());
+    assert!(matches!(
+        read.execute(missing.clone()).await.unwrap(),
+        ToolOutput::MissingPathReuse { .. }
+    ));
+    let other = TestStorage::new().await;
+    tokio::fs::write(other.project_path().join("missing.md"), "other")
+        .await
+        .unwrap();
+    let other_runner = child_runner(&other);
+    let (other_registry, _) = other_runner
+        .registry_for_run(other_runner.read_only_registry(), ReadTracker::new())
+        .unwrap();
+    assert!(other_registry.get("write").is_none());
+    assert!(matches!(
+        other_registry
+            .get("read")
+            .unwrap()
+            .execute(missing.clone())
+            .await
+            .unwrap(),
+        ToolOutput::Read { .. }
+    ));
     let write = first_registry.get("write").unwrap();
     write
         .execute(serde_json::json!({ "path": "data.txt", "content": "two\n" }))
@@ -1092,8 +1091,17 @@ async fn subagent_run_registries_do_not_share_read_evidence() {
         .unwrap();
 
     let (second_registry, _) = runner
-        .registry_for_run(runner.read_only_registry(), ReadTracker::new())
+        .registry_for_run(runner.full_registry(), ReadTracker::new())
         .unwrap();
+    let second_read = second_registry.get("read").unwrap();
+    assert!(second_read.execute(missing.clone()).await.is_err());
+    tokio::fs::write(db.project_path().join("missing.md"), "new")
+        .await
+        .unwrap();
+    assert!(matches!(
+        read.execute(missing).await.unwrap(),
+        ToolOutput::Read { .. }
+    ));
     let write = second_registry.get("write").unwrap();
     let err = write
         .execute(serde_json::json!({ "path": "data.txt", "content": "three\n" }))

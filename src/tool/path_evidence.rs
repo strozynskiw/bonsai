@@ -122,6 +122,11 @@ impl PathEvidence {
         })
     }
 
+    /// Keep the trust policy while isolating a child run's missing-path cache.
+    pub(crate) fn fork_for_root(&self, root: &Path) -> std::io::Result<Self> {
+        Self::with_git_inspection(root, self.inner.git_inspection)
+    }
+
     pub(crate) fn allows_git_inspection(&self) -> bool {
         self.inner.git_inspection == GitInspection::Enabled
     }

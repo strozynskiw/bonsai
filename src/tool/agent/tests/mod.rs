@@ -13,7 +13,7 @@ use crate::tool::{
     ParallelPolicy, ProjectInfoRuntime, ReadTracker, Tool, ToolOutput, ToolRegistry,
 };
 use crate::{agent::ExecutionLaneKind, output::SharedSink};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use async_openai::types::chat::{ChatCompletionRequestMessage, ChatCompletionTool};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;

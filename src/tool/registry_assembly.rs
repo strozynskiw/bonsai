@@ -147,26 +147,53 @@ impl ToolInstances {
     }
 }
 
+/// Bind all tracked reads to a single lane and its workspace. The parent
+/// profiles share these instances, while each child gets fresh evidence.
+struct TrackedReads {
+    read: Arc<dyn Tool>,
+    region: Arc<dyn Tool>,
+    symbol: Arc<dyn Tool>,
+    grep: Arc<dyn Tool>,
+}
+
+impl TrackedReads {
+    fn new(root: &Path, tracker: &ReadTracker, evidence: &super::PathEvidence) -> Self {
+        Self {
+            read: Arc::new(
+                ReadTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+            region: Arc::new(
+                ReadRegionTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+            symbol: Arc::new(
+                ReadSymbolTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+            grep: Arc::new(
+                GrepTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+        }
+    }
+}
+
 impl ReadOnlyCore {
-    /// Binds the tracker-independent read-only core to profile-local tools.
-    /// The descriptor table, rather than insertion order here, owns wire order.
     fn insert_into(
         &self,
         instances: &mut ToolInstances,
         project_info: Arc<dyn Tool>,
-        read: Arc<dyn Tool>,
-        read_region: Arc<dyn Tool>,
-        read_symbol: Arc<dyn Tool>,
-        grep: Arc<dyn Tool>,
+        reads: TrackedReads,
     ) {
         instances.insert(ToolFactoryKey::ProjectInfo, project_info);
-        instances.insert(ToolFactoryKey::Read, read);
+        instances.insert(ToolFactoryKey::Read, reads.read);
         instances.insert(ToolFactoryKey::Glob, self.glob.clone());
-        instances.insert(ToolFactoryKey::Grep, grep);
+        instances.insert(ToolFactoryKey::Grep, reads.grep);
         instances.insert(ToolFactoryKey::SymbolSearch, self.symbol.clone());
         instances.insert(ToolFactoryKey::Git, self.git.clone());
-        instances.insert(ToolFactoryKey::ReadRegion, read_region);
-        instances.insert(ToolFactoryKey::ReadSymbol, read_symbol);
+        instances.insert(ToolFactoryKey::ReadRegion, reads.region);
+        instances.insert(ToolFactoryKey::ReadSymbol, reads.symbol);
     }
 }
 
@@ -308,27 +335,12 @@ pub(crate) fn build_tool_registries(
         episode_store,
     } = deps;
 
-    let read_tool = Arc::new(
-        ReadTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
-    let read_region_tool = Arc::new(
-        ReadRegionTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
-    let read_symbol_tool = Arc::new(
-        ReadSymbolTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
+    let reads = TrackedReads::new(&project_root, &read_tracker, &path_evidence);
     let skill_tool = Arc::new(SkillTool::new(skills.clone()));
     let project_info_tool = Arc::new(ProjectInfoTool::new(
         project_root.clone(),
         project_info_runtime.clone(),
     ));
-    let grep_tool = Arc::new(
-        GrepTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
     let core = ReadOnlyCore {
         glob: Arc::new(
             GlobTool::new(project_root.clone()).with_path_evidence(path_evidence.clone()),
@@ -388,33 +400,11 @@ pub(crate) fn build_tool_registries(
             project_root.clone(),
             subagent_info_runtime.clone(),
         ));
-        let sub_read: Arc<dyn Tool> = Arc::new(
-            ReadTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
-        let sub_read_region: Arc<dyn Tool> = Arc::new(
-            ReadRegionTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
-        let sub_read_symbol: Arc<dyn Tool> = Arc::new(
-            ReadSymbolTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
-        let sub_grep: Arc<dyn Tool> = Arc::new(
-            GrepTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
+        let sub_reads = TrackedReads::new(&project_root, &subagent_read_tracker, &path_evidence);
         // The read-only set built-in subagents run with (and a custom agent's
         // default when it declares no `tools:`).
         let mut subagent_instances = ToolInstances::default();
-        core.insert_into(
-            &mut subagent_instances,
-            sub_project_info.clone(),
-            sub_read.clone(),
-            sub_read_region.clone(),
-            sub_read_symbol.clone(),
-            sub_grep.clone(),
-        );
+        core.insert_into(&mut subagent_instances, sub_project_info, sub_reads);
         subagent_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
         subagent_instances.insert(ToolFactoryKey::Question, question_tool.clone());
         // The full grantable set a *custom* subagent's `tools:` scopes from:
@@ -466,6 +456,7 @@ pub(crate) fn build_tool_registries(
             full_sub_registry.set_deferred_tools(deferred.clone());
         }
         let registry_factory = subagent_tool_registry_factory(SubagentToolRunDeps {
+            path_evidence: path_evidence.clone(),
             project_root: project_root.clone(),
             permissions: permissions.clone(),
             interaction: interaction.clone(),
@@ -526,12 +517,12 @@ pub(crate) fn build_tool_registries(
         .with_scoped_http(webfetch_tool.clone()),
     );
     let mut coding_instances = ToolInstances::default();
-    coding_instances.insert(ToolFactoryKey::Read, read_tool.clone());
+    coding_instances.insert(ToolFactoryKey::Read, reads.read.clone());
     mutation_tools.insert(&mut coding_instances, &read_tracker);
     coding_instances.insert(ToolFactoryKey::Bash, bash_tool.clone());
     coding_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
     coding_instances.insert(ToolFactoryKey::Glob, core.glob.clone());
-    coding_instances.insert(ToolFactoryKey::Grep, grep_tool.clone());
+    coding_instances.insert(ToolFactoryKey::Grep, reads.grep.clone());
     coding_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
     coding_instances.insert(
         ToolFactoryKey::StartNewPlan,
@@ -628,7 +619,7 @@ pub(crate) fn build_tool_registries(
     // SMOL mutations share the coding read tracker, hooks, and action policy;
     // exact-string edits replace the fragile scripted-sed rewrites small
     // models were previously steered toward.
-    smol_instances.insert(ToolFactoryKey::Read, read_tool.clone());
+    smol_instances.insert(ToolFactoryKey::Read, reads.read.clone());
     for key in [ToolFactoryKey::Write, ToolFactoryKey::Edit] {
         let tool = coding_instances
             .get(key)
@@ -656,14 +647,7 @@ pub(crate) fn build_tool_registries(
     }
 
     let mut planning_instances = ToolInstances::default();
-    core.insert_into(
-        &mut planning_instances,
-        project_info_tool,
-        read_tool,
-        read_region_tool,
-        read_symbol_tool,
-        grep_tool,
-    );
+    core.insert_into(&mut planning_instances, project_info_tool, reads);
     planning_instances.insert(ToolFactoryKey::Bash, Arc::new(bash_tool.for_planning()));
     planning_instances.insert(ToolFactoryKey::Question, question_tool);
     planning_instances.insert(ToolFactoryKey::Skill, skill_tool);
@@ -712,6 +696,7 @@ pub(crate) fn build_tool_registries(
 
 #[derive(Clone)]
 struct SubagentToolRunDeps {
+    path_evidence: super::PathEvidence,
     project_root: PathBuf,
     permissions: PermissionManager,
     interaction: Arc<crate::interaction::InteractionService>,
@@ -732,11 +717,14 @@ impl SubagentToolRunDeps {
         runtime: Arc<ProjectInfoRuntime>,
         read_tracker: ReadTracker,
     ) -> anyhow::Result<Arc<ToolRegistry>> {
+        let evidence = self.path_evidence.fork_for_root(&self.project_root)?;
+        let reads = TrackedReads::new(&self.project_root, &read_tracker, &evidence);
         let mut isolated = ToolRegistry::new();
         isolated.set_authorization_ledger(self.authorization_ledger.clone());
         for name in source.names() {
             isolated.register(self.tool_for_run(
                 &name,
+                &reads,
                 source,
                 runtime.clone(),
                 read_tracker.clone(),
@@ -748,17 +736,23 @@ impl SubagentToolRunDeps {
     fn tool_for_run(
         &self,
         name: &str,
+        reads: &TrackedReads,
         source: &ToolRegistry,
         runtime: Arc<ProjectInfoRuntime>,
         read_tracker: ReadTracker,
     ) -> anyhow::Result<Arc<dyn Tool>> {
-        let tool: Arc<dyn Tool> = match name {
-            "project_info" => Arc::new(ProjectInfoTool::new(self.project_root.clone(), runtime)),
-            "read" => Arc::new(ReadTool::new(self.project_root.clone(), read_tracker)),
-            "read_region" => Arc::new(ReadRegionTool::new(self.project_root.clone(), read_tracker)),
-            "read_symbol" => Arc::new(ReadSymbolTool::new(self.project_root.clone(), read_tracker)),
-            "grep" => Arc::new(GrepTool::new(self.project_root.clone(), read_tracker)),
-            "write" => Arc::new(
+        use ToolFactoryKey as Key;
+        let key =
+            super::profile::descriptor_for(ToolProfile::CustomSubagent, name).map(|d| d.factory);
+        let tool: Arc<dyn Tool> = match key {
+            Some(Key::ProjectInfo) => {
+                Arc::new(ProjectInfoTool::new(self.project_root.clone(), runtime))
+            }
+            Some(Key::Read) => reads.read.clone(),
+            Some(Key::ReadRegion) => reads.region.clone(),
+            Some(Key::ReadSymbol) => reads.symbol.clone(),
+            Some(Key::Grep) => reads.grep.clone(),
+            Some(Key::Write) => Arc::new(
                 WriteTool::with_hooks_and_locks(
                     self.project_root.clone(),
                     read_tracker,
@@ -769,7 +763,7 @@ impl SubagentToolRunDeps {
                 )
                 .with_memory(self.memory.clone()),
             ),
-            "apply_patch" => Arc::new(
+            Some(Key::ApplyPatch) => Arc::new(
                 ApplyPatchTool::with_hooks_and_locks(
                     self.project_root.clone(),
                     read_tracker,
@@ -780,7 +774,7 @@ impl SubagentToolRunDeps {
                 )
                 .with_memory(self.memory.clone()),
             ),
-            "edit" => Arc::new(
+            Some(Key::Edit) => Arc::new(
                 EditTool::with_hooks_and_locks(
                     self.project_root.clone(),
                     read_tracker,
@@ -791,7 +785,7 @@ impl SubagentToolRunDeps {
                 )
                 .with_memory(self.memory.clone()),
             ),
-            "bash" => Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
+            Some(Key::Bash) => Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
                 self.project_root.clone(),
                 self.permissions.clone(),
                 read_tracker,
