@@ -291,7 +291,6 @@ impl Agent {
             messages: Vec::new(),
             budget,
             context_gc_trigger_percent: builder.context_gc_trigger_percent,
-            cached_models: Vec::new(),
             transcript_logger: TranscriptLogger::from_env().map(Arc::new),
             checkpoint_logger: (builder.execution_lane.kind == ExecutionLaneKind::Parent)
                 .then(CheckpointLogger::from_env)

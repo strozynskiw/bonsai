@@ -617,7 +617,6 @@ impl Agent {
         self.caches.last_sent_prompt_estimate = None;
         self.caches.last_perf_report = None;
         self.caches.previous_request_body = None;
-        self.cached_models.clear();
     }
 
     /// Install a backup used by delegated subagents after a model request fails.

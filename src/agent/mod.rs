@@ -534,7 +534,6 @@ pub struct Agent {
     /// Full-persona pressure threshold. Defaults to the cache-preserving 75%; a
     /// guarded environment override exists only to make paired A/B runs possible.
     context_gc_trigger_percent: usize,
-    cached_models: Vec<String>,
     transcript_logger: Option<Arc<TranscriptLogger>>,
     checkpoint_logger: Option<CheckpointLogger>,
     /// Project-context block (cwd, git, steering files) appended to the persona
