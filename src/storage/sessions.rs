@@ -488,6 +488,8 @@ impl Storage {
         Self::write_run_selection(&mut connection, session_id, provider_id, model, reasoning).await
     }
 
+    /// Record model configuration with the selection itself. Only a startup
+    /// identity becomes a probe, so changing models preserves existing work.
     pub(super) async fn write_run_selection(
         connection: &mut sqlx::SqliteConnection,
         session_id: SessionId,
@@ -501,7 +503,8 @@ impl Storage {
         let result = sqlx::query(
             r#"
             UPDATE sessions
-            SET provider_id = ?, model = ?, reasoning_json = ?, updated_at_ms = ?
+            SET provider_id = ?, model = ?, reasoning_json = ?, updated_at_ms = ?,
+                kind = CASE WHEN kind = 'lifecycle_only' THEN 'provider_probe' ELSE kind END
             WHERE id = ?
             "#,
         )

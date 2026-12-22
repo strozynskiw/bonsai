@@ -1264,9 +1264,6 @@ async fn persist_provider_selection(
     let Some(selection) = selection else {
         return;
     };
-    if let Err(err) = storage.record_provider_probe(session_id).await {
-        tracing::warn!(session_id = %session_id, error = %err, "failed to classify provider probe");
-    }
     if let Err(err) = storage
         .set_session_run_selection(
             session_id,

@@ -4141,6 +4141,7 @@ async fn session_run_selection_is_persisted() {
         .unwrap();
 
     let summary = storage.session_summary(session_id).await.unwrap().unwrap();
+    assert_eq!(summary.kind, SessionKind::Task);
     assert_eq!(summary.provider_id, "anthropic");
     assert_eq!(summary.model, "claude-sonnet-4-5");
     assert_eq!(

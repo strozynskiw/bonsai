@@ -4927,6 +4927,8 @@ async fn theme_export_writes_starter_file_and_refuses_overwrite() {
 
 #[tokio::test]
 async fn model_picker_selection_preserves_agent_context() {
+    use crate::storage::SessionKind;
+
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
         .await
@@ -4981,6 +4983,16 @@ async fn model_picker_selection_preserves_agent_context() {
     }
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let mut app = app();
+    let id = storage
+        .start_lifecycle_session(
+            temp_dir.path(),
+            original.current_kind_id(),
+            &original.current_session().model,
+            original.current_session().reasoning,
+        )
+        .await
+        .unwrap();
+    app.set_session_identity(id, "workspace", "");
 
     let select = |state: &mut AppState| {
         switch_model_selection(
@@ -5009,6 +5021,10 @@ async fn model_picker_selection_preserves_agent_context() {
         .unwrap();
     app.reduce(AppAction::Core(CoreAction::Runtime(error)));
     assert_eq!(app.task_state, TaskState::Idle);
+    assert_eq!(
+        storage.session_kind(id).await.unwrap(),
+        SessionKind::LifecycleOnly
+    );
     assert!(app.transcript.iter().any(|item| matches!(item, TranscriptItem::CommandOutput{kind:CommandOutputKind::Error,text} if text.contains("binding failure"))));
     for current in [
         session_store.lock().await.clone(),
@@ -5037,6 +5053,18 @@ async fn model_picker_selection_preserves_agent_context() {
     send().await;
     assert_eq!(requests.lock().await[0].provider_id, "codex");
     select(&mut app);
+    let committed = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(committed, RuntimeEvent::Run(RunEvent::ModelCommitted { session_id, .. }) if session_id == id)
+    );
+    assert_eq!(
+        storage.session_kind(id).await.unwrap(),
+        SessionKind::ProviderProbe
+    );
+    app.reduce(AppAction::Core(CoreAction::Runtime(committed)));
     let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
         .await
         .unwrap()
