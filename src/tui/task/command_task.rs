@@ -69,7 +69,6 @@ impl TaskController {
 /// One command task retains its runtime handles through event publication.
 pub(super) struct CommandJob {
     pub(super) input: String,
-    pub(super) transcript: Vec<TranscriptItem>,
     pub(super) generation: u64,
     pub(super) deps: CommandTaskDeps,
     pub(super) runtime: Option<SessionRuntimeBudget>,
@@ -131,7 +130,6 @@ impl CommandJob {
             &mut agent,
             &mut session,
             &self.deps.project_root,
-            &self.transcript,
             self.deps.registry.clone(),
             crate::commands::CommandRuntimeContext {
                 catalog: Some(&self.deps.model_catalog),
@@ -351,7 +349,6 @@ mod tests {
         sessions.set_current_kind_id("codex");
         CommandJob {
             input: input.to_string(),
-            transcript: Vec::new(),
             generation: 71,
             runtime: None,
             deps: CommandTaskDeps {

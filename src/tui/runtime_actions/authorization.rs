@@ -211,12 +211,7 @@ pub(super) fn submit_authorize_provider_picker(
         app.credential_persistence,
         app.persona.active_persona.builtin(),
     );
-    if let Err(err) = tasks.start_command(
-        input,
-        app.transcript.to_vec(),
-        app.command_generation(),
-        command_deps,
-    ) {
+    if let Err(err) = tasks.start_command(input, app.command_generation(), command_deps) {
         app.reduce(AppAction::Core(CoreAction::Runtime(
             RuntimeEvent::TaskPanicked(err),
         )));
@@ -288,12 +283,7 @@ pub(super) fn submit_unauthorize_confirm(
         app.credential_persistence,
         app.persona.active_persona.builtin(),
     );
-    if let Err(err) = tasks.start_command(
-        input,
-        app.transcript.to_vec(),
-        app.command_generation(),
-        command_deps,
-    ) {
+    if let Err(err) = tasks.start_command(input, app.command_generation(), command_deps) {
         app.reduce(AppAction::Core(CoreAction::Runtime(
             RuntimeEvent::TaskPanicked(err),
         )));

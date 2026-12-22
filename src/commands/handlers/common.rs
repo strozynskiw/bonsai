@@ -79,7 +79,6 @@ pub(crate) async fn handle_command_with_catalog(
     agent: &mut Agent,
     session_store: &mut SessionStore,
     project_root: &Path,
-    _transcript: &[TranscriptItem],
     registry: Arc<ProviderRegistry>,
     runtime: CommandRuntimeContext<'_>,
 ) -> Result<CommandOutcome> {

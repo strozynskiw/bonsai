@@ -36,7 +36,6 @@ use crate::storage::{
 };
 use crate::subagent::SubagentRegistry;
 use crate::task_intent::TaskPromptKind;
-use crate::tui::app::TranscriptItem;
 use crate::tui::event::{
     CommandOutcomeEvent, CommandOutputEvent, ModalKind, ProviderRunSelection, RuntimeEvent, UiError,
 };
@@ -746,13 +745,11 @@ impl TaskController {
     pub fn start_command(
         &mut self,
         input: String,
-        transcript: Vec<TranscriptItem>,
         generation: u64,
         deps: CommandTaskDeps,
     ) -> Result<(), UiError> {
         let job = command_task::CommandJob {
             input,
-            transcript,
             generation,
             deps,
             runtime: self.session_runtime_budget.clone(),

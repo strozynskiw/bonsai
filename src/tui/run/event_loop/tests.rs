@@ -7084,7 +7084,6 @@ async fn authorize_command_task_opens_provider_picker() {
     tasks
         .start_command(
             "/authorize".to_string(),
-            Vec::new(),
             0,
             CommandTaskDeps {
                 agent: test_agent(Box::new(CompleteProvider)),
@@ -7142,7 +7141,6 @@ async fn authorize_command_task_opens_key_prompt_without_status_message() {
     tasks
         .start_command(
             "/authorize opencode".to_string(),
-            Vec::new(),
             0,
             CommandTaskDeps {
                 agent: test_agent(Box::new(CompleteProvider)),
@@ -7196,7 +7194,6 @@ async fn perf_command_task_opens_report_modal_without_status_message() {
     tasks
         .start_command(
             "/perf".to_string(),
-            Vec::new(),
             0,
             CommandTaskDeps {
                 agent: test_agent(Box::new(CompleteProvider)),

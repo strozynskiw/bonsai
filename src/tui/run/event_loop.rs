@@ -897,12 +897,9 @@ async fn submit_and_start_run(
             credential_persistence: app.credential_persistence,
             active_mode: app.persona.active_persona.builtin(),
         };
-        if let Err(err) = tasks.start_command(
-            input.to_string(),
-            app.transcript.to_vec(),
-            app.command_generation(),
-            command_deps,
-        ) {
+        if let Err(err) =
+            tasks.start_command(input.to_string(), app.command_generation(), command_deps)
+        {
             app.reduce(AppAction::Core(CoreAction::Runtime(
                 RuntimeEvent::TaskPanicked(err),
             )));
@@ -3170,12 +3167,7 @@ async fn start_next_deferred_command_if_idle(
                 credential_persistence: app.credential_persistence,
                 active_mode: app.persona.active_persona.builtin(),
             };
-            if let Err(err) = tasks.start_command(
-                input,
-                app.transcript.to_vec(),
-                app.command_generation(),
-                command_deps,
-            ) {
+            if let Err(err) = tasks.start_command(input, app.command_generation(), command_deps) {
                 app.reduce(AppAction::Core(CoreAction::Runtime(
                     RuntimeEvent::TaskPanicked(err),
                 )));
