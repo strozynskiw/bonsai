@@ -80,8 +80,14 @@ fn validate_tool_arguments(
     mut value: Value,
     mut repairs: Vec<RepairNote>,
 ) -> Result<Value, String> {
-    if !value.is_object() {
-        return Err(format_tool_argument_error(
+    if value.is_object() {
+        repairs.extend(repair_arguments(schema, &mut value));
+        repairs.extend(tool.coerce_arguments(&mut value));
+    }
+
+    // Tool-specific coercion can change the shape of the entire payload.
+    let object = value.as_object().ok_or_else(|| {
+        format_tool_argument_error(
             name,
             schema,
             arguments,
@@ -89,14 +95,12 @@ fn validate_tool_arguments(
                 "must be a JSON object matching the tool schema (got {})",
                 json_type_name(&value)
             ),
-            ArgumentFailure::default(),
-        ));
-    };
-
-    repairs.extend(repair_arguments(schema, &mut value));
-    repairs.extend(tool.coerce_arguments(&mut value));
-
-    let object = value.as_object().expect("checked to be an object above");
+            ArgumentFailure {
+                repairs: &repairs,
+                ..Default::default()
+            },
+        )
+    })?;
     let missing = missing_required_fields(schema, object);
     let rejected = rejected_fields(schema, object);
     if missing.is_empty() && rejected.is_empty() {
@@ -496,6 +500,35 @@ mod tests {
 
         async fn execute(&self, _args: Value) -> anyhow::Result<ToolOutput> {
             unreachable!("parse-only tests never execute the tool")
+        }
+    }
+
+    #[test]
+    fn scalar_coercion_returns_the_original_payload_and_schema_error() {
+        struct Scalar;
+        #[async_trait]
+        impl Tool for Scalar {
+            fn name(&self) -> &str {
+                "scalar"
+            }
+            fn description(&self) -> &str {
+                "parse-only"
+            }
+            fn parameters_schema(&self) -> Value {
+                RepairableTool.parameters_schema()
+            }
+            fn coerce_arguments(&self, args: &mut Value) -> Vec<RepairNote> {
+                *args = json!(false);
+                Vec::new()
+            }
+            async fn execute(&self, _: Value) -> anyhow::Result<ToolOutput> {
+                unreachable!()
+            }
+        }
+        let payload = r#"{"files":["main.rs"]}"#;
+        let error = parse_tool_arguments(&Scalar, Scalar.name(), payload).unwrap_err();
+        for detail in ["scalar", "Required fields: files", payload, "got bool"] {
+            assert!(error.contains(detail), "{error}");
         }
     }
 
