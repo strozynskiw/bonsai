@@ -157,7 +157,7 @@ fn detail_area(item: &DetailModal, area: Rect) -> Rect {
         | DetailModal::DiffPreview { .. }
         | DetailModal::Context(_)
         | DetailModal::Episodes { .. } => ModalFootprint::Wide.area(area, None),
-        DetailModal::PastePreview(_) | DetailModal::PerfReport { .. } => {
+        DetailModal::PlainText { .. } | DetailModal::PerfReport { .. } => {
             ModalFootprint::Wide.area(area, None)
         }
         DetailModal::CommandHelp => ModalFootprint::Wide.area(area, None),
@@ -393,7 +393,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::Episodes { rows, cursor } => {
             Some(max_episode_detail_scroll(modal, rows, *cursor))
         }
-        DetailModal::PastePreview(lines) => Some(paste_preview_max_scroll(modal, lines)),
+        DetailModal::PlainText { lines, .. } => Some(plain_text_max_scroll(modal, lines)),
         DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
         DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),
         DetailModal::ToolDetail { tool_id } => app.tool_activity(tool_id).map(|activity| {

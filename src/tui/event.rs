@@ -194,7 +194,10 @@ pub enum ConfirmModal {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailModal {
-    PastePreview(Vec<String>),
+    PlainText {
+        title: &'static str,
+        lines: Vec<String>,
+    },
     Help,
     CommandHelp,
     ToolDetail {

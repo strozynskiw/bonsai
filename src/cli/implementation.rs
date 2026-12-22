@@ -22,6 +22,7 @@ pub(crate) enum ResumeTarget {
 pub(crate) enum CliMode {
     /// `bonsai acp` — Agent Client Protocol v1 agent over stdio.
     Acp,
+    ExternalReview(Vec<String>),
     Serve {
         command: crate::server::config::Command,
     },
@@ -72,6 +73,16 @@ pub(crate) enum CliMode {
 }
 
 pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
+    if args.get(1).is_some_and(|arg| arg == "review") {
+        return match &args[2..] {
+            [kind, options @ ..] if kind == "external" => {
+                Ok(CliMode::ExternalReview(options.to_vec()))
+            }
+            _ => anyhow::bail!(
+                "usage: bonsai review external [reviewer-id] [--scope changes|staged|last] [--approve CODE] [--question TEXT]"
+            ),
+        };
+    }
     if args.get(1).is_some_and(|arg| arg == "acp") {
         return match &args[2..] {
             [] => Ok(CliMode::Acp),
@@ -1063,6 +1074,7 @@ Usage:
   bonsai web [--no-open] [serve options]   serve the web UI and open the browser already signed in
   bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts|providers] [--session <id>] | token revoke <id>
   bonsai acp                   Agent Client Protocol (v1) agent over stdio, for editors such as Zed
+  bonsai review external [id]  Preview an isolated, read-only ACP review
 
 Install from source:
   cargo install --git https://github.com/strozynskiw/bonsai --locked

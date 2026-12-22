@@ -907,7 +907,7 @@ fn spawn_cancellation_watchers(
 }
 
 #[cfg(unix)]
-async fn wait_for_sigterm() {
+pub(crate) async fn wait_for_sigterm() {
     match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
         Ok(mut signal) => {
             let _ = signal.recv().await;
@@ -920,7 +920,7 @@ async fn wait_for_sigterm() {
 }
 
 #[cfg(not(unix))]
-async fn wait_for_sigterm() {
+pub(crate) async fn wait_for_sigterm() {
     std::future::pending::<()>().await;
 }
 

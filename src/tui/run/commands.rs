@@ -2318,6 +2318,10 @@ mod tests {
             );
         }
         assert_eq!(idle_signature("/models"), Some(("/model", "", false)));
+        assert_eq!(
+            idle_signature("/review external local --scope staged"),
+            Some(("/review", "external local --scope staged", false))
+        );
         assert_eq!(idle_signature("/retry f"), Some(("/retry", "f", true)));
         assert_eq!(idle_signature("/retry\tf"), Some(("/retry", "f", true)));
         for input in [

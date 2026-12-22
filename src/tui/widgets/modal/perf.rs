@@ -12,21 +12,27 @@ pub(super) fn render_perf_report(
     render_text_report(f, area, app, title, perf_report_lines(lines));
 }
 
-fn paste_preview_lines(lines: &[String]) -> Vec<Line<'static>> {
+fn plain_text_lines(lines: &[String]) -> Vec<Line<'static>> {
     lines.iter().cloned().map(Line::from).collect()
 }
 
-pub(super) fn paste_preview_max_scroll(area: Rect, lines: &[String]) -> u16 {
+pub(super) fn plain_text_max_scroll(area: Rect, lines: &[String]) -> u16 {
     scrollable_modal_max_scroll(
         area,
         &[],
         &[footer_hint_line(SCROLL_CLOSE)],
-        &paste_preview_lines(lines),
+        &plain_text_lines(lines),
     )
 }
 
-pub(super) fn render_paste_preview(f: &mut Frame, area: Rect, app: &AppState, lines: &[String]) {
-    render_text_report(f, area, app, "Paste preview", paste_preview_lines(lines));
+pub(super) fn render_plain_text(
+    f: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    title: &str,
+    lines: &[String],
+) {
+    render_text_report(f, area, app, title, plain_text_lines(lines));
 }
 
 fn render_text_report(

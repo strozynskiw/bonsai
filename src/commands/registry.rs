@@ -1397,17 +1397,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/review",
-        description: "Review pending changes",
-        usage_hint: None,
+        description: "Review pending changes or ask an external ACP reviewer",
+        usage_hint: Some("[external <id>]"),
         surface: tui_only_no_args(
             "/review is a TUI command — type /review inside the bonsai TUI to review pending changes.",
         ),
         submit: None,
-        idle: &[IdleRoute {
-            grammar: IdleGrammar::Exact,
-            handler: idle_commands::review,
-            work: IdleWork::Model,
-        }],
+        idle: &[
+            IdleRoute {
+                grammar: IdleGrammar::Exact,
+                handler: idle_commands::review,
+                work: IdleWork::Model,
+            },
+            IdleRoute {
+                grammar: IdleGrammar::TrimmedArguments,
+                handler: idle_commands::external_review,
+                work: IdleWork::Local,
+            },
+        ],
         busy_read: None,
         busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
             busy_commands::review,

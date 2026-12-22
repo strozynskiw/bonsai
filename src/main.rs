@@ -90,9 +90,12 @@ fn main() -> anyhow::Result<()> {
     macos_sigbus::guard_executable_faults()?;
     startup::process_started();
     let args: Vec<String> = std::env::args().collect();
+    acp::external::pin_operator_paths();
     // A long-lived desktop shell must not inherit the first folder's
     // .env (including its Bonsai home and provider URLs) for every window.
-    if args.get(1).is_none_or(|arg| arg != "ui")
+    if args
+        .get(1)
+        .is_none_or(|arg| !matches!(arg.as_str(), "ui" | "review"))
         && dotenv_enabled(std::env::var("BONSAI_DOTENV").ok().as_deref())
     {
         let _ = dotenvy::dotenv();
@@ -106,6 +109,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     match cli_mode {
+        CliMode::ExternalReview(args) => block_on_with_shutdown(acp::external::run_cli(args))?,
         CliMode::Acp => {
             logging::init_headless_tracing();
             block_on_with_shutdown(acp::run())?

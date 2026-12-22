@@ -745,13 +745,6 @@ impl TaskController {
         generation: u64,
         deps: CommandTaskDeps,
     ) -> Result<(), UiError> {
-        if self.active.is_some() {
-            return Err(UiError::new(
-                "Task already running",
-                "Wait for the current task to finish before starting another one.",
-            ));
-        }
-
         let job = command_task::CommandJob {
             input,
             transcript,
@@ -759,8 +752,20 @@ impl TaskController {
             deps,
             runtime: self.session_runtime_budget.clone(),
         };
-        let sender = self.sender.clone();
-        let handle = tokio::spawn(job.run(sender));
+        self.spawn_command(job.run(self.sender.clone()))
+    }
+
+    fn spawn_command(
+        &mut self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Result<(), UiError> {
+        if self.active.is_some() {
+            return Err(UiError::new(
+                "Task already running",
+                "Wait for the current task to finish before starting another one.",
+            ));
+        }
+        let handle = tokio::spawn(work);
 
         self.active = Some(ActiveTask {
             started_at: Instant::now(),

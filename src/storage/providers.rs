@@ -183,6 +183,25 @@ impl Storage {
         crate::run_budget::RunBudget::from_json(&value)
     }
 
+    /// Read the operator's limits for a standalone review without starting a
+    /// session, migrating storage or running startup recovery.
+    pub(crate) async fn read_run_budget(path: &Path) -> Result<crate::run_budget::RunBudget> {
+        use sqlx::Connection;
+        if !path.try_exists()? {
+            return Ok(crate::run_budget::RunBudget::soft_alert_defaults());
+        }
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT value FROM user_preferences WHERE key = 'run_budget_json'")
+                .fetch_optional(&mut connection)
+                .await?;
+        value.as_deref().map_or_else(
+            || Ok(crate::run_budget::RunBudget::soft_alert_defaults()),
+            crate::run_budget::RunBudget::from_json,
+        )
+    }
+
     pub(crate) async fn set_run_budget(&self, budget: crate::run_budget::RunBudget) -> Result<()> {
         let value = budget.validate()?.to_json()?;
         self.set_preference("run_budget_json", &value).await

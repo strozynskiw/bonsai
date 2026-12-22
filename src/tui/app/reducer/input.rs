@@ -122,7 +122,10 @@ fn preview_paste(app: &mut AppState) {
     }
     if !lines.is_empty() {
         app.open_modal(
-            ModalKind::Detail(DetailModal::PastePreview(lines)),
+            ModalKind::Detail(DetailModal::PlainText {
+                title: "Paste preview",
+                lines,
+            }),
             ModalReturn::Caller,
         );
     }

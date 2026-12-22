@@ -199,6 +199,43 @@ pub(crate) fn review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFut
     })
 }
 
+/// Run as a cancellable local command, outside the agent's message loop.
+pub(crate) fn external_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let IdleContext {
+            app,
+            tasks,
+            deps,
+            argument,
+            ..
+        } = context;
+        let mut words = argument.split_whitespace();
+        if words.next() != Some("external") {
+            push_command_message(
+                app,
+                CommandOutputKind::Error,
+                "Use /review or /review external [reviewer-id].",
+            );
+            return;
+        }
+        let args = words.map(str::to_owned).collect();
+        match tasks.start_external_review(
+            args,
+            app.command_generation(),
+            deps.agent.clone(),
+            deps.sink.clone(),
+            deps.project_root.clone(),
+        ) {
+            Ok(()) => app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                TaskState::Command,
+            ))),
+            Err(error) => app.reduce(AppAction::Core(CoreAction::Runtime(
+                RuntimeEvent::TaskPanicked(error),
+            ))),
+        };
+    })
+}
+
 #[cfg(unix)]
 /// Execute the registered rewind command.
 pub(crate) fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {

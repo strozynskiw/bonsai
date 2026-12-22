@@ -7,6 +7,7 @@
 //! dispatch loop is blocked while a handler runs and `session/cancel` must
 //! still get through mid-turn.
 
+pub(crate) mod external;
 mod mcp;
 mod permission;
 pub(crate) mod projection;

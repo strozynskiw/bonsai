@@ -559,7 +559,7 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         DetailModal::ApiKeyPrompt { provider_id, .. } => api_key_hints(app, provider_id),
         DetailModal::Help => HELP_KEYS_HINTS,
         DetailModal::CommandHelp => COMMAND_HELP_HINTS,
-        DetailModal::PastePreview(_) | DetailModal::PerfReport { .. } => SCROLL_CLOSE,
+        DetailModal::PlainText { .. } | DetailModal::PerfReport { .. } => SCROLL_CLOSE,
         DetailModal::ToolDetail { tool_id } => {
             if app
                 .tool_activity(tool_id)

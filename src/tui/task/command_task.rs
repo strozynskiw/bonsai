@@ -4,6 +4,68 @@ use crate::commands::{CommandMessage, CommandOutcome};
 use crate::tui::event::CommandEvent;
 use crate::tui::event::{DetailModal, ManagerModal, PickerModal};
 
+impl TaskController {
+    /// Keep the preview and untrusted findings in a scrollable, transient report.
+    pub(in crate::tui) fn start_external_review(
+        &mut self,
+        args: Vec<String>,
+        generation: u64,
+        agent: Arc<tokio::sync::Mutex<Agent>>,
+        sink: SharedSink,
+        root: PathBuf,
+    ) -> Result<(), UiError> {
+        use crate::acp::external;
+        let sender = self.sender.clone();
+        self.spawn_command(async move {
+            let result = async {
+                if !args.is_empty() {
+                    let agent = agent.lock().await;
+                    anyhow::ensure!(
+                        agent.workspace_trust() == crate::workspace_trust::WorkspaceTrust::Trusted,
+                        "external review requires a trusted workspace"
+                    );
+                    external::check_session(&agent.session_budget_usage())?;
+                }
+                external::execute(
+                    &root,
+                    &args,
+                    tokio_util::sync::CancellationToken::new(),
+                    |text| sink.transient_status(text),
+                )
+                .await
+            }
+            .await;
+            let (messages, open_modal) = match result {
+                Ok(report) => (
+                    Vec::new(),
+                    Some(ModalKind::Detail(DetailModal::PlainText {
+                        title: report.title,
+                        lines: report.body.lines().map(str::to_owned).collect(),
+                    })),
+                ),
+                Err(error) => (
+                    vec![CommandOutputEvent {
+                        kind: crate::tui::event::CommandOutputKind::Error,
+                        text: format!("External review failed — {error:#}"),
+                    }],
+                    None,
+                ),
+            };
+            let _ = sender.send(RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+                CommandOutcomeEvent::Applied {
+                    generation: Some(generation),
+                    clear_transcript: false,
+                    messages,
+                    provider: None,
+                    context_report: None,
+                    quit: false,
+                    open_modal,
+                },
+            ))));
+        })
+    }
+}
+
 /// One command task retains its runtime handles through event publication.
 pub(super) struct CommandJob {
     pub(super) input: String,

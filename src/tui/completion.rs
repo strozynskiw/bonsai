@@ -229,6 +229,7 @@ fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
             ["preview", "target=", "provider", "deterministic"],
         ),
         "/copy" => literal_arg_completion(cmd, &lower, "scope", ["all"]),
+        "/review" => literal_arg_completion(cmd, &lower, "reviewer", ["external"]),
         "/goal" => literal_arg_completion(
             cmd,
             &lower,
@@ -1141,6 +1142,7 @@ mod tests {
             "/pure",
             "/resume",
             "/retry",
+            "/review",
             "/sandbox",
             "/sessions",
             "/self-review",

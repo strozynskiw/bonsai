@@ -251,7 +251,7 @@ fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState)
             render_context(f, modal, app, report)
         }
         DetailModal::Episodes { rows, cursor } => render_episodes(f, modal, app, rows, *cursor),
-        DetailModal::PastePreview(lines) => render_paste_preview(f, modal, app, lines),
+        DetailModal::PlainText { title, lines } => render_plain_text(f, modal, app, title, lines),
         DetailModal::PerfReport { title, lines } => render_perf_report(f, modal, app, title, lines),
         DetailModal::ToolDetail { tool_id } => render_tool_detail(f, modal, app, tool_id),
         DetailModal::BlockDetail { item_index } => render_block_detail(f, modal, app, *item_index),

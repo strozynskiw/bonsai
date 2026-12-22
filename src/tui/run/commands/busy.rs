@@ -365,7 +365,15 @@ pub(crate) fn theme<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutu
 /// Execute the registered review command.
 pub(crate) fn review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let BusyContext { app, .. } = context;
+        let BusyContext { app, input, .. } = context;
+        if input.trim() != "/review" {
+            push_command_message(
+                app,
+                CommandOutputKind::Error,
+                "External reviews require an idle agent.",
+            );
+            return;
+        }
 
         app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ReviewScopePicker { cursor: 0 },
