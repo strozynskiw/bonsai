@@ -1,4 +1,8 @@
 //! Experimental transport projections, independent of provider/TUI wire formats.
+use crate::protocol::diagnostics::{
+    EXECUTION_FAILED_CODE, EXECUTION_FAILED_MESSAGE, without_error_diagnostics,
+};
+#[cfg(test)]
 use std::borrow::Cow;
 
 use super::sink::SessionEvent;
@@ -6,30 +10,10 @@ use crate::interaction::{
     EscalationDecision as E, InteractionAnswer, InteractionOutcome as O, InteractionRequest as R,
     PermissionDecision as P,
 };
+#[cfg(test)]
 use crate::protocol::{CommandOutputKind, TranscriptError, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-pub(crate) const EXECUTION_FAILED_CODE: &str = "execution_failed";
-pub(crate) const EXECUTION_FAILED_MESSAGE: &str = "Execution failed; inspect local diagnostics";
-
-/// Keep internal diagnostics out of every browser transcript projection.
-/// Other entries stay borrowed so exports retain their inspection evidence.
-pub(crate) fn without_error_diagnostics(item: &TranscriptItem) -> Cow<'_, TranscriptItem> {
-    match item {
-        TranscriptItem::Error { .. }
-        | TranscriptItem::CommandOutput {
-            kind: CommandOutputKind::Error,
-            ..
-        } => Cow::Owned(TranscriptItem::Error {
-            error: TranscriptError {
-                title: EXECUTION_FAILED_CODE.into(),
-                detail: EXECUTION_FAILED_MESSAGE.into(),
-            },
-        }),
-        _ => Cow::Borrowed(item),
-    }
-}
 
 pub(crate) fn interaction(request: &R) -> Value {
     let permissions = [

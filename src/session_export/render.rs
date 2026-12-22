@@ -57,7 +57,7 @@ fn prepare(transcript: &[TranscriptItem], options: ExportOptions) -> Vec<Cow<'_,
             _ => match options.diagnostics {
                 DiagnosticsInclusion::Include => Cow::Borrowed(item),
                 DiagnosticsInclusion::Omit => {
-                    crate::server::contract::without_error_diagnostics(item)
+                    crate::protocol::diagnostics::without_error_diagnostics(item)
                 }
             },
         })

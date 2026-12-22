@@ -90,7 +90,7 @@ impl TurnExecution<'_> {
         {
             tracing::warn!(error = %crate::redact::redact(&format!("{error:#}")), "server execution failed");
             self.sink
-                .error(crate::server::contract::EXECUTION_FAILED_MESSAGE);
+                .error(crate::protocol::diagnostics::EXECUTION_FAILED_MESSAGE);
         }
         let mut transcript = self.sink.transcript();
         transcript.push(crate::protocol::TranscriptItem::CompletionReport(Box::new(

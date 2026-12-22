@@ -1,5 +1,6 @@
 //! Experimental surface-neutral durable transcript contracts, not a public wire API.
 
+pub(crate) mod diagnostics;
 mod followup;
 mod images;
 pub mod inspection;
