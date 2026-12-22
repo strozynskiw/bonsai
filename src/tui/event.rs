@@ -791,6 +791,16 @@ pub struct ProviderRunSelection {
     pub reasoning: ReasoningSelection,
 }
 
+impl From<&crate::session::SessionStore> for ProviderRunSelection {
+    fn from(store: &crate::session::SessionStore) -> Self {
+        Self {
+            provider: store.provider_label().to_owned(),
+            model: store.current_session().model.clone(),
+            reasoning: store.current_session().reasoning,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     AssistantDelta(String),

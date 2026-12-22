@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::model_catalog::{ConnectionId, ModelCatalog, connection_id_for_provider_id};
-pub(crate) use crate::model_resolution::{ResolvedModelSelection, resolve_model_selection};
 use crate::provider::AuthRequirement;
 
 const LIVE_MODEL_CACHE_TTL: Duration = Duration::from_secs(300);

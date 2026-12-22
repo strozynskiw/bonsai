@@ -43,22 +43,19 @@ pub(in crate::commands) fn model<'a>(context: SharedCommandContext<'a>) -> Comma
             session_store,
             registry,
             runtime,
-            parsed,
             ..
         } = context;
-        let ParsedCommand { arg, .. } = parsed;
-        let catalog = runtime.catalog;
         let mut outcome = CommandOutcome::default();
-        handle_model(
-            arg,
-            agent,
-            session_store,
-            &registry,
-            catalog,
-            runtime.active_mode,
-            &mut outcome,
-        )
-        .await?;
+        if let Some(notice) = runtime
+            .catalog
+            .and_then(ModelCatalog::models_dev_refresh_notice)
+        {
+            outcome.messages.push(status(notice));
+        }
+        match open_model_picker(&registry, session_store, agent, None, runtime.catalog).await? {
+            ModelPickerOutcome::Open => outcome.modal = Some(CommandModalRequest::ModelPicker),
+            ModelPickerOutcome::Rejected(message) => outcome.messages.push(message),
+        }
         Ok(outcome)
     })
 }

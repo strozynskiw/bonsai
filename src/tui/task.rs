@@ -163,49 +163,76 @@ pub(crate) struct PersonaModelDeps {
     pub(crate) custom_agents: crate::resource::agent::SharedAgentRegistry,
 }
 
-/// Apply the model the persona wants (per-mode entry or custom-agent `model:`)
-/// to the session + agent when it differs from the current target, persisting
-/// the session. Returns the applied selection for UI mirrors; `None` when
-/// nothing changed (no entry, unresolvable, or already current). Lock order:
-/// session_store before agent (the canonical order).
+/// Resolve exactly once at admission. A retry overrides the persona for
+/// this dispatch and never changes the persona's saved model binding.
+async fn apply_run_model(
+    deps: &PersonaModelDeps,
+    persona: &crate::agent::ActivePersona,
+    retry: Option<&crate::model_role::ModelShortcutSelection>,
+) -> anyhow::Result<Option<ProviderRunSelection>> {
+    use crate::commands::model_switch::{
+        PreparedSelection, desired_persona_model_input, resolve_model_input_with_reasoning,
+    };
+    let session = deps.session_store.clone().lock_owned().await;
+    let catalog = Some(deps.model_catalog.as_ref());
+    let (model, reasoning) = if let Some(shortcut) = retry {
+        (
+            crate::model_resolution::ResolvedModelSelection::from(shortcut),
+            shortcut.reasoning,
+        )
+    } else {
+        let Some(input) = desired_persona_model_input(persona, &session, &deps.custom_agents)
+        else {
+            return Ok(None);
+        };
+        let Some(target) =
+            resolve_model_input_with_reasoning(&deps.registry, &session, catalog, &input)
+        else {
+            return Ok(None);
+        };
+        target
+    };
+    if retry.is_none() && model.matches_active(&session, &deps.registry, catalog, reasoning) {
+        return Ok(None);
+    }
+    let selection =
+        PreparedSelection::new(&deps.registry, &session, catalog, &model, reasoning, None)?;
+    let next = ProviderRunSelection::from(selection.candidate());
+    commit_selection(session, deps.agent.clone(), selection).await?;
+    Ok(Some(next))
+}
+
 pub(crate) async fn apply_persona_model(
     deps: &PersonaModelDeps,
     persona: &crate::agent::ActivePersona,
 ) -> Option<ProviderRunSelection> {
-    // One session acquisition covers both the desired-input read and the
-    // apply, so the input can't go stale between a read and a re-lock.
-    let mut session = deps.session_store.lock().await;
-    let desired = crate::commands::model_switch::desired_persona_model_input(
-        persona,
-        &session,
-        &deps.custom_agents,
-    )?;
-    let mut agent = deps.agent.lock().await;
-    let (model, reasoning) = crate::commands::model_switch::apply_model_input_if_different(
-        &deps.registry,
-        &mut session,
-        Some(&deps.model_catalog),
-        &mut agent,
-        &desired,
-    )?;
-    // Persist a clone after dropping the locks — the same idiom as
-    // `switch_model_selection`. Safe because callers are serialized: the
-    // dispatch path runs under the TaskController's single-active-task slot
-    // and the idle path is busy-guarded, so nothing mutates the live session
-    // between the clone and the save. Re-check if that invariant ever
-    // relaxes.
-    let snapshot = session.clone();
-    drop(agent);
-    drop(session);
-    tracing::info!(persona = ?persona, model = %model, "applied persona model");
-    if let Err(err) = snapshot.save_async().await {
-        tracing::warn!(%err, "failed to persist persona model switch");
+    match apply_run_model(deps, persona, None).await {
+        Ok(selection) => selection,
+        Err(err) => {
+            tracing::warn!(%err, "failed to persist persona model switch");
+            None
+        }
     }
-    Some(ProviderRunSelection {
-        provider: snapshot.provider_label().to_string(),
-        model,
-        reasoning,
+}
+
+/// Once persistence starts, the commit owns the session guard until both
+/// mirrors are current. Aborting a command only detaches its waiter. The
+/// provider cannot change between a successful save and installation.
+pub(in crate::tui) async fn commit_selection(
+    mut session: tokio::sync::OwnedMutexGuard<SessionStore>,
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    selection: crate::commands::model_switch::PreparedSelection,
+) -> anyhow::Result<(
+    tokio::sync::OwnedMutexGuard<SessionStore>,
+    crate::agent::ContextReport,
+)> {
+    tokio::spawn(async move {
+        selection.save().await?;
+        let mut agent = agent.lock().await;
+        selection.install(&mut session, &mut agent);
+        Ok((session, agent.context_report()))
     })
+    .await?
 }
 
 pub struct TaskController {
@@ -1491,6 +1518,19 @@ fn perf_report_title(input: &str) -> Option<&'static str> {
         Some("/cost") => Some("Usage"),
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub(super) async fn fail_model_save(storage: &Storage) {
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_binding BEFORE INSERT ON user_preferences
+            WHEN NEW.key = 'mode_models_json' BEGIN SELECT RAISE(ABORT, 'binding failure'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 #[cfg(test)]

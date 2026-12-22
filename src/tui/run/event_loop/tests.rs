@@ -4948,7 +4948,24 @@ async fn model_picker_selection_preserves_agent_context() {
     let session_store = Arc::new(Mutex::new(
         SessionStore::load_with_storage(&storage).await.unwrap(),
     ));
-    let agent = test_agent(Box::new(CompleteProvider));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(ProviderRegistry::new(vec![
+        Arc::new(RecordingProviderFactory::new("codex", requests.clone())),
+        Arc::new(RecordingProviderFactory::new("anthropic", requests.clone())),
+    ]));
+    let catalog = test_model_catalog();
+    let original = session_store.lock().await.clone();
+    let target = crate::model_resolution::run_target_for_current_model_with_catalog(
+        &registry,
+        &original,
+        Some(&catalog),
+    );
+    let agent = test_agent(
+        registry
+            .lookup("codex")
+            .unwrap()
+            .build_target(original.current_session(), &target),
+    );
     {
         let mut guard = agent.lock().await;
         guard
@@ -4965,23 +4982,61 @@ async fn model_picker_selection_preserves_agent_context() {
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let mut app = app();
 
-    switch_model_selection(
-        ModelSelection {
-            provider_id: "anthropic".to_string(),
-            connection_id: "anthropic".to_string(),
-            model_id: Some("anthropic/claude-sonnet-4-5".to_string()),
-            model: "claude-sonnet-4-5".to_string(),
-            selection_input: Some("anthropic:claude-sonnet-4-5".to_string()),
-            reasoning: crate::provider::ReasoningSelection::default(),
-        },
-        &mut app,
-        agent.clone(),
-        session_store,
-        Arc::new(ProviderRegistry::default_registry()),
-        Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
-        sender,
-    );
+    let select = |state: &mut AppState| {
+        switch_model_selection(
+            ModelSelection {
+                provider_id: "anthropic".to_string(),
+                connection_id: "anthropic".to_string(),
+                model_id: Some("anthropic/claude-sonnet-4-5".to_string()),
+                model: "claude-sonnet-4-5".to_string(),
+                selection_input: Some("anthropic:claude-sonnet-4-5".to_string()),
+                reasoning: crate::provider::ReasoningSelection::default(),
+            },
+            state,
+            agent.clone(),
+            session_store.clone(),
+            registry.clone(),
+            catalog.clone(),
+            sender.clone(),
+        )
+    };
 
+    crate::tui::task::fail_model_save(&storage).await;
+    select(&mut app);
+    let error = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    app.reduce(AppAction::Core(CoreAction::Runtime(error)));
+    assert_eq!(app.task_state, TaskState::Idle);
+    assert!(app.transcript.iter().any(|item| matches!(item, TranscriptItem::CommandOutput{kind:CommandOutputKind::Error,text} if text.contains("binding failure"))));
+    for current in [
+        session_store.lock().await.clone(),
+        SessionStore::load_with_storage(&storage).await.unwrap(),
+    ] {
+        assert_eq!(
+            current.current_model_selection_input(),
+            original.current_model_selection_input()
+        );
+    }
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query("DROP TRIGGER reject_binding")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let send = || async {
+        Box::pin(agent.lock().await.run(
+            "check installed provider",
+            tokio_util::sync::CancellationToken::new(),
+            Arc::new(NullSink),
+        ))
+        .await
+        .unwrap();
+    };
+    send().await;
+    assert_eq!(requests.lock().await[0].provider_id, "codex");
+    select(&mut app);
     let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
         .await
         .unwrap()
@@ -4998,6 +5053,18 @@ async fn model_picker_selection_preserves_agent_context() {
             text,
         } if text.starts_with("Model set to ")
     )));
+    send().await;
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].provider_id, "anthropic");
+    drop(requests);
+    assert_eq!(
+        SessionStore::load_with_storage(&storage)
+            .await
+            .unwrap()
+            .current_kind_id(),
+        "anthropic"
+    );
     let context_report = agent.lock().await.context_report();
     assert!(
         context_report

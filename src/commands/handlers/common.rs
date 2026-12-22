@@ -8,7 +8,6 @@ use crate::commands::config_cmd::{
     ConfigCommandRequest, config_edit_message, format_config_diagnostics, format_config_view,
     parse_config_command,
 };
-use crate::commands::context_window_downgrade_warning;
 use crate::commands::handlers::headless::unsupported_tui_feature;
 use crate::commands::hooks_cmd::{apply_hooks_command, parse_hooks_command};
 use crate::commands::mcp_cmd::parse_mcp_command;
@@ -20,8 +19,7 @@ use crate::commands::metadata::{CommandSurface, command_surface};
 use crate::commands::parse_command;
 use crate::commands::providers::{
     ModelPickerOutcome, authorization_input_for_provider, authorize_provider_choices,
-    open_model_picker, resolve_model_selection, resolve_provider, unauthorize_provider_choices,
-    unknown_provider_error,
+    open_model_picker, resolve_provider, unauthorize_provider_choices, unknown_provider_error,
 };
 use crate::commands::sandbox::{sandbox_net_message, sandbox_set_message};
 use crate::commands::self_review::{
@@ -32,8 +30,6 @@ use crate::commands::smol::{parse_smol_command, smol_set_message, smol_status_me
 use crate::commands::yolo::{YoloCommandRequest, parse_yolo_command};
 use crate::memory::entry::{MemoryEntryType, MemoryTier};
 use crate::model_catalog::ModelCatalog;
-use crate::model_resolution::context_window_for_current_model_with_catalog;
-use crate::model_role::{ModelShortcutKey, resolve_model_shortcut};
 use crate::resource::agent::AgentRegistry;
 use crate::resource::skill::{SkillRegistry, SkillScope};
 use crate::tool::ApprovalLevel;
@@ -82,6 +78,19 @@ pub(crate) async fn handle_command_with_catalog(
     registry: Arc<ProviderRegistry>,
     runtime: CommandRuntimeContext<'_>,
 ) -> Result<CommandOutcome> {
+    if let Some(command) = super::super::model_switch::ModelCommand::parse(input) {
+        let (outcome, selection) = command.prepare(
+            registry.as_ref(),
+            session_store,
+            runtime.catalog,
+            runtime.active_mode,
+        )?;
+        if let Some(selection) = selection {
+            selection.save().await?;
+            selection.install(session_store, agent);
+        }
+        return Ok(outcome);
+    }
     let context = SharedCommandContext {
         input,
         parsed: parse_command(input),
@@ -101,11 +110,6 @@ pub(crate) async fn handle_command_with_catalog(
         && let Some(handler) = spec.shared_handler()
     {
         return handler(context).await;
-    }
-    if context.parsed.parts.len() == 1
-        && let Some(key) = ModelShortcutKey::from_command(command)
-    {
-        return shortcut(context, key).await;
     }
     fallback(context).await
 }
@@ -139,24 +143,6 @@ pub(in crate::commands) fn fallback<'a>(context: SharedCommandContext<'a>) -> Co
         }
         Ok(outcome)
     })
-}
-
-async fn shortcut(
-    context: SharedCommandContext<'_>,
-    key: ModelShortcutKey,
-) -> Result<CommandOutcome> {
-    let mut outcome = CommandOutcome::default();
-    apply_shortcut_command(
-        key,
-        context.agent,
-        context.session_store,
-        &context.registry,
-        context.runtime.catalog,
-        context.runtime.active_mode,
-        &mut outcome,
-    )
-    .await?;
-    Ok(outcome)
 }
 
 async fn handle_authorize(
@@ -301,143 +287,6 @@ async fn handle_unauthorize(
         outcome.messages.push(status(
             "Codex auth cache was not removed from ~/.codex/auth.json".to_string(),
         ));
-    }
-    Ok(())
-}
-
-/// Switch the live model + reasoning to the model bound to `key`, persisting
-/// the change and rebuilding the agent's provider.
-async fn apply_shortcut_command(
-    key: ModelShortcutKey,
-    agent: &mut Agent,
-    session_store: &mut SessionStore,
-    registry: &Arc<ProviderRegistry>,
-    catalog: Option<&ModelCatalog>,
-    active_mode: Option<crate::agent::AgentMode>,
-    outcome: &mut CommandOutcome,
-) -> Result<()> {
-    let Some(shortcut_selection) = resolve_model_shortcut(registry, session_store, catalog, key)
-    else {
-        let command = key.as_command();
-        let mut suggestions = crate::commands::metadata::COMMANDS
-            .iter()
-            .map(|metadata| metadata.name)
-            .collect::<Vec<_>>();
-        suggestions.sort_by_key(|name| {
-            (
-                !name.starts_with(&command),
-                strsim::levenshtein(name, &command),
-                *name,
-            )
-        });
-        suggestions.truncate(3);
-        outcome.messages.push(error(format!(
-            "No model shortcut assigned to {command}. Try {}. To assign it, open /model and press {} on a model in the Reasoning pane.",
-            suggestions.join(", "),
-            key.as_char()
-        )));
-        return Ok(());
-    };
-    let selection = ResolvedModelSelection::from(&shortcut_selection);
-    let old_context_window =
-        context_window_for_current_model_with_catalog(registry, session_store, catalog) as usize;
-    let previous_selection = session_store.current_model_selection_input();
-    apply_model_selection(
-        registry,
-        session_store,
-        catalog,
-        &selection,
-        shortcut_selection.reasoning,
-    );
-    record_active_mode_model(session_store, active_mode, previous_selection);
-    let new_context_window =
-        context_window_for_current_model_with_catalog(registry, session_store, catalog) as usize;
-    session_store.save_async().await?;
-    rebuild_agent_provider(agent, registry, session_store, catalog);
-    outcome.messages.push(status(format!(
-        "Model set to {} ({}, reasoning: {})",
-        selection.model,
-        key.as_command(),
-        shortcut_selection.reasoning
-    )));
-    if let Some(warning) = context_window_downgrade_warning(old_context_window, new_context_window)
-    {
-        outcome.messages.push(status(warning));
-    }
-    Ok(())
-}
-
-async fn handle_model(
-    arg: Option<&str>,
-    agent: &mut Agent,
-    session_store: &mut SessionStore,
-    registry: &Arc<ProviderRegistry>,
-    catalog: Option<&ModelCatalog>,
-    active_mode: Option<crate::agent::AgentMode>,
-    outcome: &mut CommandOutcome,
-) -> Result<()> {
-    let Some(input) = arg.filter(|value| !value.is_empty()) else {
-        if let Some(notice) = catalog.and_then(ModelCatalog::models_dev_refresh_notice) {
-            outcome.messages.push(status(notice));
-        }
-        match open_model_picker(registry, session_store, agent, None, catalog).await? {
-            ModelPickerOutcome::Open => outcome.modal = Some(CommandModalRequest::ModelPicker),
-            ModelPickerOutcome::Rejected(message) => outcome.messages.push(message),
-        }
-        return Ok(());
-    };
-
-    if let Ok(key) = input.parse::<ModelShortcutKey>() {
-        return apply_shortcut_command(
-            key,
-            agent,
-            session_store,
-            registry,
-            catalog,
-            active_mode,
-            outcome,
-        )
-        .await;
-    }
-
-    let Some(selection) = resolve_model_selection(registry, session_store, catalog, input) else {
-        outcome.messages.push(error(format!(
-            "Unknown model '{input}' for provider '{}'. Run /model to browse, /refresh to update provider lists, or add local models through /providers. Trusted workspaces can also define `.bonsai/models`.",
-            session_store.current_kind_id(),
-        )));
-        return Ok(());
-    };
-
-    // The `/model` text command carries no reasoning argument, so derive it from
-    // prior session state; `apply_model_selection` then normalizes and stores it
-    // against the new model.
-    let requested_reasoning = crate::commands::model_switch::remembered_reasoning_for(
-        registry,
-        session_store,
-        catalog,
-        &selection,
-    );
-    let old_context_window =
-        context_window_for_current_model_with_catalog(registry, session_store, catalog) as usize;
-    let previous_selection = session_store.current_model_selection_input();
-    apply_model_selection(
-        registry,
-        session_store,
-        catalog,
-        &selection,
-        requested_reasoning,
-    );
-    record_active_mode_model(session_store, active_mode, previous_selection);
-    let new_context_window =
-        context_window_for_current_model_with_catalog(registry, session_store, catalog) as usize;
-    session_store.save_async().await?;
-    rebuild_agent_provider(agent, registry, session_store, catalog);
-    outcome
-        .messages
-        .push(status(format!("Model set to {}", selection.model)));
-    if let Some(warning) = context_window_downgrade_warning(old_context_window, new_context_window)
-    {
-        outcome.messages.push(status(warning));
     }
     Ok(())
 }

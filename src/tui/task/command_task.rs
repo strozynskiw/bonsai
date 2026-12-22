@@ -84,6 +84,7 @@ impl std::fmt::Debug for CommandJob {
 }
 
 struct ExecutedCommand {
+    session: tokio::sync::OwnedMutexGuard<SessionStore>,
     outcome: CommandOutcome,
     context_report: crate::agent::ContextReport,
     memory_modal: Option<ModalKind>,
@@ -98,7 +99,7 @@ impl CommandJob {
     /// Execute, project and publish the command before its optional reviewed draft.
     pub(super) async fn run(self, sender: mpsc::UnboundedSender<RuntimeEvent>) {
         let publication = match self.execute().await {
-            Ok(executed) => self.project(executed).await,
+            Ok(executed) => self.project(executed),
             Err(error) => CommandPublication {
                 event: RuntimeEvent::Command(CommandEvent::Finished(Box::new(
                     CommandOutcomeEvent::failed(self.generation, format!("{error:#}")),
@@ -119,7 +120,27 @@ impl CommandJob {
         self.record_provider_probe().await?;
         // Every command acquires session_store before agent, including commands
         // whose authorization work overlaps an orphaned background mutation.
-        let mut session = self.deps.session_store.lock().await;
+        let mut session = self.deps.session_store.clone().lock_owned().await;
+        if let Some(command) = crate::commands::model_switch::ModelCommand::parse(&self.input) {
+            let (outcome, prepared) = command.prepare(
+                &self.deps.registry,
+                &session,
+                Some(&self.deps.model_catalog),
+                self.deps.active_mode,
+            )?;
+            let (session, context_report) = match prepared {
+                Some(selection) => {
+                    commit_selection(session, self.deps.agent.clone(), selection).await?
+                }
+                None => (session, self.deps.agent.lock().await.context_report()),
+            };
+            return Ok(ExecutedCommand {
+                session,
+                outcome,
+                context_report,
+                memory_modal: None,
+            });
+        }
         let mut agent = self.deps.agent.lock().await;
         if let Some(hub) = agent.mcp_hub() {
             hub.set_credential_persistence(self.deps.credential_persistence);
@@ -141,7 +162,9 @@ impl CommandJob {
         let memory_modal = agent
             .memory()
             .and_then(|memory| memory_command_modal(&self.input, memory));
+        drop(agent);
         Ok(ExecutedCommand {
+            session,
             outcome,
             context_report,
             memory_modal,
@@ -161,18 +184,14 @@ impl CommandJob {
         Ok(())
     }
 
-    async fn project(&self, executed: ExecutedCommand) -> CommandPublication {
+    fn project(&self, executed: ExecutedCommand) -> CommandPublication {
         let ExecutedCommand {
+            session,
             outcome,
             context_report,
             memory_modal,
         } = executed;
-        let session = self.deps.session_store.lock().await;
-        let provider = Some(Box::new(ProviderRunSelection {
-            provider: session.provider_label().to_string(),
-            model: session.current_session().model.clone(),
-            reasoning: session.current_session().reasoning,
-        }));
+        let provider = Some(Box::new(ProviderRunSelection::from(&*session)));
         let report_title = perf_report_title(&self.input);
         let perf_report = report_title.and_then(|title| {
             outcome
@@ -344,9 +363,232 @@ mod tests {
         memory_modal: Option<ModalKind>,
     ) -> ExecutedCommand {
         ExecutedCommand {
+            session: job.deps.session_store.clone().lock_owned().await,
             outcome,
             memory_modal,
             context_report: job.deps.agent.lock().await.context_report(),
+        }
+    }
+
+    async fn model_job(input: &str) -> (CommandJob, Storage, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Storage::open_at(root.path().join("models.db"))
+            .await
+            .unwrap();
+        let mut job = job(input);
+        job.deps.active_mode = Some(AgentMode::Coding);
+        let mut store = job.deps.session_store.lock().await;
+        store.ensure_provider("anthropic");
+        store.session_mut("anthropic").api_key = "test".into();
+        store.session_mut("codex").api_key = "test".into();
+        store.session_mut("codex").account_id = "account".into();
+        store.set_active_model_target("anthropic", None, None, "claude-sonnet-4-5");
+        store.record_mode_model("coding", None);
+        store.set_model_shortcut_binding(
+            "f".parse().unwrap(),
+            crate::model_role::ModelShortcutBinding {
+                provider_id: "codex".parse().unwrap(),
+                connection_id: Some("codex".parse().unwrap()),
+                model_id: Some("openai/gpt-5.5".parse().unwrap()),
+                model: "gpt-5.5".into(),
+                reasoning: crate::provider::ReasoningSelection::High,
+            },
+        );
+        storage
+            .save_session_store_with_auth_policy(
+                &store,
+                crate::session::SaveAuthPolicy::PreserveExisting,
+            )
+            .await
+            .unwrap();
+        *store = SessionStore::load_with_storage(&storage).await.unwrap();
+        drop(store);
+        (job, storage, root)
+    }
+
+    #[tokio::test]
+    async fn failed_model_save_keeps_the_live_and_reopened_bindings_and_tags_the_error() {
+        for input in ["/model codex:gpt-5.5", "/f", "/model f"] {
+            let (job, storage, _root) = model_job(input).await;
+            crate::tui::task::fail_model_save(&storage).await;
+            let sessions = job.deps.session_store.clone();
+            let original = sessions.lock().await.current_model_selection_input();
+            let (sender, mut rx) = mpsc::unbounded_channel();
+            job.run(sender).await;
+            let Some(RuntimeEvent::Command(CommandEvent::Finished(event))) = rx.recv().await else {
+                panic!("expected failed command");
+            };
+            let CommandOutcomeEvent::Applied {
+                generation,
+                messages,
+                provider,
+                ..
+            } = *event;
+            assert_eq!(generation, Some(71));
+            assert!(provider.is_none());
+            assert_eq!(messages.len(), 1);
+            assert!(
+                messages[0].text.contains("binding failure"),
+                "{}",
+                messages[0].text
+            );
+            for store in [
+                sessions.lock().await.clone(),
+                SessionStore::load_with_storage(&storage).await.unwrap(),
+            ] {
+                assert_eq!(store.current_model_selection_input(), original);
+                assert_eq!(store.mode_model("coding"), Some(original.as_str()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn canceled_model_save_releases_agent_and_serializes_the_next_selection() {
+        let (first, storage, _root) = model_job("/f").await;
+        let mut second = job("/model anthropic:claude-sonnet-4-5");
+        second.deps = first.deps.clone();
+        let tx = storage.begin_write().await.unwrap();
+        let mut in_flight = Box::pin(first.execute());
+        assert!(futures::poll!(&mut in_flight).is_pending());
+        assert!(first.deps.session_store.try_lock().is_err());
+        assert!(first.deps.agent.try_lock().is_ok());
+        drop(in_flight);
+        let mut next = Box::pin(second.execute());
+        assert!(futures::poll!(&mut next).is_pending());
+        tx.rollback().await.unwrap();
+        let executed = next.await.unwrap();
+        assert_eq!(executed.session.current_kind_id(), "anthropic");
+        assert_eq!(
+            executed.session.session("codex").reasoning,
+            crate::provider::ReasoningSelection::High
+        );
+        let saved = SessionStore::load_with_storage(&storage).await.unwrap();
+        assert_eq!(
+            saved.mode_model("coding"),
+            Some(saved.current_model_selection_input().as_str())
+        );
+        assert_eq!(
+            saved.current_model_selection_input(),
+            executed.session.current_model_selection_input()
+        );
+        let RuntimeEvent::Command(CommandEvent::Finished(event)) = second.project(executed).event
+        else {
+            panic!("expected the second command result");
+        };
+        let CommandOutcomeEvent::Applied { provider, .. } = *event;
+        assert_eq!(provider.unwrap().model, saved.current_session().model);
+    }
+
+    #[tokio::test]
+    async fn retry_override_wins_once_then_plain_dispatch_uses_the_coding_binding() {
+        let (job, storage, _root) = model_job("/f").await;
+        let deps = PersonaModelDeps {
+            agent: job.deps.agent.clone(),
+            session_store: job.deps.session_store.clone(),
+            registry: job.deps.registry.clone(),
+            model_catalog: job.deps.model_catalog.clone(),
+            custom_agents: crate::resource::agent::shared_registry(
+                crate::resource::agent::AgentRegistry::empty(),
+            ),
+        };
+        let persona = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
+        let (shortcut, original) = {
+            let session = deps.session_store.lock().await;
+            (
+                crate::model_role::resolve_model_shortcut(
+                    &deps.registry,
+                    &session,
+                    Some(&deps.model_catalog),
+                    "f".parse().unwrap(),
+                )
+                .unwrap(),
+                session.mode_model("coding").unwrap().to_string(),
+            )
+        };
+        let selected = apply_run_model(&deps, &persona, Some(&shortcut))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.provider, "codex");
+        assert_eq!(
+            selected.reasoning,
+            crate::provider::ReasoningSelection::High
+        );
+        assert_eq!(
+            deps.session_store.lock().await.mode_model("coding"),
+            Some(original.as_str())
+        );
+        let plain = apply_run_model(&deps, &persona, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.provider, "anthropic");
+        crate::tui::task::fail_model_save(&storage).await;
+        assert!(
+            apply_run_model(&deps, &persona, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            apply_run_model(&deps, &persona, Some(&shortcut))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            deps.session_store.lock().await.current_kind_id(),
+            "anthropic"
+        );
+    }
+
+    #[tokio::test]
+    async fn model_options_are_built_only_for_the_picker_in_registry_order() {
+        let job = job("/help");
+        let registry = &job.deps.registry;
+        let mut session = job.deps.session_store.lock().await;
+        for id in ["codex", "anthropic", "openai"] {
+            session.ensure_provider(id);
+        }
+        session.session_mut("codex").api_key = "token".into();
+        session.session_mut("codex").account_id = "account".into();
+        session.session_mut("anthropic").api_key = "token".into();
+        session.session_mut("openai").api_key.clear();
+        let expected = registry
+            .ids()
+            .into_iter()
+            .filter(|id| matches!(*id, "anthropic" | "codex"))
+            .collect::<Vec<_>>();
+        drop(session);
+
+        for (request, calls) in [
+            (CommandModalRequest::CommandHelp, 0),
+            (CommandModalRequest::ModelPicker, 1),
+        ] {
+            let outcome = CommandOutcome {
+                modal: Some(request),
+                ..Default::default()
+            };
+            let executed = execution_result(&job, outcome, None).await;
+            crate::tui::pickers::OPTION_QUERIES.set(0);
+            let publication = job.project(executed);
+            assert_eq!(crate::tui::pickers::OPTION_QUERIES.get(), calls);
+            let RuntimeEvent::Command(CommandEvent::Finished(event)) = publication.event else {
+                panic!("expected command result");
+            };
+            if let CommandOutcomeEvent::Applied {
+                open_modal: Some(ModalKind::Picker(PickerModal::ModelPicker { entries, .. })),
+                ..
+            } = *event
+            {
+                let mut ids = entries
+                    .iter()
+                    .map(|entry| entry.provider_id.as_str())
+                    .collect::<Vec<_>>();
+                ids.dedup();
+                assert_eq!(ids, expected);
+            } else {
+                assert_eq!(calls, 0);
+            }
         }
     }
 
@@ -367,7 +609,7 @@ mod tests {
             })),
         )
         .await;
-        let publication = job.project(executed).await;
+        let publication = job.project(executed);
         assert_eq!(
             publication.mcp_draft.as_deref(),
             Some("Review this remote prompt")
@@ -391,9 +633,7 @@ mod tests {
             modal: Some(CommandModalRequest::CommandHelp),
             ..CommandOutcome::default()
         };
-        let publication = job
-            .project(execution_result(&job, outcome, None).await)
-            .await;
+        let publication = job.project(execution_result(&job, outcome, None).await);
         let RuntimeEvent::Command(CommandEvent::Finished(event)) = publication.event else {
             panic!("expected applied command");
         };
@@ -424,9 +664,7 @@ mod tests {
             modal: Some(CommandModalRequest::CommandHelp),
             ..CommandOutcome::default()
         };
-        let publication = job
-            .project(execution_result(&job, outcome, None).await)
-            .await;
+        let publication = job.project(execution_result(&job, outcome, None).await);
         let RuntimeEvent::Command(CommandEvent::Finished(event)) = publication.event else {
             panic!("expected applied command");
         };

@@ -58,13 +58,9 @@ pub(crate) use metadata::{
     BusyCommandBehavior, COMMANDS, CommandMetadata, busy_behavior_for, command_completion_preview,
     command_description, command_usage_hint, is_builtin_command,
 };
-pub(crate) use model_switch::{
-    apply_model_selection, context_window_downgrade_warning, rebuild_agent_provider,
-    record_active_mode_model,
-};
-pub(crate) use providers::resolve_model_selection;
+pub(crate) use model_switch::rebuild_agent_provider;
 pub(crate) use providers::{
-    RefreshSourceState, RefreshSourceStatus, ResolvedModelSelection, authorize_provider_choices,
+    RefreshSourceState, RefreshSourceStatus, authorize_provider_choices,
     refresh_all_provider_models,
 };
 pub(crate) use pure::{

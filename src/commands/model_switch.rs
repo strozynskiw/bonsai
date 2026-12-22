@@ -5,14 +5,15 @@
 use crate::agent::Agent;
 use crate::model_catalog::ModelCatalog;
 use crate::model_resolution::{
-    active_model_identity, build_provider, context_window_for_current_model_with_catalog,
-    normalize_reasoning_for_provider_model, project_info_provider_state,
+    ResolvedModelSelection, active_model_identity, build_provider,
+    context_window_for_current_model_with_catalog, project_info_provider_state,
     prompt_estimator_for_current_model_with_catalog,
 };
 use crate::provider::{ProviderRegistry, ReasoningSelection};
 use crate::session::SessionStore;
 
-use super::ResolvedModelSelection;
+use super::{CommandOutcome, error, status};
+use crate::model_role::{ModelShortcutKey, resolve_model_shortcut};
 
 /// Point the agent at the current session's provider, context window, and prompt
 /// estimator. Called after any change to the active provider or model so the
@@ -31,107 +32,110 @@ pub(crate) fn rebuild_agent_provider(
     session_store: &SessionStore,
     catalog: Option<&ModelCatalog>,
 ) {
-    agent.set_provider(
-        build_provider(registry, session_store, catalog),
-        context_window_for_current_model_with_catalog(registry, session_store, catalog) as usize,
-        prompt_estimator_for_current_model_with_catalog(registry, session_store, catalog),
-        active_model_identity(session_store),
-    );
-    agent.set_project_info_provider(project_info_provider_state(registry, session_store));
+    PreparedProvider::new(registry, session_store, catalog).install(agent);
 }
 
-/// Persist a resolved model selection into the session: set the active model
-/// target, then normalize and store the reasoning for it. Returns the normalized
-/// reasoning actually applied (callers compare it against what was requested to
-/// detect an unsupported-reasoning fallback).
-///
-/// `requested_reasoning` is decided by the caller — the headless `/model` text
-/// command derives it from prior session state, while the TUI picker passes the
-/// user's chosen reasoning. This does **not** touch the agent or save the
-/// session; callers do that (the TUI does it under a separately-held agent lock).
-pub(crate) fn apply_model_selection(
-    registry: &ProviderRegistry,
-    session_store: &mut SessionStore,
-    catalog: Option<&ModelCatalog>,
-    selection: &ResolvedModelSelection,
-    requested_reasoning: ReasoningSelection,
-) -> ReasoningSelection {
-    let metadata = registry
-        .lookup(&selection.provider_id)
-        .expect("model selection provider must be in registry")
-        .metadata();
-    session_store.set_active_model_target(
-        &selection.provider_id,
-        selection.connection_id.clone(),
-        selection.model_id.clone(),
-        &selection.model,
-    );
-
-    let current_model = session_store.session(&selection.provider_id).model.clone();
-    let normalized = normalize_reasoning_for_provider_model(
-        catalog,
-        &selection.provider_id,
-        &current_model,
-        metadata,
-        requested_reasoning,
-    );
-    let session = session_store.session_mut(&selection.provider_id);
-    session.reasoning = normalized;
-    session.model_reasoning.insert(current_model, normalized);
-    normalized
+struct PreparedProvider {
+    provider: Box<dyn crate::provider::Provider>,
+    window: usize,
+    estimator: crate::provider::PromptEstimator,
+    identity: crate::agent::ActiveModelIdentity,
+    project: crate::tool::ProjectInfoProviderState,
 }
 
-/// Record an applied `/model` selection against the active working mode's
-/// per-mode entry (no-op without a mode or for Review). `previous` is the
-/// selection string captured before `apply_model_selection` ran.
-pub(crate) fn record_active_mode_model(
-    session_store: &mut SessionStore,
-    active_mode: Option<crate::agent::AgentMode>,
-    previous: String,
-) {
-    if let Some(key) = active_mode.and_then(crate::agent::AgentMode::model_key) {
-        session_store.record_mode_model(key, Some(previous));
+impl PreparedProvider {
+    fn new(
+        registry: &ProviderRegistry,
+        store: &SessionStore,
+        catalog: Option<&ModelCatalog>,
+    ) -> Self {
+        Self {
+            provider: build_provider(registry, store, catalog),
+            window: context_window_for_current_model_with_catalog(registry, store, catalog)
+                as usize,
+            estimator: prompt_estimator_for_current_model_with_catalog(registry, store, catalog),
+            identity: active_model_identity(store),
+            project: project_info_provider_state(registry, store),
+        }
+    }
+
+    fn install(self, agent: &mut Agent) {
+        agent.set_provider(self.provider, self.window, self.estimator, self.identity);
+        agent.set_project_info_provider(self.project);
     }
 }
 
-/// The reasoning the session remembers for a resolved selection — the same
-/// derivation the `/model` text command uses when no reasoning is given:
-/// per-model remembered value (canonical id first), else the provider
-/// session's model-appropriate default.
-pub(crate) fn remembered_reasoning_for(
-    registry: &ProviderRegistry,
-    session_store: &SessionStore,
-    catalog: Option<&ModelCatalog>,
-    selection: &ResolvedModelSelection,
-) -> ReasoningSelection {
-    let metadata = registry
-        .lookup(&selection.provider_id)
-        .expect("selection provider must be in registry")
-        .metadata();
-    let resolved = crate::model_resolution::resolved_model_for_provider_model(
-        catalog,
-        &selection.provider_id,
-        &selection.model,
-    );
-    if let Some(resolved) = &resolved {
-        let canonical_model = resolved.model_id.to_string();
-        let session = session_store.session(&selection.provider_id);
-        session
-            .model_reasoning
-            .get(&canonical_model)
-            .or_else(|| session.model_reasoning.get(&selection.model))
-            .copied()
-            .unwrap_or(session.reasoning)
-    } else {
-        session_store
-            .session(&selection.provider_id)
-            .reasoning_for_model(metadata, &selection.model)
+/// A candidate and its runtime are always built from the same model binding.
+/// Only explicit choices change the working mode's saved preference.
+pub(crate) struct PreparedSelection {
+    candidate: SessionStore,
+    runtime: PreparedProvider,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl std::fmt::Debug for PreparedSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSelection")
+            .field("model", &self.candidate.current_model_selection_input())
+            .finish_non_exhaustive()
     }
 }
 
-/// Resolve any `/model` input form — a role shortcut (`cheap`/`fast`/`smart`)
-/// or a provider/model selector — with its reasoning: the shortcut's bound
-/// reasoning, else the session's remembered reasoning for the target.
+impl PreparedSelection {
+    pub(crate) fn new(
+        registry: &ProviderRegistry,
+        current: &SessionStore,
+        catalog: Option<&ModelCatalog>,
+        selection: &ResolvedModelSelection,
+        requested: ReasoningSelection,
+        active_mode: Option<crate::agent::AgentMode>,
+    ) -> anyhow::Result<Self> {
+        let factory = registry
+            .lookup(&selection.provider_id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown provider '{}'", selection.provider_id))?;
+        let mut candidate = current.clone();
+        let normalized = selection.bind(&mut candidate, catalog, factory.metadata(), requested);
+        if let Some(key) = active_mode.and_then(crate::agent::AgentMode::model_key) {
+            candidate.record_mode_model(key, Some(current.current_model_selection_input()));
+        }
+        let runtime = PreparedProvider::new(registry, &candidate, catalog);
+        let mut warnings = Vec::new();
+        if normalized != requested {
+            warnings.push(format!(
+                "Reasoning {} is not supported by {} / {}; using default.",
+                requested,
+                factory.metadata().display_name,
+                selection.model
+            ));
+        }
+        let old_window = context_window_for_current_model_with_catalog(registry, current, catalog);
+        warnings.extend(context_window_downgrade_warning(
+            old_window as usize,
+            runtime.window,
+        ));
+        Ok(Self {
+            candidate,
+            runtime,
+            warnings,
+        })
+    }
+
+    pub(crate) fn candidate(&self) -> &SessionStore {
+        &self.candidate
+    }
+
+    /// The caller holds exclusive session access through persistence and install.
+    pub(crate) async fn save(&self) -> anyhow::Result<()> {
+        self.candidate.save_async().await
+    }
+
+    pub(crate) fn install(self, session: &mut SessionStore, agent: &mut Agent) {
+        self.runtime.install(agent);
+        *session = self.candidate;
+    }
+}
+
+/// Persona settings accept a bound shortcut or an interactive model selector.
 pub(crate) fn resolve_model_input_with_reasoning(
     registry: &ProviderRegistry,
     session_store: &SessionStore,
@@ -145,12 +149,8 @@ pub(crate) fn resolve_model_input_with_reasoning(
         let reasoning = shortcut.reasoning;
         return Some((selection, reasoning));
     }
-    let selection = crate::commands::providers::resolve_model_selection(
-        registry,
-        session_store,
-        catalog,
-        input,
-    )?;
+    let selection =
+        crate::model_resolution::resolve_model_selection(registry, session_store, catalog, input)?;
     let reasoning = selection.remembered_reasoning(registry, session_store)?;
     Some((selection, reasoning))
 }
@@ -175,27 +175,6 @@ pub(crate) fn desired_persona_model_input(
     }
 }
 
-/// Apply a `/model` input to the session + agent when it differs from the
-/// current active target. Does not save the session — callers persist. Returns
-/// the applied model and normalized reasoning, or `None` when the input was
-/// unresolvable or already current.
-pub(crate) fn apply_model_input_if_different(
-    registry: &ProviderRegistry,
-    session_store: &mut SessionStore,
-    catalog: Option<&ModelCatalog>,
-    agent: &mut Agent,
-    input: &str,
-) -> Option<(String, ReasoningSelection)> {
-    let (selection, reasoning) =
-        resolve_model_input_with_reasoning(registry, session_store, catalog, input)?;
-    if selection.matches_active(session_store, registry, catalog, reasoning) {
-        return None;
-    }
-    let normalized = apply_model_selection(registry, session_store, catalog, &selection, reasoning);
-    rebuild_agent_provider(agent, registry, session_store, catalog);
-    Some((session_store.current_session().model.clone(), normalized))
-}
-
 pub(crate) fn context_window_downgrade_warning(
     old_tokens: usize,
     new_tokens: usize,
@@ -207,4 +186,107 @@ pub(crate) fn context_window_downgrade_warning(
             crate::util::format::format_tokens_k(new_tokens)
         )
     })
+}
+
+/// The only command requests that save a model choice. A bare /model opens a picker.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ModelCommand<'a> {
+    Shortcut(ModelShortcutKey),
+    Named(&'a str),
+}
+
+impl<'a> ModelCommand<'a> {
+    pub(crate) fn parse(input: &'a str) -> Option<Self> {
+        let parsed = super::parse_command(input);
+        let command = *parsed.parts.first()?;
+        match super::registry::dispatch_spec(command) {
+            Some(spec) if spec.name == "/model" => {
+                let input = parsed.arg.filter(|arg| !arg.is_empty())?;
+                Some(input.parse().map_or(Self::Named(input), Self::Shortcut))
+            }
+            None if parsed.parts.len() == 1 => {
+                ModelShortcutKey::from_command(command).map(Self::Shortcut)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn prepare(
+        self,
+        registry: &ProviderRegistry,
+        session_store: &SessionStore,
+        catalog: Option<&ModelCatalog>,
+        active_mode: Option<crate::agent::AgentMode>,
+    ) -> anyhow::Result<(CommandOutcome, Option<PreparedSelection>)> {
+        let mut outcome = CommandOutcome::default();
+        let (selection, reasoning) = match self {
+            Self::Shortcut(key) => {
+                let Some(shortcut) = resolve_model_shortcut(registry, session_store, catalog, key)
+                else {
+                    let command = key.as_command();
+                    let mut suggestions = crate::commands::metadata::COMMANDS
+                        .iter()
+                        .map(|metadata| metadata.name)
+                        .collect::<Vec<_>>();
+                    suggestions.sort_by_key(|name| {
+                        (
+                            !name.starts_with(&command),
+                            strsim::levenshtein(name, &command),
+                            *name,
+                        )
+                    });
+                    suggestions.truncate(3);
+                    outcome.messages.push(error(format!(
+                            "No model shortcut assigned to {command}. Try {}. To assign it, open /model and press {} on a model in the Reasoning pane.",
+                            suggestions.join(", "),
+                            key.as_char()
+                        )));
+                    return Ok((outcome, None));
+                };
+                (ResolvedModelSelection::from(&shortcut), shortcut.reasoning)
+            }
+            Self::Named(input) => {
+                let Some(selection) = crate::model_resolution::resolve_model_selection(
+                    registry,
+                    session_store,
+                    catalog,
+                    input,
+                ) else {
+                    outcome.messages.push(error(format!(
+                            "Unknown model '{input}' for provider '{}'. Run /model to browse, /refresh to update provider lists, or add local models through /providers. Trusted workspaces can also define `.bonsai/models`.",
+                            session_store.current_kind_id(),
+                        )));
+                    return Ok((outcome, None));
+                };
+                let reasoning = selection
+                    .remembered_reasoning(registry, session_store)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Unknown provider '{}'", selection.provider_id)
+                    })?;
+                (selection, reasoning)
+            }
+        };
+        let mut prepared = PreparedSelection::new(
+            registry,
+            session_store,
+            catalog,
+            &selection,
+            reasoning,
+            active_mode,
+        )?;
+        let message = match self {
+            Self::Shortcut(key) => format!(
+                "Model set to {} ({}, reasoning: {})",
+                selection.model,
+                key.as_command(),
+                prepared.candidate.current_session().reasoning
+            ),
+            Self::Named(_) => format!("Model set to {}", selection.model),
+        };
+        outcome.messages.push(status(message));
+        outcome
+            .messages
+            .extend(prepared.warnings.drain(..).map(status));
+        Ok((outcome, Some(prepared)))
+    }
 }

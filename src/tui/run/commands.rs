@@ -1607,12 +1607,15 @@ async fn switch_retry_model(
                 shortcut.as_char()
             ));
         };
-        let resolved = crate::commands::ResolvedModelSelection::from(&shortcut_selection);
-        let reasoning = crate::commands::apply_model_selection(
-            &deps.registry,
+        let resolved = crate::model_resolution::ResolvedModelSelection::from(&shortcut_selection);
+        let factory = deps
+            .registry
+            .lookup(&resolved.provider_id)
+            .ok_or("Unknown provider")?;
+        let reasoning = resolved.bind(
             &mut session,
             Some(&deps.model_catalog),
-            &resolved,
+            factory.metadata(),
             shortcut_selection.reasoning,
         );
         let selection = ProviderRunSelection {
@@ -2037,138 +2040,57 @@ pub(in crate::tui) fn switch_model_selection(
         "switching model"
     );
     tokio::spawn(async move {
-        let result = apply_picker_selection(
-            selection,
-            active_mode,
-            &session_store,
-            &registry,
-            &model_catalog,
-            &agent,
-        )
+        let result = async {
+            let session = session_store.lock_owned().await;
+            let reasoning = selection.reasoning;
+            let model = resolve_picker_selection(selection, &session, &registry, &model_catalog)?;
+            let mut prepared = crate::commands::model_switch::PreparedSelection::new(
+                &registry,
+                &session,
+                Some(&model_catalog),
+                &model,
+                reasoning,
+                active_mode,
+            )?;
+            let messages = std::mem::take(&mut prepared.warnings)
+                .into_iter()
+                .map(|text| CommandOutputEvent {
+                    kind: CommandOutputKind::Status,
+                    text,
+                })
+                .collect();
+            let (session, report) =
+                crate::tui::task::commit_selection(session, agent, prepared).await?;
+            Ok::<_, anyhow::Error>(CommandOutcomeEvent::Applied {
+                generation: Some(generation),
+                clear_transcript: false,
+                messages,
+                provider: Some(Box::new(ProviderRunSelection::from(&*session))),
+                context_report: Some(Box::new(report)),
+                quit: false,
+                open_modal: None,
+            })
+        }
         .await;
-        let event = match result {
-            Ok((provider, status_messages, context_report)) => {
-                let mut messages = Vec::new();
-                for text in status_messages {
-                    messages.push(CommandOutputEvent {
-                        kind: CommandOutputKind::Status,
-                        text,
-                    });
-                }
-                RuntimeEvent::Command(CommandEvent::Finished(Box::new(
-                    CommandOutcomeEvent::Applied {
-                        generation: Some(generation),
-                        clear_transcript: false,
-                        messages,
-                        provider: Some(Box::new(provider)),
-                        context_report: Some(Box::new(context_report)),
-                        quit: false,
-                        open_modal: None,
-                    },
-                )))
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "model switch failed");
-                RuntimeEvent::Command(CommandEvent::Finished(Box::new(
-                    CommandOutcomeEvent::Applied {
-                        generation: Some(generation),
-                        clear_transcript: false,
-                        messages: vec![CommandOutputEvent {
-                            kind: CommandOutputKind::Error,
-                            text: format!("Failed to save model selection: {err:#}"),
-                        }],
-                        provider: None,
-                        context_report: None,
-                        quit: false,
-                        open_modal: None,
-                    },
-                )))
-            }
-        };
-        let _ = sender.send(event);
+        let outcome = result.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "model switch failed");
+            CommandOutcomeEvent::failed(
+                generation,
+                format!("Failed to save model selection: {err:#}"),
+            )
+        });
+        let _ = sender.send(RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+            outcome,
+        ))));
     });
 }
-async fn apply_picker_selection(
-    selection: ModelSelection,
-    active_mode: Option<crate::agent::AgentMode>,
-    store: &Mutex<SessionStore>,
-    registry: &ProviderRegistry,
-    catalog: &ModelCatalog,
-    agent: &Mutex<Agent>,
-) -> anyhow::Result<(
-    ProviderRunSelection,
-    Vec<String>,
-    crate::agent::ContextReport,
-)> {
-    let (prepared, selection, messages) = {
-        let mut session = store.lock().await;
-        let reasoning = selection.reasoning;
-        let model_selection = resolve_picker_selection(selection, &session, registry, catalog)?;
-        let display_name = registry
-            .lookup(&model_selection.provider_id)
-            .ok_or_else(|| anyhow::anyhow!("Unknown provider '{}'", model_selection.provider_id))?
-            .metadata()
-            .display_name
-            .to_string();
-        let old_context_window =
-            crate::model_resolution::context_window_for_current_model_with_catalog(
-                registry,
-                &session,
-                Some(catalog),
-            ) as usize;
-        let previous_selection = session.current_model_selection_input();
-        let normalized_reasoning = crate::commands::apply_model_selection(
-            registry,
-            &mut session,
-            Some(catalog),
-            &model_selection,
-            reasoning,
-        );
-        crate::commands::record_active_mode_model(&mut session, active_mode, previous_selection);
-        let mut messages = Vec::new();
-        if let Some(fallback) = (normalized_reasoning != reasoning).then(|| {
-            format!(
-                "Reasoning {} is not supported by {} / {}; using default.",
-                reasoning, display_name, model_selection.model
-            )
-        }) {
-            messages.push(fallback);
-        }
-        let new_context_window =
-            crate::model_resolution::context_window_for_current_model_with_catalog(
-                registry,
-                &session,
-                Some(catalog),
-            ) as usize;
-        if let Some(warning) = crate::commands::context_window_downgrade_warning(
-            old_context_window,
-            new_context_window,
-        ) {
-            messages.push(warning);
-        }
-        let selection = ProviderRunSelection {
-            provider: session.provider_label().to_string(),
-            model: session.current_session().model.clone(),
-            reasoning: normalized_reasoning,
-        };
 
-        (
-            PreparedModel::new(&session, registry, catalog),
-            selection,
-            messages,
-        )
-    };
-    prepared.session.save_async().await?;
-    let mut guard = agent.lock().await;
-    prepared.install(&mut guard, registry);
-    Ok((selection, messages, guard.context_report()))
-}
 fn resolve_picker_selection(
     selection: ModelSelection,
     session: &SessionStore,
     registry: &ProviderRegistry,
     catalog: &ModelCatalog,
-) -> anyhow::Result<crate::commands::ResolvedModelSelection> {
+) -> anyhow::Result<crate::model_resolution::ResolvedModelSelection> {
     let ModelSelection {
         provider_id,
         connection_id: selected_connection_id,
@@ -2178,7 +2100,7 @@ fn resolve_picker_selection(
         ..
     } = selection;
     let resolved_selection = selection_input.as_deref().and_then(|input| {
-        crate::commands::resolve_model_selection(registry, session, Some(catalog), input)
+        crate::model_resolution::resolve_model_selection(registry, session, Some(catalog), input)
     });
     if let Some(resolved) = resolved_selection {
         return Ok(resolved);
@@ -2191,7 +2113,7 @@ fn resolve_picker_selection(
         .map(str::parse::<crate::model_catalog::ModelId>)
         .transpose()
         .context("Invalid selected model id")?;
-    Ok(crate::commands::ResolvedModelSelection {
+    Ok(crate::model_resolution::ResolvedModelSelection {
         provider_id,
         connection_id,
         model_id,
