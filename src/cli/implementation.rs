@@ -1,13 +1,12 @@
 //! Command-line argument parsing and startup-mode selection.
 
-use std::time::Duration;
+use super::{Flag, set_optional_string};
 
 use crate::completions::CompletionShell;
 use crate::doctor::{DoctorNetworkMode, DoctorOutputFormat, DoctorRequest};
-use crate::headless::{HeadlessConfig, ManagedRunOptions, OutputFormat, PromptSource, ReportMode};
+use crate::headless::HeadlessConfig;
 use crate::recovery::{RecoveryCommand, RecoveryMode};
 use crate::storage::RecoveryId;
-use crate::tool::ApprovalLevel;
 
 /// What `-c`/`--continue` asks the TUI to resume on boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,14 +106,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
             command: crate::server::config::parse(&args[2..])?,
         });
     }
-    if args.len() == 1 {
-        return Ok(CliMode::Run {
-            resume: None,
-            isolation: RecoveryMode::Parallel,
-            accessibility: crate::tui::accessibility::TuiAccessibility::default(),
-        });
-    }
-
     if args.len() == 2 {
         match args[1].as_str() {
             "--help" | "-h" => return Ok(CliMode::Help),
@@ -259,396 +250,7 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         });
     }
 
-    let mut resume: Option<ResumeTarget> = None;
-    let mut print_prompt: Option<PromptSource> = None;
-    let mut output_format = OutputFormat::Text;
-    let mut headless_only_seen: Option<&'static str> = None;
-    let mut autonomy: Option<ApprovalLevel> = None;
-    let mut yolo_seen = false;
-    let mut model: Option<String> = None;
-    let mut reasoning: Option<crate::provider::ReasoningSelection> = None;
-    let mut max_turns: Option<usize> = None;
-    let mut unlimited_turns = false;
-    let mut unlimited_time = false;
-    let mut max_generation_duration: Option<Duration> = None;
-    let mut max_streamed_chars: Option<usize> = None;
-    let mut max_tool_duration: Option<Duration> = None;
-    let mut append_system_prompt: Option<String> = None;
-    let mut prompt_budget = false;
-    let mut timeout: Option<Duration> = None;
-    let mut isolation: Option<RecoveryMode> = None;
-    let mut reduced_motion = false;
-    let mut screen_reader = false;
-    let mut tui_only_seen: Option<&'static str> = None;
-    let mut output_format_seen = false;
-    let mut report: Option<ReportMode> = None;
-    let mut verify: Vec<String> = Vec::new();
-    let mut verify_retries: Option<usize> = None;
-    let mut scope: Vec<String> = Vec::new();
-    let mut summary_max_chars: Option<usize> = None;
-    let mut blocker_exit = false;
-    let mut index = 1;
-
-    while let Some(arg) = args.get(index) {
-        match arg.as_str() {
-            "--continue" | "-c" => {
-                // An optional *positive* numeric session id may follow
-                // (`-c 52`); without a valid one, resume the latest prior
-                // session. A non-positive token (`-c -5`, `-c 0`) is never a
-                // real id, so it is not consumed as one here.
-                match args
-                    .get(index + 1)
-                    .and_then(|next| next.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                {
-                    Some(id) => {
-                        resume = Some(ResumeTarget::Session(id));
-                        index += 1;
-                    }
-                    None => resume = Some(ResumeTarget::Latest),
-                }
-            }
-            "-p" | "--print" => match args.get(index + 1) {
-                Some(next) if next == "-" => {
-                    set_print_prompt(&mut print_prompt, PromptSource::Stdin)?;
-                    index += 1;
-                }
-                Some(next) if !next.starts_with('-') => {
-                    set_print_prompt(&mut print_prompt, PromptSource::Inline(next.clone()))?;
-                    index += 1;
-                }
-                _ => {
-                    set_print_prompt(&mut print_prompt, PromptSource::Stdin)?;
-                }
-            },
-            "--output-format" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--output-format requires one of: text, json, stream-json.")
-                })?;
-                output_format = parse_output_format(value)?;
-                output_format_seen = true;
-                remember_headless_flag(&mut headless_only_seen, "--output-format");
-            }
-            "--report" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--report requires one of: full, brief."))?;
-                set_report(&mut report, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--report");
-            }
-            "--verify" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--verify requires a shell command."))?;
-                push_non_empty(&mut verify, "--verify", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--verify");
-            }
-            "--verify-retries" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--verify-retries requires a non-negative integer.")
-                })?;
-                set_verify_retries(&mut verify_retries, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--verify-retries");
-            }
-            "--scope" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--scope requires a path or glob."))?;
-                push_non_empty(&mut scope, "--scope", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--scope");
-            }
-            "--summary-max-chars" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--summary-max-chars requires a positive integer.")
-                })?;
-                set_positive_usize(&mut summary_max_chars, "--summary-max-chars", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--summary-max-chars");
-            }
-            "--blocker-exit" => {
-                if blocker_exit {
-                    anyhow::bail!("--blocker-exit can only be provided once.");
-                }
-                blocker_exit = true;
-                remember_headless_flag(&mut headless_only_seen, "--blocker-exit");
-            }
-            "--autonomy" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--autonomy requires one of: ask, conservative, balanced, auto-accept, yolo.")
-                })?;
-                set_autonomy(&mut autonomy, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--autonomy");
-            }
-            "--yolo" => {
-                if yolo_seen {
-                    anyhow::bail!("--yolo can only be provided once.");
-                }
-                yolo_seen = true;
-                remember_headless_flag(&mut headless_only_seen, "--yolo");
-            }
-            "--model" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--model requires a model id."))?;
-                set_optional_string(&mut model, "--model", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--model");
-            }
-            "--effort" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--effort requires a reasoning level."))?;
-                set_reasoning(&mut reasoning, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--effort");
-            }
-            "--unlimited-turns" => {
-                if unlimited_turns {
-                    anyhow::bail!("--unlimited-turns can only be provided once.");
-                }
-                unlimited_turns = true;
-                remember_headless_flag(&mut headless_only_seen, "--unlimited-turns");
-            }
-            "--unlimited-time" => {
-                if unlimited_time {
-                    anyhow::bail!("--unlimited-time can only be provided once.");
-                }
-                unlimited_time = true;
-                remember_headless_flag(&mut headless_only_seen, "--unlimited-time");
-            }
-            "--max-turns" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--max-turns requires a positive integer."))?;
-                set_max_turns(&mut max_turns, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--max-turns");
-            }
-            "--max-generation-seconds" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--max-generation-seconds requires a positive integer.")
-                })?;
-                set_positive_duration(
-                    &mut max_generation_duration,
-                    "--max-generation-seconds",
-                    value,
-                )?;
-                remember_headless_flag(&mut headless_only_seen, "--max-generation-seconds");
-            }
-            "--max-output-chars" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--max-output-chars requires a positive integer.")
-                })?;
-                set_positive_usize(&mut max_streamed_chars, "--max-output-chars", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--max-output-chars");
-            }
-            "--max-tool-seconds" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--max-tool-seconds requires a positive integer.")
-                })?;
-                set_positive_duration(&mut max_tool_duration, "--max-tool-seconds", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--max-tool-seconds");
-            }
-            "--prompt-budget" => {
-                if prompt_budget {
-                    anyhow::bail!("--prompt-budget can only be provided once.");
-                }
-                prompt_budget = true;
-                remember_headless_flag(&mut headless_only_seen, "--prompt-budget");
-            }
-            "--append-system-prompt" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--append-system-prompt requires non-empty text.")
-                })?;
-                set_optional_string(&mut append_system_prompt, "--append-system-prompt", value)?;
-                remember_headless_flag(&mut headless_only_seen, "--append-system-prompt");
-            }
-            "--timeout" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--timeout requires a positive second count.")
-                })?;
-                set_timeout(&mut timeout, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--timeout");
-            }
-            "--isolation" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--isolation requires one of: auto, worktree, off.")
-                })?;
-                set_isolation(&mut isolation, value)?;
-            }
-            "--reduced-motion" => {
-                if reduced_motion {
-                    anyhow::bail!("--reduced-motion can only be provided once.");
-                }
-                reduced_motion = true;
-                tui_only_seen = Some("--reduced-motion");
-            }
-            "--screen-reader" => {
-                if screen_reader {
-                    anyhow::bail!("--screen-reader can only be provided once.");
-                }
-                screen_reader = true;
-                tui_only_seen = Some("--screen-reader");
-            }
-            "--help" | "-h" => {
-                return Err(anyhow::anyhow!(
-                    "{} cannot be combined with other arguments.",
-                    arg
-                ));
-            }
-            "--version" | "-V" => {
-                return Err(anyhow::anyhow!(
-                    "{} cannot be combined with other arguments.",
-                    arg
-                ));
-            }
-            _ => {
-                if let Some(value) = arg.strip_prefix("--output-format=") {
-                    output_format = parse_output_format(value)?;
-                    output_format_seen = true;
-                    remember_headless_flag(&mut headless_only_seen, "--output-format");
-                } else if let Some(value) = arg.strip_prefix("--report=") {
-                    set_report(&mut report, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--report");
-                } else if let Some(value) = arg.strip_prefix("--verify=") {
-                    push_non_empty(&mut verify, "--verify", value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--verify");
-                } else if let Some(value) = arg.strip_prefix("--verify-retries=") {
-                    set_verify_retries(&mut verify_retries, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--verify-retries");
-                } else if let Some(value) = arg.strip_prefix("--scope=") {
-                    push_non_empty(&mut scope, "--scope", value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--scope");
-                } else if let Some(value) = arg.strip_prefix("--summary-max-chars=") {
-                    set_positive_usize(&mut summary_max_chars, "--summary-max-chars", value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--summary-max-chars");
-                } else if let Some(prompt) = arg.strip_prefix("--print=") {
-                    set_print_prompt(&mut print_prompt, PromptSource::Inline(prompt.to_string()))?;
-                } else if let Some(value) = arg.strip_prefix("--autonomy=") {
-                    set_autonomy(&mut autonomy, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--autonomy");
-                } else if let Some(value) = arg.strip_prefix("--model=") {
-                    set_optional_string(&mut model, "--model", value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--model");
-                } else if let Some(value) = arg.strip_prefix("--effort=") {
-                    set_reasoning(&mut reasoning, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--effort");
-                } else if let Some(value) = arg.strip_prefix("--max-turns=") {
-                    set_max_turns(&mut max_turns, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--max-turns");
-                } else if let Some(value) = arg.strip_prefix("--max-generation-seconds=") {
-                    set_positive_duration(
-                        &mut max_generation_duration,
-                        "--max-generation-seconds",
-                        value,
-                    )?;
-                    remember_headless_flag(&mut headless_only_seen, "--max-generation-seconds");
-                } else if let Some(value) = arg.strip_prefix("--max-output-chars=") {
-                    set_positive_usize(&mut max_streamed_chars, "--max-output-chars", value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--max-output-chars");
-                } else if let Some(value) = arg.strip_prefix("--max-tool-seconds=") {
-                    set_positive_duration(&mut max_tool_duration, "--max-tool-seconds", value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--max-tool-seconds");
-                } else if let Some(value) = arg.strip_prefix("--append-system-prompt=") {
-                    set_optional_string(
-                        &mut append_system_prompt,
-                        "--append-system-prompt",
-                        value,
-                    )?;
-                    remember_headless_flag(&mut headless_only_seen, "--append-system-prompt");
-                } else if let Some(value) = arg.strip_prefix("--timeout=") {
-                    set_timeout(&mut timeout, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--timeout");
-                } else if let Some(value) = arg.strip_prefix("--isolation=") {
-                    set_isolation(&mut isolation, value)?;
-                } else {
-                    return Err(anyhow::anyhow!(
-                        "Unknown argument: {}. Use --help for supported arguments.",
-                        arg
-                    ));
-                }
-            }
-        }
-        index += 1;
-    }
-
-    if yolo_seen && autonomy.replace(ApprovalLevel::Yolo).is_some() {
-        anyhow::bail!("--yolo cannot be combined with --autonomy.");
-    }
-    if let Some(flag) = headless_only_seen
-        && print_prompt.is_none()
-    {
-        return Err(anyhow::anyhow!("{flag} is only valid with -p/--print."));
-    }
-
-    if let Some(prompt) = print_prompt {
-        if let Some(flag) = tui_only_seen {
-            anyhow::bail!("{flag} is only valid in interactive TUI mode.");
-        }
-        if unlimited_turns && max_turns.is_some() {
-            anyhow::bail!("--unlimited-turns conflicts with --max-turns.");
-        }
-        if unlimited_time && timeout.is_some() {
-            anyhow::bail!("--unlimited-time conflicts with --timeout.");
-        }
-        let report = report.unwrap_or_default();
-        if report == ReportMode::Brief && output_format_seen {
-            anyhow::bail!("--report brief replaces --output-format; pass only one of them.");
-        }
-        if verify_retries.is_some() && verify.is_empty() {
-            anyhow::bail!("--verify-retries requires at least one --verify command.");
-        }
-        crate::tool::write_scope::WriteScope::new(std::path::Path::new("."), &scope)?;
-        return Ok(CliMode::Print {
-            config: HeadlessConfig {
-                prompt,
-                output_format,
-                resume,
-                autonomy,
-                model,
-                reasoning,
-                max_turns,
-                unlimited_turns,
-                unlimited_time,
-                max_generation_duration,
-                max_streamed_chars,
-                max_tool_duration,
-                append_system_prompt,
-                prompt_budget,
-                timeout,
-                isolation: isolation.unwrap_or_default(),
-                managed: ManagedRunOptions {
-                    report,
-                    verify,
-                    verify_retries: verify_retries.unwrap_or(0),
-                    scope,
-                    summary_max_chars,
-                    blocker_exit,
-                },
-            },
-        });
-    }
-
-    Ok(CliMode::Run {
-        resume,
-        isolation: isolation.unwrap_or(RecoveryMode::Parallel),
-        accessibility: crate::tui::accessibility::TuiAccessibility::new(
-            reduced_motion,
-            screen_reader,
-        ),
-    })
+    super::run_flags::parse(args.get(1..).unwrap_or_default())
 }
 
 fn parse_recovery_args(args: &[String]) -> anyhow::Result<RecoveryCommand> {
@@ -733,14 +335,10 @@ fn apply_eval_option<'a>(
     arg: &'a str,
     args: &mut impl Iterator<Item = &'a str>,
 ) -> anyhow::Result<()> {
-    let (flag, inline) = arg
-        .split_once('=')
-        .map_or((arg, None), |(key, value)| (key, Some(value)));
-    let mut value = |expected: &str| {
-        inline
-            .or_else(|| args.next())
-            .ok_or_else(|| anyhow::anyhow!("{flag} requires {expected}"))
-    };
+    let option = Flag::parse(arg);
+    let flag = option.name;
+    let inline = option.inline;
+    let mut value = |expected: &str| option.value(args, expected);
     match flag {
         "--record-provider-streams" | "--replay-dir" => {
             let directory = value("a directory")?;
@@ -904,146 +502,6 @@ fn parse_eval_effort(value: &str) -> anyhow::Result<crate::provider::ReasoningSe
     crate::provider::ReasoningSelection::parse(value).ok_or_else(|| {
         anyhow::anyhow!(
             "Invalid --effort '{}'. Expected default, off, on, minimal, low, medium, high, xhigh, max, or budget:<tokens>.",
-            value
-        )
-    })
-}
-
-fn set_reasoning(
-    slot: &mut Option<crate::provider::ReasoningSelection>,
-    value: &str,
-) -> anyhow::Result<()> {
-    let reasoning = crate::provider::ReasoningSelection::parse(value).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Invalid --effort '{}'. Expected one of: default, off, on, minimal, low, medium, high, xhigh, max, ultra.",
-            value
-        )
-    })?;
-    if slot.replace(reasoning).is_some() {
-        anyhow::bail!("--effort can only be provided once.");
-    }
-    Ok(())
-}
-
-fn set_optional_string(slot: &mut Option<String>, flag: &str, value: &str) -> anyhow::Result<()> {
-    if value.trim().is_empty() {
-        anyhow::bail!("{flag} requires a non-empty value.");
-    }
-    if slot.replace(value.to_string()).is_some() {
-        anyhow::bail!("{flag} can only be provided once.");
-    }
-    Ok(())
-}
-
-fn set_print_prompt(slot: &mut Option<PromptSource>, prompt: PromptSource) -> anyhow::Result<()> {
-    if matches!(&prompt, PromptSource::Inline(text) if text.trim().is_empty()) {
-        anyhow::bail!("-p/--print requires a non-empty prompt.");
-    }
-    if slot.replace(prompt).is_some() {
-        anyhow::bail!("-p/--print can only be provided once.");
-    }
-    Ok(())
-}
-
-fn remember_headless_flag(slot: &mut Option<&'static str>, flag: &'static str) {
-    if slot.is_none() {
-        *slot = Some(flag);
-    }
-}
-
-fn set_autonomy(slot: &mut Option<ApprovalLevel>, value: &str) -> anyhow::Result<()> {
-    let level = ApprovalLevel::parse(value).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Invalid --autonomy '{}'. Expected one of: ask, conservative, balanced, auto-accept, yolo.",
-            value
-        )
-    })?;
-    if slot.replace(level).is_some() {
-        anyhow::bail!("--autonomy can only be provided once.");
-    }
-    Ok(())
-}
-
-fn set_max_turns(slot: &mut Option<usize>, value: &str) -> anyhow::Result<()> {
-    set_positive_usize(slot, "--max-turns", value)
-}
-
-fn set_positive_usize(slot: &mut Option<usize>, flag: &str, value: &str) -> anyhow::Result<()> {
-    let parsed = value
-        .parse::<usize>()
-        .map_err(|_| anyhow::anyhow!("Invalid {flag} '{value}'. Expected a positive integer."))?;
-    if parsed == 0 {
-        anyhow::bail!("{flag} must be greater than 0.");
-    }
-    if slot.replace(parsed).is_some() {
-        anyhow::bail!("{flag} can only be provided once.");
-    }
-    Ok(())
-}
-
-fn set_positive_duration(
-    slot: &mut Option<Duration>,
-    flag: &str,
-    value: &str,
-) -> anyhow::Result<()> {
-    let seconds = value.parse::<u64>().map_err(|_| {
-        anyhow::anyhow!("Invalid {flag} '{value}'. Expected a positive second count.")
-    })?;
-    if seconds == 0 {
-        anyhow::bail!("{flag} must be greater than 0.");
-    }
-    if slot.replace(Duration::from_secs(seconds)).is_some() {
-        anyhow::bail!("{flag} can only be provided once.");
-    }
-    Ok(())
-}
-
-fn set_timeout(slot: &mut Option<Duration>, value: &str) -> anyhow::Result<()> {
-    set_positive_duration(slot, "--timeout", value)
-}
-
-fn set_isolation(slot: &mut Option<RecoveryMode>, value: &str) -> anyhow::Result<()> {
-    let mode = RecoveryMode::parse(value).ok_or_else(|| {
-        anyhow::anyhow!("Invalid --isolation '{value}'. Expected one of: auto, worktree, off.")
-    })?;
-    if slot.replace(mode).is_some() {
-        anyhow::bail!("--isolation can only be provided once.");
-    }
-    Ok(())
-}
-
-fn set_report(slot: &mut Option<ReportMode>, value: &str) -> anyhow::Result<()> {
-    let mode = ReportMode::parse(value).ok_or_else(|| {
-        anyhow::anyhow!("Invalid --report value: {value}. Expected full or brief.")
-    })?;
-    if slot.replace(mode).is_some() {
-        anyhow::bail!("--report can only be provided once.");
-    }
-    Ok(())
-}
-
-fn push_non_empty(values: &mut Vec<String>, flag: &str, value: &str) -> anyhow::Result<()> {
-    if value.trim().is_empty() {
-        anyhow::bail!("{flag} requires a non-empty value.");
-    }
-    values.push(value.to_string());
-    Ok(())
-}
-
-fn set_verify_retries(slot: &mut Option<usize>, value: &str) -> anyhow::Result<()> {
-    let retries = value.parse::<usize>().map_err(|_| {
-        anyhow::anyhow!("Invalid --verify-retries value: {value}. Expected a non-negative integer.")
-    })?;
-    if slot.replace(retries).is_some() {
-        anyhow::bail!("--verify-retries can only be provided once.");
-    }
-    Ok(())
-}
-
-fn parse_output_format(value: &str) -> anyhow::Result<OutputFormat> {
-    OutputFormat::parse(value).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Invalid --output-format '{}'. Expected one of: text, json, stream-json.",
             value
         )
     })
@@ -1261,6 +719,97 @@ mod tests {
             isolation: RecoveryMode::Auto,
             managed: crate::headless::ManagedRunOptions::default(),
         }
+    }
+
+    #[test]
+    fn parse_cli_args_equivalent_valued_forms_and_diagnostics() {
+        fn parse(args: &[&str]) -> Result<CliMode, String> {
+            let args = std::iter::once("bonsai")
+                .chain(args.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            parse_cli_args(&args).map_err(|error| error.to_string())
+        }
+        for (flag, valid) in [
+            ("--output-format", "json"),
+            ("--report", "brief"),
+            ("--verify", "echo x=y"),
+            ("--verify-retries", "0"),
+            ("--scope", "src/**"),
+            ("--summary-max-chars", "300"),
+            ("--autonomy", "balanced"),
+            ("--model", "a=b"),
+            ("--effort", "high"),
+            ("--max-turns", "4"),
+            ("--max-generation-seconds", "6"),
+            ("--max-output-chars", "100"),
+            ("--max-tool-seconds", "7"),
+            ("--append-system-prompt", "key=value"),
+            ("--timeout", "8"),
+            ("--isolation", "worktree"),
+        ] {
+            let prefix: &[&str] = if flag == "--verify-retries" {
+                &["--print", "go", "--verify", "true"]
+            } else {
+                &["--print", "go"]
+            };
+            let run = |tail: &[&str]| parse(&[prefix, tail].concat());
+            for value in [valid, "", "a=b=c"] {
+                let attached = format!("{flag}={value}");
+                let spaced = run(&[flag, value]);
+                if value == valid {
+                    assert!(spaced.is_ok(), "{flag} {spaced:?}");
+                }
+                assert_eq!(spaced, run(&[&attached]), "{flag} {value:?}");
+                assert_eq!(
+                    run(&[flag, valid, flag, value]),
+                    run(&[flag, valid, &attached]),
+                    "repeat {flag}"
+                );
+            }
+            assert!(run(&[flag]).unwrap_err().starts_with(flag));
+        }
+        for value in ["go", "x=y", ""] {
+            assert_eq!(
+                parse(&["--print", value]),
+                parse(&[&format!("--print={value}")])
+            );
+        }
+        for (args, prompt) in [
+            (&["--print", "-"][..], PromptSource::Stdin),
+            (&["--print=-"][..], PromptSource::Inline("-".into())),
+            (&["-p", "--continue"][..], PromptSource::Stdin),
+        ] {
+            let CliMode::Print { config } = parse(args).unwrap() else {
+                panic!("print")
+            };
+            assert_eq!(config.prompt, prompt);
+            assert_eq!(config.isolation, RecoveryMode::Auto);
+        }
+        for (args, resume) in [
+            (&["--continue"][..], ResumeTarget::Latest),
+            (&["--continue", "11"][..], ResumeTarget::Session(11)),
+        ] {
+            let CliMode::Run {
+                resume: actual,
+                isolation,
+                ..
+            } = parse(args).unwrap()
+            else {
+                panic!("run")
+            };
+            assert_eq!(actual, Some(resume));
+            assert_eq!(isolation, RecoveryMode::Parallel);
+        }
+        assert_eq!(
+            parse(&["--continue=11"]).unwrap_err(),
+            "Unknown argument: --continue=11. Use --help for supported arguments."
+        );
+        assert_eq!(
+            parse(&["--print", "--timeout=2", "--unlimited-time"]).unwrap_err(),
+            "--unlimited-time conflicts with --timeout."
+        );
+        assert!(parse(&["--screen-reader=yes"]).is_err());
     }
 
     #[test]
