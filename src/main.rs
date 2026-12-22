@@ -50,8 +50,6 @@ mod run_budget;
 mod runtime;
 mod sandbox;
 mod self_review;
-// The transport-independent server core is exercised before the HTTP adapter lands.
-#[allow(dead_code)]
 mod server;
 mod session;
 mod session_activity;
