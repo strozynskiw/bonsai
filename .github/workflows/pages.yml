@@ -53,7 +53,11 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      # Reruns share a run ID and can still see earlier attempts' artifacts.
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
@@ -93,9 +97,30 @@ jobs:
       - name: Check both architectures with APT before deployment
         run: python3 scripts/apt_repo.py check _site/apt
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        id: upload
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: ./_site
+      - name: Wait for the uploaded site to appear in the run's artifact list
+        if: needs.mode.outputs.source == 'workflow'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          : "${ARTIFACT_ID:?Pages upload returned no artifact ID}"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT"
+          for delay in 1 2 4 8 16; do
+            sleep "$delay"
+            if ids=$(gh api "$endpoint" --jq '.artifacts[].id') && [[ "$ids" == "$ARTIFACT_ID" ]]; then
+              exit 0
+            fi
+          done
+          echo "::error::Expected exactly one $PAGES_ARTIFACT artifact with ID $ARTIFACT_ID"
+          exit 1
       - name: Deploy both to the existing docs site
         id: deployment
         if: needs.mode.outputs.source == 'workflow'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
