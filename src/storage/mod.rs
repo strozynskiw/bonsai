@@ -35,6 +35,7 @@ macro_rules! storage_op {
     };
 }
 
+pub(crate) mod artifacts;
 mod authorization;
 mod background_wakes;
 mod builtin_subagents;

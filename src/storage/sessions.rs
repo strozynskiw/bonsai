@@ -1169,7 +1169,7 @@ impl Storage {
         tx.commit().await?;
         // Metadata deletion is authoritative. File cleanup is best effort.
         if !artifacts.is_empty()
-            && let Err(error) = crate::server::artifacts::Artifacts::new(self.home_dir())
+            && let Err(error) = super::artifacts::ArtifactFiles::new(self.home_dir())
                 .and_then(|store| store.remove(&artifacts))
         {
             tracing::warn!(%error, "failed to remove forgotten session artifacts");

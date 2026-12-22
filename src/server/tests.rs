@@ -1248,7 +1248,7 @@ async fn failed_final_snapshot_still_shuts_down() {
 
 #[tokio::test]
 async fn failed_terminal_bookkeeping_preserves_committed_report_without_publication() {
-    for table in ["task_runs", "server_commands"] {
+    for table in ["task_runs", "server_commands", "server_artifacts"] {
         let f = Fixture::new().await;
         f.resume().await;
         let goal = f.factory.handles.lock().await.goal.clone().unwrap();
@@ -1258,6 +1258,7 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
         f.wait_calls(1).await;
         let pool = failure_pool(&f).await;
         sqlx::query(match table {
+            "server_artifacts" => "CREATE TRIGGER fail_terminal BEFORE INSERT ON server_artifacts BEGIN SELECT RAISE(FAIL, 'publication unavailable'); END",
             "task_runs" => "CREATE TRIGGER fail_terminal BEFORE UPDATE ON task_runs BEGIN SELECT RAISE(FAIL, 'terminal unavailable'); END",
             "server_commands" => "CREATE TRIGGER fail_terminal BEFORE UPDATE ON server_commands BEGIN SELECT RAISE(FAIL, 'terminal unavailable'); END",
             _ => unreachable!("fixed test table"),
@@ -1265,6 +1266,10 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
             .execute(&pool).await.unwrap();
         f.mock.release.notify_one();
         wait_failed(&f).await;
+        if table == "server_artifacts" {
+            let directory = f.db.storage.home_dir().join("server-artifacts");
+            assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
+        }
         assert_eq!(
             goal.snapshot().await.unwrap().state,
             crate::goal::GoalState::Blocked
