@@ -32,7 +32,7 @@ use crate::interaction::{InteractionRequest, InteractionService};
 use crate::model_catalog::ModelCatalog;
 use crate::model_resolution::{
     build_provider, context_window_for_current_model_with_catalog,
-    prompt_estimator_for_current_model_with_catalog, resolved_model_for_provider_model,
+    prompt_estimator_for_current_model_with_catalog,
 };
 use crate::output::{OutputSink, SharedSink, ToolCallStart};
 use crate::plan::SharedPlanStore;

@@ -210,7 +210,13 @@ async fn prepare_resume_provider(
         );
         return Ok(None);
     }
-    configure_resume_model(&mut session, summary, deps, metadata);
+    crate::model_resolution::restore_model(
+        &mut session,
+        &deps.model_catalog,
+        metadata,
+        &summary.model,
+        summary.reasoning,
+    );
     let provider = build_provider(&deps.registry, &session, Some(&deps.model_catalog));
     let context_window = context_window_for_current_model_with_catalog(
         &deps.registry,
@@ -228,41 +234,6 @@ async fn prepare_resume_provider(
         context_window,
         prompt_estimator,
     }))
-}
-
-fn configure_resume_model(
-    session: &mut SessionStore,
-    summary: &crate::storage::SessionSummary,
-    deps: &PersistenceCommandDeps<'_>,
-    metadata: &crate::provider::ProviderMetadata,
-) {
-    // A persisted session owns its run selection. Global per-persona model
-    // bindings are defaults for new sessions; retaining them here lets the
-    // dispatch choke point silently replace the resumed model immediately
-    // before its first provider request.
-    session.set_current_kind_id(&summary.provider_id);
-    let resolved = resolved_model_for_provider_model(
-        Some(&deps.model_catalog),
-        &summary.provider_id,
-        &summary.model,
-    );
-    session.set_active_model_target(
-        &summary.provider_id,
-        resolved.as_ref().map(|model| model.connection_id.clone()),
-        resolved.as_ref().map(|model| model.model_id.clone()),
-        &summary.model,
-    );
-    let current_model = session.session(&summary.provider_id).model.clone();
-    let reasoning = crate::model_resolution::normalize_reasoning_for_provider_model(
-        Some(&deps.model_catalog),
-        &summary.provider_id,
-        &current_model,
-        metadata,
-        summary.reasoning,
-    );
-    session
-        .session_mut(&summary.provider_id)
-        .store_model_reasoning(&current_model, reasoning);
 }
 
 impl PreparedResume {

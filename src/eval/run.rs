@@ -17,8 +17,8 @@ use crate::agent::{
 };
 use crate::background::BackgroundTaskRegistry;
 use crate::context;
-use crate::headless::{ProviderSelection, select_provider};
 use crate::interaction::InteractionService;
+use crate::model_resolution::ProviderSelection;
 use crate::output::{OutputSink, SharedSink, ToolCallStart};
 use crate::permissions::PermissionManager;
 use crate::plan::PlanDoc;
@@ -504,21 +504,19 @@ impl ProviderSetup {
                 .await?;
                 let env_provider = std::env::var("BONSAI_PROVIDER").ok();
                 let provider_override = config.provider.as_deref().or(env_provider.as_deref());
-                let mut selection =
-                    select_provider(&registry, &mut session_store, provider_override)?;
+                let (mut selection, factory) =
+                    ProviderSelection::select(&registry, &mut session_store, provider_override)?;
+                anyhow::ensure!(
+                    factory.is_authorized(session_store.current_session()),
+                    "Provider '{}' is not authorized for live evaluation. Run /authorize {}.",
+                    selection.provider,
+                    selection.provider
+                );
                 if let Some(model) = config.model.as_deref() {
-                    selection.model = crate::headless::apply_model_override(
-                        &mut session_store,
-                        &selection.provider,
-                        &model_catalog,
-                        model,
-                    );
+                    selection.override_model(&mut session_store, &model_catalog, model);
                 }
                 if let Some(effort) = config.effort {
-                    let metadata = registry
-                        .lookup(&selection.provider)
-                        .with_context(|| format!("Unknown live provider '{}'", selection.provider))?
-                        .metadata();
+                    let metadata = factory.metadata();
                     let applied = apply_eval_reasoning_override(
                         &mut session_store,
                         &model_catalog,

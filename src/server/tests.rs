@@ -183,7 +183,7 @@ struct Factory {
 impl SessionFactory for Factory {
     async fn build(
         &self,
-        id: SessionId,
+        summary: &crate::storage::SessionSummary,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
         execution_root: &std::path::Path,
@@ -191,7 +191,7 @@ impl SessionFactory for Factory {
         self.builds.fetch_add(1, Ordering::SeqCst);
         let core = self
             .runtime
-            .build(id, interaction.clone(), active, execution_root)
+            .build(summary, interaction.clone(), active, execution_root)
             .await?;
         *self.handles.lock().await = Handles {
             interaction: Some(interaction),
@@ -203,6 +203,56 @@ impl SessionFactory for Factory {
         };
         Ok(core)
     }
+}
+
+#[tokio::test]
+async fn session_runtime_restores_reasoning_without_changing_shared_defaults() -> anyhow::Result<()>
+{
+    use crate::provider::{ProviderRegistry, ReasoningSelection};
+    let f = Fixture::new().await;
+    let mut summary = f.db.storage.session_summary(f.id).await?.unwrap();
+    let Fixture {
+        controller,
+        mut factory,
+        ..
+    } = f;
+    drop(controller);
+    let runtime = &mut Arc::get_mut(&mut factory).unwrap().runtime;
+    runtime.registry = Arc::new(ProviderRegistry::from_catalog(&runtime.catalog));
+    runtime.session.ensure_provider("codex");
+    runtime.session.set_current_kind_id("codex");
+    let canonical = "openai/gpt-5.5";
+    runtime
+        .session
+        .session_mut("codex")
+        .store_model_reasoning(canonical, ReasoningSelection::Low);
+    runtime.session.record_mode_model("coding", None);
+    summary.provider_id = "codex".into();
+    for (model, reasoning) in [
+        ("gpt-5.5", ReasoningSelection::High),
+        (canonical, ReasoningSelection::Low),
+    ] {
+        summary.model = model.into();
+        summary.reasoning = reasoning;
+        let session = runtime.session_for(&summary).await?;
+        let target = crate::model_resolution::run_target_for_current_model_with_catalog(
+            &runtime.registry,
+            &session,
+            Some(&runtime.catalog),
+        );
+        assert_eq!(target.reasoning, reasoning);
+        assert_eq!(
+            session.current_session().model_reasoning[canonical],
+            reasoning
+        );
+        assert!(session.mode_model("coding").is_none());
+    }
+    assert_eq!(
+        runtime.session.current_session().model_reasoning[canonical],
+        ReasoningSelection::Low
+    );
+    assert!(runtime.session.mode_model("coding").is_some());
+    Ok(())
 }
 
 mod api_tests;

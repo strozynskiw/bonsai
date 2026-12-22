@@ -2381,14 +2381,18 @@ fn model_display_alias_argument_selects_remote_target() {
     store.ensure_provider("openai-compatible");
     store.set_current_kind_id("openai-compatible");
 
-    let selection =
-        super::resolve_model_selection(registry.as_ref(), &store, Some(&catalog), "Qwen").unwrap();
-    assert_eq!(selection.model, "Qwen");
-    super::apply_model_selection(
+    let selection = crate::model_resolution::resolve_model_selection(
         registry.as_ref(),
+        &store,
+        Some(&catalog),
+        "Qwen",
+    )
+    .unwrap();
+    assert_eq!(selection.model, "Qwen");
+    selection.bind(
         &mut store,
         Some(&catalog),
-        &selection,
+        registry.lookup(&selection.provider_id).unwrap().metadata(),
         crate::provider::ReasoningSelection::Default,
     );
 
@@ -2446,7 +2450,7 @@ fn per_mode_selection_resolves_uncatalogued_connection_model() {
     store.session_mut("openai-compatible").model = "mock-model".to_string();
     assert_ne!(store.current_kind_id(), "openai-compatible");
 
-    let selection = super::resolve_model_selection(
+    let selection = crate::model_resolution::resolve_model_selection(
         registry.as_ref(),
         &store,
         Some(&catalog),
@@ -2457,7 +2461,7 @@ fn per_mode_selection_resolves_uncatalogued_connection_model() {
     assert_eq!(selection.model, "mock-model");
 
     // `/model` records the canonical id, connection-prefixed.
-    let canonical = super::resolve_model_selection(
+    let canonical = crate::model_resolution::resolve_model_selection(
         registry.as_ref(),
         &store,
         Some(&catalog),
@@ -2468,7 +2472,7 @@ fn per_mode_selection_resolves_uncatalogued_connection_model() {
     assert_eq!(canonical.model, "mock-model");
 
     assert!(
-        super::resolve_model_selection(
+        crate::model_resolution::resolve_model_selection(
             registry.as_ref(),
             &store,
             Some(&catalog),

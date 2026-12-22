@@ -151,7 +151,7 @@ pub(crate) fn resolve_model_input_with_reasoning(
         catalog,
         input,
     )?;
-    let reasoning = remembered_reasoning_for(registry, session_store, catalog, &selection);
+    let reasoning = selection.remembered_reasoning(registry, session_store)?;
     Some((selection, reasoning))
 }
 
@@ -188,15 +188,7 @@ pub(crate) fn apply_model_input_if_different(
 ) -> Option<(String, ReasoningSelection)> {
     let (selection, reasoning) =
         resolve_model_input_with_reasoning(registry, session_store, catalog, input)?;
-    let current = session_store.current_session();
-    // The session persists the canonical model id when the catalog knows one,
-    // so compare against both the display form and the canonical id.
-    let model_matches = current.model == selection.model
-        || selection
-            .model_id
-            .as_ref()
-            .is_some_and(|id| current.model == id.to_string());
-    if session_store.current_kind_id() == selection.provider_id && model_matches {
+    if selection.matches_active(session_store, registry, catalog, reasoning) {
         return None;
     }
     let normalized = apply_model_selection(registry, session_store, catalog, &selection, reasoning);

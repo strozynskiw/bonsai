@@ -27,12 +27,12 @@ pub(crate) use rewind::{CheckpointList, ForkRequest, RewindError, RewindRequest}
 /// Operator-owned construction. Requests cannot change workspace or authority.
 #[async_trait]
 pub(crate) trait SessionFactory: Send + Sync {
-    /// Builds the runtime for `id`. Tools act in `execution_root`: the
+    /// Builds the runtime for the claimed session. Tools act in `execution_root`: the
     /// workspace itself, or a managed worktree of it for a parallel agent.
     /// The session stays recorded under the workspace either way.
     async fn build(
         &self,
-        id: SessionId,
+        summary: &crate::storage::SessionSummary,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
         execution_root: &Path,
@@ -103,29 +103,42 @@ pub(crate) struct SessionRuntime {
     pub(crate) trust: crate::workspace_trust::WorkspaceTrustGate,
 }
 
-#[async_trait]
-impl SessionFactory for SessionRuntime {
-    async fn build(
+impl SessionRuntime {
+    /// Apply the durable binding only to this runtime's working copy.
+    pub(super) async fn session_for(
         &self,
-        id: SessionId,
-        interaction: Arc<InteractionService>,
-        active: crate::tool::SharedActiveSessionId,
-        execution_root: &Path,
-    ) -> Result<RuntimeCore> {
-        let snapshot = self
-            .storage
-            .load_runtime_session_snapshot(id)
-            .await?
-            .context("Missing session")?;
+        summary: &crate::storage::SessionSummary,
+    ) -> Result<crate::session::SessionStore> {
         let mut session = match &self.connections {
             Some(connections) => connections.session.lock().await.clone(),
             None => self.session.clone(),
         };
-        session.ensure_provider(&snapshot.summary.provider_id);
-        let selected = session.session_mut(&snapshot.summary.provider_id);
-        selected.model = snapshot.summary.model.clone();
-        selected.reasoning = snapshot.summary.reasoning;
-        session.set_current_kind_id(&snapshot.summary.provider_id);
+        let factory = self
+            .registry
+            .lookup(&summary.provider_id)
+            .with_context(|| format!("Unknown provider '{}'", summary.provider_id))?;
+        crate::model_resolution::restore_model(
+            &mut session,
+            &self.catalog,
+            factory.metadata(),
+            &summary.model,
+            summary.reasoning,
+        );
+        Ok(session)
+    }
+}
+
+#[async_trait]
+impl SessionFactory for SessionRuntime {
+    async fn build(
+        &self,
+        summary: &crate::storage::SessionSummary,
+        interaction: Arc<InteractionService>,
+        active: crate::tool::SharedActiveSessionId,
+        execution_root: &Path,
+    ) -> Result<RuntimeCore> {
+        let id = summary.id;
+        let session = self.session_for(summary).await?;
         let autonomy = match self.autonomy_scope {
             AutonomyScope::Shared => self.autonomy.clone(),
             AutonomyScope::PerSession => {
@@ -583,7 +596,7 @@ impl Controller {
         let mut core = self
             .factory
             .build(
-                id,
+                &snapshot.summary,
                 interaction.clone(),
                 active.clone(),
                 &self.execution_root,

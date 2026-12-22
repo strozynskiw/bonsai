@@ -6,8 +6,8 @@ use tokio::sync::Mutex;
 
 use super::{
     HeadlessConfig, HeadlessError, HeadlessProviderRuntime, HeadlessRunEnvironment,
-    ProviderSelection, apply_model_override, apply_reasoning_override, resolve_prompt,
-    resolve_resume_snapshot, select_provider, select_resumed_provider,
+    ProviderSelection, apply_reasoning_override, resolve_prompt, resolve_resume_snapshot,
+    select_provider, select_resumed_provider,
 };
 use crate::interaction::InteractionService;
 use crate::provider::ProviderRegistry;
@@ -396,8 +396,7 @@ impl SessionPreparation<'_> {
 
     fn apply_overrides(&mut self, selection: &mut ProviderSelection) -> Result<(), HeadlessError> {
         if let Some(model) = self.config.model.as_deref() {
-            selection.model =
-                apply_model_override(self.session_store, &selection.provider, self.catalog, model);
+            selection.override_model(self.session_store, self.catalog, model);
         }
         if let Some(reasoning) = self.config.reasoning {
             apply_reasoning_override(

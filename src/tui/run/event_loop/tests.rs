@@ -7883,6 +7883,9 @@ async fn resume_uses_pinned_provider_for_first_coding_request() {
             .unwrap();
     global_store.ensure_provider("opencode");
     global_store.ensure_provider("codex");
+    global_store
+        .session_mut("codex")
+        .store_model_reasoning("openai/gpt-5.5", ReasoningSelection::Low);
     global_store.session_mut("opencode").model = "opencode/qwen3.7-max".to_string();
     global_store.set_current_kind_id("opencode");
     global_store
