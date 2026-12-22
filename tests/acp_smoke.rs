@@ -1112,6 +1112,119 @@ async fn new_session_uses_local_catalog_while_refresh_is_slow() -> Result<()> {
     acp.close().await
 }
 
+async fn wait_for_menu(acp: &mut Acp, name: &str) -> Result<()> {
+    for _ in 0..100 {
+        acp.call("session/list", json!({})).await?;
+        let count = acp
+            .updates_of("available_commands_update")
+            .filter(|event| {
+                event["availableCommands"]
+                    .as_array()
+                    .is_some_and(|commands| commands.iter().any(|command| command["name"] == name))
+            })
+            .count();
+        if count > 0 {
+            anyhow::ensure!(count == 1, "duplicate menu for {name}");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("no command menu for {name}: {:?}", acp.updates)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_load_and_model_reclaim_keep_one_command_subscription() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let mcp = MockServer::start().await;
+    let version = AtomicUsize::new(0);
+    Mock::given(method("POST")).and(path("/mcp")).respond_with(move |request: &Request| {
+        let message: Value = serde_json::from_slice(&request.body).unwrap();
+        let (result, delay) = match message["method"].as_str().unwrap() {
+            "initialize" => (json!({"protocolVersion":message["params"]["protocolVersion"],
+                "capabilities":{"prompts":{}},"serverInfo":{"name":"menu","version":"1"}}),Duration::ZERO),
+            "notifications/initialized" => return ResponseTemplate::new(202),
+            "prompts/list" => {
+                let n = version.fetch_add(1, Ordering::SeqCst) + 1;
+                (json!({"prompts":[{"name":format!("item{n}"),"description":"test prompt"}]}), Duration::from_secs(1))
+            }
+            other => panic!("unexpected MCP method {other}"),
+        };
+        ResponseTemplate::new(200).set_delay(delay).set_body_json(json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
+    }).mount(&mcp).await;
+    let (model, _) = provider(|_| sse(DONE)).await;
+    let state = home.path().join("state");
+    std::fs::create_dir_all(state.join("commands"))?;
+    std::fs::write(state.join("commands/local.md"), "A local command.")?;
+    std::fs::write(
+        state.join("config.toml"),
+        format!(
+            "[mcp.servers.menu]\ntransport = \"http\"\nurl = \"{}/mcp\"\ncapabilities = [\"read\"]\n",
+            mcp.uri()
+        ),
+    )?;
+    let mut acp = Acp::spawn_with(
+        home.path(),
+        workspace.path(),
+        &model.uri(),
+        &[
+            ("BONSAI_SANDBOX_NETWORK", "allow"),
+            ("ANTHROPIC_API_KEY", "qualification-synthetic"),
+        ],
+    )?;
+    acp.initialize().await?;
+    let created = acp
+        .call(
+            "session/new",
+            json!({"cwd":workspace.path(),"mcpServers":[]}),
+        )
+        .await?;
+    let id = &created["sessionId"];
+    let groups = created["configOptions"][0]["options"]
+        .as_array()
+        .context("groups")?;
+    let other = &groups
+        .iter()
+        .find(|g| g["group"] == "anthropic")
+        .context("anthropic")?["options"][0]["value"];
+    for _ in 0..2 {
+        acp.call(
+            "session/load",
+            json!({"sessionId":id,"cwd":workspace.path(),"mcpServers":[]}),
+        )
+        .await?;
+    }
+    wait_for_menu(&mut acp, "mcp:menu:item1").await?;
+    assert_eq!(acp.updates_of("available_commands_update").count(), 4);
+    // Warm tool inventories intentionally defer connection until approved use.
+    // Exercise late prompt discovery on each newly claimed runtime.
+    std::fs::remove_dir_all(state.join("mcp-tools"))?;
+    acp.call(
+        "session/set_config_option",
+        json!({"sessionId":id,"configId":"model","value":other}),
+    )
+    .await?;
+    wait_for_menu(&mut acp, "mcp:menu:item2").await?;
+    std::fs::remove_dir_all(state.join("mcp-tools"))?;
+
+    let pool =
+        sqlx::SqlitePool::connect(&format!("sqlite://{}", state.join("bonsai.db").display()))
+            .await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_switch BEFORE UPDATE OF provider_id ON sessions
+        WHEN NEW.provider_id = 'openai-compatible' BEGIN SELECT RAISE(ABORT, 'switch failed'); END",
+    )
+    .execute(&pool)
+    .await?;
+    acp.error(
+        "session/set_config_option",
+        json!({"sessionId":id,"configId":"model","value":"openai-compatible::acceptance-model"}),
+    )
+    .await?;
+    wait_for_menu(&mut acp, "mcp:menu:item3").await?;
+    acp.close().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_later() -> Result<()>
 {

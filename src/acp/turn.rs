@@ -6,10 +6,9 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-    EmbeddedResourceResource, PromptResponse, RequestPermissionRequest, SessionNotification,
-    SessionUpdate, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, UnstructuredCommandInput,
+    ContentBlock, ContentChunk, EmbeddedResourceResource, PromptResponse, RequestPermissionRequest,
+    SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallContent,
+    ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::{Client, Error, ErrorCode};
 use tokio::sync::broadcast::error::RecvError;
@@ -33,73 +32,6 @@ pub(crate) fn expand_custom_command(handle: &Handle, text: String) -> Result<Str
         Ok(None) => Ok(text),
         Err(error) => Err(invalid(&error.to_string())),
     }
-}
-
-/// The workspace's custom commands as an `available_commands_update`, or
-/// `None` when there are none to offer.
-pub(crate) fn available_commands(handle: &Handle) -> Option<SessionUpdate> {
-    let remote = handle
-        .mcp_hub
-        .as_ref()
-        .map(|hub| hub.prompt_candidates())
-        .unwrap_or_default();
-    if handle.commands.is_empty() && remote.is_empty() {
-        return None;
-    }
-    let mut commands: Vec<AvailableCommand> = handle
-        .commands
-        .iter()
-        .map(|def| {
-            let command = AvailableCommand::new(def.name.clone(), def.description.clone());
-            match &def.argument_hint {
-                Some(hint) => command.input(AvailableCommandInput::Unstructured(
-                    UnstructuredCommandInput::new(hint.clone()),
-                )),
-                None => command,
-            }
-        })
-        .collect();
-    commands.extend(remote.into_iter().map(|(name, description)| {
-        AvailableCommand::new(name.trim_start_matches('/'), description).input(
-            AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
-                "name=value ... or JSON argument object",
-            )),
-        )
-    }));
-    Some(SessionUpdate::AvailableCommandsUpdate(
-        AvailableCommandsUpdate::new(commands),
-    ))
-}
-
-/// Send the command list after `session/new` or `session/load` responded.
-/// A failed send only costs the editor its command menu, so it is logged.
-pub(crate) fn announce_commands(connection: &Connection, handle: &Handle) {
-    let changes = handle.mcp_hub.as_ref().map(|hub| hub.changes.subscribe());
-    if let Some(update) = available_commands(handle)
-        && let Err(error) = notify(connection, handle, update)
-    {
-        tracing::debug!(%error, "failed to announce ACP commands");
-    }
-    let Some(mut changes) = changes else {
-        return;
-    };
-    let handle = handle.clone();
-    let connection = connection.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = handle.lifecycle.cancelled() => break,
-                result = changes.changed() => if result.is_err() { break; },
-            }
-            // An empty update removes previously advertised remote commands.
-            let update = available_commands(&handle).unwrap_or_else(|| {
-                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(Vec::new()))
-            });
-            if notify(&connection, &handle, update).is_err() {
-                break;
-            }
-        }
-    });
 }
 
 /// Flatten ACP prompt blocks into the user turn bonsai runs. Only text and
