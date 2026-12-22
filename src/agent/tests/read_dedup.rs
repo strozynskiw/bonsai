@@ -2264,3 +2264,86 @@ async fn bash_dedup_skips_non_single_file_reads() {
         );
     }
 }
+
+#[tokio::test]
+async fn read_planning_work_scales_with_calls_and_preserves_sibling_order() {
+    for width in [2, 3] {
+        for reverse in [false, true] {
+            let fixture = TestFixture::new();
+            fixture.create_file(
+                "windows.rs",
+                &(1..=64).map(|i| format!("line {i}\n")).collect::<String>(),
+            );
+            let mut calls = [("full", 2, 6), ("delta", 5, 15), ("gaps", 5, 40)]
+                .into_iter()
+                .take(width)
+                .map(|(id, start, end)| {
+                    read_region_response(id, "windows.rs", start, end)
+                        .unwrap()
+                        .tool_calls
+                        .remove(0)
+                })
+                .collect::<Vec<_>>();
+            if reverse {
+                calls.reverse();
+            }
+            let ids = calls.iter().map(|call| call.id.clone()).collect::<Vec<_>>();
+            let mut agent = Agent::new(
+                Box::new(MockProvider::new(vec![
+                    read_region_response("left", "windows.rs", 1, 10),
+                    read_region_response("right", "windows.rs", 21, 30),
+                    Ok(StreamedResponse {
+                        tool_calls: calls,
+                        ..Default::default()
+                    }),
+                    finish_response("done"),
+                ])),
+                read_registry(&fixture),
+                empty_registry(),
+                fixture.read_tracker.clone(),
+                String::new(),
+                fixture.project_root.clone(),
+            )
+            .unwrap();
+            agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);
+            crate::agent::work_counts::take_reads();
+            Box::pin(agent.run(
+                "inspect windows",
+                CancellationToken::new(),
+                Arc::new(RecordingSink::default()),
+            ))
+            .await
+            .unwrap();
+            let counts = crate::agent::work_counts::take_reads();
+            let rows = tool_messages(&agent.messages);
+            assert_eq!(
+                rows.iter()
+                    .skip(2)
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            for (id, text) in rows.into_iter().skip(2) {
+                match id.as_str() {
+                    "full" => assert!(
+                        text.starts_with(crate::agent::REUSED_READ_MARKER)
+                            && text.contains("source_calls: left"),
+                        "{text}"
+                    ),
+                    "delta" => assert!(
+                        text.starts_with(crate::agent::PARTIAL_READ_REUSE_MARKER)
+                            && text.contains("11: line 11")
+                            && !text.contains("10: line 10"),
+                        "{text}"
+                    ),
+                    "gaps" => assert!(
+                        text.contains("5: line 5") && text.contains("40: line 40"),
+                        "{text}"
+                    ),
+                    _ => panic!("unexpected sibling"),
+                }
+            }
+            assert_eq!(counts, [width + 2, width + 2, 0]);
+        }
+    }
+}

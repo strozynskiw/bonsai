@@ -9,6 +9,8 @@ mod guards;
 use guards::*;
 #[cfg(test)]
 pub(crate) use guards::{ReadGuardBlocker, ReadGuardBlockerReason};
+mod read_plan;
+use read_plan::ReadPlan;
 mod model_call;
 use model_call::ModelCallOutcome;
 pub(super) mod recovery;
@@ -767,7 +769,7 @@ impl Agent {
         &mut self,
         tool_calls: &[ToolCall],
         tool_registry: &Arc<ToolRegistry>,
-        tool_rejections: ToolRejections,
+        tool_decisions: ToolDecisions,
         sink: &SharedSink,
         cancellation_token: CancellationToken,
         queued_messages: QueuedMessageState<'_, '_>,
@@ -792,7 +794,7 @@ impl Agent {
         };
         self.execute_batches(
             planned_batches,
-            tool_rejections,
+            tool_decisions,
             queued_messages,
             &batch_context,
         )
@@ -802,7 +804,7 @@ impl Agent {
     async fn execute_batches(
         &mut self,
         planned_batches: Vec<Vec<ToolCall>>,
-        mut tool_rejections: ToolRejections,
+        mut tool_decisions: ToolDecisions,
         mut queued_messages: QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
     ) -> Result<ToolExecutionOutcome> {
@@ -836,7 +838,7 @@ impl Agent {
             let baselines = match self
                 .preflight_batch(
                     &batch,
-                    &mut tool_rejections,
+                    &mut tool_decisions,
                     &mut changed_scoped_steering,
                     &mut deferred.scoped,
                     &mut queued_messages,
@@ -853,16 +855,14 @@ impl Agent {
             };
             // Reuse decisions were made before the first wave. A write in
             // this wave can invalidate a later full read or partial delta.
-            let pending = if self.mutation_transcript.is_some()
-                || !tool_rejections.precomputed_read.is_empty()
-                || !tool_rejections.precomputed_read_delta.is_empty()
+            let pending = if self.mutation_transcript.is_some() || !tool_decisions.reads.is_empty()
             {
                 batch
                     .iter()
                     .filter(|call| {
                         may_change_external_state(call, batch_context.tool_registry, &self.hooks)
                     })
-                    .filter(|call| tool_rejections.message_for(call).is_none())
+                    .filter(|call| tool_decisions.message_for(call).is_none())
                     .map(|call| call.id.as_str())
                     .collect::<Vec<_>>()
             } else {
@@ -886,7 +886,7 @@ impl Agent {
                 .run_timed_batch(
                     batch,
                     child_budget,
-                    &tool_rejections,
+                    &tool_decisions,
                     &mut outcome.interrupted_mid_tools,
                     &mut queued_messages,
                     batch_context,
@@ -903,8 +903,7 @@ impl Agent {
                 .await?;
 
             if may_change_state {
-                tool_rejections.precomputed_read.clear();
-                tool_rejections.precomputed_read_delta.clear();
+                tool_decisions.reads.clear();
             }
             checkpoint_turn |= checkpoint;
             // Settle writes before another wave can start. The last write is
@@ -1005,7 +1004,7 @@ impl Agent {
         &mut self,
         batch: Vec<ToolCall>,
         child_budget: crate::run_budget::ChildBudget,
-        tool_rejections: &ToolRejections,
+        tool_decisions: &ToolDecisions,
         interrupted_mid_tools: &mut bool,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
@@ -1042,7 +1041,7 @@ impl Agent {
                     mutation_scope,
                     background_wakes: self.background_wakes.clone(),
                     tool_registry: tool_registry.clone(),
-                    tool_rejections: tool_rejections.clone(),
+                    tool_decisions,
                     sink: sink.clone(),
                     cancellation_token: cancellation_token.clone(),
                     hooks: self.hooks.clone(),
@@ -1152,7 +1151,7 @@ impl Agent {
     async fn preflight_batch(
         &mut self,
         batch: &[ToolCall],
-        tool_rejections: &mut ToolRejections,
+        tool_decisions: &mut ToolDecisions,
         changed_scoped_steering: &mut HashSet<PathBuf>,
         scoped_contexts: &mut Vec<String>,
         queued_messages: &mut QueuedMessageState<'_, '_>,
@@ -1173,7 +1172,7 @@ impl Agent {
         if let Some(runner) = &self.subagent_runner
             && runner.subagents().has_active_detached()
             && batch.iter().any(|call| {
-                tool_rejections.message_for(call).is_none()
+                tool_decisions.message_for(call).is_none()
                     && (conflicts_with_detached_read(call, tool_registry, &self.project_root)
                         || tool_registry.get(&call.name).is_some_and(|tool| {
                             self.hooks.tool_may_rewrite(tool.hook_match_name())
@@ -1196,14 +1195,14 @@ impl Agent {
         self.refresh_scoped_steering_for_batch(
             batch,
             tool_registry,
-            tool_rejections,
+            tool_decisions,
             changed_scoped_steering,
             scoped_contexts,
         )
         .await;
         if self.self_review.baseline_pending()
             && batch.iter().any(|call| {
-                tool_rejections.message_for(call).is_none()
+                tool_decisions.message_for(call).is_none()
                     && may_mutate_workspace_for_self_review(call, tool_registry)
             })
         {
@@ -1211,7 +1210,7 @@ impl Agent {
                 .await?;
         }
         let eligible_calls = self
-            .bind_batch_verification(batch, tool_rejections, queued_messages, cancellation_token)
+            .bind_batch_verification(batch, tool_decisions, queued_messages, cancellation_token)
             .await?;
         let baselines = self
             .capture_batch_baselines(batch, &eligible_calls, queued_messages, batch_context)
@@ -1266,7 +1265,7 @@ impl Agent {
     async fn bind_batch_verification(
         &mut self,
         batch: &[ToolCall],
-        tool_rejections: &mut ToolRejections,
+        tool_decisions: &mut ToolDecisions,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         cancellation_token: &CancellationToken,
     ) -> std::result::Result<Vec<ToolCall>, BatchStop> {
@@ -1275,7 +1274,7 @@ impl Agent {
         // the tool itself never executes.
         let eligible_calls = batch
             .iter()
-            .filter(|call| tool_rejections.message_for(call).is_none())
+            .filter(|call| tool_decisions.message_for(call).is_none())
             .cloned()
             .collect::<Vec<_>>();
         let (verification_rejections, steering) = tokio::select! {
@@ -1288,15 +1287,15 @@ impl Agent {
             self.release_verification_bindings(&eligible_calls);
             return Err(BatchStop::steering_or_interrupted(steering));
         }
-        tool_rejections
+        tool_decisions
             .repeated_failure
             .extend(verification_rejections.unwrap_or_default());
         let eligible_calls = eligible_calls
             .into_iter()
-            .filter(|call| tool_rejections.message_for(call).is_none())
+            .filter(|call| tool_decisions.message_for(call).is_none())
             .collect::<Vec<_>>();
-        tool_rejections.bound_verification_calls.clear();
-        tool_rejections.bound_verification_calls.extend(
+        tool_decisions.bound_verification_calls.clear();
+        tool_decisions.bound_verification_calls.extend(
             batch
                 .iter()
                 .filter(|call| {
@@ -1616,7 +1615,7 @@ impl Agent {
         &mut self,
         batch: &[ToolCall],
         tool_registry: &ToolRegistry,
-        tool_rejections: &mut ToolRejections,
+        tool_decisions: &mut ToolDecisions,
         changed_scoped_steering: &mut HashSet<PathBuf>,
         scoped_contexts: &mut Vec<String>,
     ) {
@@ -1629,7 +1628,7 @@ impl Agent {
                     match self.scoped_steering.refresh_subtree(&target_dir) {
                         Ok(updates) => updates,
                         Err(error) => {
-                            tool_rejections.scoped_steering.insert(
+                            tool_decisions.scoped_steering.insert(
                                 tool_call.id.clone(),
                                 format!(
                                     "Tool rejected because scoped project instruction coverage could not be established: {error}"
@@ -1667,7 +1666,7 @@ impl Agent {
                     })
                 });
             if affected {
-                tool_rejections.scoped_steering.insert(
+                tool_decisions.scoped_steering.insert(
                     tool_call.id.clone(),
                     "Scoped project instructions for this path were loaded or changed before mutation. Review the newly injected system instruction, then retry the mutation so it is planned under fresh steering coverage.".to_string(),
                 );

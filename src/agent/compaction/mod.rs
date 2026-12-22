@@ -17,9 +17,7 @@ mod summary;
 // test module can construct a `CompactionDraft` to unit-test summary rendering.
 pub(in crate::agent) mod types;
 
-pub(in crate::agent) use draft::{
-    PrecomputedReadDelta, PrecomputedReadReuse, ReadAdmission, ReadReuse,
-};
+pub(in crate::agent) use draft::{ReadAdmission, ReadReuse};
 use helpers::*;
 pub(in crate::agent) use helpers::{
     CompactionCancelled, is_compaction_cancelled, message_groups, next_queued_messages,

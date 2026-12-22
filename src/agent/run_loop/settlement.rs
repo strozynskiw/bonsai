@@ -72,7 +72,7 @@ impl Agent {
     pub(super) async fn run_tool_batch(
         &mut self,
         batch: Vec<ToolCall>,
-        env: &ToolCallEnv,
+        env: &ToolCallEnv<'_>,
         interrupted_mid_tools: &mut bool,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         launch_group_id: Option<&str>,
@@ -109,11 +109,15 @@ impl Agent {
         let mut ordinal = 0;
         let calls = join_all(batch.into_iter().enumerate().map(|(index, call)| {
             let sender = sender.clone();
-            let mut env = env.clone();
+            let mut task_env = env.clone();
+            #[cfg(test)]
+            if !std::ptr::eq(task_env.tool_decisions, env.tool_decisions) {
+                crate::agent::work_counts::read(0, 0, env.tool_decisions.reads.len());
+            }
             let delegate = is_delegation_call(&env.tool_registry, &call);
             if delegate {
-                env.delegation_cancellation = delegation_cancellation.clone();
-                env.child_budget = env.child_budget.share(ordinal, count);
+                task_env.delegation_cancellation = delegation_cancellation.clone();
+                task_env.child_budget = env.child_budget.share(ordinal, count);
                 ordinal += 1;
             }
             async move {
@@ -122,7 +126,7 @@ impl Agent {
                     crate::tool::AuthorizationCallContext::new(call.id.clone(), sink.clone());
                 let execution = crate::tool::with_authorization_call_context(
                     context,
-                    Self::execute_single_tool_call(env, call, parallel),
+                    Self::execute_single_tool_call(task_env, call, parallel),
                 );
                 let result = if checkpoint {
                     CHILD_PROGRESS.scope(sender.clone(), execution).await

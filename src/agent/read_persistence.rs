@@ -15,11 +15,7 @@ impl Agent {
         let mut seen = HashSet::new();
         self.read_evidence_snapshot()
             .into_iter()
-            .filter(|record| {
-                record.target_live
-                    && !record.target_stubbed
-                    && record.evidence.observation_is_current()
-            })
+            .filter(ReadEvidenceRecord::is_live_and_current)
             .filter(|record| {
                 let observation = record.evidence.observation();
                 seen.insert((
@@ -202,11 +198,8 @@ impl Agent {
             let target_is_live = !self.message_has_control(target_index, target_message, |state| {
                 state.stubbed || state.drop_next_turn
             });
-            let validated_parent_full_read = record.provenance == ReadProvenance::ParentVisible
-                && record.target_live
-                && !record.target_stubbed
+            let validated_parent_full_read = record.is_visible_parent_read()
                 && target_is_live
-                && record.evidence.observation_is_current()
                 && record.evidence.observation().coverage() == ReadCoverage::Full;
 
             if validated_parent_full_read {

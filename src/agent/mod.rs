@@ -2152,3 +2152,19 @@ use verification::workspace::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod work_counts {
+    // Measured fixtures run on their own current-thread test runtimes.
+    use std::cell::Cell;
+    thread_local! {
+        static READS: Cell<[usize; 3]> = const { Cell::new([0;3]) };
+    }
+    pub(super) fn read(intervals: usize, coverage: usize, copies: usize) {
+        let [a, b, c] = READS.get();
+        READS.set([a + intervals, b + coverage, c + copies]);
+    }
+    pub(super) fn take_reads() -> [usize; 3] {
+        READS.take()
+    }
+}

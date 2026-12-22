@@ -16,10 +16,10 @@ fn verification_binding_arguments_changed(
 /// Everything a tool call needs besides the call itself. One value is built
 /// per batch and cloned per call, replacing a dozen positional parameters.
 #[derive(Clone)]
-pub(super) struct ToolCallEnv {
+pub(super) struct ToolCallEnv<'a> {
     pub(super) background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
     pub(super) tool_registry: Arc<ToolRegistry>,
-    pub(super) tool_rejections: ToolRejections,
+    pub(super) tool_decisions: &'a ToolDecisions,
     pub(super) mutation_scope: Option<MutationScope>,
     pub(super) sink: SharedSink,
     pub(super) cancellation_token: CancellationToken,
@@ -51,7 +51,7 @@ impl Agent {
     /// arguments, or execute it — in that order, each a guard clause rather
     /// than a further nesting level.
     pub(super) async fn execute_single_tool_call(
-        env: ToolCallEnv,
+        env: ToolCallEnv<'_>,
         tool_call: ToolCall,
         batch_is_parallel: bool,
     ) -> ToolCallResult {
@@ -100,7 +100,7 @@ impl Agent {
                     &tool_call,
                     env.max_tool_duration,
                     &tool_cancellation,
-                    &env.tool_rejections,
+                    env.tool_decisions,
                 )
                 .await;
                 tokio::select! {
@@ -131,19 +131,19 @@ impl Agent {
     }
 
     async fn prepare_tool_execution(
-        env: &ToolCallEnv,
+        env: &ToolCallEnv<'_>,
         tool_call: &ToolCall,
         batch_is_parallel: bool,
     ) -> std::result::Result<PreparedTool, Box<(ToolOutput, crate::output::ToolExecutionStatus)>>
     {
         let ToolCallEnv {
             tool_registry,
-            tool_rejections,
+            tool_decisions,
             sink,
             hooks,
             ..
         } = env;
-        if let Some(outcome) = Self::precomputed_outcome(tool_call, tool_rejections) {
+        if let Some(outcome) = Self::precomputed_outcome(tool_call, tool_decisions) {
             return Err(Box::new(outcome));
         }
         let Some(tool) = tool_registry.get(&tool_call.name) else {
@@ -171,10 +171,10 @@ impl Agent {
                     )));
                 }
             };
-        if let Some(delta) = tool_rejections.precomputed_read_delta.get(&tool_call.id) {
-            args = delta.arguments.clone();
+        if let Some(ReadPlan::Delta { arguments, .. }) = tool_decisions.reads.get(&tool_call.id) {
+            args = arguments.clone();
         }
-        if tool_rejections.auto_background.contains(&tool_call.id)
+        if tool_decisions.auto_background.contains(&tool_call.id)
             && let Some(object) = args.as_object_mut()
         {
             object.insert(
@@ -191,7 +191,7 @@ impl Agent {
             &hook_name,
             args,
             batch_is_parallel,
-            tool_rejections,
+            tool_decisions,
         )
         .await
         {
@@ -223,13 +223,13 @@ impl Agent {
 
     fn precomputed_outcome(
         tool_call: &ToolCall,
-        tool_rejections: &ToolRejections,
+        tool_decisions: &ToolDecisions,
     ) -> Option<(ToolOutput, crate::output::ToolExecutionStatus)> {
         // Loop/policy guards reject the model turn, not filesystem I/O.
         // Resolve them before compact read reuse; otherwise an already
         // covered read silently becomes another successful pointer and the
         // model can keep spending turns past the storm boundary forever.
-        if let Some(message) = tool_rejections.message_for(tool_call) {
+        if let Some(message) = tool_decisions.message_for(tool_call) {
             return Some((
                 ToolOutput::Text(message),
                 // Policy rejected the call before the tool ran. Keep that
@@ -239,12 +239,17 @@ impl Agent {
                 crate::output::ToolExecutionStatus::Skipped,
             ));
         }
-        if let Some(reuse) = tool_rejections.precomputed_read.get(&tool_call.id) {
+        if let Some(ReadPlan::Reuse {
+            pointer,
+            target_call_ids,
+            requested_chars,
+        }) = tool_decisions.reads.get(&tool_call.id)
+        {
             return Some((
                 ToolOutput::ReadReuse {
-                    text: reuse.pointer.clone(),
-                    target_call_ids: reuse.target_call_ids.clone(),
-                    requested_chars: reuse.requested_chars,
+                    text: pointer.clone(),
+                    target_call_ids: target_call_ids.clone(),
+                    requested_chars: *requested_chars,
                 },
                 crate::output::ToolExecutionStatus::Succeeded,
             ));
@@ -259,7 +264,7 @@ impl Agent {
         tool_call: &ToolCall,
         max_tool_duration: Option<Duration>,
         tool_cancellation: &CancellationToken,
-        tool_rejections: &ToolRejections,
+        tool_decisions: &ToolDecisions,
     ) -> (ToolOutput, crate::output::ToolExecutionStatus) {
         #[cfg(unix)]
         observe_rewind_effect(tool.as_ref(), &args);
@@ -276,7 +281,7 @@ impl Agent {
         {
             Err(stop) => stop.into_outcome(),
             Ok(Ok(result)) => {
-                let result = reshape_precomputed_result(result, &tool_call.id, tool_rejections);
+                let result = reshape_precomputed_result(result, &tool_call.id, tool_decisions);
                 let status = result.execution_status();
                 (result, status)
             }
@@ -398,7 +403,7 @@ async fn run_pre_tool_hook(
     hook_name: &str,
     args: serde_json::Value,
     batch_is_parallel: bool,
-    tool_rejections: &ToolRejections,
+    tool_decisions: &ToolDecisions,
 ) -> std::result::Result<serde_json::Value, CallStop> {
     #[cfg(unix)]
     if crate::recovery::rewind::journal_is_active() && !hooks.hook_names().is_empty() {
@@ -424,7 +429,7 @@ async fn run_pre_tool_hook(
         }),
         crate::hooks::HookDecision::ModifyArgs { args: rewritten } => {
             if (batch_is_parallel && rewritten != args)
-                || (tool_rejections
+                || (tool_decisions
                     .bound_verification_calls
                     .contains(&tool_call.id)
                     && verification_binding_arguments_changed(&args, &rewritten))
@@ -507,20 +512,26 @@ async fn within_runtime_budget(
 fn reshape_precomputed_result(
     mut result: ToolOutput,
     tool_call_id: &str,
-    tool_rejections: &ToolRejections,
+    tool_decisions: &ToolDecisions,
 ) -> ToolOutput {
-    if let Some(delta) = tool_rejections.precomputed_read_delta.get(tool_call_id) {
+    if let Some(ReadPlan::Delta {
+        prefix,
+        target_call_ids,
+        avoided_chars,
+        ..
+    }) = tool_decisions.reads.get(tool_call_id)
+    {
         result = match result {
             ToolOutput::Read { text, evidence } => ToolOutput::ReadDelta {
-                text: format!("{}\n{}", delta.prefix, text),
+                text: format!("{}\n{}", prefix, text),
                 evidence,
-                target_call_ids: delta.target_call_ids.clone(),
-                avoided_chars: delta.avoided_chars,
+                target_call_ids: target_call_ids.clone(),
+                avoided_chars: *avoided_chars,
             },
             other => other,
         };
     }
-    if tool_rejections.auto_background.contains(tool_call_id)
+    if tool_decisions.auto_background.contains(tool_call_id)
         && let ToolOutput::BackgroundTaskStarted { message, .. } = &mut result
     {
         *message =

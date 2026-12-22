@@ -184,7 +184,7 @@ async fn parallel_or_bound_check_rejects_arguments_rewritten_after_planning() {
         (true, false, "retry so the batch can be replanned"),
         (false, true, "retry so the check can be replanned"),
     ] {
-        let mut rejections = ToolRejections::default();
+        let mut rejections = ToolDecisions::default();
         if bound {
             rejections.bound_verification_calls.insert("ready-1".into());
         }
@@ -193,7 +193,7 @@ async fn parallel_or_bound_check_rejects_arguments_rewritten_after_planning() {
                 mutation_scope: None,
                 background_wakes: None,
                 tool_registry: registry.clone(),
-                tool_rejections: rejections,
+                tool_decisions: &rejections,
                 sink: Arc::new(crate::output::StdoutSink),
                 cancellation_token: CancellationToken::new(),
                 hooks: hooks.clone(),
@@ -426,7 +426,7 @@ async fn rejected_verification_does_not_capture_git_or_run_filters() {
     )
     .unwrap();
     let tool_call = call("bash", r#"{"command":"cargo test"}"#);
-    let mut rejections = ToolRejections::default();
+    let mut rejections = ToolDecisions::default();
     rejections
         .repeated_failure
         .insert(tool_call.id.clone(), "blocked before execution".to_string());
@@ -473,7 +473,7 @@ async fn tool_runtime_budget_interrupts_a_stalled_tool() {
             mutation_scope: None,
             background_wakes: None,
             tool_registry: Arc::new(registry),
-            tool_rejections: ToolRejections::default(),
+            tool_decisions: &ToolDecisions::default(),
             sink,
             cancellation_token: CancellationToken::new(),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
@@ -512,7 +512,7 @@ async fn zero_duration_budget_wins_over_ready_tool_execution() {
             mutation_scope: None,
             background_wakes: None,
             tool_registry: Arc::new(registry),
-            tool_rejections: ToolRejections::default(),
+            tool_decisions: &ToolDecisions::default(),
             sink: Arc::new(crate::output::StdoutSink),
             cancellation_token: CancellationToken::new(),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
@@ -1618,7 +1618,7 @@ fn read_storm_guard_decays_when_path_is_not_seen() {
 #[test]
 fn read_storm_rejection_only_blocks_the_stormed_target() {
     let stormed = HashSet::from(["read src/tool/agent.rs".to_string()]);
-    let rejections = ToolRejections {
+    let rejections = ToolDecisions {
         read_storm: Some(stormed),
         ..Default::default()
     };
@@ -1982,9 +1982,9 @@ async fn only_resolver_selected_calls_are_rewritten_and_labelled() {
                 mutation_scope: None,
                 background_wakes: None,
                 tool_registry: registry.clone(),
-                tool_rejections: ToolRejections {
+                tool_decisions: &ToolDecisions {
                     auto_background: selected.clone(),
-                    ..ToolRejections::default()
+                    ..ToolDecisions::default()
                 },
                 sink: Arc::new(crate::output::StdoutSink),
                 cancellation_token: CancellationToken::new(),
