@@ -800,6 +800,23 @@ async fn model_picker_lists_authorized_models_and_switches() -> Result<()> {
         )
         .await?;
     assert_eq!(switched["configOptions"][0]["currentValue"], json!(claude));
+    acp.close().await?;
+    let mut acp = Acp::spawn_with(
+        home.path(),
+        workspace.path(),
+        &mock.uri(),
+        &[("ANTHROPIC_API_KEY", "qualification-synthetic")],
+    )?;
+    acp.initialize().await?;
+    let restored = acp
+        .call(
+            "session/load",
+            json!({
+                "sessionId":session,"cwd":workspace.path(),"mcpServers":[]
+            }),
+        )
+        .await?;
+    assert_eq!(restored["configOptions"][0]["currentValue"], json!(claude));
     for bad in [
         json!({"sessionId":session,"configId":"model","value":"openai::gpt-5"}),
         json!({"sessionId":session,"configId":"model","value":"nonsense"}),

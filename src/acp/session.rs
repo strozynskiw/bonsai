@@ -148,7 +148,28 @@ impl Sessions {
             }
             return Ok(handle);
         }
-        let prepared = self.controller(&root).await?;
+        let mut prepared = self.controller(&root).await?;
+        // A claim persists the supplied selection. Restore the saved target
+        // only if it is still offered by an authorized connection in this
+        // workspace. Otherwise retain the startup fallback.
+        let saved = self
+            .storage
+            .session_summary(id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| not_found(acp_id))?;
+        if Path::new(&saved.project_path) != root {
+            return Err(invalid("session belongs to a different workspace"));
+        }
+        if prepared.models.iter().any(|group| {
+            group.provider_id == saved.provider_id && group.models.contains(&saved.model)
+        }) {
+            prepared.selection = SessionRunSelection {
+                provider_id: saved.provider_id,
+                model: saved.model,
+                reasoning: saved.reasoning,
+            };
+        }
         self.claim(prepared, root, cwd, id).await
     }
 
