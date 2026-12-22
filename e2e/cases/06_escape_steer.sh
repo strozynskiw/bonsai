@@ -97,11 +97,14 @@ tui_keys Enter
 expect "recalled paste starts a fresh request" "request-3 active"
 if python3 - "$provider_requests" <<'PYTEST'
 import json, sys
-from pathlib import Path
-request = json.loads(Path(sys.argv[1]).read_text().splitlines()[-1])
-message = next(m for m in reversed(request["messages"]) if m["role"] == "user")
-content = message["content"]
-assert "<pasted-text-1>\nline-one\nline-two\nline-three\nline-four\nline-five\n</pasted-text-1>" in content, content
+requests = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+assert len(requests) == 3, len(requests)
+# Recalled memory may follow the actual input as another user message.
+payload = "<pasted-text-1>\nline-one\nline-two\nline-three\nline-four\nline-five\n</pasted-text-1>"
+hits = [i for i, request in enumerate(requests, 1)
+        for message in request["messages"]
+        if message["role"] == "user" and message["content"] == payload]
+assert hits == [3], hits
 PYTEST
 then _pass "recalled paste reaches the provider intact"
 else _fail "missing original pasted payload"; fi
