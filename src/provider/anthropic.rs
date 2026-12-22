@@ -1009,42 +1009,6 @@ impl Provider for AnthropicCompatibleProvider {
             }))
     }
 
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_options(
-            messages,
-            tools,
-            crate::provider::ProviderRequestOptions::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
-    async fn chat_stream_with_options(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        options: crate::provider::ProviderRequestOptions,
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_context(
-            messages,
-            tools,
-            options,
-            &Default::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
     async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],

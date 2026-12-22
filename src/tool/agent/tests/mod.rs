@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::provider::{
-    DEFAULT_CONTEXT_WINDOW_TOKENS, PromptEstimator, Provider, ReasoningSelection, StreamedResponse,
+    DEFAULT_CONTEXT_WINDOW_TOKENS, PromptEstimator, ReasoningSelection, StreamedResponse,
     TokenUsage,
 };
 use crate::resource::agent::AgentRegistry;
@@ -51,8 +51,8 @@ struct NeverConcludeProvider {
 }
 
 #[async_trait]
-impl Provider for OneShotProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for OneShotProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -68,8 +68,8 @@ impl Provider for OneShotProvider {
 }
 
 #[async_trait]
-impl Provider for SpawnedCancellationProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for SpawnedCancellationProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -87,8 +87,8 @@ impl Provider for SpawnedCancellationProvider {
 }
 
 #[async_trait]
-impl Provider for CancellableProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CancellableProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -103,8 +103,8 @@ impl Provider for CancellableProvider {
 }
 
 #[async_trait]
-impl Provider for ConcludeAfterBudgetProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for ConcludeAfterBudgetProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
@@ -138,8 +138,8 @@ impl Provider for ConcludeAfterBudgetProvider {
 }
 
 #[async_trait]
-impl Provider for ConcludeAfterTimeoutProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for ConcludeAfterTimeoutProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -160,8 +160,8 @@ impl Provider for ConcludeAfterTimeoutProvider {
 }
 
 #[async_trait]
-impl Provider for NeverConcludeProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for NeverConcludeProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],

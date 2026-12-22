@@ -511,34 +511,6 @@ impl Provider for RecordingProvider {
     fn take_last_request_diagnostics(&self) -> Option<ProviderRequestDiagnostics> {
         self.inner.take_last_request_diagnostics()
     }
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        token: CancellationToken,
-        sink: SharedSink,
-    ) -> ProviderResult<StreamedResponse> {
-        self.capture(
-            messages,
-            tools,
-            Default::default(),
-            &Default::default(),
-            token,
-            sink,
-        )
-        .await
-    }
-    async fn chat_stream_with_options(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        options: ProviderRequestOptions,
-        token: CancellationToken,
-        sink: SharedSink,
-    ) -> ProviderResult<StreamedResponse> {
-        self.capture(messages, tools, options, &Default::default(), token, sink)
-            .await
-    }
     async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],

@@ -244,8 +244,8 @@ impl OutputSink for NullSink {}
 struct BlockingProvider;
 
 #[async_trait]
-impl Provider for BlockingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for BlockingProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -260,8 +260,8 @@ impl Provider for BlockingProvider {
 struct CompleteProvider;
 
 #[async_trait]
-impl Provider for CompleteProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CompleteProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -282,6 +282,7 @@ impl Provider for CompleteProvider {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RecordedProviderRequest {
+    original_prompt_count: usize,
     provider_id: String,
     model: String,
     reasoning: ReasoningSelection,
@@ -348,14 +349,20 @@ struct RecordingProvider {
 
 #[async_trait]
 impl Provider for RecordingProvider {
-    async fn chat_stream(
+    async fn chat_stream_with_context(
         &self,
-        _messages: &[ChatCompletionRequestMessage],
+        messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
+        _options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         _cancellation_token: tokio_util::sync::CancellationToken,
         _sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {
         self.requests.lock().await.push(RecordedProviderRequest {
+            original_prompt_count: serde_json::to_string(&messages)
+                .unwrap()
+                .matches("recorded retry request")
+                .count(),
             provider_id: self.provider_id.clone(),
             model: self.model.clone(),
             reasoning: self.reasoning,
@@ -429,8 +436,8 @@ impl CapturingProvider {
 }
 
 #[async_trait]
-impl Provider for CapturingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CapturingProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -2263,8 +2270,8 @@ async fn normal_follow_up_reaches_the_active_run() {
         calls: AtomicUsize,
     }
     #[async_trait]
-    impl Provider for BoundaryProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for BoundaryProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             tools: &[ChatCompletionTool],
@@ -2341,8 +2348,8 @@ async fn goal_follow_up_reaches_the_same_run_without_interrupting_or_replacing_o
         calls: AtomicUsize,
     }
     #[async_trait]
-    impl Provider for BoundaryProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for BoundaryProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             tools: &[ChatCompletionTool],

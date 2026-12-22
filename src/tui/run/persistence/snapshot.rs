@@ -443,8 +443,8 @@ mod tests {
     struct FrameStubProvider;
 
     #[async_trait::async_trait]
-    impl crate::provider::Provider for FrameStubProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for FrameStubProvider {
+        async fn stream(
             &self,
             _messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],

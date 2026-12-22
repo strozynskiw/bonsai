@@ -8,8 +8,8 @@ async fn delegated_runs_can_load_a_skill_listed_in_their_system_prompt() {
     }
 
     #[async_trait]
-    impl Provider for SkillProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for SkillProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             tools: &[ChatCompletionTool],
@@ -167,8 +167,8 @@ async fn delegated_runs_can_load_a_skill_listed_in_their_system_prompt() {
 async fn delegated_agent_inherits_restricted_workspace_steering_boundary() {
     struct CaptureProvider(Arc<std::sync::Mutex<Vec<String>>>);
     #[async_trait]
-    impl Provider for CaptureProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for CaptureProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             _tools: &[ChatCompletionTool],

@@ -1204,8 +1204,8 @@ mod tests {
 
         struct FinishedProvider;
         #[async_trait::async_trait]
-        impl crate::provider::Provider for FinishedProvider {
-            async fn chat_stream(
+        impl crate::provider::test_utils::ScriptedProvider for FinishedProvider {
+            async fn stream(
                 &self,
                 _messages: &[ChatCompletionRequestMessage],
                 _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1283,8 +1283,8 @@ mod tests {
         struct UnusedProvider;
 
         #[async_trait::async_trait]
-        impl crate::provider::Provider for UnusedProvider {
-            async fn chat_stream(
+        impl crate::provider::test_utils::ScriptedProvider for UnusedProvider {
+            async fn stream(
                 &self,
                 _messages: &[ChatCompletionRequestMessage],
                 _tools: &[async_openai::types::chat::ChatCompletionTool],

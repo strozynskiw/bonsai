@@ -16,8 +16,8 @@ struct Metered {
 }
 
 #[async_trait]
-impl Provider for Metered {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for Metered {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _: &[ChatCompletionTool],

@@ -1597,8 +1597,8 @@ struct MutateBetweenReadsProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for MutateBetweenReadsProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MutateBetweenReadsProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
@@ -1728,8 +1728,8 @@ struct MutateBeforeEachRereadProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for MutateBeforeEachRereadProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MutateBeforeEachRereadProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],

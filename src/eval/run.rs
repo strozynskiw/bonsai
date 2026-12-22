@@ -2462,35 +2462,6 @@ impl Provider for CountingProvider {
         self.inner.take_last_request_diagnostics()
     }
 
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.record_attempt(messages, tools)
-            .map_err(|error| crate::provider::ProviderFailure::configuration(error.to_string()))?;
-        self.inner
-            .chat_stream(messages, tools, cancellation_token, sink)
-            .await
-    }
-
-    async fn chat_stream_with_options(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        options: crate::provider::ProviderRequestOptions,
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.record_attempt(messages, tools)
-            .map_err(|error| crate::provider::ProviderFailure::configuration(error.to_string()))?;
-        self.inner
-            .chat_stream_with_options(messages, tools, options, cancellation_token, sink)
-            .await
-    }
-
     async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
@@ -3057,6 +3028,79 @@ pub(crate) fn millis_u64(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streaming_entry_points_forward_one_attempt_with_request_state() {
+        use crate::provider::{ProviderRequestContext, ProviderRequestOptions, ProviderResult};
+        #[derive(Default)]
+        struct Recorder(Arc<StdMutex<Vec<(ProviderRequestOptions, ProviderRequestContext, bool)>>>);
+        #[async_trait]
+        impl Provider for Recorder {
+            async fn chat_stream_with_context(
+                &self,
+                _: &[ChatCompletionRequestMessage],
+                _: &[ChatCompletionTool],
+                options: ProviderRequestOptions,
+                context: &ProviderRequestContext,
+                token: CancellationToken,
+                _: SharedSink,
+            ) -> ProviderResult<StreamedResponse> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((options, context.clone(), token.is_cancelled()));
+                Ok(StreamedResponse::interrupted())
+            }
+        }
+
+        let inner = Recorder::default();
+        let calls = inner.0.clone();
+        let stats = Arc::new(EvalProviderStats::default());
+        let provider = CountingProvider::new(Box::new(inner), stats.clone(), Some(4));
+        let sink: SharedSink = Arc::new(crate::provider::test_utils::RecordingSink::default());
+        let token = CancellationToken::new();
+        let options = ProviderRequestOptions::with_reasoning(ReasoningSelection::Max);
+        let context = ProviderRequestContext {
+            assistant_response_ids: Some(vec![]),
+            response_id: Some(Default::default()),
+        };
+        provider
+            .chat_stream(&[], &[], token.clone(), sink.clone())
+            .await
+            .unwrap();
+        provider
+            .chat_stream_with_context(
+                &[],
+                &[],
+                Default::default(),
+                &Default::default(),
+                token.clone(),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        provider
+            .chat_stream_with_options(&[], &[], options, token.clone(), sink.clone())
+            .await
+            .unwrap();
+        token.cancel();
+        let response = provider
+            .chat_stream_with_context(&[], &[], options, &context, token, sink)
+            .await
+            .unwrap();
+        assert!(response.is_interrupted());
+        assert_eq!(stats.attempts.load(Ordering::Acquire), 4);
+        assert_eq!(stats.logical_turns.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                (Default::default(), Default::default(), false),
+                (Default::default(), Default::default(), false),
+                (options, Default::default(), false),
+                (options, context, true),
+            ]
+        );
+    }
 
     #[cfg(unix)]
     #[test]

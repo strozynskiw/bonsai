@@ -976,10 +976,12 @@ mod tests {
             *self.cache_key.lock().unwrap() = key.to_string();
         }
 
-        async fn chat_stream(
+        async fn chat_stream_with_context(
             &self,
             messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
+            _options: crate::provider::ProviderRequestOptions,
+            _context: &crate::provider::ProviderRequestContext,
             _cancellation_token: CancellationToken,
             sink: SharedSink,
         ) -> crate::provider::ProviderResult<StreamedResponse> {
@@ -993,8 +995,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for StreamingRetryProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for StreamingRetryProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1015,8 +1017,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for ConfigurationFailureProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for ConfigurationFailureProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1029,8 +1031,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for CountingSuccessProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for CountingSuccessProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1055,8 +1057,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for StreamingFailureProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for StreamingFailureProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1070,8 +1072,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for CancellationProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for CancellationProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1094,8 +1096,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for SlowStreamingProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for SlowStreamingProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1124,8 +1126,8 @@ mod tests {
     struct StallingProvider;
 
     #[async_trait::async_trait]
-    impl Provider for StallingProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for StallingProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1408,8 +1410,8 @@ mod tests {
     async fn active_goal_recovers_after_more_than_the_normal_retry_limit() {
         struct RecoveringProvider(AtomicUsize);
         #[async_trait::async_trait]
-        impl Provider for RecoveringProvider {
-            async fn chat_stream(
+        impl crate::provider::test_utils::ScriptedProvider for RecoveringProvider {
+            async fn stream(
                 &self,
                 _messages: &[ChatCompletionRequestMessage],
                 _tools: &[async_openai::types::chat::ChatCompletionTool],

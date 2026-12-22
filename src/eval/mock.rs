@@ -415,10 +415,12 @@ fn common_prefix_len(left: &[u8], right: &[u8]) -> usize {
 
 #[async_trait]
 impl Provider for MockEvalProvider {
-    async fn chat_stream(
+    async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
+        _options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {

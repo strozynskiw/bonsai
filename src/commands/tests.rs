@@ -17,7 +17,7 @@ use crate::agent::Agent;
 use crate::background::BackgroundTaskRegistry;
 use crate::output::SharedSink;
 use crate::provider::{
-    AuthInput, AuthorizeOutcome, Provider, ProviderFactory, ProviderMetadata, ProviderRegistry,
+    AuthInput, AuthorizeOutcome, ProviderFactory, ProviderMetadata, ProviderRegistry,
     StreamedResponse,
 };
 use crate::session::SessionStore;
@@ -27,8 +27,8 @@ use crate::tool::test_utils::TestFixture;
 struct MockProvider;
 
 #[async_trait]
-impl Provider for MockProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MockProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],

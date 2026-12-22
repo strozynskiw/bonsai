@@ -124,8 +124,8 @@ async fn paused_and_resumed_goal_rejects_old_provider_response() {
     }
 
     #[async_trait]
-    impl Provider for PauseResumeProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for PauseResumeProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[ChatCompletionTool],

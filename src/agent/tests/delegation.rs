@@ -14,8 +14,8 @@ struct ChildProvider {
 }
 
 #[async_trait]
-impl Provider for ChildProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for ChildProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _: &[ChatCompletionTool],

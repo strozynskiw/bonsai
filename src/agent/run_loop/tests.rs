@@ -40,8 +40,8 @@ struct SchemaRecordingProvider {
 }
 
 #[async_trait]
-impl Provider for SchemaRecordingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for SchemaRecordingProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],

@@ -1492,42 +1492,6 @@ impl Provider for OpenAiCompatibleProvider {
         ProviderRequestDiagnostics::take(&self.last_request_diagnostics)
     }
 
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_options(
-            messages,
-            tools,
-            crate::provider::ProviderRequestOptions::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
-    async fn chat_stream_with_options(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        options: crate::provider::ProviderRequestOptions,
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_context(
-            messages,
-            tools,
-            options,
-            &crate::provider::ProviderRequestContext::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
     async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],

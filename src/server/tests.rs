@@ -43,8 +43,8 @@ struct Mock {
 struct MockProvider(Arc<Mock>);
 
 #[async_trait]
-impl Provider for MockProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MockProvider {
+    async fn stream(
         &self,
         messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
         tools: &[async_openai::types::chat::ChatCompletionTool],

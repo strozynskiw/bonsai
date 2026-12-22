@@ -1345,8 +1345,8 @@ mod tests {
     }
 
     #[async_trait]
-    impl Provider for ScenarioProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for ScenarioProvider {
+        async fn stream(
             &self,
             _messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
