@@ -362,7 +362,11 @@ impl TaskController {
         run: F,
     ) -> Result<(), UiError>
     where
-        F: FnOnce(RunCancellation, mpsc::UnboundedReceiver<QueuedUserMessageCommand>) -> Fut
+        F: FnOnce(
+                RunCancellation,
+                mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
+                Option<crate::goal::GoalRunLease>,
+            ) -> Fut
             + Send
             + 'static,
         Fut: std::future::Future<Output = anyhow::Result<AgentRunResult>> + Send + 'static,
@@ -434,9 +438,10 @@ impl TaskController {
             queued_messages,
             intent,
             Some(completion),
-            move |cancellation, mut queue| async move {
+            move |cancellation, mut queue, goal| async move {
                 let mut agent = agent.lock().await;
                 request
+                    .with_admitted_goal(goal)
                     .execute(
                         &mut agent,
                         ExecutionContext::new(cancellation, sink)
@@ -1731,7 +1736,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Implement issue 138".to_string()),
                 None,
-                |_token, _queue| async move { Ok(AgentRunResult::Completed("done".to_string())) },
+                |_token, _queue, _goal| async move { Ok(AgentRunResult::Completed("done".to_string())) },
             )
             .unwrap();
 
@@ -1836,7 +1841,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Keep one deterministic shutdown writer".to_string()),
                 None,
-                |_token, _queue| async move {
+                |_token, _queue, _goal| async move {
                     std::future::pending::<anyhow::Result<AgentRunResult>>().await
                 },
             )
@@ -1889,7 +1894,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Call provider".to_string()),
                 None,
-                |_token, _queue| async move {
+                |_token, _queue, _goal| async move {
                     Err(anyhow::Error::new(
                         crate::provider::ProviderFailure::configuration("invalid endpoint"),
                     ))
@@ -1930,7 +1935,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 None,
-                |cancellation, _queue| async move {
+                |cancellation, _queue, _goal| async move {
                     cancellation.foreground_token().cancelled().await;
                     let detached_was_cancelled =
                         cancellation.detached_subagents_token().is_cancelled();
@@ -1979,7 +1984,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                |token, _queue| async move {
+                |token, _queue, _goal| async move {
                     token.foreground_token().cancelled().await;
                     Ok(AgentRunResult::Interrupted(String::new()))
                 },
@@ -2032,7 +2037,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     // The demotion needs a detected loop (the same invocation
                     // failing repeatedly) — a single adaptive failure now stays
                     // a Completed-with-caveat, not a failure.
@@ -2071,6 +2076,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replaced_goal_ignores_a_stale_tui_completion() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut tasks = TaskController::new(sender);
+        let (completion, _) = completion_context();
+        let service = completion.agent.lock().await.goal.clone();
+        let first = service.set("first objective").await.unwrap();
+        let worker = service.clone();
+        tasks
+            .spawn_agent_task(
+                crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                Vec::new(),
+                TaskRunIntent::ContinueActive,
+                Some(completion),
+                move |_, _, lease| async move {
+                    let admitted = lease.unwrap();
+                    assert_eq!(admitted.record.id, first.id);
+                    worker.set("replacement objective").await?;
+                    assert!(admitted.is_invalidated());
+                    Ok(AgentRunResult::Interrupted(String::new()))
+                },
+            )
+            .unwrap();
+        while let Some(event) = receiver.recv().await {
+            if let RuntimeEvent::Run(RunEvent::Finished(result)) = event {
+                result.unwrap();
+                break;
+            }
+        }
+        let current = service.snapshot().await.unwrap();
+        assert_eq!(current.objective, "replacement objective");
+        assert_eq!(current.state, crate::goal::GoalState::Active);
+    }
+
+    #[tokio::test]
     async fn goal_waits_for_classified_completion_evidence() {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut tasks = TaskController::new(sender);
@@ -2084,8 +2123,11 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                move |_token, _queue| async move {
-                    assert!(agent.lock().await.defer_goal_finalization);
+                move |_token, _queue, lease| async move {
+                    let service = agent.lock().await.goal.clone();
+                    let lease = lease.unwrap();
+                    assert!(service.snapshot_for_run(&lease).await.is_some());
+                    service.claim_completion(&lease).await.unwrap();
                     for call in ["call-1", "call-2", "call-3"] {
                         sink.tool_started(call, "bash", r#"{"command":"cargo test"}"#);
                         sink.tool_finished(
@@ -2130,7 +2172,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                |_token, _queue| async move { Ok(AgentRunResult::Interrupted(String::new())) },
+                |_token, _queue, _goal| async move { Ok(AgentRunResult::Interrupted(String::new())) },
             )
             .unwrap();
 
@@ -2208,7 +2250,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Budget-limited task".to_string()),
                 None,
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     invoked_by_run.store(true, Ordering::Release);
                     Ok(AgentRunResult::Completed(String::new()))
                 },
@@ -2276,7 +2318,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Crashing task".to_string()),
                 Some(completion),
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     // Left open on purpose: a crash cannot close what it opened.
                     let _model = ledger.begin(
                         crate::timing::TimingCategory::ModelRequest,
@@ -2350,7 +2392,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Failing task".to_string()),
                 Some(completion),
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     // A provider failure reaches the controller as `Err`, so the
                     // run never takes its own checkpoint with these open.
                     let _model = ledger.begin(
@@ -2426,7 +2468,7 @@ mod tests {
                 Vec::new(),
                 TaskRunIntent::Start("Compute-limited task".to_string()),
                 None,
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     invoked_by_run.store(true, Ordering::Release);
                     Ok(AgentRunResult::Completed(String::new()))
                 },

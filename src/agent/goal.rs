@@ -6,18 +6,12 @@ impl Agent {
     /// Reconstruct durable intent after every compaction and provider change.
     /// The note is append-only and reinserted only if it left working context.
     pub(super) async fn refresh_goal_context(&mut self) -> Result<bool> {
-        let Some(run_id) = self.goal_run_id.as_deref() else {
-            return Ok(true);
-        };
         let Some(lease) = self.goal_run_lease.as_ref() else {
-            return Ok(false);
+            return Ok(true);
         };
         let Some(goal) = self.goal.snapshot_for_run(lease).await else {
             return Ok(false);
         };
-        if goal.id != run_id {
-            return Ok(false);
-        }
         let note = harness_note(&format!(
             "Active session goal ({}):\n{}\n\n\
              Keep this full objective through compaction. New user messages are steering, \

@@ -102,6 +102,14 @@ pub(crate) struct GoalRecord {
     pub(crate) updated_at_ms: i64,
 }
 
+/// Direct callers let the engine own goal admission and completion. A
+/// surface capturing evidence owns both, even if admission found no goal.
+#[derive(Debug)]
+pub(crate) enum GoalAdmission {
+    Direct,
+    Surface(Option<GoalRunLease>),
+}
+
 /// Identity of one active-goal generation, captured before a run starts.
 /// A pause, resume, replacement, or another terminal result invalidates it.
 #[derive(Debug, Clone)]
@@ -359,6 +367,22 @@ impl GoalService {
         reason: Option<&str>,
     ) -> anyhow::Result<()> {
         self.transition_inner(id, None, state, reason).await
+    }
+
+    /// The caller has persisted completion evidence for this generation.
+    pub(crate) async fn finish_from_report(
+        &self,
+        lease: &GoalRunLease,
+        report: &crate::completion_report::CompletionReport,
+        exhaustion: Option<crate::run_budget::RunBudgetExhaustion>,
+    ) -> anyhow::Result<()> {
+        let (state, reason) = terminal_from_completion_guarded(
+            report.status,
+            exhaustion,
+            report.completion_guard.as_ref(),
+        );
+        self.transition_for_run(lease, state, reason.as_deref())
+            .await
     }
 
     /// Apply a run result only while its original active generation still owns

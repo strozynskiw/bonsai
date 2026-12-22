@@ -470,11 +470,8 @@ pub struct Agent {
     #[cfg(unix)]
     rewind: rewind::TurnCheckpointState,
     pub(crate) goal: crate::goal::GoalService,
-    goal_run_id: Option<String>,
     goal_run_lease: Option<crate::goal::GoalRunLease>,
     active_run_tool_schema: Option<ToolSchemaPayload>,
-    /// The server finalizes its goal only after its completion evidence is durable.
-    pub(crate) defer_goal_finalization: bool,
     provider: Box<dyn Provider>,
     tool_call_identities: crate::provider::ToolCallIdentityStore,
     native_replay: crate::provider::NativeReplayStore,

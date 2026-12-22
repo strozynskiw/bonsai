@@ -459,6 +459,7 @@ async fn active_goal_owns_server_task_and_persists_run_timing() {
     f.resume().await;
     let service = f.factory.handles.lock().await.goal.clone().unwrap();
     let goal = service.set("Explain the implementation").await.unwrap();
+    let generation = service.active_run_lease().await.unwrap();
     f.controller
         .message(f.id, "goal-message", "Explain the implementation")
         .await
@@ -487,6 +488,23 @@ async fn active_goal_owns_server_task_and_persists_run_timing() {
     assert_eq!(
         service.snapshot().await.unwrap().state,
         crate::goal::GoalState::Complete
+    );
+    assert!(generation.is_invalidated());
+    f.mock.immediate.store(true, Ordering::SeqCst);
+    f.controller
+        .message(f.id, "after-goal", "Hello")
+        .await
+        .unwrap();
+    f.wait_idle().await;
+    assert!(
+        !f.mock
+            .advertised
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .iter()
+            .any(|name| name == "goal_complete")
     );
     f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
 }

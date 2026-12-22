@@ -762,7 +762,6 @@ impl Controller {
         // Reattach the durable goal before exposing this runtime. Binding
         // pauses an interrupted active goal; it never starts autonomous work.
         core.agent.goal.bind(self.storage.clone(), id).await?;
-        core.agent.defer_goal_finalization = true;
         core.agent
             .goal
             .set_change_listener({

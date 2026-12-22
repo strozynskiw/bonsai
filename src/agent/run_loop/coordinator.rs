@@ -1131,7 +1131,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if implementation_stall.made_progress {
             self.state.policies.empty_response_nudges = 0;
         }
-        if self.agent.goal_run_id.is_some()
+        if self.agent.goal_run_lease.is_some()
             && !tool_execution.reset_loop_guards
             && self
                 .state

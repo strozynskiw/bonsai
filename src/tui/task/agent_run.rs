@@ -72,7 +72,11 @@ fn persistence_failed(err: &anyhow::Error) -> UiError {
 
 impl<F, Fut> AgentRunJob<F>
 where
-    F: FnOnce(RunCancellation, mpsc::UnboundedReceiver<QueuedUserMessageCommand>) -> Fut,
+    F: FnOnce(
+        RunCancellation,
+        mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
+        Option<crate::goal::GoalRunLease>,
+    ) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<AgentRunResult>>,
 {
     /// Run the job and send its single `AgentFinished` event.
@@ -112,7 +116,7 @@ where
         let result = if admitted.timeout.preflight().is_some() {
             None
         } else {
-            Some(run(cancellation, queue).await)
+            Some(run(cancellation, queue, admitted.goal.clone()).await)
         };
         let finished = admitted.finish_execution(result, deadline).await?;
         admitted.complete(finished).await

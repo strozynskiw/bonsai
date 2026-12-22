@@ -73,7 +73,6 @@ impl RunContext {
             } else {
                 agent.begin_timing_run();
             }
-            agent.defer_goal_finalization = goal.is_some();
         }
         let baseline = match completion {
             Some(context) => {

@@ -193,15 +193,10 @@ impl TurnExecution<'_> {
             .publish_completion(self.storage, self.id.as_i64(), self.turn.run, &report)
             .await?;
         if let Some(goal) = self.turn.goal {
-            let (state, reason) = crate::goal::terminal_from_completion_guarded(
-                report.status,
-                exhaustion,
-                report.completion_guard.as_ref(),
-            );
             self.core
                 .agent
                 .goal
-                .transition_for_run(goal, state, reason.as_deref())
+                .finish_from_report(goal, &report, exhaustion)
                 .await?;
         }
         self.sink.completion(&report);

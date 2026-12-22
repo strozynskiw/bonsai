@@ -1,4 +1,5 @@
 use super::*;
+use crate::goal::GoalAdmission;
 use crate::util::tool_args::normalize_tool_call_arguments_json;
 use futures::FutureExt;
 
@@ -425,6 +426,7 @@ impl Agent {
         files: HashSet<PathBuf>,
         cancellation: CancellationToken,
         sink: SharedSink,
+        admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
         let mut inspectors = self.review_inspectors();
         let (reply_mode, instructions, contract) = if files.is_empty() {
@@ -468,7 +470,9 @@ impl Agent {
         let context = self.system_context_for_registry(&self.tool_registry);
         self.set_system_context_message(system_message_from_prompt(&prompt, &context));
         input.completion_contract = Some(contract);
-        let result = self.run_input(input, cancellation, sink).await;
+        let result = self
+            .run_dispatch(cancellation.into(), sink, None, Some(&input), admission)
+            .await;
         self.mode = mode;
         self.active_persona = persona;
         self.tool_registry = previous;
@@ -517,8 +521,14 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        self.run_dispatch(cancellation_token.into(), sink, None, Some(&input))
-            .await
+        self.run_dispatch(
+            cancellation_token.into(),
+            sink,
+            None,
+            Some(&input),
+            GoalAdmission::Direct,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -540,8 +550,14 @@ impl Agent {
         sink: SharedSink,
         mut queued_messages: mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        self.run_dispatch(cancellation, sink, Some(&mut queued_messages), Some(&input))
-            .await
+        self.run_dispatch(
+            cancellation,
+            sink,
+            Some(&mut queued_messages),
+            Some(&input),
+            GoalAdmission::Direct,
+        )
+        .await
     }
 
     pub async fn run_current_context(
@@ -549,8 +565,14 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        self.run_dispatch(cancellation_token.into(), sink, None, None)
-            .await
+        self.run_dispatch(
+            cancellation_token.into(),
+            sink,
+            None,
+            None,
+            GoalAdmission::Direct,
+        )
+        .await
     }
 
     /// Execute normalized input with the caller's cancellation lanes and queue.
@@ -563,6 +585,7 @@ impl Agent {
         sink: SharedSink,
         queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
         input: Option<&UserInput>,
+        admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
         let foreground = cancellation.foreground_token();
         if let Some(input) = input
@@ -594,7 +617,7 @@ impl Agent {
                 },
                 None => None,
             };
-            self.run_with_turn_context(cancellation, sink, queued_messages, opening)
+            self.run_with_turn_context(cancellation, sink, queued_messages, opening, admission)
                 .await
         })
         .await;
@@ -614,10 +637,13 @@ impl Agent {
         sink: SharedSink,
         queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
         opening: Option<OpeningPrompt>,
+        admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
-        let goal = self.goal.active_run_lease().await;
-        self.goal_run_id = goal.as_ref().map(|goal| goal.record.id.clone());
-        self.goal_run_lease = goal.clone();
+        let direct = matches!(admission, GoalAdmission::Direct);
+        self.goal_run_lease = match admission {
+            GoalAdmission::Direct => self.goal.active_run_lease().await,
+            GoalAdmission::Surface(lease) => lease,
+        };
         #[cfg(unix)]
         let journal = self.rewind_journal();
         let run = coordinator::run(self, cancellation, sink.clone(), queued_messages, opening);
@@ -632,8 +658,7 @@ impl Agent {
         if let Err(error) = self.persist_turn_checkpoint().await {
             sink.status(&format!("Code checkpoint could not be saved: {error:#}"));
         }
-        self.goal_run_id = None;
-        self.goal_run_lease = None;
+        let goal = self.goal_run_lease.take();
         self.set_run_tool_schema(None);
         if self.execution_lane.kind == ExecutionLaneKind::Parent
             && let Some(interaction) = &self.interaction
@@ -641,9 +666,7 @@ impl Agent {
             interaction.set_goal_question_timeout(None);
             interaction.cancel_questions().await;
         }
-        if let Some(goal) = goal
-            && !self.defer_goal_finalization
-        {
+        if direct && let Some(goal) = goal {
             self.finish_goal_run(&goal, &result).await?;
         }
         // Every run variant funnels through here, so this is the one terminal

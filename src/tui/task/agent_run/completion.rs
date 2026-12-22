@@ -106,14 +106,9 @@ impl AdmittedRun {
         if let (Some(goal), Some(context), Some(report)) =
             (self.goal.as_ref(), self.context.completion.as_ref(), report)
         {
-            let (state, reason) = crate::goal::terminal_from_completion_guarded(
-                report.status,
-                exhaustion,
-                report.completion_guard.as_ref(),
-            );
             let service = context.agent.lock().await.goal.clone();
             service
-                .transition_for_run(goal, state, reason.as_deref())
+                .finish_from_report(goal, report, exhaustion)
                 .await
                 .map_err(|error| UiError::new("Goal persistence failed", format!("{error:#}")))?;
         }
