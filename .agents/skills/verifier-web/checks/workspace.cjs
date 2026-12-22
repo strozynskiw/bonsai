@@ -179,8 +179,10 @@ async function checkSupervision(page) {
   assert.ok(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth));
   await action('Retry').click();
   await inbox.getByText(/Recovery requested/).waitFor();
-  await action('Mark reviewed').waitFor();
+  // The mock streams five chunks two seconds apart. Review is available
+  // only after the completed result replaces the working row.
   await inbox.locator('.inbox-result[data-group="2"]').waitFor({timeout:25000});
+  await action('Mark reviewed').waitFor();
   await action('Summary').click();
   await inbox.getByText(/No completed tool call was replayed/).waitFor();
   assert.equal(recoveries, 2);
