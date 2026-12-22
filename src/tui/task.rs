@@ -39,7 +39,6 @@ use crate::task_intent::TaskPromptKind;
 use crate::tui::event::{
     CommandOutcomeEvent, CommandOutputEvent, ModalKind, ProviderRunSelection, RuntimeEvent, UiError,
 };
-use crate::tui::pickers::ModelOption;
 use crate::tui::run::{ReviewCanvasPreflightDeps, protect_canvas_before_review};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

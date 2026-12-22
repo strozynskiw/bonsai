@@ -1722,8 +1722,8 @@ mod tests {
     fn authorize_provider_entry(
         provider_id: &str,
         provider_label: &str,
-    ) -> crate::tui::pickers::ProviderOption {
-        crate::tui::pickers::ProviderOption {
+    ) -> crate::commands::inventory::ProviderOption {
+        crate::commands::inventory::ProviderOption {
             provider_id: provider_id.to_string(),
             provider_label: provider_label.to_string(),
             authorized: false,
@@ -5425,8 +5425,8 @@ mod tests {
 
     #[test]
     fn provider_manager_search_narrows_then_exit_and_clear() {
-        use crate::tui::provider_manager::{ProviderManagerRow, ProviderOrigin};
-        let row = |id: &str, name: &str| ProviderManagerRow {
+        use crate::commands::inventory::{ProviderEntry, ProviderOrigin};
+        let row = |id: &str, name: &str| ProviderEntry {
             connection_id: id.to_string(),
             display_name: name.to_string(),
             origin: ProviderOrigin::BuiltIn,

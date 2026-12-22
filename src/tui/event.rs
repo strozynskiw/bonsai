@@ -21,11 +21,12 @@ pub enum Focus {
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::commands::inventory::ProviderOption;
 use crate::interaction::QuestionOption;
 use crate::output::ToolCallStart;
 use crate::provider::ReasoningSelection;
 use crate::storage::SavedPlanId;
-use crate::tui::pickers::{ModelOption, ProviderOption};
+use crate::tui::pickers::ModelOption;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmissionSource {
@@ -99,7 +100,7 @@ pub enum ManagerModal {
     ProviderManager {
         /// First visible row, reconciled against the rendered height.
         offset: std::cell::Cell<usize>,
-        rows: Vec<crate::tui::provider_manager::ProviderManagerRow>,
+        rows: Vec<crate::commands::inventory::ProviderEntry>,
         filter: String,
         searching: bool,
         cursor: usize,

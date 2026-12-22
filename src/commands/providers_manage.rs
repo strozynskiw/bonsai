@@ -1,14 +1,14 @@
 //! Headless `/providers` management: list, remove, disable, and enable
 //! catalog providers from the command surface. The TUI routes `/providers`
-//! through its own modal flow (`tui::runtime_actions::handle_providers_command`);
-//! this module covers `bonsai -p` and other non-interactive callers, where the
+//! through its own modal flow.
+//! This module covers `bonsai -p` and other non-interactive callers, where the
 //! process exits after the command so no in-process registry rebuild is needed.
 
+use super::inventory::{ProviderOrigin, provider_inventory};
 use super::{CommandMessage, error, status};
 use crate::model_catalog::{CatalogPaths, ConnectionId, ModelCatalog};
 use crate::provider::ProviderRegistry;
 use crate::session::SessionStore;
-use crate::tui::provider_manager::{ProviderOrigin, provider_manager_rows};
 
 pub(crate) async fn providers_command_messages(
     args: &[&str],
@@ -70,7 +70,7 @@ pub(crate) fn format_provider_list(
     session_store: &SessionStore,
     catalog: &ModelCatalog,
 ) -> String {
-    let rows = provider_manager_rows(registry, session_store, catalog);
+    let rows = provider_inventory(registry, session_store, catalog);
     let mut lines = vec!["Providers:".to_string()];
     for (index, row) in rows.iter().enumerate() {
         let origin = match row.origin {

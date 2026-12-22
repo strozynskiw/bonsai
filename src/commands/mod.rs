@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{Agent, CompactionReport, CompactionRequest, CompactionSummarySource};
 use crate::provider::ProviderRegistry;
 use crate::session::SessionStore;
-use crate::tui::pickers::ProviderOption;
+pub(crate) mod inventory;
+use inventory::ProviderOption;
 
 mod handlers {
     pub(super) mod common;

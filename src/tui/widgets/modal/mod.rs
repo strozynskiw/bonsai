@@ -7,6 +7,7 @@ use ratatui::widgets::{Clear, Paragraph, ScrollbarOrientation, ScrollbarState, W
 
 use crate::agent::ContextReport;
 pub(super) use crate::background::{BackgroundTaskSnapshot, BackgroundTaskStatus};
+use crate::commands::inventory::ProviderOption;
 use crate::diff::FileDiff;
 pub(super) use crate::subagent::{SubagentSnapshot, SubagentStatus};
 use crate::tui::app::{
@@ -14,7 +15,7 @@ use crate::tui::app::{
     ToolActivity, ToolStatus, TranscriptItem,
 };
 use crate::tui::event::{ModalKind, ModeRow, PlanOpenMode, StartPlanMode, SubtaskListPane};
-use crate::tui::pickers::{ModelOption, ProviderOption};
+use crate::tui::pickers::ModelOption;
 use crate::tui::theme;
 use crate::tui::widgets::transcript;
 

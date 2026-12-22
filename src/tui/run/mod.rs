@@ -55,7 +55,7 @@ use crate::tui::event::{
 };
 use crate::tui::keymap::{KeyIntent, map_key};
 use crate::tui::mouse::map_mouse;
-use crate::tui::pickers::{ModelOption, ModelSelection};
+use crate::tui::pickers::ModelSelection;
 use crate::tui::runtime_actions::{RuntimeActionDeps, RuntimeActionResult, handle_runtime_action};
 use crate::tui::task::{CommandTaskDeps, TaskController};
 use crate::yolo::YoloMode;

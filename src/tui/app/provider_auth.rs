@@ -199,8 +199,8 @@ mod tests {
     use crate::tui::event::{ModalAction, PickerAction};
 
     use super::*;
+    use crate::commands::inventory::ProviderOption;
     use crate::tui::event::AppAction;
-    use crate::tui::pickers::ProviderOption;
 
     fn app() -> AppState {
         AppState::new(

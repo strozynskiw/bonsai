@@ -173,7 +173,6 @@ impl CommandJob {
             model: session.current_session().model.clone(),
             reasoning: session.current_session().reasoning,
         }));
-        let model_entries = self.model_options(&session);
         let report_title = perf_report_title(&self.input);
         let perf_report = report_title.and_then(|title| {
             outcome
@@ -191,7 +190,7 @@ impl CommandJob {
         let open_modal = memory_modal.or(perf_report).or_else(|| {
             outcome
                 .modal
-                .map(|request| self.project_modal(request, &session, model_entries))
+                .map(|request| self.project_modal(request, &session))
         });
         let messages = if report_title.is_some()
             || opens_api_key_prompt
@@ -220,43 +219,7 @@ impl CommandJob {
         }
     }
 
-    fn model_options(&self, session: &SessionStore) -> Vec<ModelOption> {
-        let mut entries = Vec::new();
-        for (provider_id, provider_session) in &session.providers {
-            let Some(factory) = self.deps.registry.lookup(provider_id.as_str()) else {
-                continue;
-            };
-            if !factory.is_authorized(provider_session) {
-                continue;
-            }
-            let metadata = factory.metadata();
-            let label = metadata.display_name.to_string();
-            let models = crate::model_catalog::available_model_ids_for_provider(
-                Some(&self.deps.model_catalog),
-                provider_id.as_str(),
-                metadata,
-                &provider_session.model,
-            );
-            for model in models {
-                entries.push(ModelOption::from_provider_model(
-                    Some(&self.deps.model_catalog),
-                    provider_id.as_str(),
-                    &label,
-                    session,
-                    metadata,
-                    model,
-                ));
-            }
-        }
-        entries
-    }
-
-    fn project_modal(
-        &self,
-        request: CommandModalRequest,
-        session: &SessionStore,
-        entries: Vec<ModelOption>,
-    ) -> ModalKind {
+    fn project_modal(&self, request: CommandModalRequest, session: &SessionStore) -> ModalKind {
         match request {
             CommandModalRequest::CommandHelp => ModalKind::Detail(DetailModal::CommandHelp),
             CommandModalRequest::Keys => ModalKind::Detail(DetailModal::Help),
@@ -267,7 +230,11 @@ impl CommandJob {
                 ModalKind::Detail(DetailModal::Episodes { rows, cursor: 0 })
             }
             CommandModalRequest::ModelPicker => ModalKind::Picker(PickerModal::ModelPicker {
-                entries,
+                entries: crate::tui::pickers::authorized_model_options(
+                    &self.deps.registry,
+                    session,
+                    Some(&self.deps.model_catalog),
+                ),
                 state: Default::default(),
             }),
             CommandModalRequest::AuthorizeProviderPicker { providers } => {

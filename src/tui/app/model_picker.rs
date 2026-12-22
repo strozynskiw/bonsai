@@ -1,5 +1,4 @@
 use super::AppState;
-use crate::model_catalog::available_model_ids_for_provider;
 use crate::provider::ReasoningSelection;
 use crate::tui::event::{ModalKind, PlanOpenMode};
 use crate::tui::pickers::ModelOption;
@@ -194,39 +193,8 @@ impl AppState {
             .provider_choices
             .iter()
             .any(|choice| choice.authorized);
-        self.choices.cached_model_choices = session
-            .providers
-            .iter()
-            .filter_map(|(provider_id, provider_session)| {
-                let factory = registry.lookup(provider_id.as_str())?;
-                factory.is_authorized(provider_session).then_some((
-                    provider_id.as_str(),
-                    provider_session,
-                    factory,
-                ))
-            })
-            .flat_map(|(provider_id, provider_session, factory)| {
-                let metadata = factory.metadata();
-                let provider_label = metadata.display_name.to_string();
-                available_model_ids_for_provider(
-                    catalog,
-                    provider_id,
-                    metadata,
-                    &provider_session.model,
-                )
-                .into_iter()
-                .map(move |model| {
-                    ModelOption::from_provider_model(
-                        catalog,
-                        provider_id,
-                        &provider_label,
-                        session,
-                        metadata,
-                        model,
-                    )
-                })
-            })
-            .collect();
+        self.choices.cached_model_choices =
+            crate::tui::pickers::authorized_model_options(registry, session, catalog);
     }
 
     pub fn model_picker_provider_rows(entries: &[ModelOption], filter: &str) -> Vec<ModelOption> {

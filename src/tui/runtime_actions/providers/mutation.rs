@@ -42,7 +42,7 @@ impl ProviderMutationJob {
             Some(&resources.model_catalog),
         );
         let context_report = agent.context_report();
-        let rows = crate::tui::provider_manager::provider_manager_rows(
+        let rows = crate::commands::inventory::provider_inventory(
             &resources.registry,
             &session,
             &resources.model_catalog,

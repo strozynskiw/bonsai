@@ -18,11 +18,11 @@ fn model_picker_visible_rows_keep_cursor_in_view() {
     assert_eq!(visible_picker_rows(3, 2, 12), 0..3);
 }
 
-fn provider_manager_row(index: usize) -> crate::tui::provider_manager::ProviderManagerRow {
-    crate::tui::provider_manager::ProviderManagerRow {
+fn provider_manager_row(index: usize) -> crate::commands::inventory::ProviderEntry {
+    crate::commands::inventory::ProviderEntry {
         connection_id: format!("prov-{index}"),
         display_name: format!("Provider {index:02}"),
-        origin: crate::tui::provider_manager::ProviderOrigin::BuiltIn,
+        origin: crate::commands::inventory::ProviderOrigin::BuiltIn,
         enabled: true,
         authorized: false,
         current: false,

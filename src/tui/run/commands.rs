@@ -1300,7 +1300,7 @@ pub(in crate::tui) async fn open_cached_model_picker(
 ) {
     let entries = {
         let session = session_store.lock().await;
-        cached_model_picker_entries(&registry, &session, Some(&model_catalog))
+        crate::tui::pickers::authorized_model_options(&registry, &session, Some(&model_catalog))
     };
     if entries.is_empty() {
         push_command_message(
@@ -1317,46 +1317,6 @@ pub(in crate::tui) async fn open_cached_model_picker(
             state: Default::default(),
         },
     ))));
-}
-
-fn cached_model_picker_entries(
-    registry: &ProviderRegistry,
-    session: &SessionStore,
-    catalog: Option<&ModelCatalog>,
-) -> Vec<ModelOption> {
-    registry
-        .all()
-        .iter()
-        .flat_map(|factory| {
-            let metadata = factory.metadata();
-            let provider_id = metadata.id.as_ref();
-            let Some(provider_session) = session.providers.get(provider_id) else {
-                return Vec::new();
-            };
-            if !factory.is_authorized(provider_session) {
-                return Vec::new();
-            }
-            let provider_label = metadata.display_name.to_string();
-            crate::model_catalog::available_model_ids_for_provider(
-                catalog,
-                provider_id,
-                metadata,
-                &provider_session.model,
-            )
-            .into_iter()
-            .map(|model| {
-                ModelOption::from_provider_model(
-                    catalog,
-                    provider_id,
-                    &provider_label,
-                    session,
-                    metadata,
-                    model,
-                )
-            })
-            .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 /// Build the focused workflow prompt used by `/commit`.

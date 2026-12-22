@@ -30,7 +30,7 @@ impl ProviderMutation {
 pub(super) async fn open_provider_manager(app: &mut AppState, deps: &RuntimeActionDeps) {
     let rows = {
         let session = deps.session_store.lock().await;
-        crate::tui::provider_manager::provider_manager_rows(
+        crate::commands::inventory::provider_inventory(
             &deps.registry,
             &session,
             &deps.model_catalog,
@@ -47,9 +47,7 @@ pub(super) async fn open_provider_manager(app: &mut AppState, deps: &RuntimeActi
     )));
 }
 
-fn selected_provider_row(
-    app: &AppState,
-) -> Option<crate::tui::provider_manager::ProviderManagerRow> {
+fn selected_provider_row(app: &AppState) -> Option<crate::commands::inventory::ProviderEntry> {
     let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
         rows,
         filter,
@@ -67,7 +65,7 @@ fn selected_provider_row(
 }
 
 pub(super) fn open_provider_manager_edit(app: &mut AppState, deps: &RuntimeActionDeps) {
-    use crate::tui::provider_manager::ProviderOrigin;
+    use crate::commands::inventory::ProviderOrigin;
     let Some(row) = selected_provider_row(app) else {
         return;
     };
@@ -154,7 +152,7 @@ pub(super) fn open_provider_detail(app: &mut AppState, deps: &RuntimeActionDeps)
 }
 
 pub(super) fn provider_manager_remove_selected(app: &mut AppState, deps: Arc<RuntimeActionDeps>) {
-    use crate::tui::provider_manager::ProviderOrigin;
+    use crate::commands::inventory::ProviderOrigin;
     let Some(row) = selected_provider_row(app) else {
         return;
     };

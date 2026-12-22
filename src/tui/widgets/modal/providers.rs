@@ -1,13 +1,14 @@
 use super::common::{ModalCaches, ModalScrollView};
 use super::picker_common::*;
 use super::*;
-use crate::tui::provider_manager::{ProviderDetail, ProviderManagerRow, ProviderOrigin};
+use crate::commands::inventory::{ProviderEntry, ProviderOrigin};
+use crate::tui::provider_manager::ProviderDetail;
 
 pub(super) fn render_provider_manager(
     f: &mut Frame,
     area: Rect,
     offset: &std::cell::Cell<usize>,
-    rows: &[ProviderManagerRow],
+    rows: &[ProviderEntry],
     filter: &str,
     searching: bool,
     cursor: usize,
@@ -75,7 +76,7 @@ pub(super) fn render_provider_manager(
 
 /// One provider-manager row: the display name (with a current marker) and its
 /// origin/status tag.
-fn provider_manager_line(row: &ProviderManagerRow, selected: bool) -> Line<'static> {
+fn provider_manager_line(row: &ProviderEntry, selected: bool) -> Line<'static> {
     let mut name = row.display_name.clone();
     if row.current {
         name.push_str(" (current)");
