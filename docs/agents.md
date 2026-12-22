@@ -14,7 +14,7 @@ An agent mode picks the persona, tool registry, and view:
   project inspection. Shows the TODO sidebar. This is the only persona that
   runs the [self-review pass](#self-review).
 - **Plan** — read-only research plus the live **plan canvas** (the 16
-  `plan_*` tools). Switch with `Tab`/`Shift+Tab` or `1`/`2`; the
+  `plan_*` tools). Switch with `Shift+Tab` or press `1`/`2` outside the composer. The
   conversation stays in place, and a mode transition note tells the model
   the persona changed. `/start` (or `Alt+I`) hands the plan to the coding
   agent. Plan-canvas state persists (`/save`, `/plans`, `/export <path>`,

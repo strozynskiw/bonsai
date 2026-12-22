@@ -9,6 +9,15 @@ pub(super) fn render_task_list(
     tasks: &[BackgroundTaskSnapshot],
     cursor: usize,
 ) {
+    if tasks.is_empty() && app.notices.task_list_status.is_none() {
+        render_modal_notice(
+            f,
+            area,
+            "Background Tasks",
+            "No background tasks. Commands started in the background appear here.",
+        );
+        return;
+    }
     let status = app.notices.task_list_status.clone().unwrap_or_else(|| {
         if tasks.is_empty() {
             String::new()
@@ -33,7 +42,11 @@ pub(super) fn render_task_list(
             modal_scroll: app.modal_ui.modal_scroll,
         },
         |frame, table_area, _detail_area| {
-            let columns = task_columns();
+            let mut columns = task_columns();
+            if table_area.width < 78 {
+                // Duration, result and output remain in the selected record.
+                columns.drain(2..5);
+            }
             let widths = table_widths(table_area.width as usize, tasks, &columns);
             let mut table_lines = vec![table_header(&columns, &widths)];
             if tasks.is_empty() {
@@ -89,7 +102,13 @@ fn task_columns() -> Vec<TableColumn<BackgroundTaskSnapshot>> {
         TableColumn {
             header: "Exit/timeout",
             width: TableWidth::Fit { cap: 16 },
-            render: CellRender::Value(|task| task.exit_or_timeout_label()),
+            render: CellRender::Value(|task| {
+                if task.status.is_finished() {
+                    task.exit_or_timeout_label()
+                } else {
+                    "pending".into()
+                }
+            }),
             style: CellStyle::Meta,
         },
         TableColumn {
@@ -122,7 +141,9 @@ pub(super) fn task_detail_lines(task: &BackgroundTaskSnapshot) -> Vec<Line<'stat
     task.detail()
         .lines()
         .map(|line| {
-            if line.is_empty() {
+            if line.starts_with("Exit/timeout:") && !task.status.is_finished() {
+                modal_subtitle("Exit pending")
+            } else if line.is_empty() {
                 Line::from("")
             } else if let Some((label, value)) = line.split_once(':') {
                 Line::from(vec![

@@ -62,7 +62,24 @@ pub(super) fn render_provider_manager(
         let lines = filtered
             .iter()
             .enumerate()
-            .map(|(idx, row)| provider_manager_line(row, idx == cursor))
+            .map(|(idx, row)| {
+                if body_area.width >= 84 {
+                    return provider_manager_line(row, idx == cursor);
+                }
+                let tag = format!("{} · {} models", row.status_label(), row.model_count);
+                let name = format!(
+                    "{}{}",
+                    row.display_name,
+                    if row.current { " (current)" } else { "" }
+                );
+                let width = body_area.width.saturating_sub(33).max(12) as usize;
+                row_line(
+                    idx == cursor,
+                    pad_ascii(&name, width),
+                    Some(tag),
+                    row.enabled,
+                )
+            })
             .collect::<Vec<_>>();
         let heights = lines
             .iter()
@@ -126,10 +143,7 @@ pub(super) fn render_provider_detail(
             body_rect: &app.modal_ui.modal_body_rect,
         },
     );
-    f.render_widget(
-        Paragraph::new(footer_hint_line(PROVIDER_DETAIL_HINTS)).style(theme::panel()),
-        chunks[1],
-    );
+    render_actions(f, chunks[1], &[footer_hint_line(PROVIDER_DETAIL_HINTS)]);
 }
 
 /// Max detail scroll for a provider — total wrapped content height minus the

@@ -20,6 +20,16 @@ pub(super) struct ConfirmPrompt {
 }
 
 pub(super) fn approval_footer(scopes: &ApprovalScopes) -> Vec<Line<'static>> {
+    if *scopes == approval_hints(true) {
+        return vec![
+            footer_hint_line(APPROVAL_ONCE),
+            footer_hint_line(&[
+                ("S", "session"),
+                ("P", "project allow"),
+                ("N", "never · project deny"),
+            ]),
+        ];
+    }
     vec![footer_hint_line(scopes)]
 }
 
@@ -44,14 +54,14 @@ pub(super) fn confirm_prompt_rows(area: Rect, prompt: &ConfirmPrompt) -> u16 {
     )
 }
 
-pub(super) fn render_confirm_prompt(
-    f: &mut Frame,
-    area: Rect,
-    app: &AppState,
-    prompt: &ConfirmPrompt,
-    modal_scroll: u16,
-) {
-    let header_lines = confirm_prompt_header_lines(prompt);
+struct DecisionView<'a> {
+    header: Vec<Line<'static>>,
+    body: std::borrow::Cow<'a, [Line<'static>]>,
+    footer: Vec<Line<'static>>,
+}
+
+fn decision_view<'a>(area: Rect, app: &AppState, prompt: &'a ConfirmPrompt) -> DecisionView<'a> {
+    let mut header_lines = confirm_prompt_header_lines(prompt);
     let footer = match app.modal_ui.confirmation {
         Some(crate::tui::event::PendingConfirmation::Project { decision, .. }) => {
             let rule = if decision == crate::tui::event::PromptDecision::AllowProject {
@@ -59,18 +69,64 @@ pub(super) fn render_confirm_prompt(
             } else {
                 "save project deny rule"
             };
+            let effect = if decision == crate::tui::event::PromptDecision::AllowProject {
+                "Allow future matches in this project?"
+            } else {
+                "Deny future matches in this project?"
+            };
+            header_lines[0] = modal_heading(effect);
+            if let Some(ModalKind::Detail(DetailModal::PermissionPrompt {
+                origin, scope, ..
+            })) = &app.modal
+            {
+                // A stored command rule never includes the suggested family.
+                header_lines.truncate(1);
+                header_lines.extend(origin_subtitle(origin.as_deref()));
+                header_lines.push(modal_subtitle(
+                    if *scope == crate::interaction::ApprovalScope::Files {
+                        "Only these targets and effects."
+                    } else {
+                        "Only this exact command in this directory."
+                    },
+                ));
+            }
             vec![footer_hint_line(&[("Y", rule), ("Esc", "back")])]
         }
         _ => approval_footer(&prompt.scopes),
     };
+    let width = theme::frame("", true).inner(area).width.max(1) as usize;
+    let regions = split_scrollable_modal_lines(area, &header_lines, &footer);
+    let mut body = std::borrow::Cow::Borrowed(prompt.body.as_slice());
+    if wrapped_lines_height(&header_lines, width) > usize::from(regions.header.height) {
+        // Keep the question pinned. Overflowing scope or origin information
+        // belongs in the selectable scrollback, never under a clipped header.
+        let mut evidence = header_lines.split_off(1);
+        evidence.extend_from_slice(&prompt.body);
+        body = std::borrow::Cow::Owned(evidence);
+    }
+    DecisionView {
+        header: header_lines,
+        body,
+        footer,
+    }
+}
+
+pub(super) fn render_confirm_prompt(
+    f: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    prompt: &ConfirmPrompt,
+    modal_scroll: u16,
+) {
+    let view = decision_view(area, app, prompt);
     render_scrollable_modal(
         f,
         area,
         prompt.title,
         ModalLines {
-            header: &header_lines,
-            body: &prompt.body,
-            footer: &footer,
+            header: &view.header,
+            body: &view.body,
+            footer: &view.footer,
         },
         ModalScrollView {
             scroll: modal_scroll,
@@ -83,11 +139,9 @@ pub(super) fn render_confirm_prompt(
     );
 }
 
-pub(super) fn confirm_prompt_max_scroll(area: Rect, prompt: &ConfirmPrompt) -> u16 {
-    let header_lines = confirm_prompt_header_lines(prompt);
-    let footer_lines = approval_footer(&prompt.scopes);
-    let body = split_scrollable_modal_lines(area, &header_lines, &footer_lines).body;
-    detail_max_scroll(body, &prompt.body)
+pub(super) fn confirm_prompt_max_scroll(area: Rect, app: &AppState, prompt: &ConfirmPrompt) -> u16 {
+    let view = decision_view(area, app, prompt);
+    scrollable_modal_max_scroll(area, &view.header, &view.footer, &view.body)
 }
 
 fn origin_subtitle(origin: Option<&str>) -> Vec<Line<'static>> {
@@ -106,6 +160,58 @@ fn approval_subtitle(origin: Option<&str>, explanation: &str) -> Vec<Line<'stati
         theme::dim(),
     )));
     subtitle
+}
+
+/// Keep the request and all aliases verbatim. Collapse only redundant
+/// unified-diff headers with the *same* path. Unrecognized headers, additional
+/// files and truncation markers remain visible.
+fn edit_preview(request: &str) -> Vec<Line<'static>> {
+    let Some((targets, preview)) = request.split_once("\n\n[Diff preview]") else {
+        return request
+            .lines()
+            .map(|line| Line::from(line.to_owned()))
+            .collect();
+    };
+    let mut lines = targets
+        .lines()
+        .map(|s| modal_heading(s.to_owned()))
+        .collect::<Vec<_>>();
+    let mut diff = preview.lines().peekable();
+    if let Some(stats) = diff.next() {
+        let n = preview
+            .lines()
+            .filter(|l| l.starts_with("diff --bonsai "))
+            .count();
+        let mut summary = format!(
+            "Diff preview{} · {n} file{}",
+            stats,
+            if n == 1 { "" } else { "s" }
+        );
+        if preview.contains("truncated") {
+            summary.push_str(" · truncated");
+        }
+        lines.push(modal_subtitle(summary));
+    }
+    while let Some(line) = diff.next() {
+        if let Some(path) = line.strip_prefix("diff --bonsai modified ") {
+            let mut probe = diff.clone();
+            if probe.next().and_then(|l| l.strip_prefix("--- ")) == Some(path)
+                && probe.next().and_then(|l| l.strip_prefix("+++ ")) == Some(path)
+            {
+                diff = probe;
+                lines.push(modal_heading(path.to_owned()));
+                continue;
+            }
+        }
+        let style = match line.as_bytes().first() {
+            Some(b'+') => theme::body(theme::palette().success),
+            Some(b'-') => theme::body(theme::palette().error),
+            Some(b'@') => theme::dim(),
+            _ => theme::body(theme::palette().text),
+        };
+        lines.push(Span::styled(line.to_string(), style).into());
+    }
+    lines
 }
 
 pub(super) fn permission_prompt(
@@ -160,15 +266,19 @@ pub(super) fn permission_prompt(
         title: "Permission",
         heading: Line::from(Span::styled(heading, theme::label(theme::palette().tool))),
         subtitle,
-        body: command
-            .lines()
-            .map(|line| {
-                Line::from(Span::styled(
-                    line.to_string(),
-                    theme::body(theme::palette().text),
-                ))
-            })
-            .collect(),
+        body: if scope == ApprovalScope::Files {
+            edit_preview(command)
+        } else {
+            command
+                .lines()
+                .map(|line| {
+                    Line::from(Span::styled(
+                        line.to_string(),
+                        theme::body(theme::palette().text),
+                    ))
+                })
+                .collect()
+        },
         scopes: super::hints::permission_hints(scope),
     }
 }
@@ -247,12 +357,15 @@ pub(super) fn web_domain_prompt(
     redirected_from: Option<&str>,
     origin: Option<&str>,
 ) -> ConfirmPrompt {
-    let mut subtitle = approval_subtitle(origin, "Approving stores a rule for this host.");
+    let mut subtitle = approval_subtitle(
+        origin,
+        "A once · S session · P stores a rule for this host.",
+    );
     if let Some(from) = redirected_from {
         // A cross-domain redirect: make it explicit the user is approving a NEW
         // domain reached via redirect, not the one they originally allowed.
         subtitle.push(Line::from(Span::styled(
-            format!("⚠ Redirected from {from} — approving adds a rule for {host}."),
+            format!("⚠ Redirected from {from} — new host {host}."),
             theme::body(theme::palette().error),
         )));
     }
@@ -330,11 +443,11 @@ pub(super) fn hook_trust_prompt(
             theme::dim(),
         ))],
         body: vec![
-            Line::from("Once and session trust this loaded definition. It may run repeatedly."),
             Line::from(Span::styled(
                 name.to_string(),
                 theme::label(theme::palette().text),
             )),
+            Line::from("Once and session trust this loaded definition. It may run repeatedly."),
             Line::from(Span::styled(action_preview.to_string(), theme::dim())),
         ],
         scopes: approval_hints(true),
@@ -481,14 +594,15 @@ pub(super) fn question_prompt_body(
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut option_offsets: Vec<usize> = Vec::with_capacity(options.len() + 1);
     for (idx, opt) in options.iter().enumerate() {
-        if idx > 0 {
+        if idx > 0 && width >= 65 {
             // One blank row between blocks: this is a decision to read, not a
             // wall of labels.
             lines.push(Line::from(""));
         }
         option_offsets.push(lines.len());
         let label = pad_ascii(&opt.label, label_width);
-        let description = (!opt.description.trim().is_empty()).then_some(opt.description.as_str());
+        let description = ((width >= 65 || idx == cursor) && !opt.description.trim().is_empty())
+            .then_some(opt.description.as_str());
         lines.extend(row_block(
             &RowBlock {
                 selected: idx == cursor,

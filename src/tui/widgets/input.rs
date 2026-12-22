@@ -23,7 +23,6 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
         return;
     }
 
-    let show_completion = app.completion.active && !app.completion.candidates.is_empty();
     let block = theme::frame("Input", matches!(app.focus, Focus::Input));
     let inner = block.inner(area);
 
@@ -88,7 +87,7 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
     f.render_widget(input, inner);
 
     if footer_area.height > 0 {
-        let helper = Paragraph::new(meta_line(app, footer_area.width as usize, show_completion));
+        let helper = Paragraph::new(meta_line(app, footer_area.width as usize));
         f.render_widget(helper, footer_area);
     }
 
@@ -97,10 +96,11 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
             render_completion_popover(app, popover_area.width as usize, popover_area.height);
         f.render_widget(Clear, popover_area);
         let widget = Paragraph::new(popover)
-            .block(theme::frame(
-                completion_popover_title(app, popover_area),
-                false,
-            ))
+            .block(
+                theme::frame(completion_popover_title(app, popover_area), false).title_bottom(
+                    Line::from(Span::styled(" ↑↓ choose  Esc dismiss ", theme::dim())),
+                ),
+            )
             .style(theme::panel())
             .wrap(Wrap { trim: false });
         f.render_widget(widget, popover_area);
@@ -515,7 +515,7 @@ fn composer_chip_meta_spans(app: &AppState) -> Vec<Span<'static>> {
     spans
 }
 
-fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'static> {
+fn meta_line(app: &AppState, width: usize) -> Line<'static> {
     if let Some((text, style)) = composer_notice(app) {
         let mut spans = vec![Span::styled("  ".to_string(), theme::composer_meta())];
         spans.extend(view::status_dot_spans(app));
@@ -528,7 +528,7 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
     let mut left = persona_spans(app);
     append_model_meta(&mut left, app);
     append_mode_meta(&mut left, app);
-    let mut right = meta_hints(app, completion_open);
+    let mut right = meta_hints(app);
     let right_used = spans_width(&right);
     if right_used >= width {
         truncate_spans(&mut right, width);
@@ -660,7 +660,7 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
         ));
     } else if app.task_state.is_busy()
         && app.notices.shutdown.is_none()
-        && let Some(phase) = app.activity.phase.as_deref().map(str::trim)
+        && let Some(phase) = view::run_phase(app).map(str::trim)
         && !phase.is_empty()
     {
         push_sep(left, " · ");
@@ -713,7 +713,7 @@ fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
         ));
     }
 }
-fn meta_hints(app: &AppState, completion_open: bool) -> Vec<Span<'static>> {
+fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
     // The modal owns Enter and Esc while it is open.
     if app.modal.is_some() {
         return Vec::new();
@@ -722,13 +722,7 @@ fn meta_hints(app: &AppState, completion_open: bool) -> Vec<Span<'static>> {
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.
     let steer;
-    let hints: Vec<(&str, &str)> = if completion_open {
-        vec![
-            ("↑/↓", " choose  "),
-            ("Tab", " accept  "),
-            ("Esc", " dismiss"),
-        ]
-    } else if app.has_copyable_selection() {
+    let hints: Vec<(&str, &str)> = if app.has_copyable_selection() {
         vec![("/copy", " row  "), ("Esc", " clear")]
     } else if matches!(app.task_state, crate::tui::event::TaskState::Running) {
         // Ctrl+C was the one way to stop a run with no on-screen hint.
@@ -1115,7 +1109,7 @@ mod tests {
         app.persona.active_persona =
             crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Planning);
 
-        let text = line_text(&meta_line(&app, 120, false));
+        let text = line_text(&meta_line(&app, 120));
         assert!(
             text.contains("Review → Planning"),
             "pending switch should render running → selected: {text}"
@@ -1124,7 +1118,7 @@ mod tests {
         // Same persona running and selected: plain label, no arrow.
         app.persona.active_persona =
             crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Review);
-        let text = line_text(&meta_line(&app, 120, false));
+        let text = line_text(&meta_line(&app, 120));
         assert!(
             !text.contains('→'),
             "no pending switch should render no arrow: {text}"
@@ -1134,7 +1128,7 @@ mod tests {
         app.persona.running_persona = None;
         app.persona.active_persona =
             crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Planning);
-        let text = line_text(&meta_line(&app, 120, false));
+        let text = line_text(&meta_line(&app, 120));
         assert!(
             !text.contains('→') && text.contains("Planning"),
             "idle should render the selected persona alone: {text}"
@@ -1236,7 +1230,7 @@ mod tests {
         app.composer.set_text("hello".to_string());
         app.composer.set_selection(0, 5);
 
-        let text = line_text(&meta_line(&app, 100, false));
+        let text = line_text(&meta_line(&app, 100));
 
         assert!(text.contains("/copy row"));
         assert!(text.contains("Esc clear"));
@@ -1253,7 +1247,7 @@ mod tests {
         );
         app.task_state = crate::tui::event::TaskState::Running;
 
-        let text = line_text(&meta_line(&app, 120, false));
+        let text = line_text(&meta_line(&app, 120));
 
         assert!(text.contains("Ctrl+C stop  Enter queue"), "{text}");
         assert!(!text.contains("Esc steer"), "{text}");
@@ -1278,7 +1272,7 @@ mod tests {
         )));
         app.task_state = crate::tui::event::TaskState::Running;
 
-        let text = line_text(&meta_line(&app, 120, false));
+        let text = line_text(&meta_line(&app, 120));
 
         assert!(text.contains("Enter queue  Esc steer"), "{text}");
     }
@@ -1297,7 +1291,7 @@ mod tests {
             expires_at_tick: 99,
         });
 
-        let text = line_text(&meta_line(&app, 120, false));
+        let text = line_text(&meta_line(&app, 120));
 
         assert!(text.starts_with(' '));
         assert!(text.contains("Copied selected text."));
@@ -1313,17 +1307,17 @@ mod tests {
         );
 
         // No parked messages → no badge.
-        let text = line_text(&meta_line(&app, 130, false));
+        let text = line_text(&meta_line(&app, 130));
         assert!(!text.contains("peers waiting"));
 
         // Parked messages → badge with the count.
         app.queue.pending_peer_inbox = 2;
-        let text = line_text(&meta_line(&app, 130, false));
+        let text = line_text(&meta_line(&app, 130));
         assert!(text.contains("peers waiting: 2"));
 
         // Drained on the next turn → badge clears.
         app.queue.pending_peer_inbox = 0;
-        let text = line_text(&meta_line(&app, 130, false));
+        let text = line_text(&meta_line(&app, 130));
         assert!(!text.contains("peers waiting"));
     }
 
@@ -1336,7 +1330,7 @@ mod tests {
             None,
         );
 
-        let text = line_text(&meta_line(&app, 130, false));
+        let text = line_text(&meta_line(&app, 130));
 
         assert!(text.starts_with(' '));
         assert!(!text.contains("/ popup"));
@@ -1354,9 +1348,9 @@ mod tests {
         );
         app.task_state = crate::tui::event::TaskState::Running;
         app.activity.phase = Some("Loading MCP resources…".into());
-        assert!(line_text(&meta_line(&app, 130, false)).contains("Loading MCP resources"));
+        assert!(line_text(&meta_line(&app, 130)).contains("Loading MCP resources"));
         app.task_state = crate::tui::event::TaskState::Idle;
-        assert!(!line_text(&meta_line(&app, 130, false)).contains("Loading MCP resources"));
+        assert!(!line_text(&meta_line(&app, 130)).contains("Loading MCP resources"));
     }
 
     #[test]
@@ -1379,13 +1373,13 @@ mod tests {
         );
         app.task_state = crate::tui::event::TaskState::Running;
         app.activity.phase = Some("Running bash".into());
-        let text = line_text(&meta_line(&app, 130, false));
+        let text = line_text(&meta_line(&app, 130));
         assert!(text.contains("deepseek-flash · Running bash"), "{text}");
         app.activity.phase = Some(String::new());
-        assert!(!line_text(&meta_line(&app, 130, false)).contains("· ·"));
+        assert!(!line_text(&meta_line(&app, 130)).contains("· ·"));
         app.task_state = crate::tui::event::TaskState::Idle;
         app.activity.phase = Some("Running bash".into());
-        assert!(!line_text(&meta_line(&app, 130, false)).contains("Running bash"));
+        assert!(!line_text(&meta_line(&app, 130)).contains("Running bash"));
     }
 
     #[test]
@@ -1398,9 +1392,9 @@ mod tests {
         );
         app.resources.mcp_loading = 2;
         assert!(!app.task_state.is_busy());
-        assert!(line_text(&meta_line(&app, 130, false)).contains("loading MCP (2)"));
+        assert!(line_text(&meta_line(&app, 130)).contains("loading MCP (2)"));
         app.resources.mcp_loading = 0;
-        assert!(!line_text(&meta_line(&app, 130, false)).contains("loading MCP"));
+        assert!(!line_text(&meta_line(&app, 130)).contains("loading MCP"));
     }
 
     #[test]
@@ -1413,7 +1407,7 @@ mod tests {
         );
         app.modes.approval_level = crate::tool::ApprovalLevel::AutoAccept;
 
-        let line = meta_line(&app, 130, false);
+        let line = meta_line(&app, 130);
         let text = line_text(&line);
         let marker = line
             .spans
@@ -1436,7 +1430,7 @@ mod tests {
         );
         app.modes.approval_level = crate::tool::ApprovalLevel::Yolo;
 
-        let line = meta_line(&app, 130, false);
+        let line = meta_line(&app, 130);
         let text = line_text(&line);
         let marker = line
             .spans
@@ -1459,7 +1453,7 @@ mod tests {
         );
         app.reasoning = crate::provider::ReasoningSelection::On;
 
-        let text = line_text(&meta_line(&app, 130, false));
+        let text = line_text(&meta_line(&app, 130));
 
         assert!(text.contains("test-model (thinking)"));
         assert!(!text.contains(" · on · "));
@@ -1480,7 +1474,7 @@ mod tests {
         sandbox.set_enabled(true);
         app.sandbox = Some(sandbox);
 
-        let line = meta_line(&app, 130, false);
+        let line = meta_line(&app, 130);
         let text = line_text(&line);
         let marker = line
             .spans
@@ -1503,7 +1497,7 @@ mod tests {
         );
         app.sandbox = Some(crate::sandbox::CommandSandbox::disabled());
 
-        let line = meta_line(&app, 130, false);
+        let line = meta_line(&app, 130);
         let text = line_text(&line);
         let marker = line
             .spans
@@ -1525,7 +1519,7 @@ mod tests {
         );
 
         // Default is the quiet common case — no policy marker in the meta line.
-        let line = meta_line(&app, 130, false);
+        let line = meta_line(&app, 130);
         assert!(!line_text(&line).contains("auto-accept"));
     }
 
@@ -1538,7 +1532,7 @@ mod tests {
             None,
         );
 
-        let line = meta_line(&app, 24, false);
+        let line = meta_line(&app, 24);
         let text = line_text(&line);
 
         assert_eq!(spans_width(&line.spans), 24);

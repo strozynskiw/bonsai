@@ -46,6 +46,25 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
                 columns.truncate(if body_area.width < 34 { 2 } else { 3 });
             }
             let rows = picker.rows().collect::<Vec<_>>();
+            if body_area.width < 85 && !rows.is_empty() {
+                return compact_records(
+                    body_area,
+                    &rows,
+                    picker.cursor.min(rows.len() - 1),
+                    |s| format!("#{}  {}", s.id, session_title(s)),
+                    |s| {
+                        let outcome = s.latest_task.as_ref().map_or("unknown".to_owned(), |task| {
+                            task.outcome_label().to_string()
+                        });
+                        format!(
+                            "Task {outcome} · Session {} · {} · {}",
+                            s.status.label(),
+                            s.model,
+                            relative_age(s.updated_at_ms)
+                        )
+                    },
+                );
+            }
             let widths = table_widths(body_area.width as usize, picker.all_rows(), &columns);
             let mut lines = vec![table_header(&columns, &widths)];
             if rows.is_empty() {
@@ -85,6 +104,23 @@ pub(super) fn render_plan_picker(
 
     let filtered = AppState::plan_picker_filtered_plans(plans, query);
     render_list_picker(f, area, "Plans", &header, &footer, |body_area| {
+        if body_area.width < 85 && !filtered.is_empty() {
+            return compact_records(
+                body_area,
+                &filtered,
+                cursor.min(filtered.len() - 1),
+                |p| format!("#{}  {}", p.id, p.title),
+                |p| {
+                    format!(
+                        "{} · {} · {} · {}",
+                        p.status.label(),
+                        p.branch.as_deref().unwrap_or("no branch"),
+                        plan_item_label(p),
+                        relative_age(p.updated_at_ms)
+                    )
+                },
+            );
+        }
         let columns = plan_columns();
         let widths = table_widths(body_area.width as usize, plans, &columns);
         let mut lines = vec![table_header(&columns, &widths)];
@@ -241,7 +277,7 @@ pub(super) fn budget_warning_layout(
         modal_subtitle("A configured cumulative alert has been reached."),
         modal_heading("Continue this submission?"),
     ];
-    let mut body = vec![section_header("Usage")];
+    let mut body = Vec::new();
     body.push(Line::from(format!(
         "Active clock · {} · {} spent · {} waiting",
         usage.clock_label(),
@@ -255,7 +291,6 @@ pub(super) fn budget_warning_layout(
     for alert in alerts {
         body.push(Line::from(format_session_alert(alert, usage.clock_label())));
     }
-    body.push(Line::from(""));
     body.extend(decision_body(
         &[
             (
@@ -270,10 +305,7 @@ pub(super) fn budget_warning_layout(
         cursor.min(1),
         inner_width,
     ));
-    body.push(Line::from(""));
-    body.push(modal_subtitle(
-        "Raise or disable thresholds in /settings under Session alerts.",
-    ));
+    body.push(modal_subtitle("/settings → Session alerts"));
     let footer = vec![footer_hint_line(BUDGET_WARNING_HINTS)];
     (header, body, footer)
 }
@@ -348,7 +380,10 @@ fn plan_delete_layout(
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
     let body = vec![
         Line::from(Span::styled(
-            format!("Delete \"{}\" from the saved plan library?", plan.title),
+            format!(
+                "Delete \"{}\" from the saved plan library? (#{})",
+                plan.title, plan.id
+            ),
             theme::body(theme::palette().text),
         )),
         Line::from(""),
@@ -590,6 +625,23 @@ pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::even
     let mut footer = Vec::new();
     if let Some(entry) = targets.first() {
         footer.push(modal_subtitle(entry.path.clone()));
+        if sessions.is_some() && !state.confirming {
+            let agent = &entry.agent;
+            let completion = agent
+                .completion_status
+                .as_deref()
+                .unwrap_or("No task outcome");
+            footer.push(modal_subtitle(format!(
+                "{} · {}{}",
+                agent.model,
+                completion,
+                if agent.checks_failed {
+                    " · Checks failed"
+                } else {
+                    ""
+                }
+            )));
+        }
         if state.confirming {
             let target = if sessions.is_some() {
                 format!("session #{}", entry.agent.id)

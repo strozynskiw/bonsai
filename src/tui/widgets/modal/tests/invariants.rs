@@ -62,7 +62,7 @@ fn assert_chrome_contract(area: Rect, kind: &ModalKind) {
 
 /// One fixture per popup family: pickers, tables, decisions, reading surfaces and
 /// the list+detail manager.
-fn fixture_kinds() -> Vec<ModalKind> {
+pub(super) fn fixture_kinds() -> Vec<ModalKind> {
     let question_options = |count: usize| {
         (0..count)
             .map(|index| crate::interaction::QuestionOption {

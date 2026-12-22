@@ -13,10 +13,12 @@ pub fn draw(f: &mut Frame, app: &AppState) {
     let area = f.area();
     f.render_widget(Paragraph::new("").style(theme::base()), area);
 
-    let regions = layout::split(area, app.surface());
+    let regions = layout::for_app(area, app);
     draw_header(f, regions.header, app, regions.show_input);
-    widgets::transcript::render(f, regions.main, app);
-    widgets::transcript::render_jump_to_bottom(f, regions.main, app);
+    if !regions.main.is_empty() {
+        widgets::transcript::render(f, regions.main, app);
+        widgets::transcript::render_jump_to_bottom(f, regions.main, app);
+    }
 
     if let Some(plan) = regions.plan {
         widgets::plan::render(f, plan, app);
@@ -136,6 +138,10 @@ fn blend_toward_dark(
 fn header_prefix_spans(app: &AppState, show_input: bool) -> Vec<Span<'static>> {
     let mut spans = vec![Span::styled("  ", theme::base())];
     if !show_input {
+        spans.push(Span::styled(
+            "Input paused · 10 rows min  ",
+            theme::label(theme::palette().todo),
+        ));
         spans.extend(header_status_pill(app));
     }
     spans
@@ -602,12 +608,32 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
     // pill and a stale "Working: ..." line.
     if app.task_state.is_busy()
         && app.notices.shutdown.is_none()
-        && let Some(phase) = &app.activity.phase
+        && let Some(phase) = run_phase(app)
     {
         spans.push(Span::styled("  ", theme::base()));
         spans.push(Span::styled(truncate_phase(phase, 48), theme::dim()));
     }
     spans
+}
+
+pub(crate) fn run_phase(app: &AppState) -> Option<&str> {
+    if app
+        .modal
+        .as_ref()
+        .and_then(crate::tui::event::PromptFamily::of_modal)
+        .is_some()
+    {
+        Some("Awaiting permission")
+    } else if matches!(
+        app.modal,
+        Some(crate::tui::event::ModalKind::Detail(
+            crate::tui::event::DetailModal::QuestionPrompt { .. }
+        ))
+    ) {
+        Some("Waiting for you")
+    } else {
+        app.activity.phase.as_deref()
+    }
 }
 
 pub(crate) fn truncate_phase(phase: &str, max_chars: usize) -> String {

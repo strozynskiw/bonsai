@@ -30,6 +30,38 @@ pub(super) fn render_peer_list(f: &mut Frame, area: Rect, peers: &[PeerOverview]
                 ))];
             }
             let cursor = cursor.min(peers.len().saturating_sub(1));
+            if list_area.width < 94 {
+                return compact_records(
+                    list_area,
+                    &peers.iter().collect::<Vec<_>>(),
+                    cursor,
+                    |p| {
+                        let state = if p.working { "working" } else { "idle" };
+                        format!(
+                            "#{}  {state}{}  {}",
+                            p.id,
+                            p.execution_space.marker(),
+                            p.title
+                        )
+                    },
+                    |p| {
+                        let mut details = Vec::new();
+                        if p.waiting_on_peer {
+                            details.push("You are waiting".to_owned());
+                        }
+                        if p.peer_waiting_on_you {
+                            details.push("Waiting for you".to_owned());
+                        }
+                        if !p.claims.is_empty() {
+                            details.push(format!("Claims  {}", p.claims.join(", ")));
+                        }
+                        if !p.changed_files.is_empty() {
+                            details.push(format!("Changed  {}", p.changed_files.join(", ")));
+                        }
+                        details.join(" · ")
+                    },
+                );
+            }
             let id_width = column_width(peers, "id", 8, |peer| format!("#{}", peer.id));
             let visible = list_area.height.max(1) as usize;
             visible_picker_rows(peers.len(), cursor, visible)

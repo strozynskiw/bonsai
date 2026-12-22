@@ -97,7 +97,7 @@ pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAct
             _ => None,
         };
     }
-    let regions = layout::split(area, app.surface());
+    let regions = layout::for_app(area, app);
     match mouse.kind {
         MouseEventKind::ScrollUp => scroll_action(mouse.column, mouse.row, app, &regions, -3),
         MouseEventKind::ScrollDown => scroll_action(mouse.column, mouse.row, app, &regions, 3),

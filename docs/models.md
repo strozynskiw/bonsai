@@ -80,9 +80,11 @@ model alone unless the edit dropped the model you were on.
 
 ## Selecting a model
 
-`/model` opens a three-pane picker: **Provider → Model → Reasoning**. Model
-rows show pricing; the reasoning pane lists the efforts the selected model
-supports, with recommended and discouraged efforts marked. The picker's data
+`/model` opens **Provider → Model → Reasoning**. In a narrow window, the
+active list fills the picker and a breadcrumb shows the other selections.
+Wider windows show all three panes together. Move with `←`, `→` or `Tab`.
+Type in the provider or model list to filter. The reasoning pane lists the
+supported efforts and marks recommended and discouraged choices. The picker's data
 is the resolved catalog: live-discovered models first, then the connection's
 target list, then seed fallbacks.
 

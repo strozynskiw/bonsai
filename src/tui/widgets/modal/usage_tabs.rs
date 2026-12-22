@@ -31,7 +31,7 @@ fn tokens_label(tokens: i64) -> String {
 
 fn metric_line(label: &str, value: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!(" {label:<16}"), theme::muted()),
+        Span::styled(format!(" {label:<17} "), theme::muted()),
         Span::styled(value, theme::body(theme::palette().text)),
     ])
 }
@@ -65,13 +65,34 @@ fn model_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stat
         " {:<name_width$}  {:>7}  {:>7}  {:>10}  {:>4}  {:>6}  LAST USED",
         "MODEL", "IN", "OUT", "COST", "SESS", "CACHE"
     );
-    lines.push(Line::from(Span::styled(
-        header,
-        theme::muted().add_modifier(Modifier::BOLD),
-    )));
+    if inner_width >= 90 {
+        lines.push(Line::from(Span::styled(
+            header,
+            theme::muted().add_modifier(Modifier::BOLD),
+        )));
+    }
     for model in &dashboard.models {
-        let mut label = model_label(model);
-        label.truncate(name_width);
+        let label = model_label(model);
+        if inner_width < 90 || unicode_width::UnicodeWidthStr::width(label.as_str()) > name_width {
+            lines.push(modal_heading(label));
+            lines.push(modal_subtitle(format!(
+                "{} in · {} out · {} sessions",
+                tokens_label(model.input_tokens),
+                tokens_label(model.output_tokens),
+                model.sessions
+            )));
+            let cache = model
+                .cache_hit_percent()
+                .map(|n| format!("{}.{}%", n / 10, n % 10))
+                .unwrap_or_else(|| "n/a".into());
+            lines.push(modal_subtitle(format!(
+                "Cost {} · Cache {cache} · {}",
+                approximate_cost(model.cost_micros, model.unknown_cost_turns),
+                relative_age(model.last_used_ms)
+            )));
+            lines.push(Line::default());
+            continue;
+        }
         let row = format!(
             " {:<name_width$}  {:>7}  {:>7}  {:>10}  {:>4}  {:>6}  {}",
             label,
@@ -111,7 +132,7 @@ fn model_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stat
         .any(|model| model.unknown_cost_turns > 0)
     {
         lines.push(Line::from(Span::styled(
-            " ~ cost is a floor: some turns had no pricing data",
+            " Some turns had no pricing data. Totals are unknown.",
             theme::dim(),
         )));
     }
@@ -129,7 +150,13 @@ fn model_label(model: &ModelUsage) -> String {
 fn cost_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     append_cost_summary(&mut lines, dashboard);
-    append_spending_trend(&mut lines, dashboard, inner_width);
+    if dashboard.lifetime.unknown_cost_sessions == 0 || dashboard.lifetime.cost_micros > 0 {
+        append_spending_trend(&mut lines, dashboard, inner_width);
+    }
+    if dashboard.top_sessions.is_empty() {
+        lines.push(modal_subtitle("No priced sessions yet."));
+        return lines;
+    }
     append_top_sessions(&mut lines, dashboard);
     lines
 }
@@ -140,13 +167,18 @@ fn append_cost_summary(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboar
         approximate_cost(lifetime.cost_micros, lifetime.unknown_cost_sessions),
     ));
     if lifetime.unknown_cost_sessions > 0 {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "                  {} sessions had unpriced turns; their spend is not counted",
-                lifetime.unknown_cost_sessions
-            ),
-            theme::dim(),
-        )));
+        lines.push(metric_line(
+            "Priced subtotal",
+            format_cost_micros(lifetime.cost_micros.max(0) as u64),
+        ));
+        lines.push(metric_line(
+            "Unpriced sessions",
+            lifetime.unknown_cost_sessions.to_string(),
+        ));
+        if lifetime.cost_micros == 0 {
+            return;
+        }
+        lines.push(section_line("Priced activity only"));
     }
 
     let window_cost = |window: i64| -> i64 {
@@ -169,6 +201,9 @@ fn append_cost_summary(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboar
         format_cost_micros(window_cost(7).max(0) as u64),
     ));
 
+    if !dashboard.days.iter().any(|d| d.cache_measured_tokens > 0) {
+        return;
+    }
     let savings = dashboard.savings_micros();
     let no_cache_total = dashboard
         .days
@@ -313,15 +348,21 @@ fn session_lines(dashboard: &UsageDashboard) -> Vec<Line<'static>> {
         theme::muted().add_modifier(Modifier::BOLD),
     )));
     for project in &dashboard.projects {
-        let mut name = project.name.clone();
-        name.truncate(name_width);
+        let name = truncate_ascii(&project.name, name_width);
         lines.push(Line::from(Span::styled(
             format!(
                 " {:<name_width$}  {:>5}  {:>8}  {:>10}",
                 name,
                 project.sessions,
                 tokens_label(project.tokens),
-                format_cost_micros(project.cost_micros.max(0) as u64)
+                if dashboard.lifetime.unknown_cost_sessions > 0 {
+                    format!(
+                        "{} known",
+                        format_cost_micros(project.cost_micros.max(0) as u64)
+                    )
+                } else {
+                    format_cost_micros(project.cost_micros.max(0) as u64)
+                }
             ),
             theme::body(theme::palette().text),
         )));
@@ -344,8 +385,8 @@ fn tool_lines(dashboard: &UsageDashboard) -> Vec<Line<'static>> {
         .min(32);
     lines.push(Line::from(Span::styled(
         format!(
-            " {:<name_width$}  {:>7}  {:>5}  {:>7}  {:>7}",
-            "TOOL", "CALLS", "FAIL%", "AVG", "MAX"
+            " {:<name_width$}  {:>10}  {:>5}  {:>7}  {:>7}",
+            "TOOL", "FAIL/CALLS", "FAIL%", "AVG", "MAX"
         ),
         theme::muted().add_modifier(Modifier::BOLD),
     )));
@@ -355,8 +396,7 @@ fn tool_lines(dashboard: &UsageDashboard) -> Vec<Line<'static>> {
         } else {
             0
         };
-        let mut name = tool.name.clone();
-        name.truncate(name_width);
+        let name = truncate_ascii(&tool.name, name_width);
         let style = if fail_percent >= 20 {
             theme::body(theme::palette().error)
         } else {
@@ -364,9 +404,9 @@ fn tool_lines(dashboard: &UsageDashboard) -> Vec<Line<'static>> {
         };
         lines.push(Line::from(Span::styled(
             format!(
-                " {:<name_width$}  {:>7}  {:>4}%  {:>7}  {:>7}",
+                " {:<name_width$}  {:>10}  {:>4}%  {:>7}  {:>7}",
                 name,
-                tool.calls,
+                format!("{}/{}", tool.failed, tool.calls),
                 fail_percent,
                 format_duration_units(tool.avg_duration_ms),
                 format_duration_units(tool.max_duration_ms)
@@ -385,7 +425,17 @@ fn cache_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stat
         .iter()
         .map(|day| day.cache_measured_tokens)
         .sum();
-    let hit_rate = if measured > 0 {
+    if measured == 0 {
+        return vec![
+            metric_line(
+                "Hit rate",
+                "n/a — no provider reported cache usage yet".into(),
+            ),
+            metric_line("Savings", "unknown".into()),
+            modal_subtitle("Weekly charts appear when measurements are available."),
+        ];
+    }
+    let hit_rate = {
         let tenths = read.saturating_mul(1000) / measured;
         format!(
             "{}.{}% lifetime ({} read / {} measured)",
@@ -394,8 +444,6 @@ fn cache_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stat
             tokens_label(read),
             tokens_label(measured)
         )
-    } else {
-        "n/a — no provider reported cache usage yet".to_string()
     };
     lines.push(metric_line("Hit rate", hit_rate));
     lines.push(metric_line(

@@ -16,7 +16,7 @@ struct ChildProgress {
 
 enum BatchEvent {
     Progress(ChildProgress),
-    Finished(usize, Box<ToolCallResult>),
+    Finished(usize, Box<ToolCallResult>, Option<u64>),
 }
 
 tokio::task_local! {
@@ -128,12 +128,12 @@ impl Agent {
                     context,
                     Self::execute_single_tool_call(task_env, call, parallel),
                 );
-                let result = if checkpoint {
+                let (result, denial) = if checkpoint {
                     CHILD_PROGRESS.scope(sender.clone(), execution).await
                 } else {
                     execution.await
                 };
-                let _ = sender.send(BatchEvent::Finished(index, Box::new(result)));
+                let _ = sender.send(BatchEvent::Finished(index, Box::new(result), denial));
             }
         }));
         drop(sender);
@@ -169,7 +169,7 @@ impl Agent {
             let mut settled = Vec::with_capacity(started_calls.len());
             let mut ledger = DelegationProgress::default();
             while let Some(event) = events.recv().await {
-                let (index, completed) = match event {
+                let (index, completed, denial) = match event {
                     BatchEvent::Progress(update) => {
                         let ChildProgress {
                             call_id,
@@ -184,7 +184,7 @@ impl Agent {
                         let _ = resume.send(());
                         continue;
                     }
-                    BatchEvent::Finished(index, result) => (index, *result),
+                    BatchEvent::Finished(index, result, denial) => (index, *result, denial),
                 };
                 let ToolCallResult {
                     call,
@@ -210,7 +210,7 @@ impl Agent {
                         .await;
                 }
                 if let Some((_, completed)) = settled.last() {
-                    completed.report(sink);
+                    completed.report(sink, denial);
                 }
             }
             settled.sort_unstable_by_key(|(index, _)| *index);

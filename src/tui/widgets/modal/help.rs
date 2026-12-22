@@ -275,6 +275,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+P / Ctrl+N", "input history"),
             ("F2", "preview pasted text and attachment sizes"),
             ("F3", "restore the last undelivered follow-up"),
+            (
+                "F8",
+                "draft the next task or preview it over existing input",
+            ),
             ("F4 / F5", "edit rejected prompt / choose model"),
             ("F6", "use Coding model in Planning /model"),
             ("Ctrl+B / Ctrl+F", "move cursor"),

@@ -269,12 +269,17 @@ impl ActionPlan {
 #[derive(Clone)]
 pub(crate) struct AuthorizationCallContext {
     tool_call_id: String,
+    denied_request_id: std::cell::Cell<Option<u64>>,
     sink: SharedSink,
 }
 
 impl AuthorizationCallContext {
     pub(crate) fn new(tool_call_id: String, sink: SharedSink) -> Self {
-        Self { tool_call_id, sink }
+        Self {
+            tool_call_id,
+            sink,
+            denied_request_id: Default::default(),
+        }
     }
 }
 
@@ -285,11 +290,26 @@ tokio::task_local! {
 pub(crate) async fn with_authorization_call_context<F>(
     context: AuthorizationCallContext,
     future: F,
-) -> F::Output
+) -> (F::Output, Option<u64>)
 where
     F: Future,
 {
-    AUTHORIZATION_CALL_CONTEXT.scope(context, future).await
+    AUTHORIZATION_CALL_CONTEXT
+        .scope(context, async {
+            let output = future.await;
+            (
+                output,
+                AUTHORIZATION_CALL_CONTEXT.with(|call| call.denied_request_id.get()),
+            )
+        })
+        .await
+}
+
+/// Only a validated interactive response can identify a denial. Each
+/// concurrent invocation has its own context, including nested dispatches.
+pub(crate) fn record_tool_denial(request_id: u64) {
+    let _ =
+        AUTHORIZATION_CALL_CONTEXT.try_with(|call| call.denied_request_id.set(Some(request_id)));
 }
 
 /// The id of the tool call currently executing on this task, when running
@@ -1135,4 +1155,20 @@ mod tests {
         assert_eq!(records[0].rule_source, "session");
         assert_eq!(records[0].reason, "matching deny rule");
     }
+}
+
+#[tokio::test]
+async fn parallel_denials_are_bound_to_their_own_calls() {
+    let call = |id: &str| {
+        AuthorizationCallContext::new(id.into(), std::sync::Arc::new(crate::output::StdoutSink))
+    };
+    let (a, b) = tokio::join!(
+        with_authorization_call_context(call("one"), async {
+            record_tool_denial(9);
+            tokio::task::yield_now().await;
+        }),
+        with_authorization_call_context(call("two"), tokio::task::yield_now())
+    );
+    assert_eq!(a.1, Some(9));
+    assert_eq!(b.1, None);
 }

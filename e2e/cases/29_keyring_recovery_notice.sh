@@ -27,7 +27,12 @@ tui_start 150 45 || e2e_done
 expect "keyring recovery is visible" "Could not read the OS credential store"
 expect "affected provider is named" "anthropic"
 expect "recovery action is shown" "Unlock it or restore access"
-expect "saved reference is retained" "references were retained"
+# The notice may wrap inside the transcript rails.
+if tui_text | tr '\n' ' ' | grep -aE 'saved credential references were[ │┃]+retained\.' >/dev/null; then
+  _pass "saved reference is retained"
+else
+  _fail "missing confirmation that saved credential references were retained"
+fi
 tui_keys "/quit" Enter
 for _ in {1..30}; do
   tui_alive || break

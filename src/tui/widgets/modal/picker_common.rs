@@ -247,7 +247,7 @@ pub(super) fn pad_ascii(text: &str, width: usize) -> String {
     value
 }
 
-pub(super) fn truncate_ascii(text: &str, width: usize) -> String {
+pub(in crate::tui::widgets) fn truncate_ascii(text: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;
 
@@ -297,6 +297,42 @@ pub(super) fn relative_age(updated_at_ms: i64) -> String {
 /// shared modal shell. `body` receives the body rect (so it can window its rows
 /// against the real height with [`visible_picker_rows`]) and returns the lines
 /// to draw; the footer wraps instead of clipping.
+pub(super) fn compact_records<T>(
+    area: Rect,
+    rows: &[&T],
+    cursor: usize,
+    title: impl Fn(&T) -> String,
+    detail: impl Fn(&T) -> String,
+) -> Vec<Line<'static>> {
+    let Some(row) = rows.get(cursor) else {
+        return Vec::new();
+    };
+    let width = usize::from(area.width);
+    let summary = wrap_line(&modal_subtitle(detail(row)), width);
+    let selected = wrap_line(&row_line(true, title(row), None, true), width);
+    let budget = usize::from(area.height)
+        .saturating_sub(summary.len() + selected.len())
+        .max(1);
+    let mut list = Vec::new();
+    for i in visible_picker_rows(rows.len(), cursor, budget) {
+        if i == cursor {
+            list.extend(selected.iter().cloned());
+        } else {
+            list.push(row_line(
+                false,
+                truncate_ascii(&title(rows[i]), width.saturating_sub(2)),
+                None,
+                true,
+            ));
+        }
+    }
+    if list.len() + summary.len() < area.height as usize {
+        list.push(Line::default());
+    }
+    list.extend(summary);
+    list
+}
+
 pub(super) fn render_list_picker(
     f: &mut Frame,
     area: Rect,

@@ -13,6 +13,10 @@ pub(super) fn render_skill_manager(
     rows: &[SkillRow],
     cursor: usize,
 ) {
+    if rows.is_empty() {
+        render_modal_notice(f, area, PANEL_TITLE, "No skills available.");
+        return;
+    }
     let hint = rows.get(cursor).map(action_hint).unwrap_or_default();
     let footer_lines = vec![
         Line::from(Span::styled(hint, theme::dim())),
@@ -34,13 +38,19 @@ pub(super) fn render_skill_manager(
             let list_lines: Vec<Line<'static>> = if rows.is_empty() {
                 vec![Line::from(Span::styled("No skills", theme::dim()))]
             } else {
+                let width = column_width(
+                    rows,
+                    "",
+                    list_area.width.saturating_sub(20) as usize,
+                    |row| row.name.clone(),
+                );
                 let lines = rows
                     .iter()
                     .enumerate()
                     .map(|(index, row)| {
                         row_line(
                             index == cursor,
-                            row.name.clone(),
+                            pad_ascii(&row.name, width),
                             Some(list_row_tag(row)),
                             row.kind.is_advertised() && !row.disabled,
                         )

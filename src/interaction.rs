@@ -741,9 +741,11 @@ impl InteractionService {
             Ok(InteractionOutcome::Permission(
                 PermissionDecision::Deny | PermissionDecision::DenyForProject
             ) | InteractionOutcome::SandboxEscalation(EscalationDecision::Deny))
-        ) && let Some(subject) = permission_subject
-        {
-            USER_PERMISSION_DENIALS.with(|denials| denials.borrow_mut().push(subject));
+        ) {
+            crate::tool::record_tool_denial(request_id);
+            if let Some(subject) = permission_subject {
+                USER_PERMISSION_DENIALS.with(|denials| denials.borrow_mut().push(subject));
+            }
         }
         outcome
     }

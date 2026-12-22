@@ -13,6 +13,15 @@ pub(super) fn render_subtask_list(
     cursor: usize,
     pane: SubtaskListPane,
 ) {
+    if subtasks.is_empty() {
+        render_modal_notice(
+            f,
+            area,
+            PANEL_TITLE,
+            "No subagents yet. Delegated work appears here.",
+        );
+        return;
+    }
     let focus_hint = footer_hint_line(subtask_hints(pane));
     let footer_lines = vec![
         Line::from(Span::styled(
@@ -34,7 +43,15 @@ pub(super) fn render_subtask_list(
             modal_scroll: app.modal_ui.modal_scroll,
         },
         |frame, table_area, detail_area| {
-            let columns = subtask_columns(table_area.width as usize);
+            let selected = subtasks.get(cursor.min(subtasks.len().saturating_sub(1)));
+            let detail_width = detail_pane_inner(detail_area).width.max(1) as usize;
+            if table_area.is_empty() {
+                return subtask_detail_lines_full(app, selected, detail_width);
+            }
+            let mut columns = subtask_columns(table_area.width as usize);
+            if table_area.width < 54 {
+                columns.pop();
+            }
             let widths = table_widths(table_area.width as usize, subtasks, &columns);
             let mut table_lines = vec![table_header(&columns, &widths)];
             if subtasks.is_empty() {
@@ -56,8 +73,6 @@ pub(super) fn render_subtask_list(
                     .wrap(Wrap { trim: false }),
                 table_area,
             );
-            let selected = subtasks.get(cursor.min(subtasks.len().saturating_sub(1)));
-            let detail_width = detail_pane_inner(detail_area).width.max(1) as usize;
             subtask_detail_lines_full(app, selected, detail_width)
         },
     );
@@ -248,7 +263,11 @@ pub(super) fn max_subtask_detail_scroll(
     subtasks: &[SubagentSnapshot],
     cursor: usize,
 ) -> u16 {
-    let (_, detail_area, _) = list_detail_regions(area, ListDetailSplit::Horizontal);
+    let (_, detail_area) = super::list_detail::focused_panes(
+        super::list_detail::list_detail_shell_regions(area).body,
+        ListDetailSplit::Horizontal,
+        true,
+    );
     let detail_inner = detail_pane_inner(detail_area);
     let wrap_width = detail_inner.width.max(1) as usize;
     let selected = subtasks.get(cursor.min(subtasks.len().saturating_sub(1)));

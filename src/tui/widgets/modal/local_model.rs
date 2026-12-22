@@ -4,6 +4,7 @@ use crate::tui::local_model_wizard::{
     LocalModelMetadataField, LocalModelSetupField, LocalModelWizardState, LocalModelWizardStep,
 };
 
+const METADATA_TABLE_WIDTH: u16 = 68;
 const METADATA_MODEL_WIDTH: usize = 26;
 const METADATA_VALUE_WIDTH: usize = 8;
 const METADATA_MARKER_WIDTH: usize = 2;
@@ -13,8 +14,19 @@ const METADATA_TOOLS_LABEL: &str = " tools ";
 /// Label-column pad for the Setup-step form fields.
 const WIZARD_LABEL_PAD: usize = 13;
 
-pub(super) fn render_local_model_wizard(f: &mut Frame, area: Rect, state: &LocalModelWizardState) {
-    let title = format!("Local Model Wizard - {}", state.step.title());
+pub(super) fn render_local_model_wizard(
+    f: &mut Frame,
+    area: Rect,
+    state: &LocalModelWizardState,
+    scroll: u16,
+) {
+    let index = match state.step {
+        LocalModelWizardStep::Setup => 1,
+        LocalModelWizardStep::SelectModels => 2,
+        LocalModelWizardStep::Metadata => 3,
+        LocalModelWizardStep::Review => 4,
+    };
+    let title = format!("Local Model Wizard - {} · {index}/4", state.step.title());
     let footer = wizard_footer_lines(state);
     let body = render_wizard_chrome(f, area, &title, &footer);
     if body.height == 0 || body.width == 0 {
@@ -27,9 +39,13 @@ pub(super) fn render_local_model_wizard(f: &mut Frame, area: Rect, state: &Local
         LocalModelWizardStep::Setup => render_setup_step(f, step_area, state),
         LocalModelWizardStep::SelectModels => render_select_step(f, step_area, state),
         LocalModelWizardStep::Metadata => render_metadata_step(f, step_area, state),
-        LocalModelWizardStep::Review => render_review_step(f, step_area, state),
+        LocalModelWizardStep::Review => {
+            render_scroll_body(f, step_area, &review_lines(state), None, scroll);
+        }
     }
-    set_wizard_cursor(f, area, state);
+    if step_area.width >= METADATA_TABLE_WIDTH {
+        set_wizard_cursor(f, area, state);
+    }
 }
 
 /// The header band and the step band inside a wizard body, shared by the renderer
@@ -147,12 +163,29 @@ fn render_setup_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) {
 
     // Pre-wrapped to `area.width`; no ratatui word-wrap so the cursor below stays
     // in step with the rendered rows.
-    f.render_widget(Paragraph::new(lines).style(theme::panel()), area);
+    let selected = lines
+        .iter()
+        .position(|line| line.spans.first().is_some_and(|s| s.content == "> "))
+        .unwrap_or(0) as u16;
+    let offset = cursor
+        .map_or(selected, |(row, _)| row)
+        .saturating_add(1)
+        .saturating_sub(area.height);
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme::panel())
+            .scroll((offset, 0)),
+        area,
+    );
 
     if !state.loading
         && let Some((row, col)) = cursor
     {
-        f.set_cursor_position(clamp_cursor(area, area.x + col, area.y + row));
+        f.set_cursor_position(clamp_cursor(
+            area,
+            area.x + col,
+            area.y + row.saturating_sub(offset),
+        ));
     }
 }
 
@@ -167,13 +200,14 @@ fn render_select_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) 
         theme::body(theme::palette().text),
         chunks[0].width,
     );
-    f.render_widget(Paragraph::new(field_lines).style(theme::panel()), chunks[0]);
+    f.render_widget(
+        Paragraph::new(field_lines)
+            .style(theme::panel())
+            .scroll((crow, 0)),
+        chunks[0],
+    );
     if !state.loading {
-        f.set_cursor_position(clamp_cursor(
-            chunks[0],
-            chunks[0].x + ccol,
-            chunks[0].y + crow,
-        ));
+        f.set_cursor_position(clamp_cursor(chunks[0], chunks[0].x + ccol, chunks[0].y));
     }
 
     let lines = if state.models.is_empty() {
@@ -206,6 +240,67 @@ fn render_select_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) 
 
 fn render_metadata_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) {
     let indices = state.visible_model_indices();
+    if area.width < METADATA_TABLE_WIDTH
+        && let Some(model) = state.active_model()
+    {
+        let header = format!(
+            "{}/{}  {}",
+            state.model_cursor + 1,
+            indices.len(),
+            model.remote_model
+        );
+        let fields = [
+            (
+                "ctx",
+                model.context_window.as_str(),
+                LocalModelMetadataField::ContextWindow,
+            ),
+            (
+                "out",
+                model.output_limit.as_str(),
+                LocalModelMetadataField::OutputLimit,
+            ),
+            (
+                "tools",
+                if model.tool_call { "yes" } else { "no" },
+                LocalModelMetadataField::ToolCalls,
+            ),
+        ]
+        .map(|(label, value, field)| FormField {
+            label,
+            value,
+            active: state.metadata_field == field,
+            caret: if field == LocalModelMetadataField::ToolCalls {
+                FieldCaret::None
+            } else {
+                FieldCaret::End
+            },
+            value_style: theme::body(theme::palette().text),
+        });
+        let (mut lines, cursor) = form_field_lines(&fields, 5, area.width);
+        lines.insert(
+            0,
+            modal_heading(truncate_ascii(&header, area.width as usize)),
+        );
+        let active = cursor.map_or(lines.len() as u16, |(row, _)| row + 2);
+        let offset = active.saturating_sub(area.height);
+        f.render_widget(
+            Paragraph::new(lines)
+                .style(theme::panel())
+                .scroll((offset, 0)),
+            area,
+        );
+        if !state.loading
+            && let Some((row, col)) = cursor
+        {
+            f.set_cursor_position(clamp_cursor(
+                area,
+                area.x + col,
+                area.y + (row + 1).saturating_sub(offset),
+            ));
+        }
+        return;
+    }
     let visible = visible_picker_rows(indices.len(), state.model_cursor, area.height as usize);
     let lines = if indices.is_empty() {
         vec![Line::from(Span::styled("No selected models", theme::dim()))]
@@ -274,7 +369,14 @@ fn metadata_style(selected: bool, active: bool) -> Style {
     }
 }
 
-fn render_review_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) {
+pub(super) fn local_review_scroll(area: Rect, state: &LocalModelWizardState) -> u16 {
+    if state.step != LocalModelWizardStep::Review {
+        return 0;
+    }
+    let step = step_bands(wizard_body_area(area, state)).1;
+    detail_max_scroll(step, &review_lines(state))
+}
+fn review_lines(state: &LocalModelWizardState) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled("Name: ", theme::muted()),
@@ -341,25 +443,27 @@ fn render_review_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) 
             ),
         ]));
     }
-    f.render_widget(
-        Paragraph::new(lines)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        area,
-    );
+    lines
 }
 
 /// The wizard's hint rows, pinned to the bottom edge of its chrome.
 fn wizard_footer_lines(state: &LocalModelWizardState) -> Vec<Line<'static>> {
-    let mut lines = vec![footer_hint_line(local_model_base_hints(state.step))];
+    let mut lines = Vec::new();
     let second = footer_hint_line(local_model_step_hints(state.step));
     if state.loading {
         lines.push(Line::from(Span::styled("Working...", theme::dim())));
     } else {
-        lines.push(second);
+        if state.step != LocalModelWizardStep::Review {
+            lines.push(second);
+        }
     }
     if let Some(hint) = wizard_hint(state) {
         lines.push(Line::from(Span::styled(hint, theme::dim())));
+    }
+    if state.loading {
+        lines.push(footer_hint_line(&[("Esc", "cancel")]))
+    } else {
+        lines.push(footer_hint_line(local_model_base_hints(state.step)));
     }
     lines
 }
@@ -474,7 +578,7 @@ mod tests {
         let mut terminal =
             Terminal::new(TestBackend::new(120, 12)).expect("test backend should initialize");
         terminal
-            .draw(|f| render_local_model_wizard(f, Rect::new(0, 0, 120, 12), &state))
+            .draw(|f| render_local_model_wizard(f, Rect::new(0, 0, 120, 12), &state, 0))
             .expect("wizard should render");
 
         let cursor = terminal
@@ -505,7 +609,7 @@ mod tests {
         let mut terminal =
             Terminal::new(TestBackend::new(120, 12)).expect("test backend should initialize");
         terminal
-            .draw(|f| render_local_model_wizard(f, Rect::new(0, 0, 120, 12), &state))
+            .draw(|f| render_local_model_wizard(f, Rect::new(0, 0, 120, 12), &state, 0))
             .expect("wizard should render");
 
         let cursor = terminal
@@ -543,7 +647,7 @@ mod tests {
         };
 
         terminal
-            .draw(|frame| render_local_model_wizard(frame, area, &state))
+            .draw(|frame| render_local_model_wizard(frame, area, &state, 0))
             .expect("metadata step should render");
         assert!(
             screen(&terminal).contains("blank = unknown"),
@@ -552,20 +656,20 @@ mod tests {
 
         state.metadata_field = LocalModelMetadataField::OutputLimit;
         terminal
-            .draw(|frame| render_local_model_wizard(frame, area, &state))
+            .draw(|frame| render_local_model_wizard(frame, area, &state, 0))
             .expect("output field should render");
         assert!(screen(&terminal).contains("blank = server default"));
 
         state.metadata_field = LocalModelMetadataField::ToolCalls;
         terminal
-            .draw(|frame| render_local_model_wizard(frame, area, &state))
+            .draw(|frame| render_local_model_wizard(frame, area, &state, 0))
             .expect("tools field should render");
         assert!(screen(&terminal).contains("toggles tool calling"));
 
         state.step = LocalModelWizardStep::SelectModels;
         state.editing_existing = true;
         terminal
-            .draw(|frame| render_local_model_wizard(frame, area, &state))
+            .draw(|frame| render_local_model_wizard(frame, area, &state, 0))
             .expect("select step should render");
         assert!(
             screen(&terminal).contains("New models start unchecked"),
@@ -585,7 +689,7 @@ mod tests {
         let backend = TestBackend::new(area.width, area.height);
         let mut terminal = Terminal::new(backend).expect("test backend should initialize");
         terminal
-            .draw(|frame| render_local_model_wizard(frame, area, &state))
+            .draw(|frame| render_local_model_wizard(frame, area, &state, 0))
             .expect("setup step should render");
         let setup: String = terminal
             .backend()
@@ -600,7 +704,7 @@ mod tests {
 
         state.step = LocalModelWizardStep::Review;
         terminal
-            .draw(|frame| render_local_model_wizard(frame, area, &state))
+            .draw(|frame| render_local_model_wizard(frame, area, &state, 0))
             .expect("review step should render");
         let review: String = terminal
             .backend()

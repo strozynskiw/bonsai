@@ -637,3 +637,45 @@ fn consecutive_resizes_do_not_drift_or_force_follow() {
     clamp_transcript_scroll(&mut app, initial);
     assert_eq!(app.current_scroll(), 27);
 }
+
+#[test]
+fn first_side_panel_fact_preserves_a_long_transcript_anchor() {
+    use crate::todo::{TodoItem, TodoStatus};
+    let mut app = test_app();
+    app.transcript.push(assistant(&(0..10_000).map(|i|
+        format!("**Record {i:05}**  Keep this line in view when the first fact takes space in the sidebar.")
+    ).collect::<Vec<_>>().join("\n\n")));
+    let screen = Rect::new(0, 0, 104, 26);
+    let initial = crate::tui::layout::for_app(screen, &app);
+    assert!(initial.sidebar.is_none());
+    clamp_transcript_scroll(&mut app, initial.main);
+    let rows = app
+        .transcript_layout
+        .all_lines(&app, usize::from(initial.main.width - 4));
+    let anchor = rows
+        .iter()
+        .position(|row| row.to_string().contains("Record 05998"))
+        .unwrap();
+    drop(rows);
+    app.scroll.transcript_scroll = anchor;
+    app.scroll.transcript_autoscroll = false;
+    app.todo.push(TodoItem {
+        content: "Run tests".into(),
+        status: TodoStatus::InProgress,
+    });
+    for width in [104, 103, 104] {
+        let layout = crate::tui::layout::for_app(Rect::new(0, 0, width, 26), &app);
+        assert_eq!(layout.sidebar.is_some(), width == 104);
+        clamp_transcript_scroll(&mut app, layout.main);
+        let window = app.transcript_layout.view_window(
+            &app,
+            usize::from(layout.main.width - 4),
+            transcript_viewport_height(layout.main),
+        );
+        assert!(
+            window.lines[0].to_string().contains("Record 05998"),
+            "{}",
+            window.lines[0]
+        );
+    }
+}

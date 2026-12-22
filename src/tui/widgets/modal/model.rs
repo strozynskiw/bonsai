@@ -15,6 +15,10 @@ pub(super) fn render_model_picker(
     // Shape the whole picker once; the three panes read from this view instead
     // of re-deriving provider rows and the filtered list per pane.
     let view = picker.view(entries);
+    if compact_picker(area) {
+        render_compact_picker(f, &layout, picker, &view);
+        return;
+    }
     f.render_widget(
         Paragraph::new(model_picker_filter_line(
             &picker.filter,
@@ -27,6 +31,101 @@ pub(super) fn render_model_picker(
     render_model_pane(f, layout.panes[MODEL_PICKER_PANE_MODEL], picker, &view);
     render_reasoning_pane(f, layout.panes[MODEL_PICKER_PANE_REASONING], picker, &view);
     render_model_footer(f, &layout, picker, &view);
+}
+
+// Below this point a 28% provider column cannot fit a 19-cell label,
+// both borders, padding and the cursor. Keep one logical state across sizes.
+fn compact_picker(area: Rect) -> bool {
+    area.width < 96
+}
+
+fn render_compact_picker(
+    f: &mut Frame,
+    layout: &ModelPickerLayout,
+    picker: &ModelPickerState,
+    view: &ModelPickerView<'_>,
+) {
+    let provider = view
+        .provider_rows
+        .get(picker.provider_cursor)
+        .map_or("Provider", |e| e.provider_label.as_str());
+    let selected = view.selected_model;
+    let model = selected.map_or("Model", |e| e.picker_model_label());
+    let effort = selected.map_or_else(
+        || "Reasoning".to_owned(),
+        |e| picker.selected_reasoning(e).to_string(),
+    );
+    let pane = layout.panes[0];
+    let (step, trail) = match picker.active_pane {
+        ModelPickerPane::Provider => {
+            render_provider_pane(f, pane, picker, view);
+            ("1/3", format!("Provider / {model} / {effort}"))
+        }
+        ModelPickerPane::Model => {
+            render_model_pane(f, pane, picker, view);
+            ("2/3", format!("{provider} / Model / {effort}"))
+        }
+        ModelPickerPane::Reasoning => {
+            render_reasoning_pane(f, pane, picker, view);
+            ("3/3", format!("{provider} / {model} / Reasoning"))
+        }
+    };
+    let width = usize::from(layout.filter.width);
+    let mut head = vec![modal_heading(compact_identifier(
+        &format!("{step}   {trail}"),
+        width,
+    ))];
+    if layout.filter.height > 1 {
+        head.push(model_picker_filter_line(&picker.filter, width));
+    } else if !picker.filter.is_empty() {
+        head[0] = model_picker_filter_line(&picker.filter, width);
+    }
+    f.render_widget(Paragraph::new(head).style(theme::panel()), layout.filter);
+    let info = if view.reset_selected {
+        "Clear this model override".into()
+    } else if let Some(entry) = selected {
+        let mut fields = Vec::new();
+        if entry.unverified {
+            fields.push("⚠ unverified".to_string());
+        }
+        if !entry.catalog_drift.is_empty() {
+            fields.push("⚠ catalog drift".to_string());
+        }
+        fields.push(entry.pricing_label());
+        fields.push(entry.context_window_label());
+        fields.join(" · ")
+    } else if picker.filter.is_empty() {
+        "No model · /authorize".into()
+    } else {
+        "No matches · Backspace to edit".into()
+    };
+    let tip = if picker.active_pane == ModelPickerPane::Reasoning {
+        "Letter assigns shortcut"
+    } else {
+        "Type to filter"
+    };
+    let navigation = if width >= 49 {
+        footer_hint_line(&[
+            ("←→/Tab", "pane"),
+            ("↑↓", "move"),
+            ("Enter", "select"),
+            ("Esc", "cancel"),
+        ])
+    } else {
+        footer_hint_line(&[("Tab", "pane"), ("↑↓", "move"), ("Esc", "cancel")])
+    };
+    let mut lines = Vec::new();
+    if layout.footer.height >= 3 {
+        lines.push(modal_subtitle(truncate_ascii(&info, width)));
+    }
+    if layout.footer.height >= 2 {
+        lines.push(footer_hint_line(&[(
+            tip,
+            if width < 49 { " · Enter select" } else { "" },
+        )]));
+    }
+    lines.push(navigation);
+    f.render_widget(Paragraph::new(lines).style(theme::panel()), layout.footer);
 }
 
 fn render_provider_pane(
@@ -54,7 +153,7 @@ fn render_provider_pane(
         .map(|idx| {
             let entry = &provider_rows[idx];
             row_line(
-                idx == provider_cursor,
+                picker.active_pane == ModelPickerPane::Provider && idx == provider_cursor,
                 compact_identifier(
                     &entry.provider_label,
                     usize::from(pane_body(area).width.saturating_sub(2)),
@@ -117,7 +216,11 @@ fn render_model_pane(
                 );
             }
             let entry_index = idx.saturating_sub(usize::from(view.reset_label.is_some()));
-            model_row_line(idx == model_cursor, model_rows[entry_index], inner_width)
+            model_row_line(
+                picker.active_pane == ModelPickerPane::Model && idx == model_cursor,
+                model_rows[entry_index],
+                inner_width,
+            )
         })
         .collect()
     };
@@ -158,7 +261,13 @@ fn render_reasoning_pane(
                 let detail = reasoning_picker_detail(entry, reasoning)
                     .map(|text| truncate_ascii(&text, remaining))
                     .filter(|text| !text.is_empty());
-                row_line(idx == picker.reasoning_cursor, label, detail, true)
+                row_line(
+                    picker.active_pane == ModelPickerPane::Reasoning
+                        && idx == picker.reasoning_cursor,
+                    label,
+                    detail,
+                    true,
+                )
             })
             .collect::<Vec<_>>()
         })
@@ -208,7 +317,20 @@ fn render_model_footer(
     // The hint row never wraps, so the Reasoning-only cue is what yields when it would
     // push `Esc` past the footer's edge.
     if hints.width() > footer_width {
-        hints = footer_hint_line(MODEL_PICKER_CHOOSE);
+        hints = footer_hint_line(&[
+            ("←→/Tab", "pane"),
+            ("↑↓", "move"),
+            ("Enter", "select"),
+            (
+                "letter",
+                if picker.active_pane == ModelPickerPane::Reasoning {
+                    "assign shortcut"
+                } else {
+                    "filter"
+                },
+            ),
+            ("Esc", "cancel"),
+        ]);
     }
     let mut footer_lines = if layout.help {
         model_picker_help_lines()
@@ -300,6 +422,20 @@ pub(super) struct ModelPickerLayout {
 
 pub(super) fn model_picker_layout(area: Rect) -> ModelPickerLayout {
     let inner = theme::frame("Models", true).inner(area);
+    if compact_picker(area) {
+        let chunks = Layout::vertical([
+            Constraint::Length(if inner.height >= 10 { 2 } else { 1 }),
+            Constraint::Min(3),
+            Constraint::Length(3),
+        ])
+        .split(inner);
+        return ModelPickerLayout {
+            filter: chunks[0],
+            panes: [chunks[1]; 3],
+            footer: chunks[2],
+            help: false,
+        };
+    }
     let help_rows = model_picker_help_rows(inner.width);
     let body_with_help = inner
         .height

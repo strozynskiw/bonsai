@@ -69,6 +69,8 @@ pub(crate) use garbage_collection::collect_garbage;
 pub(crate) use server_commands::ServerCommand;
 pub(crate) use session_owner::SessionOwnerGuard;
 mod sessions;
+#[cfg(test)]
+pub(crate) use sessions::HistoryAgent;
 pub(crate) use sessions::HistoryEntry;
 mod start_queue;
 mod startup_lock;

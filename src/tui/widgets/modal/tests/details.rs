@@ -1244,7 +1244,7 @@ fn question_prompt_metrics_uses_the_drawn_header_geometry() {
 
 #[test]
 fn permission_prompt_terminal_size_matrix_keeps_footer_and_tail_reachable() {
-    for (width, height) in [(40, 8), (60, 12), (80, 24), (120, 40)] {
+    for (width, height) in [(40, 10), (60, 12), (80, 24), (120, 40)] {
         let area = Rect::new(0, 0, width, height);
         let command = format!("cargo test {} TAIL-MARKER", "--workspace ".repeat(48));
         let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
@@ -1283,7 +1283,7 @@ fn permission_prompt_terminal_size_matrix_keeps_footer_and_tail_reachable() {
 
 #[test]
 fn question_prompt_terminal_size_matrix_keeps_selection_and_footer_visible() {
-    for (width, height) in [(40, 8), (60, 12), (80, 24), (120, 40)] {
+    for (width, height) in [(40, 10), (60, 12), (80, 24), (120, 40)] {
         let area = Rect::new(0, 0, width, height);
         let prompt = "Choose the safest next action after reviewing all available evidence";
         let options = (0..20)
@@ -1469,7 +1469,7 @@ fn review_scope_decisions_stay_reachable_at_every_size() {
 
     // A short terminal keeps the decision reachable by scrolling instead of
     // clipping the selected scope behind the footer.
-    let short = Rect::new(0, 0, 60, 14);
+    let short = Rect::new(0, 0, 60, 10);
     let max = max_modal_scroll(&app, short).expect("review scope scroll metrics");
     assert!(max > 0, "a short terminal needs to scroll");
     app.modal_ui.modal_scroll = max;

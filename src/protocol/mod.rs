@@ -115,6 +115,9 @@ pub struct ToolResult {
     pub status: ToolExecutionStatus,
     pub preview: String,
     pub content: ToolResultContent,
+    /// Explicit negative permission response within this invocation, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied_request_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +165,7 @@ impl ToolResult {
             background_task_id: None,
             subagent_id: None,
             inspection: None,
+            denied_request_id: None,
         }
     }
 }

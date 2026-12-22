@@ -36,7 +36,14 @@ pub(super) fn render_permissions_manager(
     };
 
     let counts = rule_counts_line(rows);
-    let commands = footer_hint_line(permissions_hints(searching, filter));
+    let commands = if filtered.is_empty() && !searching {
+        footer_hint_line(&[
+            ("/", "search"),
+            ("Esc", if filter.is_empty() { "close" } else { "clear" }),
+        ])
+    } else {
+        footer_hint_line(permissions_hints(searching, filter))
+    };
     // Fixed two-line footer so the list body keeps a constant height as the
     // cursor moves: a summary count line and the command hints.
     let footer = vec![counts, commands];

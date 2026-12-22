@@ -78,6 +78,22 @@ expect_meta "guided setup completed" "Coding ·"
 tui_keys "/model openai-compatible:mock-model" Enter
 expect_meta "local model selected" "Coding · mock-model"
 
+resize_terminal 64 16
+tui_keys "/model" Enter
+expect "compact picker opens on one model pane" "2/3"
+tui_keys Left
+expect "provider pane is active" "1/3"
+tui_keys Right Right
+expect "reasoning pane is active" "3/3"
+tui_keys Left "zzzzzz"
+expect "filter can reach zero results" "No matching models"
+for width in 40 120 64; do
+  resize_terminal "$width" 16
+  expect "filter survives resize to $width" "Filter models: zzzzzz"
+done
+tui_keys Escape
+expect_meta "cancelling preserves the active model" "Coding · mock-model"
+
 resize_terminal 80 10
 tui_keys "visible draft"
 expect_input "draft visible at ten rows" "visible draft"
@@ -117,6 +133,15 @@ for width in 104 103 80 120 103; do
 done
 tui_keys C-End Tab
 expect "jump to latest still works" "Case 150"
+resize_terminal 104 26
+# Page past the first-run completion notice to measure only numbered rows.
+tui_keys Tab PageUp
+if [[ "$(tui_text | grep -c 'Case [0-9]')" -ge 9 ]]; then
+  _pass "empty sidebar gives the transcript room for nine cases"
+else
+  _fail "empty sidebar consumed transcript space"
+fi
+tui_keys C-End Tab
 resize_terminal 80 24
 tui_keys "Read src/numbers.txt" Enter
 expect "read tool finishes" "Read finished."
@@ -143,6 +168,11 @@ else
 fi
 tui_keys p
 expect "permanent allow needs confirmation" "Y save project allow rule"
+resize_terminal 40 8
+expect "a hidden project decision is paused" "Esc back"
+tui_keys y
+resize_terminal 80 24
+expect "hidden Y did not grant project access" "Y save project allow rule"
 tui_keys Enter C-y
 expect "Enter and Ctrl+Y cannot save a project rule" "Y save project allow rule"
 # Separate events: ESC immediately followed by n encodes Alt+n on a PTY.
@@ -156,6 +186,7 @@ tx paste-buffer -p -t "$E2E_SESSION"
 tui_keys d
 expect "denial processed" "Decision received."
 expect "denied call counted as unsuccessful" "1 failed"
+expect "the tool row records the refusal" "· denied"
 forbid "denied edit is not a change" "edited src/numbers.txt"
 forbid_input "paste behind the permission dialog ignored" "obscured"
 if cmp -s "$E2E_HOME/original" src/numbers.txt; then

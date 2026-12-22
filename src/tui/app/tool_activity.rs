@@ -258,6 +258,15 @@ impl AppState {
         finished_at_ms: i64,
     ) {
         if let Some(activity) = self.tool_activity_mut(id) {
+            // The dispatch and the background completion can share a call
+            // ID. Only a start may be superseded by a terminal result.
+            if activity
+                .tool_result
+                .as_ref()
+                .is_some_and(|prior| prior.status != crate::protocol::ToolExecutionStatus::Started)
+            {
+                return;
+            }
             activity.status = ToolStatus::from_execution_status(result.status);
             activity.result = Some(merge_authorization_output(
                 activity.result.as_deref(),
@@ -280,6 +289,9 @@ impl AppState {
 
     pub(super) fn update_tool_output(&mut self, id: &str, output: String, _updated_at: Instant) {
         if let Some(activity) = self.tool_activity_mut(id) {
+            if activity.status != ToolStatus::Running {
+                return;
+            }
             activity.result = Some(merge_authorization_output(
                 activity.result.as_deref(),
                 &output,
@@ -393,6 +405,79 @@ mod tool_timing_tests {
 
     fn app() -> AppState {
         AppState::new("opencode", "test-model".to_string(), ".".to_string(), None)
+    }
+
+    #[test]
+    fn outcomes_use_invocation_evidence_and_ignore_duplicate_results() {
+        use crate::protocol::{ToolResult, ToolResultContent};
+        use crate::tui::event::{AppAction, UiEvent};
+        let now = Instant::now();
+        let mut app = app();
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::ToolCallsStarted {
+                calls: ["denied", "ambiguous", "timeout", "exit"]
+                    .map(|id| {
+                        crate::output::ToolCallStart::new(
+                            id,
+                            "bash",
+                            format!("{{\"command\":\"{id}\"}}"),
+                        )
+                    })
+                    .to_vec(),
+                started_at: now,
+                started_at_ms: 1,
+            },
+        )));
+        for (i, id) in ["denied", "ambiguous", "timeout", "exit"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut r = ToolResult::legacy(
+                "denied, timed out, exit 3".into(),
+                ToolExecutionStatus::Failed,
+            );
+            if i == 0 {
+                r.denied_request_id = Some(27);
+            }
+            if i >= 2 {
+                r.content = ToolResultContent::Command {
+                    rendered: String::new(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: Some(3),
+                    timed_out: i == 2,
+                    truncation: None,
+                };
+            }
+            let saved = serde_json::to_string(&r).unwrap();
+            if i != 0 {
+                assert!(!saved.contains("denied_request_id"));
+            }
+            app.finish_tool(id, serde_json::from_str(&saved).unwrap(), now, 2);
+        }
+        app.finish_tool(
+            "denied",
+            Box::new(ToolResult::legacy(
+                "ok".into(),
+                ToolExecutionStatus::Succeeded,
+            )),
+            now,
+            3,
+        );
+        app.update_tool_output("denied", "late output".into(), now);
+        for (id, expected) in [
+            ("denied", Some("denied")),
+            ("ambiguous", None),
+            ("timeout", Some("timed out")),
+            ("exit", Some("exit 3")),
+        ] {
+            assert_eq!(
+                app.tool_activity(id).unwrap().failure_label().as_deref(),
+                expected
+            );
+        }
+        assert_eq!(app.transcript.recent_failures().len(), 2);
+        assert!(app.transcript.changed_files().is_empty());
     }
 
     #[test]

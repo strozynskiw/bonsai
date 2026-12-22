@@ -34,7 +34,7 @@ pub(super) fn context_header_lines(
     ]));
     lines.push(context_view_selector_line(mode));
     lines.push(context_usage_bar_line(report, bar_width));
-    lines.push(context_usage_summary_line(report));
+    lines.push(context_usage_summary_line(report, bar_width));
     if let Some((role, tokens)) = context_role_segments(report)
         .into_iter()
         .max_by_key(|(_, value)| *value)
@@ -181,7 +181,7 @@ fn context_usage_bar_line(report: &ContextReport, bar_width: usize) -> Line<'sta
 }
 
 /// `~101,300 / 200,000 tok (50%) · est tiktoken/high · 42 entries`
-fn context_usage_summary_line(report: &ContextReport) -> Line<'static> {
+fn context_usage_summary_line(report: &ContextReport, width: usize) -> Line<'static> {
     use crate::provider::{EstimateConfidence, TokenCounterKind};
     let budget = report.budget_tokens.max(1);
     let used = report.used_tokens();
@@ -197,6 +197,14 @@ fn context_usage_summary_line(report: &ContextReport) -> Line<'static> {
         EstimateConfidence::High => "high",
         EstimateConfidence::Low => "low",
     };
+    if width < 72 {
+        let compact = format!(
+            "~{} / {} tok ({pct}%) · {source}/{confidence}",
+            group_thousands(used),
+            group_thousands(budget)
+        );
+        return Line::from(Span::styled(compact, theme::dim()));
+    }
     Line::from(Span::styled(
         format!(
             "~{} / {} tok ({pct}%) · est {source}/{confidence} · {} entries",

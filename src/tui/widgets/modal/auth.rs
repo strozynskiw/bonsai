@@ -1,4 +1,3 @@
-use super::common::{ModalCaches, ModalLines};
 use super::picker_common::*;
 use super::*;
 
@@ -9,8 +8,8 @@ const AUTH_LABEL_PAD: usize = 8;
 /// being authorized.
 fn api_key_header(provider_id: &str, explanation: &str) -> Vec<Line<'static>> {
     vec![
-        modal_subtitle(explanation),
         modal_heading(format!("Authorize {provider_id}")),
+        modal_subtitle(explanation),
     ]
 }
 
@@ -37,42 +36,61 @@ pub(super) fn render_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, p
         provider_id,
         "The key is stored locally and sent only to this provider.",
     );
-    let mut body = field_lines;
-    body.push(Line::from(""));
-    body.push(kv(
-        "Store",
-        form.credential_persistence.label(),
-        theme::palette().text,
-    ));
-    // This renderer *is* the plain form, so it names its own slice rather than
-    // re-deriving the variant from app state.
-    let footer = vec![footer_hint_line(API_KEY_PLAIN)];
-
-    let body_rect = render_form_shell(
+    let footer = [
+        kv(
+            "Store",
+            form.credential_persistence.label(),
+            theme::palette().text,
+        ),
+        footer_hint_line(API_KEY_PLAIN),
+    ];
+    render_auth_fields(
         f,
         area,
-        "Authorize Provider",
-        ModalLines {
-            header: &header,
-            body: &body,
-            footer: &footer,
-        },
-        ModalCaches {
-            body: &app.modal_ui.modal_body_lines,
-            body_rect: &app.modal_ui.modal_body_rect,
-        },
+        &header,
+        &footer,
+        field_lines,
+        Some((cursor_row, cursor_col)),
     );
-    f.set_cursor_position(clamp_cursor(
-        inner,
-        body_rect.x + cursor_col,
-        body_rect.y + cursor_row,
-    ));
+}
+
+// Pin the credential destination and shortcuts. Scroll only the masked
+// editable rows, so a long endpoint or token never displaces the active field.
+fn render_auth_fields(
+    f: &mut Frame,
+    area: Rect,
+    header: &[Line<'static>],
+    footer: &[Line<'static>],
+    fields: Vec<Line<'static>>,
+    cursor: Option<(u16, u16)>,
+) {
+    let regions = split_scrollable_modal_lines(area, header, footer);
+    render_modal_chrome(f, area, "Authorize Provider", &regions, header, footer);
+    let body = regions.body;
+    if body.is_empty() {
+        return;
+    }
+    let offset = cursor.map_or(0, |(row, _)| {
+        row.saturating_add(1).saturating_sub(body.height)
+    });
+    f.render_widget(
+        Paragraph::new(fields)
+            .style(theme::panel())
+            .scroll((offset, 0)),
+        body,
+    );
+    if let Some((row, col)) = cursor {
+        f.set_cursor_position(clamp_cursor(
+            body,
+            body.x + col,
+            body.y + row.saturating_sub(offset),
+        ));
+    }
 }
 
 fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provider_id: &str) {
     let Some(form) = app.auth_form() else { return };
-    let block = theme::frame("Authorize Provider", true);
-    let inner = block.inner(area);
+    let inner = theme::frame("", true).inner(area);
     let origin = form
         .selected_origin()
         .map(|origin| origin.display_name.as_ref())
@@ -96,45 +114,20 @@ fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provi
             value_style: theme::body(theme::palette().text),
         })
         .collect::<Vec<_>>();
-
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!("Provider: {provider_id}"),
-            theme::body(theme::palette().text),
-        )),
-        Line::from(""),
-    ];
-    let header_offset = lines.len() as u16;
-    let (field_lines, cursor) = form_field_lines(&form_fields, AUTH_LABEL_PAD, inner.width);
-    lines.extend(field_lines);
+    let mut header = vec![modal_heading(format!("Provider: {provider_id}"))];
     if let Some(origin) = form.selected_origin() {
-        lines.push(Line::from(Span::styled(
-            origin.base_url.to_string(),
-            theme::dim(),
-        )));
+        header.push(modal_subtitle(origin.base_url.to_string()));
     }
-    lines.push(kv(
-        "Store",
-        form.credential_persistence.label(),
-        theme::palette().text,
-    ));
-    lines.push(Line::from(""));
-    lines.push(footer_hint_line(API_KEY_ORIGIN));
-
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        area,
-    );
-    if let Some((row, col)) = cursor {
-        f.set_cursor_position(clamp_cursor(
-            inner,
-            inner.x + col,
-            inner.y + header_offset + row,
-        ));
-    }
+    let footer = [
+        kv(
+            "Store",
+            form.credential_persistence.label(),
+            theme::palette().text,
+        ),
+        footer_hint_line(API_KEY_ORIGIN),
+    ];
+    let (field_lines, cursor) = form_field_lines(&form_fields, AUTH_LABEL_PAD, inner.width);
+    render_auth_fields(f, area, &header, &footer, field_lines, cursor);
 }
 
 pub(super) fn render_openai_compatible_prompt(
@@ -144,16 +137,7 @@ pub(super) fn render_openai_compatible_prompt(
     provider_id: &str,
 ) {
     let Some(form) = app.auth_form() else { return };
-    let block = theme::frame("Authorize Provider", true);
-    let inner = block.inner(area);
-
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!("Provider: {provider_id}"),
-            theme::body(theme::palette().text),
-        )),
-        Line::from(""),
-    ];
+    let inner = theme::frame("", true).inner(area);
 
     let masked_api_key = "*".repeat(form.api_key_input.chars().count());
     let fields = [
@@ -185,33 +169,18 @@ pub(super) fn render_openai_compatible_prompt(
             value_style: theme::body(theme::palette().text),
         })
         .collect::<Vec<_>>();
-    let header_offset = lines.len() as u16;
+    let header = vec![modal_heading(format!("Provider: {provider_id}"))];
+
+    let footer = [
+        kv(
+            "Store",
+            form.credential_persistence.label(),
+            theme::palette().text,
+        ),
+        footer_hint_line(API_KEY_ENDPOINT),
+    ];
     let (field_lines, cursor) = form_field_lines(&form_fields, AUTH_LABEL_PAD, inner.width);
-    lines.extend(field_lines);
-
-    lines.push(kv(
-        "Store",
-        form.credential_persistence.label(),
-        theme::palette().text,
-    ));
-
-    lines.push(Line::from(""));
-    lines.push(footer_hint_line(API_KEY_ENDPOINT));
-
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        area,
-    );
-    if let Some((row, col)) = cursor {
-        f.set_cursor_position(clamp_cursor(
-            inner,
-            inner.x + col,
-            inner.y + header_offset + row,
-        ));
-    }
+    render_auth_fields(f, area, &header, &footer, field_lines, cursor);
 }
 
 #[cfg(test)]

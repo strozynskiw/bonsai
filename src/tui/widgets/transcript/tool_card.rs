@@ -414,7 +414,9 @@ fn append_tool_evidence(spans: &mut Vec<Span<'static>>, activity: &ToolActivity)
         ));
     }
 
-    if let Some(diff) = &activity.diff {
+    if activity.status == ToolStatus::Succeeded
+        && let Some(diff) = &activity.diff
+    {
         let stats = diff.stats();
         spans.push(Span::styled(
             format!("  +{}", stats.added),
@@ -435,6 +437,13 @@ fn append_tool_timing(
     activity: &ToolActivity,
     waiting_for_permission: bool,
 ) {
+    if let Some(label) = activity.failure_label() {
+        spans.push(Span::styled(
+            format!("  · {label}"),
+            theme::label(theme::palette().error),
+        ));
+        return;
+    }
     let bash_summary = matches!(activity.status, ToolStatus::Running | ToolStatus::Succeeded)
         .then(|| bash_output_summary(activity))
         .flatten();

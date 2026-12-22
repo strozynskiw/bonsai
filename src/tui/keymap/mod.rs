@@ -53,6 +53,16 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return KeyIntent::Noop;
     }
 
+    if app.modal_ui.decision_obscured
+        && app.modal.is_some()
+        && !matches!(
+            key.code,
+            KeyCode::Esc | KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+        )
+    {
+        return KeyIntent::Noop;
+    }
+
     if app.modal_ui.confirmation.is_some() && app.modal.is_some() {
         use crate::tui::event::EffectAction::AnswerConfirmation;
         return match key.code {
@@ -154,6 +164,26 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 /// matched exhaustively so a new variant must choose its bindings; detail and
 /// wizard modals without dedicated keys use [`map_generic_modal_key`].
 fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
+    if let ModalKind::Wizard(wizard) = modal
+        && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+    {
+        let reviewing = match wizard {
+            WizardModal::AgentComposer { state } => {
+                state.step == crate::tui::agent_composer::AgentComposerStep::Review
+            }
+            WizardModal::MemoryAddWizard { state } => {
+                state.step == crate::tui::memory_manager::MemoryWizardStep::Review
+            }
+            WizardModal::LocalModelWizard { state } => {
+                state.step == crate::tui::local_model_wizard::LocalModelWizardStep::Review
+            }
+            WizardModal::Onboarding { .. } => false,
+        };
+        if reviewing {
+            let delta = if key.code == KeyCode::PageUp { -6 } else { 6 };
+            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(delta)));
+        }
+    }
     match modal {
         ModalKind::Detail(detail) => match detail {
             DetailModal::CommandHelp => {
@@ -388,6 +418,15 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         && app.last_queued_input().is_some()
     {
         return KeyIntent::Steer;
+    }
+    if key.code == KeyCode::F(8)
+        && key.kind == KeyEventKind::Press
+        && key.modifiers.is_empty()
+        && !app.task_state.is_busy()
+        && !app.scroll.composer_hidden
+        && app.modal.is_none()
+    {
+        return KeyIntent::Action(AppAction::Input(InputAction::DraftNextStep));
     }
     let focused = match app.focus {
         Focus::Input => map_input_key(key, app),

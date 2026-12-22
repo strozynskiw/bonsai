@@ -687,7 +687,8 @@ Find the cause of the failing authentication test, fix it, and run the
 relevant checks.
 ```
 
-Use `Tab` to switch between coding and planning. Common commands include
+Use `Shift+Tab` to switch between coding and planning. Use `Tab` to move
+focus or accept a completion. Common commands include
 `/model`, `/review`, `/test`, `/settings`, `/resume`, and `/help`.
 
 Use `/goal <objective>` for a persistent objective. While it runs, press Enter
@@ -748,8 +749,9 @@ until needed:
 
 ![grouped settings with theme under Appearance](.github/assets/screenshot-settings.png)
 
-`Tab` switches to the planning agent: it explores the repository, asks before it
-commits to an approach, and drafts the plan on a canvas beside the chat.
+`Shift+Tab` switches to the planning agent. It explores the repository, asks
+before it commits to an approach, and drafts the plan on a canvas. Below 96
+columns, use `Tab` to move between the composer, chat and canvas.
 
 | Plan canvas | The planner asking a design question |
 | --- | --- |

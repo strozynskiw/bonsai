@@ -354,8 +354,8 @@ pub(super) fn episode_hints(
 pub(super) const SKILL_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("PgUp/PgDn", "page"),
-    ("Space", "enable/disable for good"),
-    ("Enter/l", "load/unload"),
+    ("Space", "enable/disable"),
+    ("Enter", "load/unload"),
     ("Esc", "close"),
 ];
 pub(super) const PERMISSIONS_SEARCHING_HINTS: &[(&str, &str)] =
@@ -475,11 +475,19 @@ const MEMORY_WIZARD_BODY: &[(&str, &str)] = &[
     ("Shift+Tab", "details"),
     ("Esc", "cancel"),
 ];
-const MEMORY_WIZARD_REVIEW: &[(&str, &str)] =
-    &[("Enter", "save"), ("Shift+Tab", "body"), ("Esc", "cancel")];
+const MEMORY_WIZARD_REVIEW: &[(&str, &str)] = &[
+    ("PgUp/PgDn", "scroll"),
+    ("Enter", "save"),
+    ("Shift+Tab", "body"),
+    ("Esc", "cancel"),
+];
 
-const AGENT_COMPOSER_REVIEW: &[(&str, &str)] =
-    &[("Enter", "save"), ("Shift+Tab", "back"), ("Esc", "cancel")];
+const AGENT_COMPOSER_REVIEW: &[(&str, &str)] = &[
+    ("PgUp/PgDn", "scroll"),
+    ("Enter", "save"),
+    ("Shift+Tab", "back"),
+    ("Esc", "cancel"),
+];
 
 /// The hint rows every modal footer ends with, keyed by the modal on screen.
 ///
@@ -590,8 +598,12 @@ const LOCAL_MODEL_BASE_TEST: &[(&str, &str)] = &[
 ];
 const LOCAL_MODEL_BASE_METADATA: &[(&str, &str)] =
     &[("Enter", "metadata"), ("Esc", "cancel"), ("Left", "back")];
-const LOCAL_MODEL_BASE_REVIEW: &[(&str, &str)] =
-    &[("Enter", "write"), ("Esc", "cancel"), ("Left", "back")];
+const LOCAL_MODEL_BASE_REVIEW: &[(&str, &str)] = &[
+    ("PgUp/PgDn", "scroll"),
+    ("Enter", "write"),
+    ("Esc", "cancel"),
+    ("Left", "back"),
+];
 
 const LOCAL_MODEL_SETUP: &[(&str, &str)] = &[
     ("Tab/Up/Down", "field"),
@@ -616,8 +628,11 @@ pub(super) fn local_model_base_hints(
 ) -> &'static [(&'static str, &'static str)] {
     use crate::tui::local_model_wizard::LocalModelWizardStep;
     match step {
-        LocalModelWizardStep::Setup | LocalModelWizardStep::SelectModels => LOCAL_MODEL_BASE_TEST,
-        LocalModelWizardStep::Metadata => LOCAL_MODEL_BASE_METADATA,
+        LocalModelWizardStep::Setup => LOCAL_MODEL_BASE_TEST,
+        LocalModelWizardStep::SelectModels => LOCAL_MODEL_BASE_METADATA,
+        LocalModelWizardStep::Metadata => {
+            &[("Enter", "review"), ("Esc", "cancel"), ("Left", "back")]
+        }
         LocalModelWizardStep::Review => LOCAL_MODEL_BASE_REVIEW,
     }
 }

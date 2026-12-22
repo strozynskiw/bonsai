@@ -20,10 +20,26 @@ pub(super) fn render_agent_browser(
         if rows.is_empty() {
             return modal_empty_body("No agent or subagent definitions are installed.");
         }
+        let name_width = column_width(rows, "", body_area.width.saturating_sub(23) as usize, |r| {
+            r.name.clone()
+        });
         let lines = rows
             .iter()
             .enumerate()
             .map(|(idx, row)| {
+                if body_area.width < 80 {
+                    let tag = if row.enabled {
+                        format!("{} · {}", row.origin.label(), row.definition_kind.label())
+                    } else {
+                        "disabled".to_owned()
+                    };
+                    return row_line(
+                        idx == cursor,
+                        pad_ascii(&row.name, name_width),
+                        Some(tag),
+                        row.enabled,
+                    );
+                }
                 let mut tag = format!("({} · {}", row.origin.label(), row.definition_kind.label());
                 if let Some(model) = &row.model {
                     tag.push_str(" · ");

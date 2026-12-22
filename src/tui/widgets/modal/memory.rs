@@ -49,13 +49,26 @@ pub(super) fn render_memory_manager(
     let footer_lines = vec![footer_hint_line(memory_hints(rows.is_empty()))];
     let shell = list_detail_shell_regions(area);
     render_modal_chrome(f, area, MANAGER_TITLE, &shell, &[], &footer_lines);
+    if rows.is_empty() {
+        f.render_widget(
+            Paragraph::new("No memory entries saved. Press a to add one.")
+                .style(theme::dim())
+                .wrap(Wrap { trim: true }),
+            shell.body,
+        );
+        return;
+    }
     let (list_area, detail_area) = list_detail_panes(shell.body, ListDetailSplit::Horizontal);
     if list_area.height == 0 || detail_area.height == 0 {
         return;
     }
 
     let cursor = cursor.min(rows.len().saturating_sub(1));
-    let header_lines = manager_header_lines(rows);
+    let header_lines = if list_area.height < 7 {
+        Vec::new()
+    } else {
+        manager_header_lines(rows)
+    };
     // The table gets the lines the header does not use. The header is drawn inside
     // the same wrapping paragraph, so a header that wraps costs more than one row.
     let header_rows = super::common::wrapped_lines_height(&header_lines, list_area.width as usize);
@@ -99,8 +112,36 @@ pub(super) fn render_memory_wizard(
     state: &MemoryAddWizardState,
 ) {
     let footer = vec![footer_hint_line(memory_wizard_hints(state.step))];
-    let body = render_wizard_chrome(f, area, wizard_title(state), &footer);
+    let step = match state.step {
+        MemoryWizardStep::Details => "1/3 · Details",
+        MemoryWizardStep::Body => "2/3 · Body",
+        MemoryWizardStep::Review => "3/3 · Review",
+    };
+    let title = format!("{} · {step}", wizard_title(state));
+    let body = render_wizard_chrome(f, area, &title, &footer);
     if body.width == 0 || body.height == 0 {
+        return;
+    }
+
+    if state.step == MemoryWizardStep::Review {
+        let lines = wizard_review_lines(state);
+        super::common::render_scroll_body(
+            f,
+            body,
+            &lines,
+            app.modal_ui.modal_selection.map(|s| s.range()),
+            app.modal_ui.modal_scroll,
+        );
+        *app.modal_ui.modal_body_lines.borrow_mut() = lines;
+        app.modal_ui.modal_body_rect.set(Some(body));
+        return;
+    }
+    if body.width < 86 {
+        match state.step {
+            MemoryWizardStep::Details => render_memory_wizard_details(f, body, state),
+            MemoryWizardStep::Body => render_memory_wizard_body(f, body, state),
+            MemoryWizardStep::Review => {}
+        }
         return;
     }
 
@@ -114,7 +155,7 @@ pub(super) fn render_memory_wizard(
     match state.step {
         MemoryWizardStep::Details => render_memory_wizard_details(f, left, state),
         MemoryWizardStep::Body => render_memory_wizard_body(f, left, state),
-        MemoryWizardStep::Review => render_memory_wizard_review(f, left, state),
+        MemoryWizardStep::Review => {}
     }
 
     render_detail_pane(
@@ -330,57 +371,25 @@ fn render_memory_wizard_details(f: &mut Frame, area: Rect, state: &MemoryAddWiza
             value_style: theme::body(theme::palette().text),
         },
     ];
-    let (lines, _cursor) = form_field_lines(&fields, 12, area.width);
+    let (lines, cursor) = form_field_lines(&fields, 12, area.width);
+    let offset = cursor.map_or(0, |(r, _)| r.saturating_add(1).saturating_sub(area.height));
     f.render_widget(
         Paragraph::new(lines)
             .style(theme::panel())
-            .wrap(Wrap { trim: false }),
+            .scroll((offset, 0)),
         area,
     );
+    if let Some((row, col)) = cursor {
+        f.set_cursor_position(super::picker_common::clamp_cursor(
+            area,
+            area.x + col,
+            area.y + row.saturating_sub(offset),
+        ));
+    }
 }
 
 fn render_memory_wizard_body(f: &mut Frame, area: Rect, state: &MemoryAddWizardState) {
-    let body_lines = wizard_body_lines(state);
-    f.render_widget(
-        Paragraph::new(body_lines)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        area,
-    );
-}
-
-fn render_memory_wizard_review(f: &mut Frame, area: Rect, state: &MemoryAddWizardState) {
-    let lines = wizard_review_lines(state);
-    f.render_widget(
-        Paragraph::new(lines)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        area,
-    );
-}
-
-fn wizard_body_lines(state: &MemoryAddWizardState) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
-        "Body",
-        theme::label(theme::palette().text),
-    )));
-    lines.push(Line::from(Span::styled(
-        "Enter to insert a newline. Tab moves to review.",
-        theme::dim(),
-    )));
-    lines.push(Line::from(""));
-    if state.body.text.trim().is_empty() {
-        lines.push(Line::from(Span::styled("(empty body)", theme::dim())));
-    } else {
-        for line in state.body.text.lines() {
-            lines.push(Line::from(Span::styled(
-                line.to_string(),
-                theme::body(theme::palette().text),
-            )));
-        }
-    }
-    lines
+    super::agent_composer::render_text_editor(f, area, &state.body.text, state.body.cursor, true);
 }
 
 pub(super) fn wizard_review_lines(state: &MemoryAddWizardState) -> Vec<Line<'static>> {

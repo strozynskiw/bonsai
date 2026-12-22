@@ -24,9 +24,18 @@ done
 
 tui_start 170 50 || e2e_done
 tui_keys "/skills" Enter
-expect "alpha is selected" "> alpha  global"
+# Column padding varies with the longest skill name in the catalog.
+if wait_for '> alpha  +global' 5; then
+  _pass "alpha is selected"
+else
+  _fail "alpha is not selected in the global skills"
+fi
 tui_keys Space
-expect "selection follows the disabled skill" "> alpha  global · disabled"
+if wait_for '> alpha  +global · disabled' 5; then
+  _pass "selection follows the disabled skill"
+else
+  _fail "the selected alpha row does not show global · disabled"
+fi
 tui_keys Space
 if [[ -s "$E2E_BONSAI_HOME/skills/.disabled" ]]; then
   _fail "toggling the selected skill twice must clear the list"

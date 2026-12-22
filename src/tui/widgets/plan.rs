@@ -49,13 +49,22 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     };
     // Keyboard scrolling drives the canvas while the plan pane has
     // focus, so mirror that focus state on the frame.
+    let mut frame = theme::view_frame(
+        title,
+        matches!(app.focus, crate::tui::event::Focus::Plan),
+        crate::tui::event::View::Plan,
+    );
+    if f.area().width < 96 && area.width >= 32 {
+        let hint = if app.focus == crate::tui::event::Focus::Plan {
+            " Tab input "
+        } else {
+            " Tab chat "
+        };
+        frame = frame.title_bottom(Line::from(Span::styled(hint, theme::dim())));
+    }
     let paragraph = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
-        .block(theme::view_frame(
-            title,
-            matches!(app.focus, crate::tui::event::Focus::Plan),
-            crate::tui::event::View::Plan,
-        ))
+        .block(frame)
         .style(theme::panel())
         .scroll((scroll, 0));
     f.render_widget(paragraph, area);

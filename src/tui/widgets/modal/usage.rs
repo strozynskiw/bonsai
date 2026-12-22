@@ -242,7 +242,10 @@ fn activity_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'s
     let coverage = match lifetime.unknown_cost_sessions {
         0 => format!(" Total spend {known} · all sessions priced"),
         count if lifetime.cost_micros <= 0 => {
-            format!(" Total spend unknown · {count} unpriced sessions")
+            format!(
+                " Total spend unknown · {count} unpriced session{}",
+                if count == 1 { "" } else { "s" }
+            )
         }
         count => format!(" Known spend {known} · partial · {count} unpriced sessions"),
     };
@@ -480,11 +483,11 @@ pub(super) fn sparkline(values: &[i64], max_width: usize) -> String {
         .collect()
 }
 
-/// Cost with a trailing `~` marker when part of the total is unknown.
+/// Only a complete set of prices determines a total.
 pub(super) fn approximate_cost(cost_micros: i64, unknown: i64) -> String {
     let cost = format_cost_micros(cost_micros.max(0) as u64);
     if unknown > 0 {
-        format!("{cost}~")
+        "unknown".to_owned()
     } else {
         cost
     }

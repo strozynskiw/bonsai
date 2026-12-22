@@ -308,6 +308,15 @@ impl AppState {
                         text,
                     });
                     self.maybe_scroll_to_bottom_current();
+                    if let Some((_, summary)) = check_summary
+                        && matches!(
+                            outcome,
+                            AgentRunOutcome::Completed | AgentRunOutcome::Failed
+                        )
+                    {
+                        self.activity.reported_check =
+                            Some((self.session.id, self.transcript.revision(), summary));
+                    }
                 }
             }
         }
@@ -377,6 +386,7 @@ impl AppState {
         self.activity.last_incomplete_line = None;
         self.queue.cancelled_followups.clear();
         self.activity.check_summary = None;
+        self.activity.reported_check = None;
         self.plan_run.pending_safe_plan_start_confirmation = false;
         self.session.status = SessionStatus::Active;
         self.session.terminal_reason = None;

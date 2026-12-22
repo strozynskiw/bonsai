@@ -30,6 +30,31 @@ pub(crate) fn composer_visible(area: Rect) -> bool {
         && area.width >= 4 + crate::tui::widgets::input::PROMPT_WIDTH + 2
 }
 
+/// One geometry decision for drawing, scroll reconciliation and hit testing.
+pub(crate) fn for_app(area: Rect, app: &crate::tui::app::AppState) -> AppLayout {
+    use crate::tui::event::Focus;
+    let surface = app.surface();
+    if matches!(surface, PersonaView::Todo)
+        && area.width >= 104
+        && !crate::tui::widgets::sidebar::has_content(app)
+    {
+        return split(area, PersonaView::Chat);
+    }
+    if matches!(surface, PersonaView::Canvas) && area.width < 96 {
+        let mut layout = split(area, PersonaView::Chat);
+        let focus = if app.focus == Focus::Modal {
+            app.modal_ui.modal_return_focus.unwrap_or(Focus::Input)
+        } else {
+            app.focus
+        };
+        if focus != Focus::Transcript {
+            layout.plan = Some(std::mem::take(&mut layout.main));
+        }
+        return layout;
+    }
+    split(area, surface)
+}
+
 pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
     const FOOTER_HEIGHT: u16 = 1;
     // Full composer (border + two input rows) on normal terminals; a one-row

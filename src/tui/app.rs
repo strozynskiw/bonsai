@@ -426,6 +426,8 @@ impl AppState {
         self.modal_ui.help_filter.clear();
         self.modal_ui.help_cursor = None;
         self.modal_ui.modal_scroll = 0;
+        self.modal_ui.modal_selection = None;
+        self.modal_ui.usage_offsets.fill(0);
         self.modal_ui.modal_return_focus = match return_to {
             ModalReturn::Input => None,
             // Replacing an open modal keeps that modal's return target:

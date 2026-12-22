@@ -73,7 +73,6 @@ pub(super) fn sandbox_lines(
             if is_enabled { p.success } else { p.muted },
             (!backend_available && is_enabled).then_some("no backend"),
         ),
-        sandbox_description(SANDBOX_DESC),
         row_value_line(
             cursor == 1,
             "Network ",
@@ -91,8 +90,12 @@ pub(super) fn sandbox_lines(
             if deny_network { p.error } else { p.success },
             net_unenforced.then_some("unenforced"),
         ),
-        sandbox_description(SANDBOX_NETWORK_DESC),
         sandbox_description(sandbox.network_summary()),
+        sandbox_description(if cursor == 0 {
+            SANDBOX_DESC
+        } else {
+            SANDBOX_NETWORK_DESC
+        }),
         Line::from(""),
         section_header("Writable paths"),
     ];

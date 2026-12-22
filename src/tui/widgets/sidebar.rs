@@ -12,6 +12,36 @@ use crate::tui::app::AppState;
 use crate::tui::event::Focus;
 use crate::tui::theme;
 
+// Hide even a historical report after the next turn or transcript change.
+fn reported_check(app: &AppState) -> Option<&'static str> {
+    let (session, revision, summary) = app.activity.reported_check?;
+    (session == app.session.id && revision == app.transcript.revision()).then_some(summary)
+}
+
+fn has_facts(app: &AppState) -> bool {
+    reported_check(app).is_some()
+        || !app.queue.queued_inputs.is_empty()
+        || app.background_tasks.iter().any(|t| !t.status.is_finished())
+        || !app.transcript.changed_files().is_empty()
+        || !app.transcript.recent_failures().is_empty()
+}
+
+pub(crate) fn has_content(app: &AppState) -> bool {
+    app.transcript.is_empty()
+        || !app.todo.is_empty()
+        || !app.plan.phases.is_empty()
+        || has_facts(app)
+}
+
+pub(crate) fn next_task(app: &AppState) -> Option<String> {
+    let tasks = viewed_todo_items(app);
+    tasks
+        .iter()
+        .find(|t| t.status == TodoStatus::InProgress)
+        .or_else(|| tasks.iter().find(|t| t.status == TodoStatus::Pending))
+        .map(|t| t.content.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     // The sidebar is now todo-only — the context readout lives in the header
     // chip (see `view::header_line`), so the todo card owns the whole column.
@@ -102,7 +132,11 @@ pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
 /// half the viewport for tasks, and prefer counts to paths on short screens.
 fn checklist_facts(app: &AppState, area: Rect) -> Vec<Line<'static>> {
     let mut facts = session_fact_lines(app, area.width.saturating_sub(4) as usize);
-    let limit = todo_viewport_height(area) / 2;
+    let limit = if viewed_todo_items(app).is_empty() {
+        todo_viewport_height(area)
+    } else {
+        todo_viewport_height(area) / 2
+    };
     if facts.len() > limit {
         facts.retain(|line| line.spans.len() == 1 && line.width() > 0);
         facts.truncate(limit);
@@ -122,6 +156,9 @@ fn todo_viewport_height(area: Rect) -> usize {
 /// show `TODO`.
 fn todo_panel_title(app: &AppState) -> String {
     let total = app.plan.phases.len();
+    if total <= 1 && has_facts(app) && viewed_todo_items(app).is_empty() {
+        return "This session".to_owned();
+    }
     if total <= 1 {
         return "TODO".to_string();
     }
@@ -151,6 +188,9 @@ fn viewed_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
 
 fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     let items = viewed_todo_items(app);
+    if items.is_empty() && has_facts(app) {
+        return Vec::new();
+    }
     if items.is_empty() {
         return vec![Line::from(Span::styled(
             "  none",
@@ -218,15 +258,14 @@ fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
 }
 
 /// When the todo card shows the bonsai instead of a checklist: whenever the
-/// viewed list is empty (the tree is the card's resting state), plus the few
-/// seconds a manual `/bonsai` replant is animating over a non-empty list.
+/// viewed list is empty and there is no work to show.
 /// Screen readers always get the textual card — colored half-blocks are noise
 /// to them.
 fn sidebar_bonsai_active(app: &AppState) -> bool {
     if app.modes.screen_reader_mode {
         return false;
     }
-    viewed_todo_items(app).is_empty() || app.sidebar_bonsai.is_growing()
+    viewed_todo_items(app).is_empty() && !has_facts(app)
 }
 
 /// The bonsai in the todo card: the procedurally grown tree centered in the
@@ -292,6 +331,24 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 /// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
+fn path_suffix(path: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    if path.width() <= width {
+        return path.to_owned();
+    }
+    let mut budget = width.saturating_sub(1);
+    let mut start = path.len();
+    for (i, g) in path.grapheme_indices(true).rev() {
+        let Some(left) = budget.checked_sub(g.width()) else {
+            break;
+        };
+        start = i;
+        budget = left;
+    }
+    format!("…{}", &path[start..])
+}
+
 fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     let changed = app.transcript.changed_files();
     let running = app
@@ -300,7 +357,16 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         .filter(|task| !task.status.is_finished())
         .count();
     let queued = app.queue.queued_inputs.len();
-    if changed.is_empty() && running == 0 && queued == 0 {
+    let failures = app.transcript.recent_failures();
+    let check = reported_check(app);
+    let offer_draft = !app.task_state.is_busy() && next_task(app).is_some();
+    if changed.is_empty()
+        && running == 0
+        && queued == 0
+        && failures.is_empty()
+        && check.is_none()
+        && !offer_draft
+    {
         return Vec::new();
     }
 
@@ -328,18 +394,8 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
                 .and_then(|cwd| std::path::Path::new(path).strip_prefix(cwd).ok())
                 .map_or_else(|| path.clone(), |p| p.display().to_string());
             let stats = format!(" +{added} -{removed}");
-            let room = width.saturating_sub(stats.chars().count() + 1).max(4);
-            let mut name: String = shown
-                .chars()
-                .rev()
-                .take(room)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            if name.chars().count() < shown.chars().count() {
-                name = format!("…{}", name.chars().skip(1).collect::<String>());
-            }
+            let room = width.saturating_sub(stats.len() + 1);
+            let name = path_suffix(&shown, room);
             lines.push(Line::from(vec![
                 Span::styled(name, Style::default().fg(theme::palette().text)),
                 Span::styled(stats, Style::default().fg(theme::palette().dim)),
@@ -354,6 +410,24 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     }
     if queued > 0 {
         lines.push(heading(&format!("Queued · {queued}")));
+    }
+    if !failures.is_empty() {
+        lines.push(heading("Recent failures"));
+        for (command, label) in failures {
+            let room = width.saturating_sub(label.len() + 2);
+            let name = super::modal::truncate_ascii(command, room);
+            lines.push(Line::from(vec![
+                Span::styled(format!("{label}  "), theme::label(theme::palette().error)),
+                Span::raw(name),
+            ]));
+        }
+    }
+    if let Some(summary) = check {
+        lines.push(heading("Last run"));
+        lines.extend(wrap_text(summary, width).into_iter().map(body));
+    }
+    if offer_draft {
+        lines.push(heading("F8 · Draft next step"));
     }
     lines.push(Line::from(""));
     lines
@@ -392,6 +466,48 @@ mod tests {
 
     use crate::todo::TodoItem;
     use crate::tui::app::AppState;
+
+    #[test]
+    fn sidebar_and_resume_only_use_visible_session_work() {
+        use crate::tui::event::{AppAction, CommandOutputKind, InputAction};
+        use crate::tui::transcript::TranscriptItem;
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        let area = Rect::new(0, 0, 104, 26);
+        app.transcript.push(TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Status,
+            text: "No open work".into(),
+        });
+        assert!(crate::tui::layout::for_app(area, &app).sidebar.is_none());
+        app.todo = vec![TodoItem {
+            content: "Run the parser test".into(),
+            status: TodoStatus::InProgress,
+        }];
+        assert!(crate::tui::layout::for_app(area, &app).sidebar.is_some());
+        assert!(
+            crate::tui::layout::for_app(Rect::new(0, 0, 103, 26), &app)
+                .sidebar
+                .is_none()
+        );
+        app.scroll.composer_hidden = true;
+        app.reduce(AppAction::Input(InputAction::DraftNextStep));
+        assert!(app.input().is_empty());
+        app.scroll.composer_hidden = false;
+        app.reduce(AppAction::Input(InputAction::DraftNextStep));
+        assert!(app.input().contains("Run the parser test"));
+        let before = app.input().to_owned();
+        app.reduce(AppAction::Input(InputAction::DraftNextStep));
+        assert!(app.modal.is_some());
+        assert_eq!(app.input(), before);
+        assert!(app.queue.queued_inputs.is_empty() && !app.task_state.is_busy());
+        app.activity.reported_check =
+            Some((app.session.id, app.transcript.revision(), "Checks passed"));
+        assert!(reported_check(&app).is_some());
+        app.transcript.push(TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Status,
+            text: "More work".into(),
+        });
+        assert!(reported_check(&app).is_none());
+    }
 
     #[test]
     fn todo_frame_highlights_when_focused() {
@@ -739,12 +855,23 @@ mod tests {
             max > 0,
             "a 30-item list in a small viewport should have a positive max_scroll"
         );
-        // max_scroll = line_count − viewport_height, and viewport_height
-        // accounts for the 2-line frame border — never negative.
-        let viewport = todo_viewport_height(todo_area);
+        // Both the border and the pinned next-step action sit outside
+        // the checklist viewport. Check both the offset and its actual paint.
+        let viewport = todo_viewport_height(todo_area) - checklist_facts(&app, todo_area).len();
+        assert_eq!(viewport, 6);
+        assert_eq!(max as usize + viewport, 30);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        terminal.draw(|frame| render(frame, area, &app)).unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
         assert!(
-            max as usize + viewport <= 30,
-            "max_scroll ({max}) + viewport ({viewport}) should not exceed line_count (30)"
+            screen.contains("F8") && screen.contains("Task 29"),
+            "{screen}"
         );
     }
 }

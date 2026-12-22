@@ -1364,6 +1364,7 @@ pub enum CoreAction {
 /// Actions handled by the input reducer.
 #[derive(Debug, Clone)]
 pub enum InputAction {
+    DraftNextStep,
     PreviewPaste,
     RestoreUnsent,
     EditRejected,

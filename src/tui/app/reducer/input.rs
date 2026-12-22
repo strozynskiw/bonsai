@@ -29,6 +29,7 @@ fn should_chip_paste(text: &str) -> bool {
 pub(super) fn handle(app: &mut AppState, action: InputAction) {
     match action {
         InputAction::InputChar(ch) => input_char(app, ch),
+        InputAction::DraftNextStep => draft_next_step(app),
         InputAction::PreviewPaste => preview_paste(app),
         InputAction::RestoreUnsent => restore_unsent(app),
         InputAction::EditRejected => {
@@ -128,6 +129,35 @@ fn preview_paste(app: &mut AppState) {
             }),
             ModalReturn::Caller,
         );
+    }
+}
+
+fn draft_next_step(app: &mut AppState) {
+    use crate::tui::app::ModalReturn;
+    use crate::tui::event::{DetailModal, ModalKind};
+    if app.scroll.composer_hidden || app.modal.is_some() || app.task_state.is_busy() {
+        return;
+    }
+    let Some(task) = crate::tui::widgets::sidebar::next_task(app) else {
+        app.set_session_toast("No open task to resume.");
+        return;
+    };
+    let draft = format!(
+        "Continue the open task “{task}”. Check the current files and report what you verified."
+    );
+    if !app.input().is_empty() || !app.composer.chips.is_empty() {
+        app.open_modal(
+            ModalKind::Detail(DetailModal::PlainText {
+                title: "Next step · draft preserved",
+                lines: vec![draft],
+            }),
+            ModalReturn::Caller,
+        );
+    } else {
+        app.composer.reset_navigation();
+        app.composer.insert_text(&draft);
+        app.focus = Focus::Input;
+        app.recompute_completion();
     }
 }
 

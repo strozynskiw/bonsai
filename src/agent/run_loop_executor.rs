@@ -251,6 +251,7 @@ pub(super) fn report_tool_completion(
     tool_call: &ToolCall,
     result: &ToolOutput,
     status: crate::output::ToolExecutionStatus,
+    denied_request_id: Option<u64>,
 ) {
     let preview = match result {
         ToolOutput::BackgroundTaskStarted { message, .. }
@@ -269,7 +270,11 @@ pub(super) fn report_tool_completion(
         "Finished"
     };
     sink.thinking(&format!("{phase} {}", tool_call.name));
-    sink.tool_result(&tool_call.id, result.transcript_result(preview, status));
+    let mut report = result.transcript_result(preview, status);
+    if status == crate::output::ToolExecutionStatus::Failed {
+        report.denied_request_id = denied_request_id;
+    }
+    sink.tool_result(&tool_call.id, report);
 }
 
 fn truncate_command_result(rendered: &str, max_chars: usize) -> String {
@@ -324,8 +329,8 @@ pub(super) struct MutationTargets {
 }
 
 impl ToolCallResult {
-    pub(super) fn report(&self, sink: &SharedSink) {
-        report_tool_completion(sink, &self.call, &self.output, self.status);
+    pub(super) fn report(&self, sink: &SharedSink, denial: Option<u64>) {
+        report_tool_completion(sink, &self.call, &self.output, self.status, denial);
     }
 }
 
@@ -722,6 +727,7 @@ mod tests {
             &tool_call,
             &output,
             crate::output::ToolExecutionStatus::Succeeded,
+            None,
         );
 
         let result = sink.result();

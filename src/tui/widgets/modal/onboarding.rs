@@ -19,7 +19,17 @@ pub(super) fn render_onboarding(
     step: FirstRunStep,
     cursor: usize,
 ) {
-    let inner = render_wizard_frame(f, area, "Welcome to Bonsai");
+    let compact = area.height <= 18 || area.width < 70;
+    let title = if compact {
+        format!(
+            "Welcome to Bonsai · {}/{}",
+            step.number(),
+            FirstRunStep::TOTAL
+        )
+    } else {
+        "Welcome to Bonsai".to_owned()
+    };
+    let inner = render_wizard_frame(f, area, &title);
     if step == FirstRunStep::Autonomy && !autonomy_choices_fit(area) {
         f.render_widget(
             Paragraph::new("Resize to choose autonomy").wrap(Wrap { trim: false }),
@@ -36,8 +46,10 @@ pub(super) fn render_onboarding(
         FirstRunStep::Autonomy => autonomy_lines(cursor),
         FirstRunStep::FirstPrompt => first_prompt_lines(),
     };
-    lines.insert(0, setup_progress_line(step));
-    lines.insert(1, Line::default());
+    if !compact {
+        lines.insert(0, setup_progress_line(step));
+        lines.insert(1, Line::default());
+    }
     if step != FirstRunStep::CredentialStorage {
         lines.push(Line::default());
     }

@@ -95,6 +95,7 @@ use onboarding::*;
 use peers::*;
 use perf::*;
 use permissions::render_permissions_manager;
+pub(super) use picker_common::truncate_ascii;
 use prompt::*;
 use providers::*;
 use refresh::*;
@@ -120,6 +121,23 @@ pub(crate) struct ContextModalMetrics {
     pub selected_block_end: Option<u16>,
 }
 
+pub(crate) fn decision_obscured(app: &AppState, area: Rect) -> bool {
+    let Some(kind) = &app.modal else {
+        return false;
+    };
+    let decision = crate::tui::event::PromptFamily::of_modal(kind).is_some()
+        || matches!(
+            kind,
+            ModalKind::Confirm(_)
+                | ModalKind::Detail(DetailModal::QuestionPrompt { .. })
+                | ModalKind::Picker(PickerModal::BudgetWarning { .. })
+        )
+        || app.modal_ui.confirmation.is_some();
+    #[cfg(unix)]
+    let decision = decision || matches!(kind, ModalKind::Picker(PickerModal::RewindPicker { .. }));
+    decision && (area.width < 40 || area.height < 10)
+}
+
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     let Some(kind) = app.modal.as_ref() else {
         return;
@@ -131,6 +149,22 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     // body behind, and clicks would resolve against invisible text.
     app.modal_ui.modal_body_lines.borrow_mut().clear();
     app.modal_ui.modal_body_rect.set(None);
+
+    if decision_obscured(app, area) {
+        let escape = if app.modal_ui.confirmation.is_some() {
+            "back"
+        } else if crate::tui::event::PromptFamily::of_modal(kind).is_some() {
+            "deny"
+        } else {
+            "cancel"
+        };
+        f.render_widget(Clear, area);
+        f.render_widget(
+            Paragraph::new(format!("Resize to 40 × 10\nEsc {escape}")).style(theme::panel()),
+            area,
+        );
+        return;
+    }
 
     // Reading surfaces (tool detail, diff) get a large window; everything
     // else stays a compact dialog.
@@ -151,9 +185,13 @@ fn render_wizard(item: &WizardModal, f: &mut Frame, modal: Rect, app: &AppState)
         WizardModal::Onboarding { step, cursor } => {
             render_onboarding(f, modal, app, *step, *cursor)
         }
-        WizardModal::LocalModelWizard { state } => render_local_model_wizard(f, modal, state),
+        WizardModal::LocalModelWizard { state } => {
+            render_local_model_wizard(f, modal, state, app.modal_ui.modal_scroll)
+        }
         WizardModal::MemoryAddWizard { state } => render_memory_wizard(f, modal, app, state),
-        WizardModal::AgentComposer { state } => render_agent_composer(f, modal, state),
+        WizardModal::AgentComposer { state } => {
+            render_agent_composer(f, modal, state, app.modal_ui.modal_scroll)
+        }
     }
 }
 

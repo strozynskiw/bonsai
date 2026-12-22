@@ -99,7 +99,11 @@ fn count_span(
     noun: &str,
     color: ratatui::style::Color,
 ) -> Span<'static> {
-    let plural = if count == 1 { "" } else { "s" };
+    let plural = if count == 1 || noun != "warning" {
+        ""
+    } else {
+        "s"
+    };
     let text = format!("{glyph} {count} {noun}{plural}");
     let style = if count == 0 {
         theme::dim()

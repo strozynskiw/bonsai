@@ -1,10 +1,13 @@
 use super::*;
 
 pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
-    let regions = crate::tui::layout::split(area, app.surface());
-    let transcript_max =
-        crate::tui::widgets::transcript::clamp_transcript_scroll(app, regions.main);
-    scroll_transcript_focus_into_view(app, regions.main, transcript_max);
+    app.modal_ui.decision_obscured = crate::tui::widgets::modal::decision_obscured(app, area);
+    let regions = crate::tui::layout::for_app(area, app);
+    if !regions.main.is_empty() {
+        let transcript_max =
+            crate::tui::widgets::transcript::clamp_transcript_scroll(app, regions.main);
+        scroll_transcript_focus_into_view(app, regions.main, transcript_max);
+    }
 
     if let Some(plan) = regions.plan {
         let plan_max = crate::tui::widgets::plan::max_plan_scroll(app, plan);

@@ -40,7 +40,7 @@ pub(super) fn render_list_detail_modal(
         return;
     }
 
-    let (list_area, detail_area) = list_detail_panes(regions.body, modal.split);
+    let (list_area, detail_area) = focused_panes(regions.body, modal.split, modal.detail_focused);
     let detail_lines = render_list(f, list_area, detail_area);
     render_detail_pane(
         f,
@@ -67,7 +67,11 @@ pub(super) const LIST_DETAIL_FOOTER_LINES: usize = 1;
 /// The shell geometry of a list/detail modal: the frame and the pinned footer,
 /// with the panes owning the body.
 pub(super) fn list_detail_shell_regions(area: Rect) -> ScrollableRegions {
-    split_scrollable_modal(area, 0, LIST_DETAIL_FOOTER_LINES)
+    split_scrollable_modal(
+        area,
+        0,
+        LIST_DETAIL_FOOTER_LINES + usize::from(area.width < 94),
+    )
 }
 
 /// The `(list, detail, footer)` regions of a list-detail modal. Both the
@@ -79,6 +83,14 @@ pub(super) fn list_detail_regions(area: Rect, split: ListDetailSplit) -> (Rect, 
     (list, detail, regions.footer)
 }
 
+pub(super) fn focused_panes(body: Rect, split: ListDetailSplit, focused: bool) -> (Rect, Rect) {
+    if focused && body.width < 88 && matches!(split, ListDetailSplit::Horizontal) {
+        (Rect::default(), body)
+    } else {
+        list_detail_panes(body, split)
+    }
+}
+
 /// Split the shell body into the list and detail panes.
 pub(super) fn list_detail_panes(body: Rect, split: ListDetailSplit) -> (Rect, Rect) {
     let split_layout = |constraints: Vec<Constraint>, direction: Direction| {
@@ -87,6 +99,11 @@ pub(super) fn list_detail_panes(body: Rect, split: ListDetailSplit) -> (Rect, Re
             .constraints(constraints)
             .split(body);
         (chunks[0], chunks[1])
+    };
+    let split = if matches!(split, ListDetailSplit::Horizontal) && body.width < 88 {
+        ListDetailSplit::Vertical
+    } else {
+        split
     };
     match split {
         ListDetailSplit::Vertical => split_layout(

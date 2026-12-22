@@ -26,6 +26,16 @@ pub(super) fn render_busy_command(
                 theme::dim(),
             ))];
         }
+        if body_area.width < 84 {
+            let entries = rows.iter().collect::<Vec<_>>();
+            return compact_records(
+                body_area,
+                &entries,
+                cursor.min(rows.len() - 1),
+                |row| row.label.to_string(),
+                |row| row.description.to_string(),
+            );
+        }
         let label_width = column_width(
             rows,
             "",
@@ -65,7 +75,7 @@ pub(super) fn busy_command_rows(
     let wrap = decision_inner_width(area).max(1) as usize;
     shell_modal_rows(
         wrapped_lines_height(&busy_command_header(input), wrap) as u16,
-        rows.len().max(1) as u16,
+        rows.len().max(1) as u16 + if wrap < 84 { 3 } else { 0 },
         1,
     )
 }

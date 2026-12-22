@@ -59,7 +59,7 @@ pub(crate) mod write_scope;
 pub(crate) use action_policy::{
     ActionEffect, ActionPlan, ActionPolicy, AuthorizationCallContext, AuthorizationLedger,
     AuthorizationVerdict, MutationTarget, authorization_verdict, current_tool_call_id,
-    with_authorization_call_context,
+    record_tool_denial, with_authorization_call_context,
 };
 pub use agent::AgentTool;
 pub(crate) use agent::{
@@ -258,6 +258,7 @@ impl ToolOutput {
                 _ => None,
             },
             inspection: None,
+            denied_request_id: None,
         }
     }
     fn transcript_content(&self) -> crate::protocol::ToolResultContent {

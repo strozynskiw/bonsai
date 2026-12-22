@@ -46,21 +46,77 @@ pub(super) fn render_settings(
     }
     let cursor = cursor.min(rows.len().saturating_sub(1));
 
-    let footer = settings_footer(restart);
-    let footer_height = (footer.len() as u16).min(content.height);
+    let footer = if content.width < 94 {
+        let hint = if restart {
+            "Restart to load trusted project features".to_owned()
+        } else {
+            match rows.get(cursor) {
+                Some(SettingsRow::Action { key, .. }) => format!("Enter opens {key}"),
+                Some(SettingsRow::Choice {
+                    note: Some(note), ..
+                }) => note.clone(),
+                Some(SettingsRow::Section { expanded, .. }) => {
+                    format!("Enter to {}", if *expanded { "collapse" } else { "expand" })
+                }
+                _ => "←→ cycles the selected value".into(),
+            }
+        };
+        vec![
+            modal_subtitle(truncate_ascii(
+                &format!("Choices apply live · {hint}"),
+                content.width as usize,
+            )),
+            footer_hint_line(&[
+                ("↑↓", "move"),
+                ("←→", "cycle"),
+                ("Enter", "change"),
+                ("Esc", "close"),
+            ]),
+        ]
+    } else {
+        settings_footer(restart)
+    };
+    let footer_height = (action_height(&footer, content.width as usize) as u16)
+        .min(content.height.saturating_sub(1));
     let regions = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(footer_height)])
         .split(content);
     let body_area = regions[0];
 
-    if settings_columns_fit(body_area, rows) {
+    if (40..94).contains(&content.width) {
+        let mut visible = crate::tui::settings::visible_rows(rows)
+            .filter(|(_, r)| !matches!(r, SettingsRow::Header(label) if *label!="Sandbox" && *label!="Appearance"))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        let current = visible.iter().position(|i| *i == cursor).unwrap_or(0);
+        let range = visible_picker_rows(visible.len(), current, body_area.height as usize);
+        let mut table = settings_table_layout(rows, body_area.width as usize);
+        table.control_display = ControlDisplay::Selected;
+        table.show_descriptions = false;
+        table.control_width = (body_area.width as usize).saturating_sub(table.key_width + 5);
+        let lines = visible
+            .drain(range)
+            .map(|i| {
+                let mut row = rows[i].clone();
+                if let SettingsRow::Choice { key, .. } | SettingsRow::Action { key, .. } = &mut row
+                    && matches!(*key, "level" | "mode" | "default store")
+                    && let Some(SettingsRow::Header(name)) =
+                        i.checked_sub(1).and_then(|i| rows.get(i))
+                {
+                    *key = name;
+                }
+                settings_row_line(&row, i == cursor, table)
+            })
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(lines).style(theme::panel()), body_area);
+    } else if settings_columns_fit(body_area, rows) {
         render_settings_columns(f, body_area, rows, cursor);
     } else {
         render_settings_column(f, body_area, rows, 0, cursor);
     }
 
-    f.render_widget(Paragraph::new(footer).style(theme::panel()), regions[1]);
+    render_actions(f, regions[1], &footer);
 }
 
 fn settings_columns_fit(area: Rect, rows: &[SettingsRow]) -> bool {

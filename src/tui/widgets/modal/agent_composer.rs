@@ -7,7 +7,12 @@ use crate::tui::agent_composer::{
 /// Label-column pad for the Details-step form fields.
 const COMPOSER_LABEL_PAD: usize = 12;
 
-pub(super) fn render_agent_composer(f: &mut Frame, area: Rect, state: &AgentComposerState) {
+pub(super) fn render_agent_composer(
+    f: &mut Frame,
+    area: Rect,
+    state: &AgentComposerState,
+    scroll: u16,
+) {
     let verb = if state.is_builtin_subagent() {
         "Edit Built-in Subagent"
     } else if state.edit_target.is_editing() {
@@ -15,20 +20,36 @@ pub(super) fn render_agent_composer(f: &mut Frame, area: Rect, state: &AgentComp
     } else {
         "New Agent"
     };
-    let title = format!("{verb} - {}", state.step.title());
-    let footer = footer_lines(state);
+    let index = match state.step {
+        AgentComposerStep::Details => 1,
+        AgentComposerStep::Tools => 2,
+        AgentComposerStep::Prompt => 3,
+        AgentComposerStep::Review => 4,
+    };
+    let title = if !state.is_builtin_subagent() && area.width < 95 {
+        format!("{verb} · {index}/4 · {}", state.step.title())
+    } else {
+        format!("{verb} - {}", state.step.title())
+    };
+    let footer = measured_footer(state, area);
     let body = render_wizard_chrome(f, area, &title, &footer);
     if body.height == 0 || body.width == 0 {
         return;
     }
-    let (header_area, page_area) = page_bands(body);
-
-    render_header(f, header_area, state);
+    let page_area = if area.height < 22 && !state.generating {
+        body
+    } else {
+        let (header_area, page_area) = page_bands(body);
+        render_header(f, header_area, state);
+        page_area
+    };
     match state.step {
         AgentComposerStep::Details => render_details(f, page_area, state),
         AgentComposerStep::Tools => render_tools(f, page_area, state),
         AgentComposerStep::Prompt => render_prompt(f, page_area, state),
-        AgentComposerStep::Review => render_review(f, page_area, state),
+        AgentComposerStep::Review => {
+            render_scroll_body(f, page_area, &review_lines(state), None, scroll);
+        }
     }
 }
 
@@ -91,6 +112,7 @@ fn render_details(f: &mut Frame, area: Rect, state: &AgentComposerState) {
     let mut details = ComposerDetails {
         lines: Vec::new(),
         cursor: None,
+        active_row: 0,
         width: area.width,
         active: state.field,
     };
@@ -134,15 +156,30 @@ fn render_details(f: &mut Frame, area: Rect, state: &AgentComposerState) {
     if !state.is_builtin_subagent() {
         details.presentation(state);
     }
-    f.render_widget(Paragraph::new(details.lines).style(theme::panel()), area);
+    let active = details.cursor.map_or(details.active_row, |(row, _)| row);
+    let offset = active
+        .saturating_add(2)
+        .saturating_sub(area.height)
+        .min((details.lines.len() as u16).saturating_sub(area.height));
+    f.render_widget(
+        Paragraph::new(details.lines)
+            .scroll((offset, 0))
+            .style(theme::panel()),
+        area,
+    );
     if let Some((row, col)) = details.cursor {
-        f.set_cursor_position(clamp_cursor(area, area.x + col, area.y + row));
+        f.set_cursor_position(clamp_cursor(
+            area,
+            area.x + col,
+            area.y + row.saturating_sub(offset),
+        ));
     }
 }
 
 struct ComposerDetails {
     lines: Vec<Line<'static>>,
     cursor: Option<(u16, u16)>,
+    active_row: u16,
     width: u16,
     active: AgentComposerField,
 }
@@ -175,6 +212,9 @@ impl ComposerDetails {
 
     fn field(&mut self, field: FormField<'_>) {
         let row = self.lines.len();
+        if field.active {
+            self.active_row = u16::try_from(row).unwrap_or(u16::MAX);
+        }
         let (lines, cursor) = form_field_lines(&[field], COMPOSER_LABEL_PAD, self.width);
         self.lines.extend(lines);
         if let Some((cursor_row, cursor_col)) = cursor {
@@ -241,11 +281,17 @@ impl ComposerDetails {
 }
 
 fn render_tools(f: &mut Frame, area: Rect, state: &AgentComposerState) {
-    let mut lines = vec![Line::from(Span::styled(
-        "Space toggles. None selected = read-only default. write/edit/bash prompt for approval.",
-        theme::dim(),
-    ))];
-    for (idx, tool) in state.tools.iter().enumerate() {
+    let mut lines = wrap_line(
+        &modal_subtitle("Space toggles · No selection uses read-only defaults.".to_owned()),
+        area.width as usize,
+    );
+    let canvas = state.selected_view() == Some("canvas");
+    let budget = usize::from(area.height).saturating_sub(lines.len() + usize::from(canvas));
+    if budget == 0 {
+        lines.clear();
+    }
+    for idx in visible_picker_rows(state.tools.len(), state.tools_cursor, budget) {
+        let tool = &state.tools[idx];
         let checkbox = if tool.selected { "[x] " } else { "[ ] " };
         lines.push(row_line(
             idx == state.tools_cursor,
@@ -256,10 +302,9 @@ fn render_tools(f: &mut Frame, area: Rect, state: &AgentComposerState) {
     }
     // A `view: canvas` persona also gets the plan-canvas tools, granted by the
     // view (not scoped here), so the agent can build/edit the plan it renders.
-    if state.selected_view() == Some("canvas") {
-        lines.push(Line::from(""));
+    if canvas {
         lines.push(Line::from(Span::styled(
-            "+ canvas plan tools (plan_*) — granted automatically with view: canvas",
+            "+ plan_* tools granted by canvas",
             theme::body(theme::palette().plan_accent),
         )));
     }
@@ -267,9 +312,6 @@ fn render_tools(f: &mut Frame, area: Rect, state: &AgentComposerState) {
 }
 
 fn render_prompt(f: &mut Frame, area: Rect, state: &AgentComposerState) {
-    use crate::tui::widgets::input::{composer_cursor_row_col, composer_visual_rows};
-    use unicode_segmentation::UnicodeSegmentation;
-
     let text = &state.prompt.text;
     if text.is_empty() {
         let hint = Line::from(Span::styled(
@@ -283,9 +325,23 @@ fn render_prompt(f: &mut Frame, area: Rect, state: &AgentComposerState) {
         return;
     }
 
+    render_text_editor(f, area, text, state.prompt.cursor, !state.generating);
+}
+
+pub(super) fn render_text_editor(
+    f: &mut Frame,
+    area: Rect,
+    text: &str,
+    caret: usize,
+    show_cursor: bool,
+) {
+    use crate::tui::widgets::input::{composer_cursor_row_col, composer_visual_rows};
+    use unicode_segmentation::UnicodeSegmentation;
+    if area.is_empty() {
+        return;
+    }
     let width = area.width.max(1) as usize;
     let body_height = area.height.max(1) as usize;
-    let caret = state.prompt.cursor;
     let rows = composer_visual_rows(text, caret, width);
     let (cursor_row, cursor_col) = composer_cursor_row_col(text, caret, width);
 
@@ -309,13 +365,37 @@ fn render_prompt(f: &mut Frame, area: Rect, state: &AgentComposerState) {
 
     f.render_widget(Paragraph::new(lines).style(theme::panel()), area);
 
-    if !state.generating {
+    if show_cursor {
         let row = cursor_row.saturating_sub(start) as u16;
         f.set_cursor_position(clamp_cursor(area, area.x + cursor_col as u16, area.y + row));
     }
 }
 
-fn render_review(f: &mut Frame, area: Rect, state: &AgentComposerState) {
+fn measured_footer(state: &AgentComposerState, area: Rect) -> Vec<Line<'static>> {
+    let mut footer = footer_lines(state);
+    if area.height < 22 && footer.len() > 1 {
+        footer.remove(0);
+    }
+    if area.height < 16 && footer.len() > 1 {
+        footer.remove(0);
+    }
+    footer
+}
+
+pub(super) fn agent_review_scroll(area: Rect, state: &AgentComposerState) -> u16 {
+    if state.step != AgentComposerStep::Review {
+        return 0;
+    }
+    let inner = theme::frame("", true).inner(area);
+    let body = wizard_body_regions(inner, &measured_footer(state, area)).0;
+    let page = if area.height < 22 && !state.generating {
+        body
+    } else {
+        page_bands(body).1
+    };
+    detail_max_scroll(page, &review_lines(state))
+}
+fn review_lines(state: &AgentComposerState) -> Vec<Line<'static>> {
     let model = state.selected_model().unwrap_or("(parent default)");
     let effort = state.selected_effort().unwrap_or("default");
     let fallback_model = state.selected_fallback_model().unwrap_or("none");
@@ -323,7 +403,7 @@ fn render_review(f: &mut Frame, area: Rect, state: &AgentComposerState) {
     let model_chain =
         format!("{model} [effort: {effort}] → {fallback_model} [effort: {fallback_effort}]");
     if state.is_builtin_subagent() {
-        let lines = vec![
+        return vec![
             review_line("Built-in subagent", state.display_name()),
             review_line("Storage", "Bonsai database"),
             review_line("Model chain", &model_chain),
@@ -333,13 +413,6 @@ fn render_review(f: &mut Frame, area: Rect, state: &AgentComposerState) {
                 theme::dim(),
             )),
         ];
-        f.render_widget(
-            Paragraph::new(lines)
-                .style(theme::panel())
-                .wrap(Wrap { trim: false }),
-            area,
-        );
-        return;
     }
     let color = state.selected_color().unwrap_or("default");
     let view = state.selected_view().unwrap_or("default");
@@ -382,12 +455,7 @@ fn render_review(f: &mut Frame, area: Rect, state: &AgentComposerState) {
             theme::dim(),
         )));
     }
-    f.render_widget(
-        Paragraph::new(lines)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        area,
-    );
+    lines
 }
 
 fn review_line(label: &str, value: &str) -> Line<'static> {
@@ -416,7 +484,11 @@ fn footer_lines(state: &AgentComposerState) -> Vec<Line<'static>> {
             }
         }
     };
-    let controls = footer_hint_line(agent_composer_hints(state));
+    let mut hints = agent_composer_hints(state).to_vec();
+    if !hints.iter().any(|(key, _)| key.contains("Esc")) {
+        hints.push(("Esc", "cancel"));
+    }
+    let controls = footer_hint_line(&hints);
     let help = if state.is_builtin_subagent() {
         match state.field {
             AgentComposerField::Model => {
@@ -494,7 +566,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
-            .draw(|frame| render_agent_composer(frame, area, &state))
+            .draw(|frame| render_agent_composer(frame, area, &state, 0))
             .expect("composer should render");
         let text: String = terminal
             .backend()
@@ -528,7 +600,7 @@ mod tests {
             .expect("test backend should initialize");
 
         terminal
-            .draw(|frame| render_agent_composer(frame, area, &state))
+            .draw(|frame| render_agent_composer(frame, area, &state, 0))
             .expect("composer should render");
         let text = terminal
             .backend()
@@ -558,7 +630,7 @@ mod tests {
             .expect("test backend should initialize");
 
         terminal
-            .draw(|frame| render_agent_composer(frame, area, &state))
+            .draw(|frame| render_agent_composer(frame, area, &state, 0))
             .expect("composer should render");
         let text = terminal
             .backend()

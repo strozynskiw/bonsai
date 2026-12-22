@@ -357,8 +357,8 @@ fn usage_dashboard_cycle_tab(app: &mut AppState, steps: i8) {
     if let Some(ModalKind::Detail(crate::tui::event::DetailModal::UsageDashboard { tab, .. })) =
         &mut app.modal
     {
-        *tab = tab.cycled(steps);
-        app.modal_ui.modal_scroll = 0;
+        let next = tab.cycled(steps);
+        usage_dashboard_select_tab(app, next);
     }
 }
 
@@ -367,8 +367,10 @@ fn usage_dashboard_select_tab(app: &mut AppState, selected: UsageTab) {
         &mut app.modal
         && *tab != selected
     {
+        app.modal_ui.usage_offsets[*tab as usize] = app.modal_ui.modal_scroll;
         *tab = selected;
-        app.modal_ui.modal_scroll = 0;
+        app.modal_ui.modal_scroll = app.modal_ui.usage_offsets[selected as usize];
+        app.modal_ui.modal_selection = None;
     }
 }
 

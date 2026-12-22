@@ -771,7 +771,11 @@ fn permission_prompt_footer_is_always_visible() {
     let mut found_footer = false;
     for y in 0..area.height {
         let text = row_text(&buffer, y);
-        if text.contains("once") && text.contains("project") && text.contains("deny") {
+        if text.contains("once")
+            && text.contains("deny")
+            && y + 1 < area.height
+            && row_text(&buffer, y + 1).contains("project")
+        {
             found_footer = true;
             assert!(
                 y >= area.height.saturating_sub(3),
@@ -797,7 +801,11 @@ fn permission_prompt_long_command_still_shows_footer() {
     let mut found_footer = false;
     for y in 0..area.height {
         let text = row_text(&buffer, y);
-        if text.contains("once") && text.contains("project") && text.contains("deny") {
+        if text.contains("once")
+            && text.contains("deny")
+            && y + 1 < area.height
+            && row_text(&buffer, y + 1).contains("project")
+        {
             found_footer = true;
         }
     }

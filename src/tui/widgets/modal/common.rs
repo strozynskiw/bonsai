@@ -78,6 +78,16 @@ impl ModalFootprint {
             return area;
         }
         let (percent_x, percent_y) = self.percents();
+        // Short terminals need their rows for content and decisions, not backdrop.
+        if area.height <= 18 {
+            return centered_rect_capped_in(
+                area,
+                percent_x,
+                100,
+                content_rows.unwrap_or(area.height),
+                self.min_width(),
+            );
+        }
         // The tier's percentage caps the height either way: a short popup shrinks to
         // the rows it measured, and a long one stops at the cap and scrolls through
         // the shell instead of filling the screen.
@@ -95,6 +105,9 @@ fn percentage_rows(total: u16, percent: u16) -> u16 {
 /// [`ModalFootprint::width`] so a measured popup and its drawn rect can never
 /// disagree about the inner width it wraps at.
 fn capped_width(area_width: u16, percent_x: u16, min_width: u16) -> u16 {
+    if area_width <= 82 {
+        return area_width.saturating_sub(2).max(area_width.min(min_width));
+    }
     percentage_rows(area_width, percent_x)
         .max(min_width.max(MIN_MODAL_WIDTH).min(area_width))
         .min(area_width)
@@ -119,6 +132,9 @@ pub(super) fn shell_modal_rows(header_rows: u16, body_rows: u16, footer_rows: u1
 }
 
 pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
+    if area.height <= 18 && crate::tui::event::PromptFamily::of_modal(kind).is_some() {
+        return ModalFootprint::Form.area(area, None);
+    }
     match kind {
         ModalKind::Detail(item) => detail_area(item, area),
         ModalKind::Wizard(item) => wizard_area(item, area),
@@ -361,7 +377,7 @@ pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
     }
 }
 
-fn max_detail_scroll_prompt(item: &DetailModal, modal: Rect) -> Option<u16> {
+fn max_detail_scroll_prompt(item: &DetailModal, app: &AppState, modal: Rect) -> Option<u16> {
     match item {
         DetailModal::QuestionPrompt {
             prompt,
@@ -381,7 +397,7 @@ fn max_detail_scroll_prompt(item: &DetailModal, modal: Rect) -> Option<u16> {
             )
             .max_scroll,
         ),
-        _ => confirmation(item).map(|prompt| confirm_prompt_max_scroll(modal, &prompt)),
+        _ => confirmation(item).map(|prompt| confirm_prompt_max_scroll(modal, app, &prompt)),
     }
 }
 
@@ -423,7 +439,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         | DetailModal::SandboxEscalationPrompt { .. }
         | DetailModal::WebDomainPrompt { .. }
         | DetailModal::ExtensionToolPrompt { .. }
-        | DetailModal::HookTrustPrompt { .. } => max_detail_scroll_prompt(item, modal),
+        | DetailModal::HookTrustPrompt { .. } => max_detail_scroll_prompt(item, app, modal),
     }
 }
 
@@ -477,9 +493,13 @@ fn max_manager_scroll(item: &ManagerModal, app: &AppState, modal: Rect) -> Optio
 fn max_wizard_scroll(item: &WizardModal, modal: Rect) -> Option<u16> {
     match item {
         WizardModal::MemoryAddWizard { state } => Some(memory_wizard_max_scroll(modal, state)),
-        WizardModal::Onboarding { .. }
-        | WizardModal::LocalModelWizard { .. }
-        | WizardModal::AgentComposer { .. } => None,
+        WizardModal::Onboarding { .. } => None,
+        WizardModal::LocalModelWizard { state } => {
+            Some(super::local_model::local_review_scroll(modal, state))
+        }
+        WizardModal::AgentComposer { state } => {
+            Some(super::agent_composer::agent_review_scroll(modal, state))
+        }
     }
 }
 
@@ -547,13 +567,17 @@ fn memory_wizard_max_scroll(
     area: Rect,
     state: &crate::tui::memory_manager::MemoryAddWizardState,
 ) -> u16 {
-    let (_, detail_area, _) = super::list_detail::list_detail_regions(
-        area,
-        super::list_detail::ListDetailSplit::Horizontal,
-    );
-    if detail_area.width == 0 || detail_area.height == 0 {
+    let inner = theme::frame("", true).inner(area);
+    let footer = footer_hint_line(super::hints::memory_wizard_hints(state.step));
+    let body = wizard_body_regions(inner, &[footer]).0;
+    if state.step == crate::tui::memory_manager::MemoryWizardStep::Review {
+        return detail_max_scroll(body, &super::memory::wizard_review_lines(state));
+    }
+    if body.width < 86 {
         return 0;
     }
+    let detail_area =
+        Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)]).split(body)[1];
     detail_max_scroll(
         super::list_detail::detail_pane_inner(detail_area),
         &super::memory::wizard_preview_lines(state),
@@ -636,14 +660,14 @@ pub(crate) fn context_row_index_at(
 /// A single dim message inside a titled frame — the "no longer available" /
 /// "empty" placeholder every detail modal shows when its subject is gone.
 pub(super) fn render_modal_notice(f: &mut Frame, area: Rect, title: &str, message: &str) {
+    let footer = [footer_hint_line(&[("Esc", "close")])];
+    let regions = split_scrollable_modal_lines(area, &[], &footer);
+    render_modal_chrome(f, area, title, &regions, &[], &footer);
     f.render_widget(
-        Paragraph::new(vec![Line::from(Span::styled(
-            message.to_string(),
-            theme::dim(),
-        ))])
-        .block(theme::frame(title, true))
-        .style(theme::panel()),
-        area,
+        Paragraph::new(message)
+            .style(theme::dim())
+            .wrap(Wrap { trim: false }),
+        regions.body,
     );
 }
 
@@ -697,32 +721,24 @@ pub(crate) fn split_scrollable_modal(
     footer_line_count: usize,
 ) -> ScrollableRegions {
     let inner = theme::frame(String::new(), true).inner(area);
-    // Footer height is the number of footer lines plus a blank spacer.
-    let footer_height = (footer_line_count as u16 + 1).max(1);
-    if inner.height > footer_height + 1 {
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(header_line_count as u16),
-                Constraint::Min(1),
-                Constraint::Length(footer_height),
-            ])
-            .split(inner);
-        ScrollableRegions {
-            header: chunks[0],
-            body: chunks[1],
-            footer: chunks[2],
-        }
-    } else {
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(footer_height)])
-            .split(inner);
-        ScrollableRegions {
-            header: Rect::default(),
-            body: chunks[0],
-            footer: chunks[1],
-        }
+    // Reserve the action rows first. A long header may consume spare space,
+    // but must never displace the body or a way out.
+    let rows = u16::try_from(footer_line_count).unwrap_or(u16::MAX);
+    let footer = rows
+        .saturating_add(u16::from(inner.height > rows.saturating_add(1)))
+        .min(inner.height.saturating_sub(1));
+    let header = u16::try_from(header_line_count)
+        .unwrap_or(u16::MAX)
+        .min(inner.height.saturating_sub(footer + 1));
+    ScrollableRegions {
+        header: Rect::new(inner.x, inner.y, inner.width, header),
+        body: Rect::new(
+            inner.x,
+            inner.y + header,
+            inner.width,
+            inner.height - header - footer,
+        ),
+        footer: Rect::new(inner.x, inner.bottom() - footer, inner.width, footer),
     }
 }
 
@@ -743,7 +759,7 @@ pub(crate) fn split_scrollable_modal_lines(
     } else {
         wrapped_lines_height(header_lines, width) + 1
     };
-    let footer_rows = wrapped_lines_height(footer_lines, width);
+    let footer_rows = action_height(footer_lines, width);
     split_scrollable_modal(area, header_rows, footer_rows)
 }
 
@@ -760,7 +776,7 @@ pub(super) fn wrapped_lines_height(lines: &[Line<'static>], width: usize) -> usi
 pub(super) fn detail_max_scroll(inner: Rect, lines: &[Line<'static>]) -> u16 {
     let text = scroll_text_area(inner, lines);
     let body_height = text.height.max(1) as usize;
-    char_wrapped_rows(lines, text.width.max(1) as usize).saturating_sub(body_height) as u16
+    selectable_rows(lines, text.width.max(1) as usize).saturating_sub(body_height) as u16
 }
 
 /// Where a scrollable body's text goes: the whole body, less a one-cell
@@ -769,7 +785,7 @@ pub(super) fn detail_max_scroll(inner: Rect, lines: &[Line<'static>]) -> u16 {
 /// paints over the last column of text and a click maps to what is drawn.
 pub(super) fn scroll_text_area(body_area: Rect, lines: &[Line<'static>]) -> Rect {
     if body_area.width > 1
-        && char_wrapped_rows(lines, body_area.width as usize) > body_area.height as usize
+        && selectable_rows(lines, body_area.width as usize) > body_area.height as usize
     {
         Rect {
             width: body_area.width - 1,
@@ -780,16 +796,16 @@ pub(super) fn scroll_text_area(body_area: Rect, lines: &[Line<'static>]) -> Rect
     }
 }
 
-/// Visual rows `lines` take when character-wrapped at `width`, as
+/// Visual rows `lines` take when soft-wrapped at `width`, as
 /// [`prewrap_body`] wraps them.
-fn char_wrapped_rows(lines: &[Line<'static>], width: usize) -> usize {
+fn selectable_rows(lines: &[Line<'static>], width: usize) -> usize {
     lines
         .iter()
         .map(|line| {
             if line.width() <= width {
                 1
             } else {
-                wrap_line_chars(line, width).len().max(1)
+                wrap_selectable(line, width).len().max(1)
             }
         })
         .sum()
@@ -816,34 +832,102 @@ pub(super) fn render_modal_chrome(
     );
 
     if regions.header.height > 0 && !header_lines.is_empty() {
-        let mut lines = header_lines.to_vec();
+        let mut lines = header_lines
+            .iter()
+            .flat_map(|l| wrap_line(l, regions.header.width as usize))
+            .collect::<Vec<_>>();
         lines.push(Line::from(""));
-        f.render_widget(
-            Paragraph::new(lines)
-                .style(theme::panel())
-                .wrap(Wrap { trim: false }),
-            regions.header,
-        );
+        f.render_widget(Paragraph::new(lines).style(theme::panel()), regions.header);
     }
 
     if regions.footer.height > 0 && !footer_lines.is_empty() {
         // The footer region reserves one spacer row, so draw the hints at its
         // bottom: the blank then separates the hints from the body above them
         // instead of stranding an empty row under the frame.
-        let rows = wrapped_lines_height(footer_lines, regions.footer.width.max(1) as usize) as u16;
-        let height = rows.min(regions.footer.height);
-        let area = Rect {
-            y: regions.footer.y + regions.footer.height - height,
-            height,
-            ..regions.footer
-        };
-        f.render_widget(
-            Paragraph::new(footer_lines.to_vec())
-                .style(theme::panel())
-                .wrap(Wrap { trim: false }),
-            area,
-        );
+        render_actions(f, regions.footer, footer_lines);
     }
+}
+
+/// Keep each shortcut together with its verb. Fall back to the final actions
+/// (typically Escape) if even a compact keyboard legend cannot fit.
+pub(super) fn render_actions(f: &mut Frame, area: Rect, lines: &[Line<'static>]) {
+    if area.is_empty() {
+        return;
+    }
+    let mut rows = lines
+        .iter()
+        .flat_map(|l| action_rows(l, area.width as usize))
+        .collect::<Vec<_>>();
+    let skipped = rows.len().saturating_sub(area.height as usize);
+    rows.drain(..skipped);
+    let height = rows.len() as u16;
+    f.render_widget(
+        Paragraph::new(rows).style(theme::panel()),
+        Rect {
+            y: area.bottom() - height,
+            height,
+            ..area
+        },
+    );
+}
+
+fn action_rows(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    if line.width() <= width {
+        return vec![line.clone()];
+    }
+    if line.spans.is_empty()
+        || !line.spans.len().is_multiple_of(2)
+        || !line
+            .spans
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|pair| pair[1].content.starts_with(' '))
+    {
+        return wrap_line(line, width);
+    }
+    let mut result = Vec::new();
+    let mut current = Line::default();
+    for pair in line.spans.as_chunks::<2>().0 {
+        let key = match pair[0].content.as_ref() {
+            "Up/Down" | "↑/↓" => "↑↓",
+            "Left/Right" => "←→",
+            "Left/Right/Tab" => "←→/Tab",
+            s => s,
+        };
+        let label = pair[1].content.trim_end();
+        let size = unicode_width::UnicodeWidthStr::width(key)
+            + unicode_width::UnicodeWidthStr::width(label);
+        if current.width() > 0 && current.width() + size + 2 > width {
+            result.push(std::mem::take(&mut current));
+        }
+        if current.width() > 0 {
+            current.push_span("  ");
+        }
+        current.push_span(Span::styled(key.to_owned(), pair[0].style));
+        current.push_span(Span::styled(label.to_owned(), pair[1].style));
+        if current.width() > width {
+            result.extend(wrap_line(&current, width));
+            current = Line::default();
+        }
+    }
+    if current.width() > 0 {
+        result.push(current);
+    }
+    result
+}
+
+pub(super) fn action_height(lines: &[Line<'static>], width: usize) -> usize {
+    lines
+        .iter()
+        .map(|l| {
+            if l.width() <= width {
+                1
+            } else {
+                action_rows(l, width).len()
+            }
+        })
+        .sum()
 }
 
 /// Pre-wrap `body_lines` to `wrap_width` cells, applying selection highlighting
@@ -865,10 +949,10 @@ pub(super) fn prewrap_body(
         if line.width() <= wrap_width {
             wrapped.push(line.clone());
         } else {
-            // Character wrapping keeps every grapheme on screen in order,
+            // Retain whitespace at soft breaks and all original graphemes,
             // which `modal_resolve_position` relies on to map a click back to
             // a text offset; selectable bodies are tool output and diffs.
-            wrapped.extend(wrap_line_chars(line, wrap_width));
+            wrapped.extend(wrap_selectable(line, wrap_width));
         }
     }
     wrapped
@@ -913,12 +997,7 @@ pub(super) fn render_wizard_chrome(
     if footer_area.height == 0 {
         return body;
     }
-    f.render_widget(
-        Paragraph::new(footer.to_vec())
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        footer_area,
-    );
+    render_actions(f, footer_area, footer);
     body
 }
 
@@ -929,8 +1008,8 @@ pub(super) fn wizard_body_regions(inner: Rect, footer: &[Line<'static>]) -> (Rec
     if inner.height == 0 || inner.width == 0 {
         return (Rect::default(), Rect::default());
     }
-    let rows = wrapped_lines_height(footer, inner.width as usize)
-        .clamp(1, usize::from(inner.height)) as u16;
+    let rows =
+        action_height(footer, inner.width as usize).clamp(1, usize::from(inner.height)) as u16;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(rows)])
@@ -959,33 +1038,6 @@ pub(super) struct ModalScrollView {
 pub(super) struct ModalCaches<'a> {
     pub(super) body: &'a std::cell::RefCell<Vec<Line<'static>>>,
     pub(super) body_rect: &'a std::cell::Cell<Option<Rect>>,
-}
-
-/// Draw a form popup through the shared shell and return its body rect, so the
-/// caller can place a caret inside the body. Forms do not scroll: their fields
-/// are already wrapped to the body width.
-pub(super) fn render_form_shell(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    lines: ModalLines<'_>,
-    caches: ModalCaches<'_>,
-) -> Rect {
-    let ModalLines {
-        header,
-        body,
-        footer,
-    } = lines;
-    let ModalCaches {
-        body: body_cache,
-        body_rect: body_rect_cache,
-    } = caches;
-    let regions = split_scrollable_modal_lines(area, header, footer);
-    render_modal_chrome(f, area, title, &regions, header, footer);
-    *body_cache.borrow_mut() = body.to_vec();
-    body_rect_cache.set(Some(regions.body));
-    render_windowed_body(f, regions.body, body);
-    regions.body
 }
 
 /// Draw a wrapped, scroll-clamped body and its scrollbar into `body_area`,
@@ -1083,7 +1135,7 @@ pub(super) fn footer_hint_line(pairs: &[(&str, &str)]) -> Line<'static> {
     for (index, (key, label)) in pairs.iter().enumerate() {
         spans.push(Span::styled(
             key.to_string(),
-            theme::body(theme::palette().text),
+            theme::label(theme::palette().tool),
         ));
         let separator = if index + 1 < pairs.len() { "  " } else { "" };
         spans.push(Span::styled(format!(" {label}{separator}"), theme::dim()));
@@ -1110,8 +1162,19 @@ pub(super) fn section_header(text: &str) -> Line<'static> {
 /// Wrap a styled line at exactly `width` cells, mid-word if needed. Only for
 /// selectable scroll bodies, whose hit-testing walks the same char-wrapped
 /// rows; prose and table cells use [`wrap_line`].
-fn wrap_line_chars(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    super::super::text::wrap_styled_cells(line, width)
+fn wrap_selectable(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    // A token that cannot fit even on its own row must be split anyway.
+    // Use the available columns beside its line number or diff prefix.
+    if line.spans.iter().any(|span| {
+        span.content
+            .split_whitespace()
+            .any(|word| word.width() > width)
+    }) {
+        super::super::text::wrap_styled_cells(line, width)
+    } else {
+        super::super::text::wrap_styled_line(line, width)
+    }
 }
 
 /// Wrap a styled line to `width` columns, breaking at spaces. A word wider
@@ -1431,40 +1494,23 @@ pub(crate) fn modal_resolve_position(
             // Paragraph.  Count it in flat_offset only.
             flat_offset += 1;
         }
-        let line_text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        let line_graphemes: Vec<&str> = line_text.graphemes(true).collect();
-        if line_graphemes.is_empty() {
-            // An empty logical line still occupies one visual row on screen,
-            // so it must consume a wrapped row here or every offset below a
-            // blank line lands one row off.
+        // Use the exact same soft breaks as paint, including whitespace.
+        // A wide grapheme owns both cells, a soft break owns no offset.
+        for visual in wrap_selectable(line, wrap_width) {
+            let text = visual.to_string();
+            let mut col = 0;
+            for g in text.graphemes(true) {
+                col += g.width();
+                if wrapped_row == target_row && col_in_body < col {
+                    return Some(flat_offset);
+                }
+                flat_offset += 1;
+            }
             if wrapped_row == target_row {
                 return Some(flat_offset);
             }
             wrapped_row += 1;
-            continue;
         }
-        // Walk the line in wrap_width-wide rows.
-        let mut col = 0usize;
-        for (gi, g) in line_graphemes.iter().enumerate() {
-            let gw = g.width();
-            if col > 0 && col + gw > wrap_width {
-                if wrapped_row == target_row {
-                    return Some(flat_offset + gi);
-                }
-                wrapped_row += 1;
-                col = 0;
-            }
-            col += gw;
-            // Both cells of a wide glyph refer to the same grapheme.
-            if wrapped_row == target_row && col_in_body < col {
-                return Some(flat_offset + gi);
-            }
-        }
-        if wrapped_row == target_row {
-            return Some(flat_offset + line_graphemes.len());
-        }
-        wrapped_row += 1;
-        flat_offset += line_graphemes.len();
     }
     None
 }

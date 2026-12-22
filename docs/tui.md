@@ -14,18 +14,20 @@ workspace trust. See [First run](getting-started.md#first-run) for the full flow
 
 ## Layout
 
-A vertical stack: **header** (1 row) → **main area** → **composer** (4 rows)
-+ footer. At 10–17 rows the composer uses one input line. Below 10 rows it
-hides and status moves into the header. The main area depends on the active view:
+The header sits above the main workspace, composer and status line. At 10–17
+rows the composer has one input line. Below 10 rows Bonsai keeps the draft,
+moves the status to the header and pauses input until the composer fits.
 
-- **Chat** — transcript only.
-- **Agent (todo) view** — transcript plus a right **TODO sidebar** (on
-  terminals ≥104 columns) showing the live task list with phase position.
-- **Plan view** — transcript shrinks to the left third; the **plan canvas**
-  (sections, tasks, phases, review findings) takes the rest. While the
-  planner writes, the canvas follows the newest edit; when the planning run
-  finishes it snaps back to the plan's summary (a later manual scroll is
-  kept).
+- **Chat** uses the full width for the transcript.
+- **Agent** can show a sidebar starting at 104 columns. After the welcome
+  screen, the transcript expands when there is no work to show. The sidebar
+  brings together tasks, recorded file changes, recent command failures,
+  active background jobs and queued messages. A check summary comes from
+  the last verification report and disappears when the transcript changes.
+- **Plan** shows the canvas beside chat. Below 96 columns the two share a
+  single pane. Press `Tab` to cycle from the composer to chat, the canvas
+  and back. The canvas follows new edits while the planner writes. It returns
+  to the summary when planning finishes and respects subsequent scrolling.
 
 The **header** shows the bonsai brand, session id and status, workspace
 badges (cwd, git branch, elapsed), and a right-pinned **context chip** — a
@@ -42,8 +44,8 @@ the sandbox posture. Attachment chips, queued-message hints, and waiting
 peers appear on the same line. The terminal title mirrors state:
 `[!] bonsai · <title>` when a modal needs attention, a spinner while busy.
 `⚠ not authorized` appears if the active model's provider needs setup. In
-the `/authorize` picker, `✓` marks authorized providers and `○` marks
-providers that still need authorization.
+the `/authorize` picker, green names mark authorized providers. The
+leading `>` indicates the current selection.
 
 Switching persona mid-run **never cancels the run** — peeking at the plan
 canvas while the coding agent works is always safe. The status line shows
@@ -75,7 +77,10 @@ reports, errors, and blue peer-message cards.
   classification (format/lint/test/build/check/git). File edits
   (`edit`/`write`/`apply_patch`) show the target path, or `first · N files`
   for multi-file patches, instead of the raw patch; long commands are cut to
-  the free width so duration and result stay on one line.
+  the free width so duration and result stay on one line. A failed command
+  can show an exit code, a timeout or an interruption. Only an explicit
+  refusal tied to that call gets a denied label. A refused edit adds no
+  changed file or line count.
 - **Execution groups** fold a multi-tool turn into one card with a summary
   row (`done/failed/running`, `+N more tools`); Enter expands, arrow keys
   select a tool inside, Enter opens its detail, `d` opens its diff.
@@ -187,14 +192,25 @@ Keybindings are fixed (no user keymap file). The essentials:
 | `Ctrl+G` (or `/select`) | copy mode: release mouse capture for native terminal text selection (toggle; a `⊙ select` marker shows while it's on) |
 | `Ctrl+T` | cycle focus pane |
 | `Ctrl+End` | jump transcript to latest |
+| `F8` while idle | draft the active or next pending task. With an existing draft or attachment, preview the suggestion separately. Nothing is sent. |
 | `Esc` while running | if a message is queued, steer it by stopping only the foreground turn; never submits the live draft |
 | `Esc` otherwise | progressive: dismiss popup → clear selection → clear draft → close modal |
 
 Full editing/selection/scroll tables are in `/keys` inside the app.
 
-Modal conventions: `Esc`/`q` close, `Enter` confirms, arrows move,
-`PgUp/PgDn` scroll. Permission prompts use `a` (once), `s`/`m` (session),
-`p` (project), `d` (deny); sandbox-escape prompts have no project option.
+Use the keys shown in the active popup. `PgUp` and `PgDn` scroll reading
+views and the review pages of the agent, memory and local model wizards.
+The usage dashboard remembers each tab’s position while open. A priced
+subtotal may be available even when the total cost is unknown.
+
+For a file change, `A` or `Enter` allows once and `D` or `Esc` denies.
+Where available, `S` grants session access. `P` and `N` open a second
+decision to save a project allow or deny rule. Press `Y` to save the rule
+or `Esc` to return undecided. Some command prompts offer a different
+scope for `Enter`. Check the prompt before accepting. A sandbox escape
+has no project option. If an approval is hidden by a resize, restore at
+least 40 columns and 10 rows to approve.
+
 In the model picker, `←/→` switch the provider/model/reasoning panes, typing
 filters, and a bare letter in the reasoning pane binds a
 [model shortcut](models.md#model-shortcuts); the picker's footer spells these

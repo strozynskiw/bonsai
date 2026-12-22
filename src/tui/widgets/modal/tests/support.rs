@@ -34,6 +34,9 @@ pub(super) fn render_block_detail_to_buffer(
     app.transcript.push(TranscriptItem::AssistantMessage {
         text: text.to_string(),
     });
+    app.modal = Some(ModalKind::Detail(DetailModal::BlockDetail {
+        item_index: 0,
+    }));
     app.modal_ui.modal_scroll = scroll;
     terminal
         .draw(|frame| {

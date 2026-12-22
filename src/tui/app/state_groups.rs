@@ -106,6 +106,8 @@ pub(crate) struct PlanRunState {
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
+    /// Set from the same terminal dimensions as the rendered decision.
+    pub(crate) decision_obscured: bool,
     pub(crate) picker_parent: Option<Box<crate::tui::event::ModalKind>>,
     pub(crate) help_filter: String,
     pub(crate) help_cursor: Option<usize>,
@@ -113,6 +115,7 @@ pub(crate) struct ModalUiState {
     pub(crate) hidden_question: Option<u64>,
     pub(crate) modal_return_focus: Option<Focus>,
     pub(crate) modal_scroll: u16,
+    pub(crate) usage_offsets: [u16; crate::tui::event::UsageTab::ALL.len()],
     /// Active text selection inside the modal body. `None` when no selection
     /// is in progress. Cleared on scroll, modal close, and modal switch.
     pub(crate) modal_selection: Option<ModalSelection>,
@@ -163,6 +166,7 @@ pub(crate) struct RunActivity {
     pub(crate) rejected: Option<super::ComposerContent>,
     pub(super) submitted_recovery: Option<super::composer::RecoveryId>,
     pub(super) rejected_recovery: Option<super::composer::RecoveryId>,
+    pub(crate) reported_check: Option<(Option<SessionId>, u64, &'static str)>,
     pub(crate) check_summary: Option<(crate::verification::VerificationRunStatus, &'static str)>,
     pub(crate) started_at: Option<Instant>,
     pub(crate) completed_elapsed: Option<Duration>,
