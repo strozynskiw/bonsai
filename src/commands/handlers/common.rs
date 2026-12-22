@@ -86,7 +86,7 @@ pub(crate) async fn handle_command_with_catalog(
             runtime.active_mode,
         )?;
         if let Some(selection) = selection {
-            selection.save().await?;
+            selection.save(None).await?;
             selection.install(session_store, agent);
         }
         return Ok(outcome);

@@ -1927,6 +1927,7 @@ pub(in crate::tui) fn switch_model_selection(
         TaskState::Command,
     )));
     let generation = app.command_generation();
+    let session_id = app.session.id;
     // Captured before the spawn: the picker choice is recorded against the
     // mode that was active when the user made it.
     let active_mode = app.persona.active_persona.builtin();
@@ -1958,8 +1959,14 @@ pub(in crate::tui) fn switch_model_selection(
                     text,
                 })
                 .collect();
-            let (session, report) =
-                crate::tui::task::commit_selection(session, agent, prepared).await?;
+            let (session, report) = crate::tui::task::commit_selection(
+                session,
+                agent,
+                prepared,
+                session_id,
+                Some(sender.clone()),
+            )
+            .await?;
             Ok::<_, anyhow::Error>(CommandOutcomeEvent::Applied {
                 generation: Some(generation),
                 clear_transcript: false,

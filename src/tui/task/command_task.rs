@@ -98,7 +98,7 @@ struct CommandPublication {
 impl CommandJob {
     /// Execute, project and publish the command before its optional reviewed draft.
     pub(super) async fn run(self, sender: mpsc::UnboundedSender<RuntimeEvent>) {
-        let publication = match self.execute().await {
+        let publication = match self.execute(&sender).await {
             Ok(executed) => self.project(executed),
             Err(error) => CommandPublication {
                 event: RuntimeEvent::Command(CommandEvent::Finished(Box::new(
@@ -116,7 +116,10 @@ impl CommandJob {
         }
     }
 
-    async fn execute(&self) -> anyhow::Result<ExecutedCommand> {
+    async fn execute(
+        &self,
+        sender: &mpsc::UnboundedSender<RuntimeEvent>,
+    ) -> anyhow::Result<ExecutedCommand> {
         self.record_provider_probe().await?;
         // Every command acquires session_store before agent, including commands
         // whose authorization work overlaps an orphaned background mutation.
@@ -130,7 +133,18 @@ impl CommandJob {
             )?;
             let (session, context_report) = match prepared {
                 Some(selection) => {
-                    commit_selection(session, self.deps.agent.clone(), selection).await?
+                    let session_id = match &self.runtime {
+                        Some(runtime) => *runtime.active_session_id.lock().await,
+                        None => None,
+                    };
+                    commit_selection(
+                        session,
+                        self.deps.agent.clone(),
+                        selection,
+                        session_id,
+                        Some(sender.clone()),
+                    )
+                    .await?
                 }
                 None => (session, self.deps.agent.lock().await.context_report()),
             };
@@ -444,19 +458,58 @@ mod tests {
 
     #[tokio::test]
     async fn canceled_model_save_releases_agent_and_serializes_the_next_selection() {
-        let (first, storage, _root) = model_job("/f").await;
+        let (mut first, storage, root) = model_job("/f").await;
+        let id = storage
+            .start_session(
+                root.path(),
+                "anthropic",
+                "claude-sonnet-4-5",
+                crate::provider::ReasoningSelection::Default,
+            )
+            .await
+            .unwrap();
+        let (sender, mut rx) = mpsc::unbounded_channel();
+        let mut tasks = TaskController::new(sender.clone());
+        tasks.configure_session_runtime_budget(
+            storage.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(id))),
+            None,
+            Arc::new(SubagentRegistry::new()),
+        );
+        first.runtime = tasks.session_runtime_budget.clone();
         let mut second = job("/model anthropic:claude-sonnet-4-5");
         second.deps = first.deps.clone();
         let tx = storage.begin_write().await.unwrap();
-        let mut in_flight = Box::pin(first.execute());
+        second.runtime = first.runtime.clone();
+        let mut in_flight = Box::pin(first.execute(&sender));
         assert!(futures::poll!(&mut in_flight).is_pending());
         assert!(first.deps.session_store.try_lock().is_err());
         assert!(first.deps.agent.try_lock().is_ok());
         drop(in_flight);
-        let mut next = Box::pin(second.execute());
+        let mut next = Box::pin(second.execute(&sender));
         assert!(futures::poll!(&mut next).is_pending());
         tx.rollback().await.unwrap();
         let executed = next.await.unwrap();
+        for provider in ["codex", "anthropic"] {
+            let RuntimeEvent::Run(crate::tui::event::RunEvent::ModelCommitted {
+                session_id,
+                selection,
+            }) = rx.try_recv().unwrap()
+            else {
+                panic!("expected committed selection");
+            };
+            assert_eq!(session_id, id);
+            assert_eq!(selection.provider, provider);
+        }
+        assert_eq!(
+            storage
+                .session_summary(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .provider_id,
+            "anthropic"
+        );
         assert_eq!(executed.session.current_kind_id(), "anthropic");
         assert_eq!(
             executed.session.session("codex").reasoning,
@@ -505,7 +558,7 @@ mod tests {
                 session.mode_model("coding").unwrap().to_string(),
             )
         };
-        let selected = apply_run_model(&deps, &persona, Some(&shortcut))
+        let selected = apply_run_model(&deps, &persona, Some(&shortcut), None)
             .await
             .unwrap()
             .unwrap();
@@ -518,20 +571,20 @@ mod tests {
             deps.session_store.lock().await.mode_model("coding"),
             Some(original.as_str())
         );
-        let plain = apply_run_model(&deps, &persona, None)
+        let plain = apply_run_model(&deps, &persona, None, None)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(plain.provider, "anthropic");
         crate::tui::task::fail_model_save(&storage).await;
         assert!(
-            apply_run_model(&deps, &persona, None)
+            apply_run_model(&deps, &persona, None, None)
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            apply_run_model(&deps, &persona, Some(&shortcut))
+            apply_run_model(&deps, &persona, Some(&shortcut), None)
                 .await
                 .is_err()
         );

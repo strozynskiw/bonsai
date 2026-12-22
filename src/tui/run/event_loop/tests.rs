@@ -8001,9 +8001,25 @@ async fn explicit_retry_reaches_the_chosen_provider_once_and_plain_retry_restore
     ))
     .await
     .unwrap();
+    store.save_async().await.unwrap();
+    let id = storage
+        .start_session(
+            root.path(),
+            "opencode",
+            &coding_model,
+            ReasoningSelection::Default,
+        )
+        .await
+        .unwrap();
     let session_store = Arc::new(Mutex::new(store));
     let (sender, mut events) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(sender);
+    tasks.configure_session_runtime_budget(
+        storage.clone(),
+        Arc::new(Mutex::new(Some(id))),
+        None,
+        Arc::new(crate::subagent::SubagentRegistry::new()),
+    );
     tasks.set_persona_model_deps(crate::tui::task::PersonaModelDeps {
         agent: agent.clone(),
         session_store: session_store.clone(),
@@ -8014,6 +8030,7 @@ async fn explicit_retry_reaches_the_chosen_provider_once_and_plain_retry_restore
         ),
     });
     let mut app = app();
+    app.set_session_identity(id, "workspace", "");
     let deps = || RetryCommandDeps {
         agent: agent.clone(),
         sink: Arc::new(NullSink),
@@ -8023,6 +8040,45 @@ async fn explicit_retry_reaches_the_chosen_provider_once_and_plain_retry_restore
     };
     assert!(!retry_last_turn("/retry z", &mut app, &mut tasks, deps()).await);
     assert!(!tasks.is_busy());
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_selection BEFORE UPDATE OF model ON sessions
+        BEGIN SELECT RAISE(ABORT, 'selection failure'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(retry_last_turn("/retry f", &mut app, &mut tasks, deps()).await);
+    drain_tasks(&mut tasks).await;
+    while let Ok(event) = events.try_recv() {
+        app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+    }
+    assert!(requests.lock().await.is_empty());
+    assert_eq!(session_store.lock().await.current_kind_id(), "opencode");
+    assert_eq!(
+        SessionStore::load_with_storage(&storage)
+            .await
+            .unwrap()
+            .current_kind_id(),
+        "opencode"
+    );
+    assert_eq!(
+        storage
+            .session_summary(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .provider_id,
+        "opencode"
+    );
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query("DROP TRIGGER reject_selection")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
     for (input, expected) in [("/retry f", "codex"), ("/retry", "opencode")] {
         assert!(retry_last_turn(input, &mut app, &mut tasks, deps()).await);
         drain_tasks(&mut tasks).await;
@@ -8030,6 +8086,10 @@ async fn explicit_retry_reaches_the_chosen_provider_once_and_plain_retry_restore
             app.reduce(AppAction::Core(CoreAction::Runtime(event)));
         }
         assert_eq!(app.provider, expected);
+        let saved = storage.session_summary(id).await.unwrap().unwrap();
+        assert_eq!(saved.provider_id, expected);
+        assert_eq!(saved.model, app.model);
+        assert_eq!(saved.reasoning, app.reasoning);
     }
     let recorded = requests.lock().await;
     assert_eq!(recorded.len(), 2);
@@ -9958,14 +10018,14 @@ async fn apply_persona_model_switches_to_the_modes_recorded_entry() {
     // Modes without an entry (Coding here) and Review keep the current model.
     let coding = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
     assert!(
-        crate::tui::task::apply_persona_model(&deps, &coding)
+        crate::tui::task::apply_persona_model(&deps, &coding, None)
             .await
             .is_none(),
         "no recorded entry should keep the current model"
     );
     let review = crate::agent::ActivePersona::Builtin(AgentMode::Review);
     assert!(
-        crate::tui::task::apply_persona_model(&deps, &review)
+        crate::tui::task::apply_persona_model(&deps, &review, None)
             .await
             .is_none(),
         "review follows the current model"
@@ -9973,7 +10033,7 @@ async fn apply_persona_model_switches_to_the_modes_recorded_entry() {
 
     // Planning applies its entry: session + agent switch to codex/gpt-5.5.
     let planning = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
-    let selection = crate::tui::task::apply_persona_model(&deps, &planning)
+    let selection = crate::tui::task::apply_persona_model(&deps, &planning, None)
         .await
         .expect("planning's recorded model should apply");
     // The session persists the canonical model id the catalog resolves.
@@ -9986,7 +10046,7 @@ async fn apply_persona_model_switches_to_the_modes_recorded_entry() {
 
     // Idempotent: a second apply for the same persona is a no-op.
     assert!(
-        crate::tui::task::apply_persona_model(&deps, &planning)
+        crate::tui::task::apply_persona_model(&deps, &planning, None)
             .await
             .is_none(),
         "an already-current model should not reapply"

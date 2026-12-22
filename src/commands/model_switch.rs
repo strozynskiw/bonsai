@@ -125,8 +125,11 @@ impl PreparedSelection {
     }
 
     /// The caller holds exclusive session access through persistence and install.
-    pub(crate) async fn save(&self) -> anyhow::Result<()> {
-        self.candidate.save_async().await
+    pub(crate) async fn save(
+        &self,
+        session_id: Option<crate::storage::SessionId>,
+    ) -> anyhow::Result<()> {
+        self.candidate.save_selection(session_id).await
     }
 
     pub(crate) fn install(self, session: &mut SessionStore, agent: &mut Agent) {

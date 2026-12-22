@@ -484,10 +484,21 @@ impl Storage {
         model: &str,
         reasoning: ReasoningSelection,
     ) -> Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        Self::write_run_selection(&mut connection, session_id, provider_id, model, reasoning).await
+    }
+
+    pub(super) async fn write_run_selection(
+        connection: &mut sqlx::SqliteConnection,
+        session_id: SessionId,
+        provider_id: &str,
+        model: &str,
+        reasoning: ReasoningSelection,
+    ) -> Result<()> {
         let reasoning_json =
             serde_json::to_string(&reasoning).context("Failed to serialize session reasoning")?;
         let now = now_ms();
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             UPDATE sessions
             SET provider_id = ?, model = ?, reasoning_json = ?, updated_at_ms = ?
@@ -499,9 +510,10 @@ impl Storage {
         .bind(reasoning_json)
         .bind(now)
         .bind(session_id.as_i64())
-        .execute(&self.pool)
+        .execute(connection)
         .await
         .with_context(|| format!("Failed to update run selection for session {session_id}"))?;
+        anyhow::ensure!(result.rows_affected() == 1, "Unknown session {session_id}");
         Ok(())
     }
 

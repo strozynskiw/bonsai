@@ -30,35 +30,23 @@ impl RunContext {
                 Ok(())
             };
         };
-        let Some(selection) = apply_run_model(deps, persona, retry)
+        let session_id = match &self.budget {
+            Some(runtime) => *runtime.active_session_id.lock().await,
+            None => None,
+        };
+        let Some(selection) = apply_run_model(deps, persona, retry, session_id)
             .await
             .map_err(|err| persistence_failed(&err))?
         else {
             return Ok(());
         };
-        if let Some(shortcut) = retry {
-            if let Some(runtime) = &self.budget
-                && let Some(id) = *runtime.active_session_id.lock().await
-                && let Err(err) = runtime
-                    .storage
-                    .set_session_run_selection(
-                        id,
-                        &selection.provider,
-                        &selection.model,
-                        selection.reasoning,
-                    )
-                    .await
-            {
-                tracing::warn!(%err, "failed to persist retry model on active session");
-            }
-            if let Some(context) = &self.completion {
-                context.sink.transient_status(&format!(
-                    "Retry model set to {} ({}, reasoning: {}).",
-                    selection.model,
-                    shortcut.key.as_command(),
-                    selection.reasoning
-                ));
-            }
+        if let (Some(shortcut), Some(context)) = (retry, &self.completion) {
+            context.sink.transient_status(&format!(
+                "Retry model set to {} ({}, reasoning: {}).",
+                selection.model,
+                shortcut.key.as_command(),
+                selection.reasoning
+            ));
         }
         let _ = self
             .sender

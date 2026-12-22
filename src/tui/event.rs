@@ -972,6 +972,11 @@ pub enum RunEvent {
     /// mirrors so the composer meta line names the model actually serving the
     /// run.
     PersonaModelApplied(Box<ProviderRunSelection>),
+    /// The selection is durable even if the command's waiter was cancelled.
+    ModelCommitted {
+        session_id: crate::storage::SessionId,
+        selection: Box<ProviderRunSelection>,
+    },
 }
 
 /// Command results and changes to the shared catalog or task list.

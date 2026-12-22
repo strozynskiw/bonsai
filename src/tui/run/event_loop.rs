@@ -408,7 +408,8 @@ async fn apply_idle_persona_model(
         return;
     };
     if let Some(selection) =
-        crate::tui::task::apply_persona_model(deps, &app.persona.active_persona).await
+        crate::tui::task::apply_persona_model(deps, &app.persona.active_persona, app.session.id)
+            .await
     {
         app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
             RunEvent::PersonaModelApplied(Box::new(selection)),
@@ -1110,7 +1111,16 @@ fn provider_selection_to_persist(
     if generation.is_some_and(|generation| generation != app.command_generation()) {
         return None;
     }
-    provider.as_deref().cloned()
+    // Explicit model switches publish the committed selection before the
+    // command outcome. Other commands can still change provider settings.
+    provider
+        .as_deref()
+        .filter(|selection| {
+            selection.provider != app.provider
+                || selection.model != app.model
+                || selection.reasoning != app.reasoning
+        })
+        .cloned()
 }
 
 #[derive(Debug, Clone, Copy)]

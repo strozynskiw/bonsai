@@ -265,6 +265,18 @@ impl SessionStore {
             .await
     }
 
+    pub(crate) async fn save_selection(
+        &self,
+        session_id: Option<crate::storage::SessionId>,
+    ) -> Result<()> {
+        if let (SessionPersistence::Sqlite(storage), Some(id)) = (&self.persistence, session_id) {
+            return storage
+                .save_provider_settings(self, SaveAuthPolicy::PreserveExisting, Some(id))
+                .await;
+        }
+        self.save_async().await
+    }
+
     pub(crate) async fn save_allowing_auth_clear_async(&self) -> Result<()> {
         self.save_with_auth_policy_async(SaveAuthPolicy::AllowClear)
             .await
@@ -277,9 +289,8 @@ impl SessionStore {
                 self.save_to_with_auth_policy(&path, auth_policy)
             }
             SessionPersistence::Sqlite(storage) => {
-                let store = self.clone_for_persistence();
                 storage
-                    .save_session_store_with_auth_policy(&store, auth_policy)
+                    .save_session_store_with_auth_policy(self, auth_policy)
                     .await
             }
         }

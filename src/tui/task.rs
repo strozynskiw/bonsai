@@ -170,6 +170,7 @@ async fn apply_run_model(
     deps: &PersonaModelDeps,
     persona: &crate::agent::ActivePersona,
     retry: Option<&crate::model_role::ModelShortcutSelection>,
+    session_id: Option<crate::storage::SessionId>,
 ) -> anyhow::Result<Option<ProviderRunSelection>> {
     use crate::commands::model_switch::{
         PreparedSelection, desired_persona_model_input, resolve_model_input_with_reasoning,
@@ -199,15 +200,16 @@ async fn apply_run_model(
     let selection =
         PreparedSelection::new(&deps.registry, &session, catalog, &model, reasoning, None)?;
     let next = ProviderRunSelection::from(selection.candidate());
-    commit_selection(session, deps.agent.clone(), selection).await?;
+    commit_selection(session, deps.agent.clone(), selection, session_id, None).await?;
     Ok(Some(next))
 }
 
 pub(crate) async fn apply_persona_model(
     deps: &PersonaModelDeps,
     persona: &crate::agent::ActivePersona,
+    session_id: Option<crate::storage::SessionId>,
 ) -> Option<ProviderRunSelection> {
-    match apply_run_model(deps, persona, None).await {
+    match apply_run_model(deps, persona, None, session_id).await {
         Ok(selection) => selection,
         Err(err) => {
             tracing::warn!(%err, "failed to persist persona model switch");
@@ -223,14 +225,26 @@ pub(in crate::tui) async fn commit_selection(
     mut session: tokio::sync::OwnedMutexGuard<SessionStore>,
     agent: Arc<tokio::sync::Mutex<Agent>>,
     selection: crate::commands::model_switch::PreparedSelection,
+    session_id: Option<crate::storage::SessionId>,
+    notify: Option<mpsc::UnboundedSender<RuntimeEvent>>,
 ) -> anyhow::Result<(
     tokio::sync::OwnedMutexGuard<SessionStore>,
     crate::agent::ContextReport,
 )> {
     tokio::spawn(async move {
-        selection.save().await?;
+        selection.save(session_id).await?;
         let mut agent = agent.lock().await;
         selection.install(&mut session, &mut agent);
+        // The command waiter can be cancelled during the save. Publish the
+        // committed state in lock order, independent of its command generation.
+        if let (Some(session_id), Some(sender)) = (session_id, notify) {
+            let _ = sender.send(RuntimeEvent::Run(
+                crate::tui::event::RunEvent::ModelCommitted {
+                    session_id,
+                    selection: Box::new(ProviderRunSelection::from(&*session)),
+                },
+            ));
+        }
         Ok((session, agent.context_report()))
     })
     .await?
