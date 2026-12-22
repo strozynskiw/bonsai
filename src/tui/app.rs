@@ -2448,6 +2448,34 @@ mod tests {
     }
 
     #[test]
+    fn command_failure_only_finishes_the_matching_generation() {
+        let mut app = app();
+        let failure = |generation| {
+            AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+                CommandEvent::Finished(Box::new(CommandOutcomeEvent::failed(
+                    generation,
+                    "probe failed".into(),
+                ))),
+            )))
+        };
+        let old = app.command_generation();
+        app.invalidate_pending_commands();
+        app.task_state = TaskState::Command;
+        app.plan_run.plan_execution = Some(PlanExecution { phase_index: 1 });
+        app.reduce(failure(old));
+        assert_eq!(app.task_state, TaskState::Command);
+        assert!(app.plan_run.plan_execution.is_some());
+        assert!(app.transcript.is_empty());
+        app.reduce(failure(app.command_generation()));
+        assert_eq!(app.task_state, TaskState::Idle);
+        assert!(
+            matches!(app.transcript.as_slice(), [TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Error, text, ..
+        }] if text == "probe failed")
+        );
+    }
+
+    #[test]
     fn matching_generation_command_result_is_applied() {
         let mut app = app();
         app.reduce(AppAction::Core(CoreAction::SetTaskState(

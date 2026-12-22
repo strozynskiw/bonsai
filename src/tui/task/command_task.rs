@@ -100,10 +100,9 @@ impl CommandJob {
         let publication = match self.execute().await {
             Ok(executed) => self.project(executed).await,
             Err(error) => CommandPublication {
-                event: RuntimeEvent::TaskPanicked(UiError::new(
-                    "Task panicked",
-                    format!("{error:#}"),
-                )),
+                event: RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+                    CommandOutcomeEvent::failed(self.generation, format!("{error:#}")),
+                ))),
                 mcp_draft: None,
             },
         };

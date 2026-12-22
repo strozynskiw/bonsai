@@ -1061,12 +1061,8 @@ impl UiError {
 #[derive(Debug, Clone)]
 pub enum CommandOutcomeEvent {
     Applied {
-        /// Generation tag for command-style spawns that run outside
-        /// `TaskController`. `Some(g)` means "apply only while the app's command
-        /// generation is still `g`" — cancelling bumps the generation so a late
-        /// result is dropped as stale. `None` is not generation-guarded (e.g.
-        /// `TaskController`-routed slash commands, cancelled by aborting the
-        /// task handle).
+        /// A canceled command can finish after its replacement starts. Tag
+        /// asynchronous results with the generation active at dispatch.
         generation: Option<u64>,
         clear_transcript: bool,
         messages: Vec<CommandOutputEvent>,
@@ -1075,6 +1071,23 @@ pub enum CommandOutcomeEvent {
         quit: bool,
         open_modal: Option<ModalKind>,
     },
+}
+
+impl CommandOutcomeEvent {
+    pub(in crate::tui) fn failed(generation: u64, text: String) -> Self {
+        Self::Applied {
+            generation: Some(generation),
+            clear_transcript: false,
+            messages: vec![CommandOutputEvent {
+                kind: CommandOutputKind::Error,
+                text,
+            }],
+            provider: None,
+            context_report: None,
+            quit: false,
+            open_modal: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
