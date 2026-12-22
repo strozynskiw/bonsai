@@ -56,6 +56,7 @@ directory covers both interfaces, the shared runtime and its integrations.
 | [Desktop app and web UI](desktop.md) | Install and update standalone Bonsai Desktop, open projects with `bonsai ui` or run the browser UI with `bonsai web` |
 | [Server preview](server.md) | `bonsai serve`: authenticated loopback HTTP + SSE, scopes, limits, artifacts, and the full event contract (experimental) |
 | [Agent Client Protocol](acp.md) | `bonsai acp`: run bonsai inside ACP editors such as Zed, the event and permission mapping, and what ACP cannot carry (experimental) |
+| [External ACP reviews](external-review.md) | Ask [Goose](external-review.md#review-with-goose) to review a staged diff offline or try the model-free Python example |
 | [Server changelog](server-changelog.md) | Every breaking change in the `experimental-v0` server contract, with client migration notes |
 | [Recovery worktrees](recovery.md) | Isolated runs, `bonsai recovery` commands, merge semantics |
 | [Eval harness](eval.md) | The deterministic eval suite, graders, live mode, reports |

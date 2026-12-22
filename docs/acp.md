@@ -1,5 +1,9 @@
 # Agent Client Protocol (ACP)
 
+To have Bonsai start an ACP reviewer, see [Review with Goose](external-review.md#review-with-goose).
+After setup, `bonsai review external goose --scope staged` previews the
+patch and asks for an approval code before launching Goose.
+
 `bonsai acp` runs bonsai as an [Agent Client Protocol](https://agentclientprotocol.com)
 **v1** agent. An editor that speaks ACP, such as Zed's Agent Panel, spawns it as a
 subprocess and talks JSON-RPC 2.0 over stdio, one message per line. stdout carries

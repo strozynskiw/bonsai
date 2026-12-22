@@ -23,6 +23,10 @@ An agent mode picks the persona, tool registry, and view:
   last commit, or the current branch versus `main`/`master` with enforced
   read-only tools. `/security-review` runs the stricter security-only audit
   of uncommitted changes through the same read-only registry.
+- **External review** — after [setting up Goose](external-review.md#review-with-goose),
+  use `/review external goose --scope staged` to preview a patch. Repeat with
+  `--approve CODE` to start a separate offline ACP session. The report stays
+  outside the coding agent's conversation.
 
 The coding and plan modes each keep their **own model selection** — `/model`
 applies to the active mode, and a mode switch brings its model with it (see

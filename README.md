@@ -755,6 +755,7 @@ Full guides and reference documentation are at
 - [Safety and permissions](https://docs.bonsaicode.ai/security.html)
 - [Headless mode](https://docs.bonsaicode.ai/headless.html)
 - [Editors (ACP)](https://docs.bonsaicode.ai/acp.html)
+- [External ACP reviews with Goose](docs/external-review.md#review-with-goose)
 - [Development](https://docs.bonsaicode.ai/development.html)
 
 The documentation source also lives in [`docs/`](docs/README.md).

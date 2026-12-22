@@ -112,6 +112,7 @@ their explicit approval requirements.
 | `/plans` | — | saved-plans picker | no |
 | `/export` | `<path>` \| `session [path] [--json] [--reasoning]` | export the plan to a file; `session` writes the redacted transcript (default `bonsai-session-<id>.md`, `.json` path or `--json` for JSON, same output as `bonsai export`) | no |
 | `/review` | — | read-only review of pending changes (scope picker: uncommitted / last commit / branch) | no |
+| `/review external` | `[id] [--scope changes\|staged\|last] [--approve CODE] [--question TEXT]` | List ACP reviewers or preview a patch for [Goose](external-review.md#review-with-goose). Repeat with the preview code to launch. | `bonsai review external` |
 | `/security-review` | — | read-only security audit of uncommitted changes | no |
 | `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes (`bonsai -p /test`) |
 | `/commit` | — | create a git commit | no |

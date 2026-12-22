@@ -859,6 +859,14 @@
     .example-code .good { color: var(--leaf); }
     .example-code .warn { color: var(--amber); }
     .example-code .copy { position: absolute; top: 10px; right: 10px; min-height: 31px; border: 1px solid var(--line); }
+    .example-review { white-space: normal; }
+    .example-review h3 { margin: 0 110px 8px 0; color: var(--ink); font-size: 15px; }
+    .example-review p { margin: 0; max-width: 82ch; }
+    .example-review pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .example-review .flag { white-space: nowrap; }
+    .example-review pre + p:last-child { margin-top: 16px; }
+    .example-review .step { margin-top: 20px; color: var(--leaf); font-weight: 700; }
+    .example-review a { color: var(--leaf-hi); text-decoration: underline; text-underline-offset: 3px; }
 
     .provider-band {
       border-top: 1px solid var(--line);
@@ -1542,6 +1550,7 @@ Updated the greeting in main.rs and listed the files.
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-headless" id="example-tab-headless" data-example="example-headless" tabindex="-1">headless + recovery</button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-scripting" id="example-tab-scripting" data-example="example-scripting" tabindex="-1">scripting &amp; ci</button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-subagent" id="example-tab-subagent" data-example="example-subagent" tabindex="-1">delegate from an agent</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="example-goose" id="example-tab-goose" data-example="example-goose" tabindex="-1">Goose review</button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-resume" id="example-tab-resume" data-example="example-resume" tabindex="-1">resume anywhere</button>
       </div>
 
@@ -1569,6 +1578,19 @@ Updated the greeting in main.rs and listed the files.
 # is never changed automatically. Inspect, then merge, keep, or discard.</span>
 <span class="prompt">$</span> <span class="cmd">bonsai recovery inspect</span> 1783857600123-4821-0-a1b2c3d4
 <span class="prompt">$</span> <span class="cmd">bonsai recovery merge</span> 1783857600123-4821-0-a1b2c3d4</pre>
+
+      <div class="example-code example-review reveal" id="example-goose" role="tabpanel" aria-labelledby="example-tab-goose" hidden>
+        <button class="copy" type="button" aria-label="Copy Goose preview command" data-copy='bonsai review external goose --scope staged --question "What happens when count is zero?"'>copy preview</button>
+        <h3>Ask Goose to review a staged patch</h3>
+        <p><a href="https://docs.bonsaicode.ai/external-review.html#review-with-goose">Set up Goose with a local model</a> first. This experimental ACP review runs offline. Goose sees the approved patch and question, with no access to your checkout.</p>
+        <p class="step">01 · Preview a diff that adds <code>return total / count</code></p>
+        <pre><span class="prompt">$</span> <span class="cmd">bonsai review external goose</span> <span class="flag">--scope</span> staged <span class="flag">--question</span> <span class="str">"What happens when count is zero?"</span></pre>
+        <p class="step">02 · Check the preview, then replace CODE with its approval code</p>
+        <pre><span class="prompt">$</span> <span class="cmd">bonsai review external goose</span> <span class="flag">--scope</span> staged <span class="flag">--approve</span> CODE <span class="flag">--question</span> <span class="str">"What happens when count is zero?"</span></pre>
+        <p class="step">In the TUI</p>
+        <pre><span class="prompt">›</span> <span class="cmd">/review external goose</span> <span class="flag">--scope</span> staged <span class="flag">--question</span> <span class="str">What happens when count is zero?</span></pre>
+        <p>Findings are advisory. Bonsai checks line references and leaves your files untouched. <a href="https://docs.bonsaicode.ai/external-review.html#working-example-without-a-model">Try the Python example without a model</a>.</p>
+      </div>
 
       <pre class="example-code reveal" id="example-scripting" role="tabpanel" aria-labelledby="example-tab-scripting" hidden><button class="copy" type="button" data-copy="echo &quot;summarize the diff on this branch&quot; | bonsai -p --output-format json">copy</button><span class="comment"># pipe a prompt from stdin, get machine-readable output</span>
 <span class="prompt">$</span> <span class="cmd">echo</span> <span class="str">"summarize the diff on this branch"</span> | <span class="cmd">bonsai -p</span> <span class="flag">--output-format json</span>
