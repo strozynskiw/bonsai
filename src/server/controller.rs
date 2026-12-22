@@ -46,9 +46,15 @@ pub(crate) enum AutonomyScope {
     PerSession,
 }
 
+/// Only an occupied worker can be retried by an idle-only client.
+#[derive(Debug, thiserror::Error)]
+#[error("Session is busy")]
+pub(crate) struct SessionBusy;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MessageIntent<'a> {
     Prompt,
+    IdleOnly,
     Review {
         display: &'a str,
         comments: &'a [crate::protocol::SentReview],
@@ -904,7 +910,7 @@ impl Controller {
             return Err(super::images::UnsupportedModel.into());
         }
         let review = match intent {
-            MessageIntent::Prompt => None,
+            MessageIntent::Prompt | MessageIntent::IdleOnly => None,
             MessageIntent::QueuedAfter(run) => {
                 let control = loaded.control.lock().await;
                 anyhow::ensure!(
@@ -942,6 +948,9 @@ impl Controller {
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
         {
+            if matches!(intent, MessageIntent::IdleOnly) {
+                return Err(SessionBusy.into());
+            }
             return self
                 .admit_followup(loaded, request, prompt, &images, &references)
                 .await;

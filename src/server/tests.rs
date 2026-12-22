@@ -582,6 +582,62 @@ fn server_goal_terminal_states_follow_the_classified_evidence() {
 }
 
 #[tokio::test]
+async fn acp_busy_goal_rejects_prompt_and_retiring_worker_allows_new_run() {
+    let f = Fixture::new().await;
+    f.resume().await;
+    f.controller
+        .control_goal(
+            f.id,
+            super::controller::GoalControl::Set("Explain the feature".into()),
+        )
+        .await
+        .unwrap();
+    let first = f
+        .controller
+        .message(f.id, "goal", "Explain the feature")
+        .await
+        .unwrap();
+    f.wait_calls(1).await;
+
+    let err = crate::acp::admit_idle(&f.controller, f.id, "busy", "New request")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, agent_client_protocol::ErrorCode::INVALID_REQUEST);
+    assert!(
+        f.controller
+            .subscribe()
+            .await
+            .unwrap()
+            .0
+            .queued_followups
+            .is_empty()
+    );
+    assert!(
+        f.db.storage
+            .server_command(f.id, "busy", "New request")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Begin admission while the preceding run still owns the worker.
+    let retire = async {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        f.mock.release.notify_one();
+    };
+    let (result, ()) = tokio::join!(
+        crate::acp::admit_idle(&f.controller, f.id, "next", "Next request"),
+        retire
+    );
+    let next = result.unwrap();
+    assert_ne!(next.run_id, first.run_id);
+    f.wait_calls(2).await;
+    f.mock.release.notify_one();
+    f.wait_idle().await;
+    f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn goal_followups_are_delivered_once_and_recorded_in_order() {
     use super::controller::GoalControl;
     let f = Fixture::new().await;
@@ -597,6 +653,25 @@ async fn goal_followups_are_delivered_once_and_recorded_in_order() {
         .await
         .unwrap();
     f.wait_calls(1).await;
+    // The same admission lock covers idempotency, goal queues and ACP.
+    use super::controller::{MessageIntent, SessionBusy};
+    let idle = |request, text| {
+        f.controller
+            .admit_message(f.id, request, text, MessageIntent::IdleOnly, Vec::new())
+    };
+    assert_eq!(idle("first", "Initial request").await.unwrap(), first);
+    assert!(
+        !idle("first", "Different text")
+            .await
+            .unwrap_err()
+            .is::<SessionBusy>()
+    );
+    assert!(
+        idle("editor", "Independent prompt")
+            .await
+            .unwrap_err()
+            .is::<SessionBusy>()
+    );
     let second = f
         .controller
         .message(f.id, "second", "Include edge cases")
@@ -1107,6 +1182,11 @@ async fn admission_failure_never_starts_execution() {
     sqlx::query("CREATE TRIGGER fail_admission BEFORE INSERT ON server_commands BEGIN SELECT RAISE(FAIL, 'admission unavailable'); END")
         .execute(&pool).await.unwrap();
     assert!(f.controller.message(f.id, "one", "Hello").await.is_err());
+    let error = crate::acp::admit_idle(&f.controller, f.id, "editor", "Hello")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, agent_client_protocol::ErrorCode::INTERNAL_ERROR);
+    assert!(error.message.contains("admission unavailable"), "{error:?}");
     assert_eq!(f.mock.calls.load(Ordering::SeqCst), 0);
     assert!(
         f.db.storage

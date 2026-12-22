@@ -13,6 +13,8 @@ mod permission;
 pub(crate) mod projection;
 mod session;
 mod turn;
+#[cfg(test)]
+pub(crate) use turn::admit_idle;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

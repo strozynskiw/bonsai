@@ -149,7 +149,7 @@ pub(crate) async fn run(
     // Subscribe before admitting the message so no event of this run is missed.
     let (_, mut events) = handle.controller.subscribe().await.map_err(internal)?;
     let request = uuid::Uuid::now_v7().to_string();
-    let command = admit(&handle, &request, &prompt).await?;
+    let command = admit_idle(&handle.controller, handle.id, &request, &prompt).await?;
     if command.state != "accepted" {
         return Err(internal(anyhow::anyhow!(
             "Message was not accepted ({})",
@@ -248,26 +248,28 @@ fn finish_open_tools(
 
 /// The previous run publishes its terminal lifecycle a moment before its
 /// worker task finishes; tolerate that window instead of failing the prompt.
-async fn admit(
-    handle: &Handle,
+pub(crate) async fn admit_idle(
+    controller: &crate::server::controller::Controller,
+    id: crate::storage::SessionId,
     request: &str,
     prompt: &str,
 ) -> Result<crate::storage::ServerCommand, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        match handle.controller.message(handle.id, request, prompt).await {
+        use crate::server::controller::{MessageIntent, SessionBusy};
+        match controller
+            .admit_message(id, request, prompt, MessageIntent::IdleOnly, Vec::new())
+            .await
+        {
             Ok(command) => return Ok(command),
-            Err(error)
-                if error.to_string() == "Session is busy"
-                    && tokio::time::Instant::now() < deadline =>
-            {
+            Err(error) if error.is::<SessionBusy>() => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::new(
+                        ErrorCode::INVALID_REQUEST,
+                        "A prompt is already running in this session",
+                    ));
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            Err(error) if error.to_string() == "Session is busy" => {
-                return Err(Error::new(
-                    ErrorCode::INVALID_REQUEST,
-                    "A prompt is already running in this session",
-                ));
             }
             Err(error) => return Err(internal(error)),
         }
