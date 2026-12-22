@@ -20,30 +20,50 @@ pub(super) enum ReadPlan {
 }
 
 impl Agent {
-    pub(super) fn plan_reads(&self, calls: &[ToolCall]) -> HashMap<String, ReadPlan> {
+    pub(super) fn plan_reads(
+        &self,
+        calls: &[ToolCall],
+        registry: &ToolRegistry,
+    ) -> HashMap<String, ReadPlan> {
         let mut reads = calls
             .iter()
             .filter(|call| matches!(call.name.as_str(), "read" | "read_region"))
+            .filter_map(|call| {
+                // A pointer bypasses execution. A delta changes the request a
+                // hook sees. Both require a registered, non-rewritable tool.
+                let tool = registry.get(&call.name)?;
+                if self.hooks.tool_may_rewrite(tool.hook_match_name()) {
+                    return None;
+                }
+                let args = parse_tool_arguments(tool.as_ref(), &call.name, &call.arguments).ok()?;
+                Some((call, args))
+            })
             .peekable();
         if reads.peek().is_none() {
             return HashMap::new();
         }
         let records = self.read_evidence_snapshot();
         reads
-            .filter_map(|call| match self.plan_read(call, &records) {
+            .filter_map(|(call, args)| match self.plan_read(call, args, &records) {
                 ReadPlan::Execute => None,
                 plan => Some((call.id.clone(), plan)),
             })
             .collect()
     }
 
-    fn plan_read(&self, tool_call: &ToolCall, records: &[ReadEvidenceRecord]) -> ReadPlan {
+    fn plan_read(
+        &self,
+        tool_call: &ToolCall,
+        args: serde_json::Value,
+        records: &[ReadEvidenceRecord],
+    ) -> ReadPlan {
         if self.read_follows_compact_reuse(tool_call) {
             return ReadPlan::Execute;
         }
         #[cfg(test)]
         crate::agent::work_counts::read(1, 0, 0);
-        let Some(requested) = requested_read_interval(tool_call, &self.project_root, records)
+        let Some(requested) =
+            requested_read_interval(&tool_call.name, &args, &self.project_root, records)
         else {
             return ReadPlan::Execute;
         };
@@ -108,7 +128,8 @@ impl Agent {
         if source_calls.is_empty() {
             return ReadPlan::Execute;
         }
-        let Some(arguments) = delta_read_arguments(tool_call, uncovered.start, uncovered.end)
+        let Some(arguments) =
+            delta_read_arguments(&tool_call.name, args, uncovered.start, uncovered.end)
         else {
             return ReadPlan::Execute;
         };
@@ -233,12 +254,10 @@ impl Agent {
             {
                 return false;
             }
-            let pointer_call = ToolCall {
-                id: call_id,
-                name: detail.name.clone(),
-                arguments: detail.arguments.clone(),
+            let Ok(args) = serde_json::from_str(&detail.arguments) else {
+                return false;
             };
-            requested_read_interval(&pointer_call, &self.project_root, records).is_some_and(
+            requested_read_interval(&detail.name, &args, &self.project_root, records).is_some_and(
                 |pointer| {
                     pointer.canonical_path == requested.canonical_path
                         && pointer.range().covers(requested.range())
@@ -316,16 +335,16 @@ fn uncovered_intervals(start: usize, end: usize, covered: &[CoverageRange]) -> V
 }
 
 fn delta_read_arguments(
-    tool_call: &ToolCall,
+    name: &str,
+    mut args: serde_json::Value,
     start: usize,
     end: usize,
 ) -> Option<serde_json::Value> {
-    let mut args = serde_json::from_str::<serde_json::Value>(&tool_call.arguments).ok()?;
     let object = args.as_object_mut()?;
-    if tool_call.name == "read_region" {
+    if name == "read_region" {
         object.insert("start_line".to_string(), serde_json::json!(start));
         object.insert("end_line".to_string(), serde_json::json!(end));
-    } else if tool_call.name == "read" {
+    } else if name == "read" {
         object.remove("start_line");
         object.remove("end_line");
         object.insert("offset".to_string(), serde_json::json!(start));
@@ -340,15 +359,16 @@ fn delta_read_arguments(
 }
 
 fn requested_read_interval(
-    tool_call: &ToolCall,
+    name: &str,
+    args: &serde_json::Value,
     project_root: &Path,
     records: &[ReadEvidenceRecord],
 ) -> Option<RequestedReadInterval> {
-    if !matches!(tool_call.name.as_str(), "read" | "read_region") {
-        return None;
-    }
-    let args = serde_json::from_str::<serde_json::Value>(&tool_call.arguments).ok()?;
-    if args.get("depth").is_some() {
+    if args.get("depth").is_some()
+        || args
+            .get("recheck")
+            .is_some_and(|v| v.as_bool() != Some(false))
+    {
         return None;
     }
     let display_path = args.get("path")?.as_str()?.to_string();
@@ -359,22 +379,24 @@ fn requested_read_interval(
         return None;
     }
     let canonical_path = resolved.canonical_path().to_path_buf();
-    let (start, mut end) = if tool_call.name == "read_region" {
+    let (start, mut end) = if name == "read_region" {
         (
             value_as_usize(args.get("start_line")?)?,
             value_as_usize(args.get("end_line")?)?,
         )
     } else {
+        // Historic pointers can still carry aliases. Never treat a malformed
+        // or zero-length window as a default-sized read.
         let start = args
             .get("offset")
             .or_else(|| args.get("start_line"))
-            .and_then(value_as_usize)
-            .unwrap_or(1);
-        let end = if let Some(end) = args.get("end_line").and_then(value_as_usize) {
-            end
+            .map_or(Some(1), value_as_usize)?;
+        let end = if let Some(limit) = args.get("limit") {
+            start.checked_add(value_as_usize(limit)?.checked_sub(1)?)?
+        } else if let Some(end) = args.get("end_line") {
+            value_as_usize(end)?
         } else {
-            let limit = args.get("limit").and_then(value_as_usize).unwrap_or(1_000);
-            start.saturating_add(limit.saturating_sub(1))
+            start.saturating_add(999)
         };
         (start, end)
     };

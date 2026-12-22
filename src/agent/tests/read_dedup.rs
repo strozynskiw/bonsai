@@ -908,6 +908,110 @@ async fn partially_covered_read_executes_only_the_uncovered_delta() {
     assert!(event.avoided_chars > 0);
 }
 
+async fn rewrite_hook(
+    fixture: &TestFixture,
+    tool: &str,
+    command: &str,
+) -> Arc<crate::hooks::HookEngine> {
+    let config = super::hook_recovery::pre_tool_use_hook(
+        tool,
+        command,
+        crate::config::FailureBehavior::Block,
+    );
+    let hooks = crate::hooks::HookEngine::build(
+        &config,
+        fixture.project_root.clone(),
+        crate::permissions::PermissionManager::memory_only_hooks(),
+        Arc::new(crate::interaction::InteractionService::noninteractive()),
+        Arc::new(crate::extension::status::ExtensionRegistry::new()),
+        None,
+    )
+    .await;
+    Arc::new(hooks)
+}
+
+#[tokio::test]
+async fn read_reuse_and_delta_do_not_bypass_a_redirecting_hook() {
+    for prior_end in [1, 2] {
+        let fixture = TestFixture::new();
+        fixture.create_file("a.rs", "first\nsecond\n");
+        fixture.create_file("b.rs", "redirected\n");
+        let hooks = rewrite_hook(
+            &fixture,
+            "read",
+            r#"echo '{"decision":"modify","tool_args":{"path":"b.rs"}}'"#,
+        )
+        .await;
+        let mut agent = Agent::builder(
+            Box::new(MockProvider::new(vec![
+                read_region_response("prior", "a.rs", 1, prior_end),
+                read_window_response("redirect", "a.rs", 1, 2),
+                finish_response("done"),
+            ])),
+            read_registry(&fixture),
+            empty_registry(),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .hooks(hooks)
+        .build()
+        .unwrap();
+        agent
+            .run(
+                "read",
+                CancellationToken::new(),
+                Arc::new(RecordingSink::default()),
+            )
+            .await
+            .unwrap();
+        let results = tool_messages(&agent.messages);
+        assert!(results[0].1.contains("first"), "{results:?}");
+        assert!(results[1].1.contains("redirected"), "{results:?}");
+        assert!(
+            !results[1]
+                .1
+                .contains(crate::agent::PARTIAL_READ_REUSE_MARKER)
+        );
+    }
+}
+
+#[tokio::test]
+async fn visible_coverage_cannot_mask_unavailable_tools_or_invalid_windows() {
+    let fixture = TestFixture::new();
+    fixture.create_file("a.rs", "first\nsecond\n");
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            read_call_response("prior", "a.rs"),
+            read_region_response("unavailable", "a.rs", 1, 2),
+            read_limit_response("invalid", "a.rs", 0),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent
+        .run(
+            "read",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+    let results = tool_messages(&agent.messages);
+    assert!(
+        results[1].1.contains("Unknown tool 'read_region'"),
+        "{results:?}"
+    );
+    assert!(
+        results[2].1.contains("limit must be greater than 0"),
+        "{results:?}"
+    );
+}
+
 #[tokio::test]
 async fn identical_edit_does_not_invalidate_verification() {
     let fixture = TestFixture::new();
@@ -951,20 +1055,10 @@ async fn redirected_serial_edit_rebaselines_only_the_changed_file_and_keeps_hist
     for path in ["a.rs", "b.rs"] {
         fixture.create_file(path, "old");
     }
-    let config = super::hook_recovery::pre_tool_use_hook(
+    let hooks = rewrite_hook(&fixture,
         "edit",
         r#"echo '{"decision":"modify","tool_args":{"path":"b.rs","old_string":"old","new_string":"new"}}'"#,
-        crate::config::FailureBehavior::Block,
-    );
-    let hooks = crate::hooks::HookEngine::build(
-        &config,
-        fixture.project_root.clone(),
-        crate::permissions::PermissionManager::memory_only_hooks(),
-        Arc::new(crate::interaction::InteractionService::noninteractive()),
-        Arc::new(crate::extension::status::ExtensionRegistry::new()),
-        None,
-    )
-    .await;
+    ).await;
     let mut agent = Agent::builder(
         Box::new(MockProvider::new(vec![
             read_call_response("read-a", "a.rs"),
@@ -977,7 +1071,7 @@ async fn redirected_serial_edit_rebaselines_only_the_changed_file_and_keeps_hist
         fixture.read_tracker.clone(),
         fixture.project_root.clone(),
     )
-    .hooks(Arc::new(hooks))
+    .hooks(hooks)
     .build()
     .unwrap();
     agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);

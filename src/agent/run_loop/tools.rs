@@ -161,19 +161,16 @@ impl Agent {
             effect_policy = ?effect_policy,
             "executing tool under declared effect contract"
         );
-        let mut args =
-            match parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments) {
-                Ok(args) => args,
-                Err(message) => {
-                    return Err(Box::new((
+        let mut args = match tool_decisions.reads.get(&tool_call.id) {
+            Some(ReadPlan::Delta { arguments, .. }) => arguments.clone(),
+            _ => parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments)
+                .map_err(|message| {
+                    Box::new((
                         ToolOutput::Text(message),
                         crate::output::ToolExecutionStatus::Failed,
-                    )));
-                }
-            };
-        if let Some(ReadPlan::Delta { arguments, .. }) = tool_decisions.reads.get(&tool_call.id) {
-            args = arguments.clone();
-        }
+                    ))
+                })?,
+        };
         if tool_decisions.auto_background.contains(&tool_call.id)
             && let Some(object) = args.as_object_mut()
         {

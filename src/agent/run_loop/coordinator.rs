@@ -945,7 +945,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     ) -> Result<ToolDecisions> {
         let guards = self.resolve_turn_guards(response).await?;
         self.record_inspection_declaration(response);
-        let reads = self.agent.plan_reads(&response.tool_calls);
+        let reads = self
+            .agent
+            .plan_reads(&response.tool_calls, &self.tool_registry);
         let auto_background = self
             .agent
             .auto_background_verification_calls(&response.tool_calls);
