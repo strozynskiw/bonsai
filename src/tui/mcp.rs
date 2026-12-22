@@ -1,7 +1,7 @@
 use crate::config::{BatchingPolicy, ConfigSource};
 use crate::extension::ExtensionId;
 use crate::extension::capabilities::capability_label;
-use crate::extension::status::{DisableReason, DiscoveredTool, ExtensionRegistry, ExtensionState};
+use crate::extension::status::{DisableReason, DiscoveredTool, ExtensionState, ExtensionStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpServerStateKind {
@@ -32,9 +32,8 @@ pub(crate) struct McpServerRow {
     pub(crate) tools: Vec<McpToolRow>,
 }
 
-pub(crate) fn mcp_server_rows(extensions: &ExtensionRegistry) -> Vec<McpServerRow> {
-    extensions
-        .snapshot()
+pub(crate) fn mcp_server_rows(servers: Vec<ExtensionStatus>) -> Vec<McpServerRow> {
+    servers
         .into_iter()
         .filter_map(|status| {
             let ExtensionId::McpServer(name) = status.id else {
@@ -130,7 +129,7 @@ mod tests {
 
     #[test]
     fn server_rows_include_tools_and_policy_metadata() {
-        let extensions = ExtensionRegistry::new();
+        let extensions = crate::extension::status::ExtensionRegistry::new();
         extensions.upsert(ExtensionStatus {
             id: ExtensionId::Hook("format".to_string()),
             source: ConfigSource::Project,
@@ -156,7 +155,7 @@ mod tests {
             }],
         });
 
-        let rows = mcp_server_rows(&extensions);
+        let rows = mcp_server_rows(extensions.mcp_snapshot());
 
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
@@ -171,5 +170,30 @@ mod tests {
         assert_eq!(row.batching, "path scoped");
         assert_eq!(row.risk, "high");
         assert_eq!(row.tools[0].name, "read_note");
+
+        for (state, kind, detail) in [
+            (ExtensionState::Enabled, McpServerStateKind::Enabled, None),
+            (
+                ExtensionState::Disabled {
+                    reason: DisableReason::Session,
+                },
+                McpServerStateKind::Disabled,
+                Some("session"),
+            ),
+            (
+                ExtensionState::Failed {
+                    error: "offline".into(),
+                },
+                McpServerStateKind::Failed,
+                Some("offline"),
+            ),
+        ] {
+            let mut snapshot = extensions.mcp_snapshot();
+            snapshot[0].state = state;
+            let rows = mcp_server_rows(snapshot);
+            assert_eq!(rows[0].state, kind);
+            assert_eq!(rows[0].state_detail.as_deref(), detail);
+            assert_eq!(rows[0].tools, row.tools);
+        }
     }
 }

@@ -335,11 +335,14 @@ async fn mcp_opens_server_modal() {
         .unwrap();
 
     let rows = outcome
-        .mcp_server_rows()
+        .mcp_servers()
         .expect("/mcp should open the MCP modal");
     assert!(outcome.messages.is_empty());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].name, "demo");
+    assert_eq!(
+        rows[0].id,
+        crate::extension::ExtensionId::McpServer("demo".into())
+    );
     assert_eq!(rows[0].tools[0].name, "read_note");
 }
 

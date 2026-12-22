@@ -182,7 +182,7 @@ pub(in crate::commands) fn mcp<'a>(context: SharedCommandContext<'a>) -> Command
         match parse_mcp_command(input) {
             Ok(McpCommandRequest::View) => {
                 outcome.modal = Some(CommandModalRequest::McpServers {
-                    rows: crate::tui::mcp::mcp_server_rows(agent.extensions()),
+                    servers: agent.extensions().mcp_snapshot(),
                 });
             }
             Ok(request) => {

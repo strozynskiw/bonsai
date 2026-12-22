@@ -289,7 +289,8 @@ impl CommandJob {
             CommandModalRequest::ApiKeyPrompt { provider_id } => {
                 self.api_key_prompt(provider_id, session)
             }
-            CommandModalRequest::McpServers { rows } => {
+            CommandModalRequest::McpServers { servers } => {
+                let rows = crate::tui::mcp::mcp_server_rows(servers);
                 ModalKind::Manager(ManagerModal::McpServers { rows, cursor: 0 })
             }
             CommandModalRequest::SandboxStatus => {

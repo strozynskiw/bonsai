@@ -112,7 +112,7 @@ pub(super) fn refresh_mcp_servers_modal(
     selected_server: &str,
     fallback_cursor: usize,
 ) {
-    let rows = crate::tui::mcp::mcp_server_rows(extensions);
+    let rows = crate::tui::mcp::mcp_server_rows(extensions.mcp_snapshot());
     let cursor = rows
         .iter()
         .position(|row| row.name == selected_server)

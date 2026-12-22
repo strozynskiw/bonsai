@@ -597,7 +597,7 @@ impl TuiLoop {
                 crate::tui::event::ManagerModal::McpServers { rows, .. },
             )) = &mut self.app.modal
             {
-                let current = crate::tui::mcp::mcp_server_rows(extensions);
+                let current = crate::tui::mcp::mcp_server_rows(extensions.mcp_snapshot());
                 frame.needs_redraw |= *rows != current;
                 *rows = current;
             }

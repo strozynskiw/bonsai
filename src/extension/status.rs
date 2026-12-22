@@ -204,11 +204,22 @@ impl ExtensionRegistry {
     /// All entries, in `ExtensionId` order — byte-stable for `/mcp`/`/hooks`
     /// listing order across runs.
     pub(crate) fn snapshot(&self) -> Vec<ExtensionStatus> {
+        self.snapshot_matching(|_| true)
+    }
+
+    /// Take one ordered MCP snapshot, including live overrides, without
+    /// cloning unrelated hook and skill entries.
+    pub(crate) fn mcp_snapshot(&self) -> Vec<ExtensionStatus> {
+        self.snapshot_matching(|id| matches!(id, ExtensionId::McpServer(_)))
+    }
+
+    fn snapshot_matching(&self, include: impl Fn(&ExtensionId) -> bool) -> Vec<ExtensionStatus> {
         self.entries
             .read()
             .map(|entries| {
                 entries
                     .values()
+                    .filter(|entry| include(&entry.status.id))
                     .map(|entry| {
                         let mut status = entry.status.clone();
                         if let Some(reason) = &entry.disabled {

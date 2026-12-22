@@ -152,7 +152,7 @@ pub enum CommandModalRequest {
     ApiKeyPrompt { provider_id: String },
     /// `/mcp` — inspect detected MCP servers and discovered tools.
     McpServers {
-        rows: Vec<crate::tui::mcp::McpServerRow>,
+        servers: Vec<crate::extension::status::ExtensionStatus>,
     },
     /// `/sandbox status` — open the interactive sandbox modal.
     SandboxStatus,
@@ -197,9 +197,9 @@ impl CommandOutcome {
         matches!(self.modal, Some(CommandModalRequest::SandboxStatus))
     }
 
-    fn mcp_server_rows(&self) -> Option<&[crate::tui::mcp::McpServerRow]> {
+    fn mcp_servers(&self) -> Option<&[crate::extension::status::ExtensionStatus]> {
         match &self.modal {
-            Some(CommandModalRequest::McpServers { rows }) => Some(rows),
+            Some(CommandModalRequest::McpServers { servers }) => Some(servers),
             _ => None,
         }
     }
