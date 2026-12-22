@@ -29,8 +29,8 @@ brew install --cask strozynskiw/bonsai/bonsai-desktop
 ```
 
 Open **Bonsai** from Applications. The cask installs the same app as the
-[direct download](desktop.md#install). Gatekeeper may block v0.9.1 because
-the app lacks Apple notarization.
+[direct download](desktop.md#install). Gatekeeper may block releases
+without Apple notarization.
 
 **CLI on macOS or Linux**
 

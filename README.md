@@ -74,8 +74,8 @@ For a graphical install, choose your platform on the
 [Desktop download page](https://bonsaicode.ai/#desktop) or look for
 `bonsai-desktop-` under **Assets** in
 [GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
-The Homebrew cask and DMG contain the same v0.9.1 app. It is ad hoc
-signed without Apple notarization, so Gatekeeper may block it.
+The Homebrew cask and DMG contain the same app. Gatekeeper may block
+releases without Apple notarization. Check the release notes before installing.
 You can also [build Desktop from source](#build-desktop-from-source).
 
 | Platform | Installer suffix | Install |

@@ -14,9 +14,9 @@ disk image below. The cask includes the agent, so you can skip the
 brew install --cask strozynskiw/bonsai/bonsai-desktop
 ```
 
-**Both macOS options install the same app.** The v0.9.1 app is ad hoc
-signed without Apple Developer ID signing or notarization. If Gatekeeper
-blocks it, [build locally](#build-from-source) or use
+**Both macOS options install the same app.** Check the release notes for
+Apple signing and notarization details. If Gatekeeper blocks the app,
+[build locally](#build-from-source) or use
 [the CLI](getting-started.md#install-the-cli).
 
 On **Debian or Ubuntu**, [add the Bonsai APT repository](apt.md#add-the-repository)
