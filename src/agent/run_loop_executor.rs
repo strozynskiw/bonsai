@@ -306,37 +306,56 @@ fn truncate_command_result(rendered: &str, max_chars: usize) -> String {
 
 pub(super) const INTERRUPTED_TOOL_MESSAGE: &str = "Error: tool interrupted before completion.";
 
-/// Balance calls in later batches that were never started. Only started
-/// calls receive a terminal event on the sink.
-pub(super) fn interrupted_tool_results(
-    batch: Vec<ToolCall>,
-) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
-    batch
+/// A completed request retains its provider identity even if a hook
+/// redirected a filesystem operation before execution.
+pub(super) struct ToolCallResult {
+    pub(super) call: ToolCall,
+    pub(super) output: ToolOutput,
+    pub(super) status: crate::output::ToolExecutionStatus,
+    pub(super) targets: MutationTargets,
+}
+
+#[derive(Default)]
+pub(super) struct MutationTargets {
+    /// Includes removed paths and both sides of moves for review.
+    pub(super) paths: Vec<String>,
+    /// A serial rewrite can require a new pre-edit baseline.
+    pub(super) diagnostics: Option<Box<crate::lsp::DiagnosticSnapshot>>,
+}
+
+impl ToolCallResult {
+    pub(super) fn report(&self, sink: &SharedSink) {
+        report_tool_completion(sink, &self.call, &self.output, self.status);
+    }
+}
+
+/// Balance calls in later batches that were never started.
+fn unexecuted_calls(
+    calls: Vec<ToolCall>,
+    message: &str,
+    status: crate::output::ToolExecutionStatus,
+) -> Vec<ToolCallResult> {
+    calls
         .into_iter()
-        .map(|tool_call| {
-            (
-                tool_call,
-                ToolOutput::Text(INTERRUPTED_TOOL_MESSAGE.to_owned()),
-                crate::output::ToolExecutionStatus::Interrupted,
-            )
+        .map(|call| ToolCallResult {
+            call,
+            output: ToolOutput::Text(message.to_owned()),
+            status,
+            targets: MutationTargets::default(),
         })
         .collect()
 }
 
-pub(super) fn skipped_tool_results(
-    calls: Vec<ToolCall>,
-    message: &str,
-) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
-    calls
-        .into_iter()
-        .map(|call| {
-            (
-                call,
-                ToolOutput::Text(message.to_string()),
-                crate::output::ToolExecutionStatus::Skipped,
-            )
-        })
-        .collect()
+pub(super) fn interrupted_tool_results(batch: Vec<ToolCall>) -> Vec<ToolCallResult> {
+    unexecuted_calls(
+        batch,
+        INTERRUPTED_TOOL_MESSAGE,
+        crate::output::ToolExecutionStatus::Interrupted,
+    )
+}
+
+pub(super) fn skipped_tool_results(calls: Vec<ToolCall>, message: &str) -> Vec<ToolCallResult> {
+    unexecuted_calls(calls, message, crate::output::ToolExecutionStatus::Skipped)
 }
 
 /// Build the synthetic user message that carries an image tool result back to

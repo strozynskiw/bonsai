@@ -4,8 +4,6 @@ use super::tools::is_delegation_call;
 use super::*;
 use futures::future::join_all;
 
-pub(super) type ToolCallResult = (ToolCall, ToolOutput, crate::output::ToolExecutionStatus);
-
 /// A foreground child pauses between billed turns until the parent has
 /// checkpointed the new usage. Detached work runs in its own task and never
 /// inherits this channel.
@@ -167,7 +165,7 @@ impl Agent {
             let mut settled = Vec::with_capacity(started_calls.len());
             let mut ledger = DelegationProgress::default();
             while let Some(event) = events.recv().await {
-                let (index, (call, result, status)) = match event {
+                let (index, completed) = match event {
                     BatchEvent::Progress(update) => {
                         let ChildProgress {
                             call_id,
@@ -184,6 +182,11 @@ impl Agent {
                     }
                     BatchEvent::Finished(index, result) => (index, *result),
                 };
+                let ToolCallResult {
+                    call,
+                    output: result,
+                    ..
+                } = &completed;
                 let previous = ledger.active.remove(&call.id);
                 if let Some(totals) = result
                     .usage_totals()
@@ -195,15 +198,15 @@ impl Agent {
                     self.absorb_child_turns(&call.id, turns, previous, launch_group_id);
                 }
                 let checkpoint = durable
-                    && is_delegation_call(&env.tool_registry, &call)
+                    && is_delegation_call(&env.tool_registry, call)
                     && !matches!(result, ToolOutput::SubagentStarted { .. });
-                settled.push((index, (call, result, status)));
+                settled.push((index, completed));
                 if checkpoint {
                     self.checkpoint_delegations(&settled, &mut ledger, sink, true)
                         .await;
                 }
-                if let Some((_, (call, result, status))) = settled.last() {
-                    report_tool_completion(sink, call, result, *status);
+                if let Some((_, completed)) = settled.last() {
+                    completed.report(sink);
                 }
             }
             settled.sort_unstable_by_key(|(index, _)| *index);
@@ -319,8 +322,10 @@ impl Agent {
             };
             let content = settled
                 .iter()
-                .find(|(_, (tool, _, _))| tool.id == call.call_id)
-                .map_or(interrupted, |(_, (_, output, _))| output.rendered_summary());
+                .find(|(_, completed)| completed.call.id == call.call_id)
+                .map_or(interrupted, |(_, completed)| {
+                    completed.output.rendered_summary()
+                });
             let reply = ChatCompletionRequestToolMessageArgs::default()
                 .content(content)
                 .tool_call_id(call.call_id)

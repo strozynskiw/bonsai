@@ -14,6 +14,14 @@ use crate::interaction::InteractionService;
 use crate::permissions::PermissionManager;
 
 fn failing_pre_tool_use_hook(tool_name: &str, on_failure: FailureBehavior) -> Config {
+    pre_tool_use_hook(tool_name, "exit 3", on_failure)
+}
+
+pub(super) fn pre_tool_use_hook(
+    tool_name: &str,
+    command: &str,
+    on_failure: FailureBehavior,
+) -> Config {
     Config {
         hooks: vec![(
             HookDef {
@@ -24,7 +32,7 @@ fn failing_pre_tool_use_hook(tool_name: &str, on_failure: FailureBehavior) -> Co
                     path: None,
                 },
                 action: HookAction::Shell {
-                    command: "exit 3".to_string(),
+                    command: command.to_owned(),
                 },
                 timeout_secs: 5,
                 blocking: true,

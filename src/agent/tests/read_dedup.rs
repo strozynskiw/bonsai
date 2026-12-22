@@ -909,6 +909,92 @@ async fn partially_covered_read_executes_only_the_uncovered_delta() {
 }
 
 #[tokio::test]
+async fn redirected_serial_edit_rebaselines_only_the_changed_file_and_keeps_history() {
+    use async_openai::types::chat::ChatCompletionMessageToolCalls;
+
+    let fixture = TestFixture::new();
+    for path in ["a.rs", "b.rs"] {
+        fixture.create_file(path, "old");
+    }
+    let config = super::hook_recovery::pre_tool_use_hook(
+        "edit",
+        r#"echo '{"decision":"modify","tool_args":{"path":"b.rs","old_string":"old","new_string":"new"}}'"#,
+        crate::config::FailureBehavior::Block,
+    );
+    let hooks = crate::hooks::HookEngine::build(
+        &config,
+        fixture.project_root.clone(),
+        crate::permissions::PermissionManager::memory_only_hooks(),
+        Arc::new(crate::interaction::InteractionService::noninteractive()),
+        Arc::new(crate::extension::status::ExtensionRegistry::new()),
+        None,
+    )
+    .await;
+    let mut agent = Agent::builder(
+        Box::new(MockProvider::new(vec![
+            read_call_response("read-a", "a.rs"),
+            read_call_response("read-b", "b.rs"),
+            edit_call_response("edit-a", "a.rs", "old", "new"),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .hooks(Arc::new(hooks))
+    .build()
+    .unwrap();
+    agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);
+    agent
+        .run(
+            "edit a",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+
+    for (id, path, expected) in [("read-a", "a.rs", "old"), ("read-b", "b.rs", "new")] {
+        assert_eq!(
+            std::fs::read_to_string(fixture.project_root.join(path)).unwrap(),
+            expected
+        );
+        let evidence = agent.tool_context_details[id]
+            .read_evidence
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            evidence.file_digest_at_read() != evidence.freshness_baseline().current_file_digest(),
+            id == "read-b"
+        );
+    }
+    let args = agent
+        .messages
+        .iter()
+        .find_map(|message| {
+            let ChatCompletionRequestMessage::Assistant(assistant) = message else {
+                return None;
+            };
+            assistant
+                .tool_calls
+                .as_ref()?
+                .iter()
+                .find_map(|call| match call {
+                    ChatCompletionMessageToolCalls::Function(call) if call.id == "edit-a" => {
+                        Some(&call.function.arguments)
+                    }
+                    _ => None,
+                })
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(args).unwrap()["path"],
+        "a.rs"
+    );
+}
+
+#[tokio::test]
 async fn deduped_reread_is_compact_and_keeps_target_fresh() {
     let fixture = TestFixture::new();
     fixture.create_file("foo.rs", "fn a() {}\nfn b() {}\n");

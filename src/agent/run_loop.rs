@@ -738,12 +738,10 @@ impl Agent {
             sink.tool_started(&call.id, &call.name, &call.arguments);
         }
         let mut skipped_rust_edits = Vec::new();
-        for (tool_call, result, status) in skipped_tool_results(skipped_calls, reason) {
-            report_tool_completion(sink, &tool_call, &result, status);
+        for completed in skipped_tool_results(skipped_calls, reason) {
+            completed.report(sink);
             self.apply_tool_result(
-                tool_call,
-                result,
-                status,
+                completed,
                 sink,
                 ToolResultBatchContext {
                     deferred,
@@ -1011,7 +1009,7 @@ impl Agent {
         interrupted_mid_tools: &mut bool,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
-    ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
+    ) -> Vec<ToolCallResult> {
         let BatchContext {
             tool_registry,
             sink,
@@ -1033,9 +1031,15 @@ impl Agent {
         } else {
             // A delegation nests another complete agent on this task. Keep the
             // batch future off the parent stack and bound its recursive type.
+            let mutation_scope = matches!(batch.as_slice(), [call] if is_mutation_tool(&call.name))
+                .then(|| tools::MutationScope {
+                    root: self.project_root.clone(),
+                    hub: self.lsp_hub.clone(),
+                });
             self.run_tool_batch(
                 batch,
                 &ToolCallEnv {
+                    mutation_scope,
                     background_wakes: self.background_wakes.clone(),
                     tool_registry: tool_registry.clone(),
                     tool_rejections: tool_rejections.clone(),
@@ -1095,7 +1099,7 @@ impl Agent {
     fn record_batch_width(
         &mut self,
         inspection_turn_index: Option<usize>,
-        results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+        results: &[ToolCallResult],
     ) {
         if let Some(diagnostics) = inspection_turn_index
             .and_then(|index| self.usage.turns_mut().get_mut(index))
@@ -1104,9 +1108,9 @@ impl Agent {
             diagnostics.actual_widths.push(
                 results
                     .iter()
-                    .filter(|(_, _, status)| {
+                    .filter(|completed| {
                         matches!(
-                            status,
+                            completed.status,
                             crate::output::ToolExecutionStatus::Succeeded
                                 | crate::output::ToolExecutionStatus::Failed
                                 | crate::output::ToolExecutionStatus::Started
@@ -1376,7 +1380,7 @@ impl Agent {
     /// context update. Returns the wait reason when a tool entered a peer wait.
     async fn apply_batch_results(
         &mut self,
-        mut results: Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)>,
+        mut results: Vec<ToolCallResult>,
         baselines: BatchBaselines,
         deferred: &mut DeferredTurnMessages,
         outcome: &mut ToolExecutionOutcome,
@@ -1404,33 +1408,44 @@ impl Agent {
         // hottest path in a turn on long conversations.
         let mut successful_rust_edits = Vec::new();
         let observation_start = outcome.tool_observations.len();
-        let batch_wait_reason = results.iter().find_map(|(_, result, status)| {
-            if status.is_success()
-                && let ToolOutput::WaitStarted { reason, .. } = result
-            {
-                Some(reason.clone())
-            } else {
-                None
-            }
-        });
+        let batch_wait_reason = results.iter().find_map(
+            |ToolCallResult {
+                 output: result,
+                 status,
+                 ..
+             }| {
+                if status.is_success()
+                    && let ToolOutput::WaitStarted { reason, .. } = result
+                {
+                    Some(reason.clone())
+                } else {
+                    None
+                }
+            },
+        );
         self.attach_detached_subagents(&results, launch_group_id.as_deref());
-        for (tool_call, result, status) in results {
-            let mut observation = ToolCallObservation::new(&tool_call, status);
+        let mut diagnostic = baselines.diagnostic;
+        for mut completed in results {
+            if let Some(refreshed) = completed.targets.diagnostics.take() {
+                diagnostic = Some(*refreshed);
+            }
+            let tool_call = &completed.call;
+            let result = &completed.output;
+            let status = completed.status;
+            let mut observation = ToolCallObservation::new(tool_call, status);
             let effect_policy = tool_registry
                 .get(&tool_call.name)
                 .map(|tool| tool.effect_policy());
-            observation.observe_result(&result, effect_policy);
+            observation.observe_result(result, effect_policy);
             if todo_resolution && tool_call.name == "todowrite" && status.is_success() {
                 observation.mark_progress("todo item resolved");
             }
             outcome.tool_observations.push(observation);
-            if let ToolOutput::SubagentStarted { subtask_id, .. } = &result {
+            if let ToolOutput::SubagentStarted { subtask_id, .. } = result {
                 outcome.detached_subagent_ids.push(subtask_id.clone());
             }
             self.apply_tool_result(
-                tool_call,
-                result,
-                status,
+                completed,
                 sink,
                 ToolResultBatchContext {
                     deferred,
@@ -1446,14 +1461,14 @@ impl Agent {
             &mut successful_rust_edits,
         )
         .await;
-        self.inject_new_lsp_diagnostics(baselines.diagnostic, &successful_rust_edits, sink)
+        self.inject_new_lsp_diagnostics(diagnostic, &successful_rust_edits, sink)
             .await;
         self.emit_context_updated(sink);
         Ok(batch_wait_reason)
     }
     async fn refine_batch_delegations(
         &self,
-        results: &mut [(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+        results: &mut [ToolCallResult],
         baseline: Option<WorktreeSnapshot>,
     ) {
         // A write-capable delegated agent reports an unscoped capability.
@@ -1470,15 +1485,16 @@ impl Agent {
         }
     }
 
-    fn attach_detached_subagents(
-        &self,
-        results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
-        launch_group_id: Option<&str>,
-    ) {
+    fn attach_detached_subagents(&self, results: &[ToolCallResult], launch_group_id: Option<&str>) {
         let Some(runner) = &self.subagent_runner else {
             return;
         };
-        for (call, result, _) in results {
+        for ToolCallResult {
+            call,
+            output: result,
+            ..
+        } in results
+        {
             if let ToolOutput::SubagentStarted { subtask_id, .. } = result {
                 let _ = runner.subagents().attach_tool_call_in_group(
                     subtask_id.as_str(),
@@ -2072,7 +2088,7 @@ fn completed_tool_workspace_effect(
 }
 
 fn refine_delegated_workspace_effects(
-    results: &mut [(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+    results: &mut [ToolCallResult],
     observed_paths: Option<&[String]>,
 ) {
     let Some(observed_paths) = observed_paths else {
@@ -2080,7 +2096,7 @@ fn refine_delegated_workspace_effects(
     };
     let mut unscoped = results
         .iter_mut()
-        .filter(|(_, result, _)| {
+        .filter(|ToolCallResult { output: result, .. }| {
             matches!(
                 result.workspace_effect(),
                 Some(crate::tool::ToolWorkspaceEffect::Unscoped)
@@ -2093,7 +2109,7 @@ fn refine_delegated_workspace_effects(
         } else {
             crate::tool::ToolWorkspaceEffect::WindowMutation(observed_paths.to_vec())
         };
-        unscoped[0].1.set_workspace_effect(effect);
+        unscoped[0].output.set_workspace_effect(effect);
     }
 }
 

@@ -17,16 +17,7 @@ impl Agent {
         if raw_rust_paths.is_empty() {
             return None;
         }
-        let mut existing = Vec::new();
-        for raw_path in raw_rust_paths {
-            if let Ok(path) = hub.resolve_existing_project_file(&raw_path, "diagnose edits") {
-                existing.push(path);
-            }
-        }
-        if existing.is_empty() {
-            return Some(crate::lsp::DiagnosticSnapshot::default());
-        }
-        match hub.error_snapshot_for_files(&existing).await {
+        match Self::diagnostic_baseline_for_paths(hub, &raw_rust_paths).await {
             Ok(snapshot) => Some(snapshot),
             Err(err) => {
                 tracing::debug!(error = %err, "failed to capture LSP diagnostics baseline");
@@ -35,22 +26,44 @@ impl Agent {
         }
     }
 
+    pub(super) async fn diagnostic_baseline_for_paths(
+        hub: &LspHub,
+        paths: &[String],
+    ) -> anyhow::Result<crate::lsp::DiagnosticSnapshot> {
+        let existing = paths
+            .iter()
+            .filter(|path| path_has_extension(path, "rs"))
+            .filter_map(|path| {
+                hub.resolve_existing_project_file(path, "diagnose edits")
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+        if existing.is_empty() {
+            return Ok(crate::lsp::DiagnosticSnapshot::default());
+        }
+        Ok(hub.error_snapshot_for_files(&existing).await?)
+    }
+
     /// The existing `.rs` files a successful mutation call touched, resolved to
     /// project paths for LSP diagnostics. Returns 0 or 1 for write/edit and any
     /// number for a multi-file `apply_patch`.
-    pub(super) async fn resolve_rust_mutation_paths(&self, tool_call: &ToolCall) -> Vec<PathBuf> {
+    pub(super) fn resolve_rust_mutation_paths(
+        &self,
+        call_id: &str,
+        paths: &[String],
+    ) -> Vec<PathBuf> {
         let Some(hub) = self.lsp_hub.as_ref() else {
             return Vec::new();
         };
-        mutation_paths(tool_call)
-            .into_iter()
+        paths
+            .iter()
             .filter(|path| path_has_extension(path, "rs"))
             .filter_map(|raw_path| {
-                match hub.resolve_existing_project_file(&raw_path, "diagnose edits") {
+                match hub.resolve_existing_project_file(raw_path, "diagnose edits") {
                     Ok(path) => Some(path),
                     Err(err) => {
                         tracing::debug!(
-                            tool_call_id = %tool_call.id,
+                            tool_call_id = %call_id,
                             path = %raw_path,
                             error = %err,
                             "failed to resolve edited Rust path for LSP diagnostics"
@@ -62,19 +75,12 @@ impl Agent {
             .collect()
     }
 
-    /// The `mutation_paths` of a call, normalized project-relative so they can
-    /// scope the self-review diff (git pathspecs and untracked listings are
-    /// repo-relative). A path that fails to normalize is kept raw — git simply
-    /// won't match it, so the file drops out of the scoped diff rather than
-    /// widening the review; the failure is logged so development builds surface
-    /// inconsistent mutation paths. A deletion-only `apply_patch` yields no
-    /// paths at all, which marks the mutation unscoped and reviews the full diff
-    /// — the deletion still gets seen.
-    pub(super) fn project_relative_mutation_paths(&self, tool_call: &ToolCall) -> Vec<String> {
-        mutation_paths(tool_call)
-            .into_iter()
+    /// Keep deletion and move sources in the review even when the file is gone.
+    pub(super) fn project_relative_mutation_paths(&self, paths: &[String]) -> Vec<String> {
+        paths
+            .iter()
             .map(|raw| {
-                let path = Path::new(&raw);
+                let path = Path::new(raw);
                 match path.strip_prefix(&self.project_root) {
                     Ok(relative) => relative.to_string_lossy().into_owned(),
                     Err(err) => {
@@ -84,7 +90,7 @@ impl Agent {
                             error = %err,
                             "failed to normalize mutation path for scoped self-review diff"
                         );
-                        raw
+                        raw.clone()
                     }
                 }
             })
@@ -102,13 +108,13 @@ impl Agent {
     /// to mark `Deleted`.
     pub(in crate::agent) async fn rebaseline_read_evidence_for_mutation(
         &mut self,
-        tool_call: &ToolCall,
+        paths: &[String],
     ) {
-        let mutated: Vec<PathBuf> = mutation_paths(tool_call)
-            .into_iter()
+        let mutated: Vec<PathBuf> = paths
+            .iter()
             .filter_map(|raw| {
                 crate::tool::ProjectPathResolver::new(&self.project_root)
-                    .resolve_existing(&raw)
+                    .resolve_existing(raw)
                     .ok()
                     .map(|resolved| resolved.canonical_path().to_path_buf())
             })

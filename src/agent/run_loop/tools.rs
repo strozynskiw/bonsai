@@ -1,7 +1,6 @@
 //! Tool-batch orchestration and individual tool-call execution for the agent
 //! run loop.
 
-use super::settlement::ToolCallResult;
 use super::*;
 use futures::FutureExt;
 
@@ -21,6 +20,7 @@ pub(super) struct ToolCallEnv {
     pub(super) background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
     pub(super) tool_registry: Arc<ToolRegistry>,
     pub(super) tool_rejections: ToolRejections,
+    pub(super) mutation_scope: Option<MutationScope>,
     pub(super) sink: SharedSink,
     pub(super) cancellation_token: CancellationToken,
     pub(super) delegation_cancellation: Option<CancellationToken>,
@@ -31,7 +31,15 @@ pub(super) struct ToolCallEnv {
     pub(super) timing: crate::timing::SharedTimingLedger,
 }
 
+/// A serialized mutation may be redirected within its preflighted scope.
+#[derive(Clone)]
+pub(super) struct MutationScope {
+    pub(super) root: PathBuf,
+    pub(super) hub: Option<Arc<LspHub>>,
+}
+
 struct PreparedTool {
+    targets: MutationTargets,
     tool: Arc<dyn crate::tool::Tool>,
     hook_name: String,
     args: serde_json::Value,
@@ -57,9 +65,11 @@ impl Agent {
             _ = preparation.cancelled() => Err(Box::new(CallStop::interrupted().into_outcome())),
             prepared = Self::prepare_tool_execution(&env, &tool_call, batch_is_parallel) => prepared,
         };
+        let mut targets = MutationTargets::default();
         let (mut result, status) = match prepared {
             Err(outcome) => *outcome,
             Ok(PreparedTool {
+                targets: prepared_targets,
                 tool,
                 hook_name,
                 args,
@@ -98,6 +108,9 @@ impl Agent {
                     _ = cancellation.cancelled() => {},
                     () = run_post_tool_hook(&env.hooks, &env.sink, &hook_name, &mut result) => {},
                 }
+                if status.is_success() {
+                    targets = prepared_targets;
+                }
                 (result, status)
             }
         };
@@ -109,7 +122,12 @@ impl Agent {
         // `ToolOutput::sanitize_for_context`).
         result.sanitize_for_context();
 
-        (tool_call, result, status)
+        ToolCallResult {
+            call: tool_call,
+            output: result,
+            status,
+            targets,
+        }
     }
 
     async fn prepare_tool_execution(
@@ -192,7 +210,11 @@ impl Agent {
                 crate::output::ToolExecutionStatus::Skipped,
             )));
         }
+        let targets = mutation_targets(tool_call, &args, env.mutation_scope.as_ref())
+            .await
+            .map_err(|stop| Box::new(stop.into_outcome()))?;
         Ok(PreparedTool {
+            targets,
             tool,
             hook_name,
             args,
@@ -271,10 +293,60 @@ impl Agent {
     }
 }
 
+pub(super) async fn mutation_targets(
+    call: &ToolCall,
+    args: &serde_json::Value,
+    scope: Option<&MutationScope>,
+) -> Result<MutationTargets, CallStop> {
+    let paths = match call.name.as_str() {
+        "apply_patch" => crate::tool::patch_target_paths(args),
+        "write" | "edit" => path_arg(args).map(str::to_owned).into_iter().collect(),
+        _ => return Ok(MutationTargets::default()),
+    };
+    let requested = scoped_instruction_paths(call);
+    let mut targets = MutationTargets {
+        paths,
+        diagnostics: None,
+    };
+    if requested == targets.paths {
+        return Ok(targets);
+    }
+
+    // Only the original directories have had their scoped instructions
+    // admitted. A different scope requires a new turn before writing.
+    let replan = || {
+        CallStop {
+        message: "Mutation targets changed outside preflight coverage. Retry with the effective paths so steering and diagnostics can be checked.".to_owned(),
+        status: crate::output::ToolExecutionStatus::Skipped,
+    }
+    };
+    let scope = scope.ok_or_else(replan)?;
+    let checked = requested
+        .iter()
+        .filter_map(|path| scoped_target_dir(&scope.root, path))
+        .collect::<HashSet<_>>();
+    if targets
+        .paths
+        .iter()
+        .any(|path| scoped_target_dir(&scope.root, path).is_none_or(|dir| !checked.contains(&dir)))
+    {
+        return Err(replan());
+    }
+    if let Some(hub) = &scope.hub {
+        let baseline = Agent::diagnostic_baseline_for_paths(hub, &targets.paths)
+            .await.map_err(|err| CallStop {
+                message: format!("Cannot refresh diagnostics for rewritten targets: {err}. Retry with the effective paths."),
+                status: crate::output::ToolExecutionStatus::Skipped,
+            })?;
+        targets.diagnostics = Some(Box::new(baseline));
+    }
+    Ok(targets)
+}
+
 /// A call that ends before or instead of a normal execution: the text the
 /// model sees and the status it is reported with.
 #[derive(Debug)]
-struct CallStop {
+pub(super) struct CallStop {
     message: String,
     status: crate::output::ToolExecutionStatus,
 }
