@@ -1,10 +1,11 @@
 //! Idle command handlers selected by the central command registry.
 
 use super::*;
+use crate::commands::actions::IdleAction;
 use crate::tui::event::{ContextAction, ModalAction};
 
 /// Event-loop resources for one admitted idle command.
-pub(crate) struct IdleContext<'a, 'state> {
+pub(super) struct IdleContext<'a, 'state> {
     pub(super) input: &'a str,
     pub(super) argument: &'a str,
     pub(super) app: &'a mut AppState,
@@ -20,12 +21,48 @@ impl std::fmt::Debug for IdleContext<'_, '_> {
 }
 
 /// A local future borrowing the event loop.
-pub(crate) type CommandFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
-/// A registered idle command implementation.
-pub(crate) type IdleHandler = for<'a, 'state> fn(IdleContext<'a, 'state>) -> CommandFuture<'a>;
+type CommandFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+pub(super) fn execute<'a, 'state>(
+    action: IdleAction,
+    context: IdleContext<'a, 'state>,
+) -> CommandFuture<'a> {
+    match action {
+        IdleAction::AgentBrowser => agent_browser(context),
+        IdleAction::AgentComposer => agent_composer(context),
+        IdleAction::Autonomy => autonomy(context),
+        IdleAction::Build => build(context),
+        IdleAction::Commit => commit(context),
+        IdleAction::ContinuePlan => continue_plan(context),
+        IdleAction::Ctx => ctx(context),
+        IdleAction::Episodes => episodes(context),
+        IdleAction::ExternalReview => external_review(context),
+        IdleAction::Init => init(context),
+        IdleAction::InitWithArgs => init_with_args(context),
+        IdleAction::Mode => mode(context),
+        IdleAction::Model => model(context),
+        IdleAction::Persistence => persistence(context),
+        IdleAction::Providers => providers(context),
+        IdleAction::PullRequest => pull_request(context),
+        IdleAction::Pure => pure(context),
+        IdleAction::Retry => retry(context),
+        IdleAction::Review => review(context),
+        IdleAction::Rewind => rewind(context),
+        IdleAction::Sandbox => sandbox(context),
+        IdleAction::SecurityReview => security_review(context),
+        IdleAction::SelfReview => self_review(context),
+        IdleAction::Serenity => serenity(context),
+        IdleAction::Settings => settings(context),
+        IdleAction::Skills => skills(context),
+        IdleAction::Smol => smol(context),
+        IdleAction::Start => start(context),
+        IdleAction::Test => test(context),
+        IdleAction::Theme => theme(context),
+        IdleAction::Wizard => wizard(context),
+    }
+}
 
 /// Execute the registered theme command.
-pub(crate) fn theme<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn theme<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             argument,
@@ -49,7 +86,7 @@ pub(crate) fn theme<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered start command.
-pub(crate) fn start<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn start<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, deps, .. } = context;
 
@@ -58,7 +95,7 @@ pub(crate) fn start<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered continue command.
-pub(crate) fn continue_plan<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn continue_plan<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -79,7 +116,7 @@ pub(crate) fn continue_plan<'a, 'state>(context: IdleContext<'a, 'state>) -> Com
 }
 
 /// Execute the registered test command.
-pub(crate) fn test<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn test<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -97,7 +134,7 @@ pub(crate) fn test<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered build command.
-pub(crate) fn build<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn build<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -115,7 +152,7 @@ pub(crate) fn build<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered retry command.
-pub(crate) fn retry<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn retry<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input,
@@ -145,7 +182,7 @@ pub(crate) fn retry<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered commit command.
-pub(crate) fn commit<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn commit<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -156,7 +193,7 @@ pub(crate) fn commit<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered init command.
-pub(crate) fn init<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn init<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -167,7 +204,7 @@ pub(crate) fn init<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered init with args command.
-pub(crate) fn init_with_args<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn init_with_args<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -176,7 +213,7 @@ pub(crate) fn init_with_args<'a, 'state>(context: IdleContext<'a, 'state>) -> Co
 }
 
 /// Execute the registered pull request command.
-pub(crate) fn pull_request<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn pull_request<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -187,7 +224,7 @@ pub(crate) fn pull_request<'a, 'state>(context: IdleContext<'a, 'state>) -> Comm
 }
 
 /// Execute the registered review command.
-pub(crate) fn review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -200,7 +237,7 @@ pub(crate) fn review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFut
 }
 
 /// Run as a cancellable local command, outside the agent's message loop.
-pub(crate) fn external_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn external_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app,
@@ -238,7 +275,7 @@ pub(crate) fn external_review<'a, 'state>(context: IdleContext<'a, 'state>) -> C
 
 #[cfg(unix)]
 /// Execute the registered rewind command.
-pub(crate) fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app,
@@ -275,7 +312,7 @@ pub(crate) fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered security review command.
-pub(crate) fn security_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn security_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app,
@@ -301,7 +338,7 @@ pub(crate) fn security_review<'a, 'state>(context: IdleContext<'a, 'state>) -> C
 }
 
 /// Execute the registered mode command.
-pub(crate) fn mode<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn mode<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -317,7 +354,7 @@ pub(crate) fn mode<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered settings command.
-pub(crate) fn settings<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn settings<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, deps, .. } = context;
 
@@ -333,7 +370,7 @@ pub(crate) fn settings<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered wizard command.
-pub(crate) fn wizard<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn wizard<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -362,7 +399,7 @@ pub(crate) fn wizard<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered providers command.
-pub(crate) fn providers<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn providers<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             argument,
@@ -376,7 +413,7 @@ pub(crate) fn providers<'a, 'state>(context: IdleContext<'a, 'state>) -> Command
 }
 
 /// Execute the registered skills command.
-pub(crate) fn skills<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn skills<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -391,7 +428,7 @@ pub(crate) fn skills<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered agent composer command.
-pub(crate) fn agent_composer<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn agent_composer<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -404,7 +441,7 @@ pub(crate) fn agent_composer<'a, 'state>(context: IdleContext<'a, 'state>) -> Co
 }
 
 /// Execute the registered agent browser command.
-pub(crate) fn agent_browser<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn agent_browser<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -419,7 +456,7 @@ pub(crate) fn agent_browser<'a, 'state>(context: IdleContext<'a, 'state>) -> Com
 }
 
 /// Execute the registered model command.
-pub(crate) fn model<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn model<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, deps, .. } = context;
 
@@ -434,7 +471,7 @@ pub(crate) fn model<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered ctx command.
-pub(crate) fn ctx<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn ctx<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app, tasks, deps, ..
@@ -445,7 +482,7 @@ pub(crate) fn ctx<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture
 }
 
 /// Execute the registered episodes command.
-pub(crate) fn episodes<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn episodes<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext { app, .. } = context;
 
@@ -454,7 +491,7 @@ pub(crate) fn episodes<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered autonomy command.
-pub(crate) fn autonomy<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn autonomy<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -465,7 +502,7 @@ pub(crate) fn autonomy<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered self review command.
-pub(crate) fn self_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn self_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -487,7 +524,7 @@ pub(crate) fn self_review<'a, 'state>(context: IdleContext<'a, 'state>) -> Comma
 }
 
 /// Execute the registered pure command.
-pub(crate) fn pure<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn pure<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -498,7 +535,7 @@ pub(crate) fn pure<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered smol command.
-pub(crate) fn smol<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn smol<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -509,7 +546,7 @@ pub(crate) fn smol<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered serenity command.
-pub(crate) fn serenity<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn serenity<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -520,7 +557,7 @@ pub(crate) fn serenity<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered sandbox command.
-pub(crate) fn sandbox<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn sandbox<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
@@ -531,7 +568,7 @@ pub(crate) fn sandbox<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFu
 }
 
 /// Execute the registered persistence command.
-pub(crate) fn persistence<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+fn persistence<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input,

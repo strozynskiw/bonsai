@@ -1,10 +1,11 @@
 //! Lock-free submit handlers registered on their command declarations.
 
 use super::*;
+use crate::commands::actions::SubmitAction;
 use crate::tui::event::{CoreAction, EffectAction, InputAction, ModalAction, ScrollAction};
 
 /// Resources for a command that can be submitted in any task state.
-pub(crate) struct SubmitContext<'a, 'state> {
+pub(super) struct SubmitContext<'a, 'state> {
     pub(super) input: &'a str,
     pub(super) app: &'a mut AppState,
     pub(super) tasks: &'a mut TaskController,
@@ -22,12 +23,32 @@ impl std::fmt::Debug for SubmitContext<'_, '_> {
 }
 
 /// A submit operation borrowing the event loop for its duration.
-pub(crate) type SubmitFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
-/// A registered handler available before idle/running command routing.
-pub(crate) type SubmitHandler = for<'a, 'state> fn(SubmitContext<'a, 'state>) -> SubmitFuture<'a>;
+type SubmitFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+pub(super) fn execute<'a, 'state>(
+    action: SubmitAction,
+    context: SubmitContext<'a, 'state>,
+) -> SubmitFuture<'a> {
+    match action {
+        SubmitAction::Agents => agents(context),
+        SubmitAction::Bonsai => bonsai(context),
+        SubmitAction::Copy => copy(context),
+        SubmitAction::Goal => goal(context),
+        SubmitAction::Peers => peers(context),
+        SubmitAction::Permissions => permissions(context),
+        SubmitAction::Providers => providers(context),
+        SubmitAction::Questions => questions(context),
+        SubmitAction::Refresh => refresh(context),
+        SubmitAction::Select => select(context),
+        SubmitAction::Skills => skills(context),
+        SubmitAction::Subagents => subagents(context),
+        SubmitAction::Tasks => tasks(context),
+        SubmitAction::Update => update(context),
+        SubmitAction::Usage => usage(context),
+    }
+}
 
 /// Apply the registered `/goal` submit operation.
-pub(crate) fn goal<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn goal<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input,
@@ -49,7 +70,7 @@ pub(crate) fn goal<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFutu
 }
 
 /// Apply the registered `/questions` submit operation.
-pub(crate) fn questions<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn questions<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input, app, deps, ..
@@ -72,7 +93,7 @@ pub(crate) fn questions<'a, 'state>(context: SubmitContext<'a, 'state>) -> Submi
 }
 
 /// Apply the registered `/copy` submit operation.
-pub(crate) fn copy<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn copy<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext { input, app, .. } = context;
         app.handle_copy_command(input);
@@ -83,7 +104,7 @@ pub(crate) fn copy<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFutu
 }
 
 /// Apply the registered `/tasks` submit operation.
-pub(crate) fn tasks<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn tasks<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input, app, deps, ..
@@ -93,7 +114,7 @@ pub(crate) fn tasks<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFut
 }
 
 /// Apply the registered `/subagents` submit operation.
-pub(crate) fn subagents<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn subagents<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input, app, ctx, ..
@@ -110,7 +131,7 @@ pub(crate) fn subagents<'a, 'state>(context: SubmitContext<'a, 'state>) -> Submi
 }
 
 /// Apply the registered `/peers` submit operation.
-pub(crate) fn peers<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn peers<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input, app, ctx, ..
@@ -125,7 +146,7 @@ pub(crate) fn peers<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFut
 }
 
 /// Apply the registered `/refresh` submit operation.
-pub(crate) fn refresh<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn refresh<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input,
@@ -151,7 +172,7 @@ pub(crate) fn refresh<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitF
 }
 
 /// Apply the registered `/usage` submit operation.
-pub(crate) fn usage<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn usage<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input, app, deps, ..
@@ -176,7 +197,7 @@ pub(crate) fn usage<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFut
 }
 
 /// Apply the registered `/bonsai` submit operation.
-pub(crate) fn bonsai<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn bonsai<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext { input, app, .. } = context;
 
@@ -188,7 +209,7 @@ pub(crate) fn bonsai<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFu
 }
 
 /// Apply the registered `/select` submit operation.
-pub(crate) fn select<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn select<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext { input, app, .. } = context;
 
@@ -200,7 +221,7 @@ pub(crate) fn select<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFu
 }
 
 /// Apply the registered `/permissions` submit operation.
-pub(crate) fn permissions<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn permissions<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input,
@@ -227,7 +248,7 @@ pub(crate) fn permissions<'a, 'state>(context: SubmitContext<'a, 'state>) -> Sub
 }
 
 /// Apply the registered `/agents` submit operation.
-pub(crate) fn agents<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn agents<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext { input, app, .. } = context;
 
@@ -245,7 +266,7 @@ pub(crate) fn agents<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFu
 }
 
 /// Apply the registered `/skills` submit operation.
-pub(crate) fn skills<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn skills<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext { input, app, .. } = context;
 
@@ -263,7 +284,7 @@ pub(crate) fn skills<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFu
 }
 
 /// Apply the registered `/update` submit operation.
-pub(crate) fn update<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn update<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input,
@@ -288,7 +309,7 @@ pub(crate) fn update<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFu
 }
 
 /// Apply the registered `/providers` submit operation.
-pub(crate) fn providers<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+fn providers<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
             input, app, deps, ..

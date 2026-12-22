@@ -20,45 +20,45 @@ pub(crate) enum PersistenceCommand<'a> {
 }
 
 /// Pure argument parser declared beside the command's routes.
-pub(crate) type PersistenceParser = for<'a> fn(&'a str) -> PersistenceCommand<'a>;
+pub(super) type PersistenceParser = for<'a> fn(&'a str) -> PersistenceCommand<'a>;
 
 /// Parse `/save` arguments.
-pub(crate) fn save(_argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn save(_argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::SavePlan
 }
 
 /// Parse `/discard` arguments.
-pub(crate) fn discard(_argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn discard(_argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::DiscardPlan
 }
 
 /// Parse `/new-plan` arguments.
-pub(crate) fn new_plan(_argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn new_plan(_argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::NewPlan
 }
 
 /// Parse `/plans` arguments.
-pub(crate) fn plans(_argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn plans(_argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::Plans
 }
 
 /// Parse `/search` arguments.
-pub(crate) fn search(argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn search(argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::Search(argument)
 }
 
 /// Parse `/forget` arguments.
-pub(crate) fn forget(argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn forget(argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::Forget(argument)
 }
 
 /// Parse `/resume` arguments.
-pub(crate) fn resume(argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn resume(argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::Resume(argument)
 }
 
 /// Distinguish plan paths from an explicit session export.
-pub(crate) fn export(argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn export(argument: &str) -> PersistenceCommand<'_> {
     match argument.strip_prefix("session") {
         Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
             PersistenceCommand::ExportSession(rest.trim())
@@ -68,7 +68,7 @@ pub(crate) fn export(argument: &str) -> PersistenceCommand<'_> {
 }
 
 /// Select the diagnostic session list only for the existing `all` spelling.
-pub(crate) fn sessions(argument: &str) -> PersistenceCommand<'_> {
+pub(super) fn sessions(argument: &str) -> PersistenceCommand<'_> {
     if argument == "all" {
         PersistenceCommand::DiagnosticSessions
     } else {

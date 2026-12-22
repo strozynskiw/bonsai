@@ -5,8 +5,9 @@ use crate::tui::event::{ContextAction, CoreAction, InputAction, ModalAction, Scr
 pub(in crate::tui::run) use crate::commands::registry::{
     IdleCommand as IdleSlashCommand, idle_command as idle_slash_command,
 };
-pub(crate) mod busy;
+mod busy;
 mod persistence;
+pub(in crate::tui::run) use crate::commands::PersistenceCommand;
 #[cfg(test)]
 pub(in crate::tui::run) use persistence::open_saved_plan_clean;
 pub(in crate::tui) use persistence::{
@@ -15,8 +16,6 @@ pub(in crate::tui) use persistence::{
     protect_canvas_before_review,
 };
 pub(in crate::tui::run) use persistence::{apply_persistence_command, persistence_command};
-pub(crate) mod persistence_input;
-pub(crate) use persistence_input::PersistenceCommand;
 
 /// `/update`: force a signed-release check + install in a detached background
 /// task and report the outcome to the transcript when it finishes. Works in
@@ -773,13 +772,16 @@ pub(in crate::tui) async fn apply_non_idle_read_only_command(
     deps: PersistenceCommandDeps<'_>,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    if let Some(handler) = crate::commands::registry::busy_read_handler(input) {
-        handler(busy::BusyContext {
-            input,
-            app,
-            deps,
-            state,
-        })
+    if let Some(action) = crate::commands::registry::busy_read_action(input) {
+        busy::execute_read(
+            action,
+            busy::BusyContext {
+                input,
+                app,
+                deps,
+                state,
+            },
+        )
         .await;
     } else {
         open_busy_command_modal(app, input, crate::commands::BusyCommandBehavior::Block);
@@ -806,18 +808,18 @@ async fn apply_non_idle_immediate_command(
     yolo_mode: &YoloMode,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    if let Some(handler) = crate::commands::registry::busy_immediate_handler(input) {
-        handler
-            .execute(
-                busy::BusyContext {
-                    input,
-                    app,
-                    deps,
-                    state,
-                },
-                yolo_mode,
-            )
-            .await;
+    if let Some(action) = crate::commands::registry::busy_immediate_action(input) {
+        busy::execute_immediate(
+            action,
+            busy::BusyContext {
+                input,
+                app,
+                deps,
+                state,
+            },
+            yolo_mode,
+        )
+        .await;
     } else {
         let command_name = slash_command_name(input).unwrap_or_default();
         push_command_message(

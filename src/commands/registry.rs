@@ -1,6 +1,9 @@
 //! Built-in slash-command declarations shared by discovery and dispatch.
 use super::handlers::common::{self, SharedCommandHandler};
-use crate::tui::run::{busy_commands, idle_commands, persistence_input, submit_commands};
+use super::{
+    actions::{BusyReadAction, IdleAction, ImmediateAction, SubmitAction},
+    persistence_input,
+};
 
 /// One advertised command, its compatibility aliases and shared execution policy.
 #[derive(Debug)]
@@ -12,8 +15,8 @@ pub(crate) struct CommandSpec {
     pub(crate) aliases: &'static [&'static str],
     submit: Option<SubmitRoute>,
     idle: &'static [IdleRoute],
-    busy_read: Option<busy_commands::BusyHandler>,
-    busy_immediate: Option<busy_commands::ImmediateHandler>,
+    busy_read: Option<BusyReadAction>,
+    busy_immediate: Option<ImmediateAction>,
     persistence: Option<persistence_input::PersistenceParser>,
     execution: CommandExecution,
 }
@@ -69,8 +72,8 @@ impl CommandSpec {
 
 /// What a slash command may do while the agent is mid-run. This is the single
 /// declared source of truth for non-idle command behavior: the running
-/// composer dispatcher (`tui::run::commands::handle_running_slash_command`)
-/// and the busy-command modal (`tui::runtime_actions::submit_busy_command`)
+/// composer dispatcher (`handle_running_slash_command`)
+/// and the busy-command modal (`submit_busy_command`)
 /// both route through [`super::metadata::busy_behavior_for`] and share one pair of executors,
 /// so the same input can never behave differently depending on which path
 /// catches it. Idle-only capabilities (e.g. `/ctx`'s live preview) stay in the
@@ -134,7 +137,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: tui_only("Use /goal inside the bonsai TUI."),
         submit: Some(SubmitRoute {
             input: SubmitInput::Token,
-            handler: submit_commands::goal,
+            action: SubmitAction::Goal,
         }),
         idle: &[],
         busy_read: None,
@@ -153,7 +156,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: tui_only_no_args("Use /questions inside the bonsai TUI."),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::questions,
+            action: SubmitAction::Questions,
         }),
         idle: &[],
         busy_read: None,
@@ -172,7 +175,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: None,
         idle: &[],
-        busy_read: Some(busy_commands::help),
+        busy_read: Some(BusyReadAction::Help),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -188,7 +191,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: None,
         idle: &[],
-        busy_read: Some(busy_commands::keys),
+        busy_read: Some(BusyReadAction::Keys),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -206,7 +209,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::select,
+            action: SubmitAction::Select,
         }),
         idle: &[],
         busy_read: None,
@@ -226,10 +229,10 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::ctx,
+            action: IdleAction::Ctx,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::ctx),
+        busy_read: Some(BusyReadAction::Ctx),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -248,10 +251,10 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::episodes,
+            action: IdleAction::Episodes,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::episodes),
+        busy_read: Some(BusyReadAction::Episodes),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -269,7 +272,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::rewind,
+            action: IdleAction::Rewind,
             work: IdleWork::Local,
         }],
         busy_read: None,
@@ -288,7 +291,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: None,
         idle: &[],
-        busy_read: Some(busy_commands::perf),
+        busy_read: Some(BusyReadAction::Perf),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -317,7 +320,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: tui_only_no_args("/usage is a TUI dashboard — run it inside the bonsai TUI."),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::usage,
+            action: SubmitAction::Usage,
         }),
         idle: &[],
         busy_read: None,
@@ -353,13 +356,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::autonomy,
+            action: IdleAction::Autonomy,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Autonomy(
-            busy_commands::autonomy,
-        )),
+        busy_immediate: Some(ImmediateAction::Autonomy),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -375,13 +376,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::autonomy,
+            action: IdleAction::Autonomy,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Autonomy(
-            busy_commands::autonomy,
-        )),
+        busy_immediate: Some(ImmediateAction::Autonomy),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -397,13 +396,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::self_review,
+            action: IdleAction::SelfReview,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::self_review),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::self_review,
-        )),
+        busy_read: Some(BusyReadAction::SelfReview),
+        busy_immediate: Some(ImmediateAction::SelfReview),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -419,11 +416,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::pure,
+            action: IdleAction::Pure,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::pure),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(busy_commands::pure)),
+        busy_read: Some(BusyReadAction::Pure),
+        busy_immediate: Some(ImmediateAction::Pure),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -439,11 +436,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::smol,
+            action: IdleAction::Smol,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::smol),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(busy_commands::smol)),
+        busy_read: Some(BusyReadAction::Smol),
+        busy_immediate: Some(ImmediateAction::Smol),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -461,13 +458,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::serenity,
+            action: IdleAction::Serenity,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::serenity),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::serenity,
-        )),
+        busy_read: Some(BusyReadAction::Serenity),
+        busy_immediate: Some(ImmediateAction::Serenity),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -482,7 +477,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: tui_only("Permission management is a TUI feature."),
         submit: Some(SubmitRoute {
             input: SubmitInput::Token,
-            handler: submit_commands::permissions,
+            action: SubmitAction::Permissions,
         }),
         idle: &[],
         busy_read: None,
@@ -502,13 +497,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::sandbox,
+            action: IdleAction::Sandbox,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::sandbox),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::sandbox,
-        )),
+        busy_read: Some(BusyReadAction::Sandbox),
+        busy_immediate: Some(ImmediateAction::Sandbox),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -573,7 +566,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::update,
+            action: SubmitAction::Update,
         }),
         idle: &[],
         busy_read: None,
@@ -643,11 +636,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::mode,
+            action: IdleAction::Mode,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(busy_commands::mode)),
+        busy_immediate: Some(ImmediateAction::Mode),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -665,7 +658,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::settings,
+            action: IdleAction::Settings,
             work: IdleWork::Local,
         }],
         busy_read: None,
@@ -684,10 +677,10 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::tasks,
+            action: SubmitAction::Tasks,
         }),
         idle: &[],
-        busy_read: Some(busy_commands::tasks),
+        busy_read: Some(BusyReadAction::Tasks),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -707,12 +700,12 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         idle: &[
             IdleRoute {
                 grammar: IdleGrammar::Exact,
-                handler: idle_commands::init,
+                action: IdleAction::Init,
                 work: IdleWork::Model,
             },
             IdleRoute {
                 grammar: IdleGrammar::Prefix,
-                handler: idle_commands::init_with_args,
+                action: IdleAction::InitWithArgs,
                 work: IdleWork::Local,
             },
         ],
@@ -732,14 +725,14 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::skills,
+            action: SubmitAction::Skills,
         }),
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::skills,
+            action: IdleAction::Skills,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::skills),
+        busy_read: Some(BusyReadAction::Skills),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -771,21 +764,21 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::agents,
+            action: SubmitAction::Agents,
         }),
         idle: &[
             IdleRoute {
                 grammar: IdleGrammar::Exact,
-                handler: idle_commands::agent_browser,
+                action: IdleAction::AgentBrowser,
                 work: IdleWork::Local,
             },
             IdleRoute {
                 grammar: IdleGrammar::ExactSuffix(" new"),
-                handler: idle_commands::agent_composer,
+                action: IdleAction::AgentComposer,
                 work: IdleWork::Local,
             },
         ],
-        busy_read: Some(busy_commands::agents),
+        busy_read: Some(BusyReadAction::Agents),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -802,9 +795,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::remember,
-        )),
+        busy_immediate: Some(ImmediateAction::Remember),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -819,10 +810,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: None,
         idle: &[],
-        busy_read: Some(busy_commands::memory),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::memory_forget,
-        )),
+        busy_read: Some(BusyReadAction::Memory),
+        busy_immediate: Some(ImmediateAction::MemoryForget),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -839,7 +828,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::peers,
+            action: SubmitAction::Peers,
         }),
         idle: &[],
         busy_read: None,
@@ -860,7 +849,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::subagents,
+            action: SubmitAction::Subagents,
         }),
         idle: &[],
         busy_read: None,
@@ -882,7 +871,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::start,
+            action: IdleAction::Start,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -904,7 +893,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::continue_plan,
+            action: IdleAction::ContinuePlan,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -926,7 +915,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::test,
+            action: IdleAction::Test,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -948,7 +937,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::build,
+            action: IdleAction::Build,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -970,7 +959,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::RawWhitespaceArguments,
-            handler: idle_commands::retry,
+            action: IdleAction::Retry,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -990,13 +979,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::save),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1012,13 +999,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::discard),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1034,13 +1019,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::export),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1056,13 +1039,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::plans),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1078,13 +1059,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::persistence),
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_read: Some(BusyReadAction::Persistence),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::sessions),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1100,13 +1079,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::resume),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1122,13 +1099,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::forget),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1144,13 +1119,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::search),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1166,9 +1139,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::authorize,
-        )),
+        busy_immediate: Some(ImmediateAction::Authorize),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1200,10 +1171,10 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::model,
+            action: IdleAction::Model,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::model),
+        busy_read: Some(BusyReadAction::Model),
         busy_immediate: None,
         persistence: None,
         aliases: &["/models"],
@@ -1219,7 +1190,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::refresh,
+            action: SubmitAction::Refresh,
         }),
         idle: &[],
         busy_read: None,
@@ -1238,14 +1209,14 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         surface: both(),
         submit: Some(SubmitRoute {
             input: SubmitInput::Token,
-            handler: submit_commands::providers,
+            action: SubmitAction::Providers,
         }),
         idle: &[IdleRoute {
             grammar: IdleGrammar::RawSpaceArguments,
-            handler: idle_commands::providers,
+            action: IdleAction::Providers,
             work: IdleWork::Local,
         }],
-        busy_read: Some(busy_commands::providers),
+        busy_read: Some(BusyReadAction::Providers),
         busy_immediate: None,
         persistence: None,
         aliases: &[],
@@ -1264,7 +1235,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::RawSpaceArguments,
-            handler: idle_commands::wizard,
+            action: IdleAction::Wizard,
             work: IdleWork::Local,
         }],
         busy_read: None,
@@ -1300,13 +1271,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            handler: idle_commands::persistence,
+            action: IdleAction::Persistence,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::persistence,
-        )),
+        busy_immediate: Some(ImmediateAction::Persistence),
         persistence: Some(persistence_input::new_plan),
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1339,7 +1308,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Token,
-            handler: submit_commands::copy,
+            action: SubmitAction::Copy,
         }),
         idle: &[],
         busy_read: None,
@@ -1361,7 +1330,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::commit,
+            action: IdleAction::Commit,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -1383,7 +1352,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::pull_request,
+            action: IdleAction::PullRequest,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -1406,19 +1375,17 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         idle: &[
             IdleRoute {
                 grammar: IdleGrammar::Exact,
-                handler: idle_commands::review,
+                action: IdleAction::Review,
                 work: IdleWork::Model,
             },
             IdleRoute {
                 grammar: IdleGrammar::TrimmedArguments,
-                handler: idle_commands::external_review,
+                action: IdleAction::ExternalReview,
                 work: IdleWork::Local,
             },
         ],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::review,
-        )),
+        busy_immediate: Some(ImmediateAction::Review),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1436,7 +1403,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            handler: idle_commands::security_review,
+            action: IdleAction::SecurityReview,
             work: IdleWork::Model,
         }],
         busy_read: None,
@@ -1456,13 +1423,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::TrimmedArguments,
-            handler: idle_commands::theme,
+            action: IdleAction::Theme,
             work: IdleWork::Local,
         }],
         busy_read: None,
-        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
-            busy_commands::theme,
-        )),
+        busy_immediate: Some(ImmediateAction::Theme),
         persistence: None,
         aliases: &[],
         execution: CommandExecution::Handler {
@@ -1479,7 +1444,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
-            handler: submit_commands::bonsai,
+            action: SubmitAction::Bonsai,
         }),
         idle: &[],
         busy_read: None,
@@ -1573,7 +1538,7 @@ pub(in crate::commands) fn namespace_busy(input: &str) -> Option<BusyCommandBeha
 #[derive(Debug)]
 struct SubmitRoute {
     input: SubmitInput,
-    handler: submit_commands::SubmitHandler,
+    action: SubmitAction,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1595,19 +1560,19 @@ impl SubmitRoute {
 }
 
 /// Select the any-state TUI handler using the command's declared input grammar.
-pub(crate) fn submit_handler(input: &str) -> Option<submit_commands::SubmitHandler> {
+pub(crate) fn submit_action(input: &str) -> Option<SubmitAction> {
     COMMANDS.iter().find_map(|spec| {
         let route = spec.submit.as_ref()?;
-        route.accepts(spec, input).then_some(route.handler)
+        route.accepts(spec, input).then_some(route.action)
     })
 }
 
-/// A selected idle command, retaining its registered handler and parsed argument.
+/// A selected idle command, retaining its registered action and parsed argument.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IdleCommand<'a> {
     pub(crate) name: &'static str,
     pub(crate) argument: &'a str,
-    pub(crate) handler: idle_commands::IdleHandler,
+    pub(crate) action: IdleAction,
     work: IdleWork,
 }
 
@@ -1627,7 +1592,7 @@ enum IdleWork {
 #[derive(Debug)]
 struct IdleRoute {
     grammar: IdleGrammar,
-    handler: idle_commands::IdleHandler,
+    action: IdleAction,
     work: IdleWork,
 }
 
@@ -1703,7 +1668,7 @@ pub(crate) fn idle_command(input: &str) -> Option<IdleCommand<'_>> {
                 selected = Some(IdleCommand {
                     name: spec.name,
                     argument,
-                    handler: route.handler,
+                    action: route.action,
                     work: route.work,
                 });
             }
@@ -1713,14 +1678,14 @@ pub(crate) fn idle_command(input: &str) -> Option<IdleCommand<'_>> {
 }
 
 /// Select the cached/lock-free executor using the same aliases as shared dispatch.
-pub(crate) fn busy_read_handler(input: &str) -> Option<busy_commands::BusyHandler> {
+pub(crate) fn busy_read_action(input: &str) -> Option<BusyReadAction> {
     dispatch_spec(input.split_whitespace().next()?)?
         .resolved()?
         .busy_read
 }
 
 /// Select the immediate executor and its declared autonomy capability.
-pub(crate) fn busy_immediate_handler(input: &str) -> Option<busy_commands::ImmediateHandler> {
+pub(crate) fn busy_immediate_action(input: &str) -> Option<ImmediateAction> {
     dispatch_spec(input.split_whitespace().next()?)?
         .resolved()?
         .busy_immediate
@@ -1748,6 +1713,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
+        assert_eq!(COMMANDS.len(), 68);
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {
@@ -1773,6 +1739,8 @@ mod tests {
     }
     #[test]
     fn submit_routes_preserve_any_state_argument_and_case_boundaries() {
+        assert_eq!(submit_action("/goal status"), Some(SubmitAction::Goal));
+        assert_eq!(submit_action("/questions extra"), None);
         for input in [
             "/goal",
             "/goal pause",
@@ -1785,7 +1753,7 @@ mod tests {
             "/providers add custom",
         ] {
             assert!(
-                submit_handler(input).is_some(),
+                submit_action(input).is_some(),
                 "missing submit route: {input}"
             );
         }
@@ -1801,7 +1769,7 @@ mod tests {
             "hello world",
         ] {
             assert!(
-                submit_handler(input).is_none(),
+                submit_action(input).is_none(),
                 "unexpected submit route: {input}"
             );
         }
@@ -1822,6 +1790,21 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn persistence_arguments_stay_borrowed_and_respect_token_boundaries() {
+        use super::persistence_input::PersistenceCommand::*;
+        for (input, expected) in [
+            ("/export session", ExportSession("")),
+            ("/export session.txt", ExportPlan("session.txt")),
+            ("/export session  path --json", ExportSession("path --json")),
+            ("/sessions all", DiagnosticSessions),
+            (" /sessions allx ", Sessions),
+            ("/search  words with  spaces ", Search("words with  spaces")),
+        ] {
+            assert_eq!(persistence_command(input), Some(expected), "{input}");
+        }
+    }
+
     #[test]
     fn idle_grammar_preserves_whitespace_aliases_and_usage_fallbacks() {
         for (input, name, argument, model_work) in [
@@ -1881,6 +1864,7 @@ mod tests {
                     _ => format!("{} argument", spec.name),
                 };
                 let selected = idle_command(&input).unwrap();
+                assert_eq!(selected.action, route.action, "{input}");
                 assert_eq!(selected.name, spec.name, "idle route shadowed: {input}");
                 let matches = COMMANDS
                     .iter()
@@ -1906,7 +1890,7 @@ mod tests {
                     spec.name
                 );
                 assert!(
-                    busy_immediate_handler(spec.name).is_some(),
+                    busy_immediate_action(spec.name).is_some(),
                     "missing persistence busy handler: {}",
                     spec.name
                 );
@@ -1949,11 +1933,11 @@ mod tests {
         for input in inputs {
             match super::super::busy_behavior_for(&input) {
                 BusyCommandBehavior::ReadOnlyNow => assert!(
-                    busy_read_handler(&input).is_some() || submit_handler(&input).is_some(),
+                    busy_read_action(&input).is_some() || submit_action(&input).is_some(),
                     "missing cached/any-state handler: {input}"
                 ),
                 BusyCommandBehavior::RunNow => assert!(
-                    busy_immediate_handler(&input).is_some() || submit_handler(&input).is_some(),
+                    busy_immediate_action(&input).is_some() || submit_action(&input).is_some(),
                     "missing immediate/any-state handler: {input}"
                 ),
                 BusyCommandBehavior::DeferUntilIdle | BusyCommandBehavior::Block => {}

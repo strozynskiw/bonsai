@@ -3667,7 +3667,6 @@ mod driver;
 mod scroll;
 mod shutdown;
 mod slash;
-pub(crate) use slash::{idle as idle_commands, submit as submit_commands};
 
 #[cfg(test)]
 use shutdown::drain_background_spawns;

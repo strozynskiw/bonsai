@@ -14,6 +14,7 @@ mod handlers {
     pub(super) mod common;
     pub(super) mod headless;
 }
+pub(crate) mod actions;
 mod authorize;
 mod autonomy;
 pub(crate) mod bug;
@@ -25,6 +26,8 @@ pub(crate) mod memory;
 pub(crate) mod metadata;
 pub(crate) mod model_switch;
 pub(crate) mod permissions;
+mod persistence_input;
+pub(crate) use persistence_input::PersistenceCommand;
 pub(crate) mod providers;
 mod providers_manage;
 mod pure;

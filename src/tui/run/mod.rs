@@ -63,8 +63,6 @@ use crate::yolo::YoloMode;
 mod commands;
 mod ctrl_c;
 mod event_loop;
-pub(crate) use commands::{busy as busy_commands, persistence_input};
-pub(crate) use event_loop::{idle_commands, submit_commands};
 mod goal;
 mod persistence;
 mod setup;

@@ -1,10 +1,11 @@
 //! Cached and lock-free busy command handlers registered on CommandSpec.
 
 use super::*;
+use crate::commands::actions::{BusyReadAction, ImmediateAction};
 use crate::tui::event::{ContextAction, ModalAction};
 
 /// Resources that can be used without acquiring the running agent mutex.
-pub(crate) struct BusyContext<'a, 'state> {
+pub(super) struct BusyContext<'a, 'state> {
     pub(super) input: &'a str,
     pub(super) app: &'a mut AppState,
     pub(super) deps: PersistenceCommandDeps<'a>,
@@ -18,36 +19,56 @@ impl std::fmt::Debug for BusyContext<'_, '_> {
 }
 
 /// A local future borrowing the event loop.
-pub(crate) type CommandFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
-/// An implementation needing only cached/lock-free command resources.
-pub(crate) type BusyHandler = for<'a, 'state> fn(BusyContext<'a, 'state>) -> CommandFuture<'a>;
-/// An implementation also needing the live autonomy holder.
-pub(crate) type AutonomyHandler =
-    for<'a, 'state> fn(BusyContext<'a, 'state>, &'a YoloMode) -> CommandFuture<'a>;
-
-/// Required capabilities for an immediate mutation.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ImmediateHandler {
-    Shared(BusyHandler),
-    Autonomy(AutonomyHandler),
+type CommandFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+pub(super) fn execute_read<'a, 'state>(
+    action: BusyReadAction,
+    context: BusyContext<'a, 'state>,
+) -> CommandFuture<'a> {
+    match action {
+        BusyReadAction::Agents => agents(context),
+        BusyReadAction::Ctx => ctx(context),
+        BusyReadAction::Episodes => episodes(context),
+        BusyReadAction::Help => help(context),
+        BusyReadAction::Keys => keys(context),
+        BusyReadAction::Memory => memory(context),
+        BusyReadAction::Model => model(context),
+        BusyReadAction::Perf => perf(context),
+        BusyReadAction::Persistence => persistence(context),
+        BusyReadAction::Providers => providers(context),
+        BusyReadAction::Pure => pure(context),
+        BusyReadAction::Sandbox => sandbox(context),
+        BusyReadAction::SelfReview => self_review(context),
+        BusyReadAction::Serenity => serenity(context),
+        BusyReadAction::Skills => skills(context),
+        BusyReadAction::Smol => smol(context),
+        BusyReadAction::Tasks => tasks(context),
+    }
 }
 
-impl ImmediateHandler {
-    /// Execute with the declared resources, retaining the existing local scheduler.
-    pub(crate) fn execute<'a, 'state>(
-        self,
-        context: BusyContext<'a, 'state>,
-        yolo: &'a YoloMode,
-    ) -> CommandFuture<'a> {
-        match self {
-            Self::Shared(handler) => handler(context),
-            Self::Autonomy(handler) => handler(context, yolo),
-        }
+pub(super) fn execute_immediate<'a, 'state>(
+    action: ImmediateAction,
+    context: BusyContext<'a, 'state>,
+    yolo: &'a YoloMode,
+) -> CommandFuture<'a> {
+    match action {
+        ImmediateAction::Authorize => authorize(context),
+        ImmediateAction::Autonomy => autonomy(context, yolo),
+        ImmediateAction::MemoryForget => memory_forget(context),
+        ImmediateAction::Mode => mode(context),
+        ImmediateAction::Persistence => persistence(context),
+        ImmediateAction::Pure => pure(context),
+        ImmediateAction::Remember => remember(context),
+        ImmediateAction::Review => review(context),
+        ImmediateAction::Sandbox => sandbox(context),
+        ImmediateAction::SelfReview => self_review(context),
+        ImmediateAction::Serenity => serenity(context),
+        ImmediateAction::Smol => smol(context),
+        ImmediateAction::Theme => theme(context),
     }
 }
 
 /// Execute the registered ctx command.
-pub(crate) fn ctx<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn ctx<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -60,7 +81,7 @@ pub(crate) fn ctx<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture
 }
 
 /// Execute the registered episodes command.
-pub(crate) fn episodes<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn episodes<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -73,7 +94,7 @@ pub(crate) fn episodes<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered keys command.
-pub(crate) fn keys<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn keys<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -84,7 +105,7 @@ pub(crate) fn keys<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered help command.
-pub(crate) fn help<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn help<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -95,7 +116,7 @@ pub(crate) fn help<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered perf command.
-pub(crate) fn perf<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn perf<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -104,7 +125,7 @@ pub(crate) fn perf<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered model command.
-pub(crate) fn model<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn model<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, deps, .. } = context;
 
@@ -119,7 +140,7 @@ pub(crate) fn model<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered memory command.
-pub(crate) fn memory<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn memory<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -149,7 +170,7 @@ pub(crate) fn memory<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered sandbox command.
-pub(crate) fn sandbox<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn sandbox<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -160,7 +181,7 @@ pub(crate) fn sandbox<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFu
 }
 
 /// Execute the registered self review command.
-pub(crate) fn self_review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn self_review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -182,7 +203,7 @@ pub(crate) fn self_review<'a, 'state>(context: BusyContext<'a, 'state>) -> Comma
 }
 
 /// Execute the registered smol command.
-pub(crate) fn smol<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn smol<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -193,7 +214,7 @@ pub(crate) fn smol<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered pure command.
-pub(crate) fn pure<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn pure<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -204,7 +225,7 @@ pub(crate) fn pure<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered serenity command.
-pub(crate) fn serenity<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn serenity<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -215,14 +236,14 @@ pub(crate) fn serenity<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered tasks command.
-pub(crate) fn tasks<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn tasks<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let _ = context;
     })
 }
 
 /// Execute the registered agents command.
-pub(crate) fn agents<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn agents<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -237,7 +258,7 @@ pub(crate) fn agents<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered skills command.
-pub(crate) fn skills<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn skills<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -252,7 +273,7 @@ pub(crate) fn skills<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered providers command.
-pub(crate) fn providers<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn providers<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, deps, .. } = context;
 
@@ -279,7 +300,7 @@ pub(crate) fn providers<'a, 'state>(context: BusyContext<'a, 'state>) -> Command
 }
 
 /// Execute the registered persistence command.
-pub(crate) fn persistence<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn persistence<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input,
@@ -296,7 +317,7 @@ pub(crate) fn persistence<'a, 'state>(context: BusyContext<'a, 'state>) -> Comma
 }
 
 /// Execute the registered autonomy command.
-pub(crate) fn autonomy<'a, 'state>(
+fn autonomy<'a, 'state>(
     context: BusyContext<'a, 'state>,
     yolo_mode: &'a YoloMode,
 ) -> CommandFuture<'a> {
@@ -310,7 +331,7 @@ pub(crate) fn autonomy<'a, 'state>(
 }
 
 /// Execute the registered remember command.
-pub(crate) fn remember<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn remember<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -321,7 +342,7 @@ pub(crate) fn remember<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandF
 }
 
 /// Execute the registered memory forget command.
-pub(crate) fn memory_forget<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn memory_forget<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -332,7 +353,7 @@ pub(crate) fn memory_forget<'a, 'state>(context: BusyContext<'a, 'state>) -> Com
 }
 
 /// Execute the registered mode command.
-pub(crate) fn mode<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn mode<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
@@ -346,7 +367,7 @@ pub(crate) fn mode<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutur
 }
 
 /// Execute the registered theme command.
-pub(crate) fn theme<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn theme<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
@@ -363,7 +384,7 @@ pub(crate) fn theme<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFutu
 }
 
 /// Execute the registered review command.
-pub(crate) fn review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, input, .. } = context;
         if input.trim() != "/review" {
@@ -382,7 +403,7 @@ pub(crate) fn review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFut
 }
 
 /// Execute the registered authorize command.
-pub(crate) fn authorize<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+fn authorize<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext { app, .. } = context;
 
