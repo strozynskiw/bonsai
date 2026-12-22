@@ -14,14 +14,14 @@ pub(super) async fn inspection(context: SessionRequest) -> Result<Response> {
     {
         return Ok(response(json!({"inspection":inspection,"live":live})));
     }
-    let saved = api
+    let (_, transcript) = api
         .0
         .storage
-        .load_runtime_session_snapshot(sid)
+        .load_session_export(sid)
         .await
         .map_err(|_| Failure::internal())?
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
-    let inspection = crate::protocol::inspection::find(&saved.transcript, &inspection_id)
+    let inspection = crate::protocol::inspection::find(&transcript, &inspection_id)
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
     Ok(response(json!({"inspection":inspection,"live":false})))
 }
@@ -32,25 +32,29 @@ pub(super) async fn snapshot(context: SessionRequest, req: Request) -> Result<Re
     let session = sid.as_i64();
     let query = req.uri().query().map(str::to_owned);
     let page = page(query.as_deref())?;
+    let limit = page.limit.unwrap_or(100);
     if let Some(controller) = api.0.pool.get(sid)
-        && let Ok((snapshot, _)) = controller.subscribe().await
+        && let Ok(snapshot) = controller
+            .page(|total| {
+                let start = page.start(total, limit);
+                start..start.saturating_add(limit)
+            })
+            .await
         && snapshot.control.session_id == sid
     {
-        let limit = page.limit.unwrap_or(100);
         return Ok(response(contract::snapshot(
             &snapshot,
-            page.start(snapshot.transcript.len(), limit),
+            snapshot.transcript_offset,
             limit,
         )));
     }
     let saved = api
         .0
         .storage
-        .load_runtime_session_snapshot(sid)
+        .load_session_page(sid)
         .await
         .map_err(|_| Failure::internal())?
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
-    let limit = page.limit.unwrap_or(100);
     let start = page.start(saved.transcript.len(), limit);
     let goal = api
         .0

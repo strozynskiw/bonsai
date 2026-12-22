@@ -41,6 +41,22 @@ impl TestStorage {
     }
 }
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Per-database counters shared by the server, HTTP handlers and test harness.
+#[derive(Debug, Default)]
+pub(crate) struct ReadCounts {
+    pub(super) full: AtomicUsize,
+    pub(super) reconciled: AtomicUsize,
+    pub(crate) copied: AtomicUsize,
+}
+
+impl ReadCounts {
+    pub(crate) fn take(&self) -> [usize; 3] {
+        [&self.full, &self.reconciled, &self.copied].map(|count| count.swap(0, Ordering::Relaxed))
+    }
+}
+
 pub(crate) fn usage_turn(
     seq: usize,
     status: crate::agent::UsageTurnStatus,

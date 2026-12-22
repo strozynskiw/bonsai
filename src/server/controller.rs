@@ -315,6 +315,8 @@ pub(crate) struct SessionSnapshot {
     pub(crate) control: ControlSnapshot,
     pub(crate) watermark: u64,
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
+    pub(crate) transcript_total: usize,
+    pub(crate) transcript_offset: usize,
     /// Absolute transcript entry where the current provider attempt began.
     pub(crate) attempt_start: Option<usize>,
     pub(crate) status: Option<String>,
@@ -570,12 +572,12 @@ impl Controller {
         owner: crate::storage::SessionOwnerGuard,
     ) -> Result<Loaded> {
         self.storage.interrupt_abandoned_server_commands(id).await?;
-        let snapshot = self
+        let mut snapshot = self
             .storage
             .load_runtime_session_snapshot(id)
             .await?
             .context("Session disappeared after claim")?;
-        let sink = SessionSink::new(snapshot.transcript.clone());
+        let sink = SessionSink::new(std::mem::take(&mut snapshot.transcript));
         let (interaction, receiver) = InteractionService::new();
         let interaction = Arc::new(interaction);
         let control = Self::idle_control(id);
@@ -1544,6 +1546,24 @@ impl Controller {
         tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
         Arc<SessionSink>,
     )> {
+        self.subscribe_window(|total| 0..total).await
+    }
+
+    pub(crate) async fn page(
+        &self,
+        select: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Result<SessionSnapshot> {
+        Ok(self.subscribe_window(select).await?.0)
+    }
+
+    async fn subscribe_window(
+        &self,
+        select: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Result<(
+        SessionSnapshot,
+        tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
+        Arc<SessionSink>,
+    )> {
         let state = self.state.lock().await;
         let loaded = state.loaded.as_ref().context("No loaded session")?;
         let control = loaded.control.lock().await;
@@ -1557,15 +1577,22 @@ impl Controller {
             .with_snapshot(|goal| {
                 let goal = goal.cloned();
                 loaded.sink.goal_updated(goal.clone());
-                (goal, loaded.sink.subscribe_snapshot())
+                (goal, loaded.sink.subscribe_window(select))
             })
             .await;
         let live = live_goal_runtime(&loaded.goal_clock);
         let sink = loaded.sink.clone();
+        #[cfg(test)]
+        self.storage.read_counts.copied.fetch_add(
+            subscription.transcript.len(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let mut snapshot = SessionSnapshot {
             control: control.clone(),
             watermark: subscription.watermark,
             transcript: subscription.transcript,
+            transcript_total: subscription.total,
+            transcript_offset: subscription.offset,
             attempt_start: subscription.attempt_start,
             status: (control.state == "running")
                 .then_some(subscription.status)

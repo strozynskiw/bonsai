@@ -1201,11 +1201,11 @@ async fn export(
         None => {
             api.0
                 .storage
-                .load_runtime_session_snapshot(sid)
+                .load_session_export(sid)
                 .await
                 .map_err(|_| Failure::internal())?
                 .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?
-                .transcript
+                .1
         }
     };
     let body = super::export::render(format, summary, &transcript);

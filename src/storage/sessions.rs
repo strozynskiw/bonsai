@@ -1008,6 +1008,10 @@ impl Storage {
         &self,
         session_id: SessionId,
     ) -> Result<Option<SessionSnapshot>> {
+        #[cfg(test)]
+        self.read_counts
+            .full
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.load_session_snapshot_inner(session_id, crate::episode::episodes_enabled())
             .await
     }
