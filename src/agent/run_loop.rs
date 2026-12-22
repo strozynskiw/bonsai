@@ -1098,7 +1098,7 @@ impl Agent {
         results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
     ) {
         if let Some(diagnostics) = inspection_turn_index
-            .and_then(|index| self.usage.usage_turns.get_mut(index))
+            .and_then(|index| self.usage.turns_mut().get_mut(index))
             .and_then(|turn| turn.inspection_batch.as_mut())
         {
             diagnostics.actual_widths.push(
@@ -1567,7 +1567,7 @@ impl Agent {
         );
         let inspection_turn_index = self.usage.usage_turns.len().checked_sub(1);
         if let Some(diagnostics) = inspection_turn_index
-            .and_then(|index| self.usage.usage_turns.get_mut(index))
+            .and_then(|index| self.usage.turns_mut().get_mut(index))
             .and_then(|turn| turn.inspection_batch.as_mut())
         {
             diagnostics.planned_widths = planned_batches.iter().map(Vec::len).collect();

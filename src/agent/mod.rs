@@ -851,7 +851,7 @@ impl Agent {
     }
 
     fn apply_last_usage_invocation_timing(&mut self, timing: perf::InvocationTiming) {
-        if let Some(turn) = self.usage.usage_turns.last_mut() {
+        if let Some(turn) = self.usage.turns_mut().last_mut() {
             turn.latency_ms = Some(crate::util::time::duration_to_ms(timing.total_duration));
             turn.ttft_ms = timing
                 .first_output_duration

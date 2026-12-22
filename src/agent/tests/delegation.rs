@@ -253,7 +253,7 @@ async fn completed_child_is_recoverable_before_its_sibling_finishes() {
             completion_tokens: 3,
             ..Default::default()
         },
-        turns: vec![],
+        turns: Default::default(),
     };
     crate::persistence::SessionSnapshotWriter::new(&storage.storage, session)
         .persist(

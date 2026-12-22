@@ -102,7 +102,7 @@ async fn delayed_superseded_flush_waits_for_write_lock_then_skips_state_and_rece
     // and lease are captured, but its eventual write cannot race by scheduler luck.
     let mut older = Box::pin(persist_captured_snapshot(
         ticket,
-        capture_app_snapshot(&old_app, false),
+        capture_app_snapshot(&old_app, None),
         fixture.agent.clone(),
         PersistedSnapshotSignatures::default(),
     ));
@@ -234,7 +234,7 @@ async fn server_persistence_supersedes_a_delayed_tui_snapshot_and_its_receipt() 
     let ticket = SnapshotTicket::new(&fixture.storage, fixture.recipient);
     let older = persist_captured_snapshot(
         ticket,
-        capture_app_snapshot(&old_app, false),
+        capture_app_snapshot(&old_app, None),
         fixture.agent.clone(),
         PersistedSnapshotSignatures::default(),
     );
@@ -278,4 +278,45 @@ async fn server_persistence_supersedes_a_delayed_tui_snapshot_and_its_receipt() 
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn busy_flush_prefers_available_agent_and_never_erases_child_checkpoint() {
+    let fixture = FlushFixture::new().await;
+    let id = fixture.recipient;
+    let mut app = crate::tui::test_utils::app();
+    let (source, _project) = usage_fixture(4);
+    let mut agent = fixture.agent.lock().await;
+    agent.set_execution_lane(crate::agent::ExecutionLane::parent(id.as_i64().to_string()));
+    agent.restore_usage_turns(source.usage_turns()[..1].to_vec());
+    app.latest_context_report = Some(agent.context_report());
+    let capture = capture_app_snapshot(&app, Some(id));
+    assert_eq!(capture.fallback_usage.as_ref().unwrap().turns.len(), 1);
+    agent.restore_usage_turns(source.usage_turns().to_vec());
+    drop(agent);
+    let flush = persist_captured_snapshot(
+        SnapshotTicket::new(&fixture.storage, id),
+        capture,
+        fixture.agent.clone(),
+        Default::default(),
+    )
+    .await;
+    flush.result.unwrap().unwrap();
+    // With the lock held, a second ticket can only see the pre-child report.
+    let _busy = fixture.agent.lock().await;
+    let flush = persist_captured_snapshot(
+        SnapshotTicket::new(&fixture.storage, id),
+        capture_app_snapshot(&app, Some(id)),
+        fixture.agent.clone(),
+        Default::default(),
+    )
+    .await;
+    flush.result.unwrap().unwrap();
+    let restored = fixture
+        .storage
+        .load_session_snapshot(id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.usage_turns, source.usage_turns());
 }

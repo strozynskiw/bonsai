@@ -687,7 +687,8 @@ mod tests {
             usage_turns: vec![
                 priced_turn(1, "deepseek/deepseek-v4-pro", Some(73_710)),
                 priced_turn(2, "moonshotai/kimi-k3", None),
-            ],
+            ]
+            .into(),
             ..ContextReport::default()
         };
         assert!(report.session_cost_is_partial());
@@ -706,7 +707,7 @@ mod tests {
     fn session_cost_label_is_exact_when_every_turn_priced() {
         let report = ContextReport {
             session_cost_micros: Some(73_710),
-            usage_turns: vec![priced_turn(1, "deepseek/deepseek-v4-pro", Some(73_710))],
+            usage_turns: vec![priced_turn(1, "deepseek/deepseek-v4-pro", Some(73_710))].into(),
             ..ContextReport::default()
         };
         assert!(!report.session_cost_is_partial());
@@ -717,7 +718,7 @@ mod tests {
     fn session_cost_label_names_fully_unpriced_session() {
         let report = ContextReport {
             session_cost_micros: None,
-            usage_turns: vec![priced_turn(1, "moonshotai/kimi-k3", None)],
+            usage_turns: vec![priced_turn(1, "moonshotai/kimi-k3", None)].into(),
             ..ContextReport::default()
         };
         assert_eq!(session_cost_label(&report), "cost n/a (unpriced model)");
@@ -978,7 +979,8 @@ mod tests {
                     ContextRewriteKind::None,
                 )
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
 
         let telemetry = CostTelemetry::from_report(&report);
 
@@ -1068,7 +1070,8 @@ mod tests {
                 Some(100),
                 ContextRewriteKind::Compaction,
             ),
-        ];
+        ]
+        .into();
 
         let text = CostTelemetry::from_report(&report)
             .usage_lines(&report)

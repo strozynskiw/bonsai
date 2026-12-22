@@ -1089,7 +1089,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             return;
         }
         let (classification, dependency_reason) = inspection_declaration(&response.content);
-        if let Some(turn) = self.agent.usage.usage_turns.last_mut() {
+        if let Some(turn) = self.agent.usage.turns_mut().last_mut() {
             turn.inspection_batch = Some(InspectionBatchDiagnostics {
                 emitted_calls: response.tool_calls.len(),
                 planned_widths: Vec::new(),

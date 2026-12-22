@@ -1713,7 +1713,8 @@ mod tests {
                 usage_turn_report(1),
                 usage_turn_report(2),
                 usage_turn_report(3),
-            ],
+            ]
+            .into(),
             ..context_report(42)
         }
     }
@@ -2012,7 +2013,7 @@ mod tests {
         assert_eq!(app.context_state().turns_cursor, 2);
 
         let mut refreshed = context_report(42);
-        refreshed.usage_turns = vec![usage_turn_report(1)];
+        refreshed.usage_turns = vec![usage_turn_report(1)].into();
         app.reduce(AppAction::Context(ContextAction::RefreshContextModal(
             Box::new(refreshed),
         )));

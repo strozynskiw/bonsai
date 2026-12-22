@@ -127,7 +127,7 @@ pub(crate) fn last_turn_verdict(report: &ContextReport) -> Option<String> {
     let diagnoses = diagnose_turns(report);
     let (diagnosis, turn) = diagnoses
         .iter()
-        .zip(&report.usage_turns)
+        .zip(report.usage_turns.iter())
         .rev()
         .find(|(diagnosis, _)| diagnosis.assessment != TurnCacheAssessment::NoUsage)?;
     let verdict = match &diagnosis.assessment {
@@ -544,7 +544,7 @@ mod tests {
 
     fn report_with(turns: Vec<UsageTurnReport>, events: Vec<CompactionEvent>) -> ContextReport {
         ContextReport {
-            usage_turns: turns,
+            usage_turns: turns.into(),
             compaction_events: events,
             ..Default::default()
         }

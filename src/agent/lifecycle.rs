@@ -321,6 +321,10 @@ impl Agent {
         }
     }
 
+    pub(crate) fn shared_usage_turns(&self) -> std::sync::Arc<Vec<UsageTurn>> {
+        self.usage.usage_turns.clone()
+    }
+
     pub(crate) fn usage_turns(&self) -> &[UsageTurn] {
         &self.usage.usage_turns
     }

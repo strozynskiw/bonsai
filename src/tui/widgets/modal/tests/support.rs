@@ -322,7 +322,7 @@ pub(super) fn context_report_with_usage_turns() -> crate::agent::ContextReport {
     };
     crate::agent::ContextReport {
         budget_tokens: 200_000,
-        usage_turns: vec![warm, cold, churned],
+        usage_turns: vec![warm, cold, churned].into(),
         compaction_events: vec![compaction],
         session_prompt_tokens: 126_000,
         session_completion_tokens: 3_600,

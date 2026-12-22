@@ -146,7 +146,7 @@ pub(super) struct SessionUsage {
     /// exact-session metrics such as cache savings.
     pub(super) cost_complete: bool,
     /// Per-provider-response usage diagnostics, oldest first.
-    pub(super) usage_turns: Vec<UsageTurn>,
+    pub(super) usage_turns: Arc<Vec<UsageTurn>>,
 }
 
 impl Default for SessionUsage {
@@ -166,7 +166,7 @@ impl Default for SessionUsage {
             no_cache_cost_micros: 0,
             // A fresh session has no unpriced usage yet, so cost is complete.
             cost_complete: true,
-            usage_turns: Vec::new(),
+            usage_turns: Arc::default(),
         }
     }
 }
@@ -205,7 +205,7 @@ impl SessionUsage {
         super::delegation_budget::charge(&turn);
         let Some(usage) = usage else {
             self.cost_complete = false;
-            self.usage_turns.push(turn);
+            self.turns_mut().push(turn);
             return;
         };
 
@@ -257,7 +257,7 @@ impl SessionUsage {
             self.no_cache_cost_micros = self.no_cache_cost_micros.saturating_add(no_cache);
             turn.no_cache_cost_micros = Some(no_cache);
         }
-        self.usage_turns.push(turn);
+        self.turns_mut().push(turn);
     }
 
     /// Persist provider work used only by cumulative safeguards. The detailed
@@ -282,7 +282,7 @@ impl SessionUsage {
         });
         let turn = self.usage_turn_for(usage, pricing, diagnostics);
         super::delegation_budget::charge(&turn);
-        self.usage_turns.push(turn);
+        self.turns_mut().push(turn);
     }
 
     fn usage_turn_for(
@@ -459,15 +459,18 @@ impl SessionUsage {
         {
             self.cost_complete = false;
         }
-        if let Some((turn_cost, turn_no_cache_cost)) = visible_priced_turn_cost_totals(&turns)
-            && turn_cost == self.cost_micros
+        if let Some((turn_cost, turn_no_cache_cost)) = priced_turn_cost_totals(
+            turns
+                .iter()
+                .filter(|turn| !is_safeguard_only_compaction(turn)),
+        ) && turn_cost == self.cost_micros
         {
             // IMPORTANT ACCOUNTING INVARIANT: persisted per-turn pricing is the
             // source of truth when it covers the restored actual-cost subtotal.
             // Never retain an older session-level no-cache baseline in that case.
             self.no_cache_cost_micros = turn_no_cache_cost;
         }
-        self.usage_turns = turns;
+        self.usage_turns = Arc::new(turns);
         self.cache_reporting_lanes = self
             .usage_turns
             .iter()
@@ -518,7 +521,7 @@ impl SessionUsage {
             {
                 turn.mark_fully_uncached_if_unmeasured();
             }
-            self.usage_turns.push(turn);
+            self.turns_mut().push(turn);
         }
     }
 
@@ -528,7 +531,7 @@ impl SessionUsage {
         admission: &ReadAdmissionMetadata,
     ) {
         let Some(turn) = self
-            .usage_turns
+            .turns_mut()
             .iter_mut()
             .rev()
             .find(|turn| turn.lane_kind == lane.kind && turn.lane_id == lane.id)
@@ -550,7 +553,7 @@ impl SessionUsage {
 
     pub(super) fn record_delegated_parent_overlap(&mut self, lane: &ExecutionLane) {
         if let Some(turn) = self
-            .usage_turns
+            .turns_mut()
             .iter_mut()
             .rev()
             .find(|turn| turn.lane_kind == lane.kind && turn.lane_id == lane.id)
@@ -565,7 +568,7 @@ impl SessionUsage {
         lane_id: &str,
     ) {
         for turn in self
-            .usage_turns
+            .turns_mut()
             .iter_mut()
             .filter(|turn| turn.lane_kind == lane_kind && turn.lane_id == lane_id)
         {
@@ -738,8 +741,23 @@ impl SessionUsage {
         }
     }
 
-    pub(super) fn turn_reports(&self) -> Vec<UsageTurnReport> {
-        self.usage_turns.iter().map(UsageTurnReport::from).collect()
+    /// Each published Arc pins one ledger revision. Detach on the first write
+    /// after a report or snapshot, including edits to the last turn.
+    pub(super) fn turns_mut(&mut self) -> &mut Vec<UsageTurn> {
+        Arc::make_mut(&mut self.usage_turns)
+    }
+
+    /// Busy flushes historically use the per-turn baseline only when it
+    /// covers the entire reported subtotal. A partial sum loses child usage.
+    pub(super) fn report_no_cache_cost_micros(&self) -> Option<u64> {
+        let cost = self.session_cost_micros()?;
+        if let Some((actual, baseline)) = priced_turn_cost_totals(self.usage_turns.iter())
+            && actual == cost
+        {
+            return Some(baseline);
+        }
+        self.session_savings_micros()
+            .map(|savings| cost.saturating_add(savings))
     }
 }
 
@@ -748,14 +766,11 @@ fn is_safeguard_only_compaction(turn: &UsageTurn) -> bool {
         && turn.rewrite_kind == ContextRewriteKind::Compaction
 }
 
-fn visible_priced_turn_cost_totals(turns: &[UsageTurn]) -> Option<(u64, u64)> {
+fn priced_turn_cost_totals<'a>(turns: impl Iterator<Item = &'a UsageTurn>) -> Option<(u64, u64)> {
     let mut saw_priced_turn = false;
     let mut actual = 0u64;
     let mut no_cache = 0u64;
     for turn in turns {
-        if is_safeguard_only_compaction(turn) {
-            continue;
-        }
         match (turn.turn_cost_micros, turn.no_cache_cost_micros) {
             (Some(turn_actual), Some(turn_no_cache)) => {
                 saw_priced_turn = true;
@@ -1101,11 +1116,25 @@ mod tests {
         nested.lane_kind = ExecutionLaneKind::Subagent;
         nested.lane_id = "child".to_string();
         nested.provider_attempts[0].assistant_chars = 1_000;
-        usage.usage_turns.push(turn);
-        usage.usage_turns.push(nested);
+        usage.turns_mut().push(turn);
+        usage.turns_mut().push(nested);
 
         assert_eq!(usage.session_turn_count(), 1);
         assert_eq!(usage.session_output_chars(), 26);
+    }
+
+    #[test]
+    fn published_usage_is_immutable_across_edits_and_appends() {
+        let mut usage = SessionUsage::default();
+        usage.restore_turns(vec![usage_turn_without_cache(42)]);
+        let first = usage.usage_turns.clone();
+        usage.turns_mut()[0].prompt_tokens = Some(13);
+        assert_eq!(first[0].prompt_tokens, Some(42));
+        let edited = usage.usage_turns.clone();
+        usage.absorb_turns(&[usage_turn_without_cache(10)]);
+        assert_eq!(edited.len(), 1);
+        assert_eq!(edited[0].prompt_tokens, Some(13));
+        assert_eq!(usage.usage_turns.len(), 2);
     }
 
     #[test]
@@ -1129,7 +1158,7 @@ mod tests {
 
         assert_eq!(usage.exact_session_billed_tokens(), Some(175));
 
-        usage.usage_turns[1].completion_tokens = None;
+        usage.turns_mut()[1].completion_tokens = None;
         assert_eq!(usage.exact_session_billed_tokens(), None);
     }
 

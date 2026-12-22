@@ -1475,11 +1475,7 @@ async fn run_task(
     let completion_guard = agent.completion_guard_trace();
     let execution_policy = agent.execution_policy_snapshot().map(str::to_owned);
     let usage = UsageReport::from_totals(usage_totals);
-    let usage_turns = agent
-        .usage_turns()
-        .iter()
-        .map(crate::agent::UsageTurnReport::from)
-        .collect::<Vec<_>>();
+    let usage_turns = agent.usage_turns().to_vec();
     let repair_turns = agent
         .verification_runs()
         .iter()

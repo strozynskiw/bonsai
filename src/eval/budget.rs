@@ -416,7 +416,7 @@ mod tests {
             )
             .await
             .unwrap();
-        agent.context_report().usage_turns.remove(0)
+        agent.usage_turns()[0].clone()
     }
 
     #[tokio::test]

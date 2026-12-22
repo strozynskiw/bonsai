@@ -41,7 +41,7 @@ fn agent_snapshot() -> AgentStateSnapshot {
         sources: HashMap::new(),
         source_stable_ids: HashMap::new(),
         compaction_events: Vec::new(),
-        usage_turns: Vec::new(),
+        usage_turns: Default::default(),
         verification_runs: Vec::new(),
         self_review_runs: Vec::new(),
         episodes: Some(Vec::new()),
@@ -488,7 +488,7 @@ async fn fallback_usage_updates_the_ledger_without_replacing_agent_context() {
             completion_tokens: 5,
             ..Default::default()
         },
-        turns: Vec::new(),
+        turns: Default::default(),
     };
     let mut groups = Vec::new();
     let outcome = writer

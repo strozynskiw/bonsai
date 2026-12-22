@@ -332,7 +332,9 @@ impl Agent {
             summary_sources: self.summary_sources.keys().cloned().collect(),
             compaction_events: self.compaction_events.clone(),
             episodes: self.episode_reports(),
-            usage_turns: self.usage.turn_reports(),
+            usage_turns: self.shared_usage_turns(),
+            usage_session: self.parent_session_id(),
+            session_no_cache_cost_micros: self.usage.report_no_cache_cost_micros(),
             payload_preview,
             reconciliation: self.context_reconciliation(),
         }

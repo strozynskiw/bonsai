@@ -592,8 +592,21 @@ pub struct InspectionBatchDiagnostics {
     pub advisory_emitted: bool,
 }
 
+fn serialize_optional_reasoning<S>(
+    reasoning: &Option<crate::provider::ReasoningSelection>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match reasoning {
+        Some(reasoning) => serializer.serialize_some(&reasoning.label()),
+        None => serializer.serialize_none(),
+    }
+}
+
 /// Persisted usage/cache diagnostics for one provider response.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct UsageTurn {
     pub(crate) seq: usize,
     pub(crate) lane_kind: ExecutionLaneKind,
@@ -612,6 +625,7 @@ pub struct UsageTurn {
     pub(crate) model: Option<String>,
     /// Reasoning setting that governed this exact provider request. `None` is
     /// reserved for rows persisted before per-turn reasoning attribution.
+    #[serde(serialize_with = "serialize_optional_reasoning")]
     pub(crate) effective_reasoning: Option<crate::provider::ReasoningSelection>,
     pub(crate) prompt_tokens: Option<u64>,
     pub(crate) completion_tokens: Option<u64>,

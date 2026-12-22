@@ -124,7 +124,9 @@ pub struct ContextReport {
     /// empty when the feature is unwired).
     pub episodes: Vec<EpisodeReport>,
     /// Per-provider-response usage diagnostics, oldest first, for `/cost`.
-    pub usage_turns: Vec<UsageTurnReport>,
+    pub usage_turns: std::sync::Arc<Vec<UsageTurnReport>>,
+    pub(crate) usage_session: Option<crate::storage::SessionId>,
+    pub(crate) session_no_cache_cost_micros: Option<u64>,
     pub payload_preview: Option<ProviderRequestPreview>,
     pub reconciliation: Option<ContextUsageReconciliation>,
 }
@@ -173,7 +175,7 @@ impl ContextReport {
     /// figure can never masquerade as a stopped counter.
     pub fn unpriced_models(&self) -> Vec<String> {
         let mut seen: Vec<String> = Vec::new();
-        for turn in &self.usage_turns {
+        for turn in self.usage_turns.iter() {
             let reported = turn.prompt_tokens.is_some() || turn.completion_tokens.is_some();
             if reported
                 && turn.turn_cost_micros.is_none()
