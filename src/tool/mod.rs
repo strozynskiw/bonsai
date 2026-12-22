@@ -150,6 +150,9 @@ pub enum ToolWorkspaceEffect {
 #[derive(Debug)]
 pub enum ToolOutput {
     Text(String),
+    /// A file already had the requested contents. Render the explanation
+    /// as text without invalidating read evidence or pending verification.
+    Unchanged(String),
     Read {
         text: String,
         evidence: ReadEvidence,
@@ -323,6 +326,7 @@ impl ToolOutput {
                 message: message.clone(),
             },
             Self::Text(text)
+            | Self::Unchanged(text)
             | Self::Read { text, .. }
             | Self::ReadReuse { text, .. }
             | Self::ReadDelta { text, .. }
@@ -361,7 +365,7 @@ impl ToolOutput {
     #[must_use]
     pub(crate) fn rendered_summary(&self) -> &str {
         match self {
-            Self::Text(text) => text,
+            Self::Text(text) | Self::Unchanged(text) => text,
             Self::Read { text, .. } => text,
             Self::ReadReuse { text, .. } => text,
             Self::ReadDelta { text, .. } => text,
@@ -386,7 +390,7 @@ impl ToolOutput {
     /// sees the redacted form. Image bytes are left untouched (binary, not text).
     pub(crate) fn redact_secrets(&mut self) {
         match self {
-            Self::Text(text) => crate::redact::redact_in_place(text),
+            Self::Text(text) | Self::Unchanged(text) => crate::redact::redact_in_place(text),
             Self::Read { text, .. } => crate::redact::redact_in_place(text),
             Self::ReadReuse { text, .. } => crate::redact::redact_in_place(text),
             Self::ReadDelta { text, .. } => crate::redact::redact_in_place(text),

@@ -909,6 +909,41 @@ async fn partially_covered_read_executes_only_the_uncovered_delta() {
 }
 
 #[tokio::test]
+async fn identical_edit_does_not_invalidate_verification() {
+    let fixture = TestFixture::new();
+    fixture.create_file("a.rs", "old");
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            read_call_response("prior", "a.rs"),
+            edit_call_response("same", "a.rs", "old", "old"),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent
+        .run(
+            "edit",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+    let results = tool_messages(&agent.messages);
+    assert!(
+        results[1]
+            .1
+            .contains("already contains exactly this content"),
+        "{results:?}"
+    );
+    assert!(!agent.verification.after_edit_verification_pending);
+}
+
+#[tokio::test]
 async fn redirected_serial_edit_rebaselines_only_the_changed_file_and_keeps_history() {
     use async_openai::types::chat::ChatCompletionMessageToolCalls;
 

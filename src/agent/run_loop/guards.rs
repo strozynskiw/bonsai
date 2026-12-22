@@ -987,6 +987,7 @@ pub(super) fn semantic_evidence_for_result(
         | ToolOutput::BackgroundTaskStarted { .. }
         | ToolOutput::SubagentStarted { .. }
         | ToolOutput::WaitStarted { .. }
+        | ToolOutput::Unchanged(_)
         | ToolOutput::Edit { .. } => return None,
     };
     Some(SemanticEvidence {

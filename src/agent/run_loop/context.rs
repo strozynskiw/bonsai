@@ -214,7 +214,10 @@ impl Agent {
                 .attach_tool_call(task_id, tool_call.id.clone())
                 .await;
         }
-        if success && is_mutation_tool(&tool_call.name) {
+        if matches!(result, ToolOutput::Unchanged(_)) {
+            return;
+        }
+        if success && !targets.paths.is_empty() {
             batch
                 .successful_rust_edits
                 .extend(self.resolve_rust_mutation_paths(&tool_call.id, &targets.paths));

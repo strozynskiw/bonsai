@@ -319,11 +319,11 @@ pub(super) async fn mutation_targets(
 
     // Only the original directories have had their scoped instructions
     // admitted. A different scope requires a new turn before writing.
-    let replan = || {
-        CallStop {
-        message: "Mutation targets changed outside preflight coverage. Retry with the effective paths so steering and diagnostics can be checked.".to_owned(),
+    let replan = || CallStop {
+        message: "Mutation targets changed outside preflight coverage. Retry with the effective \
+                  paths so steering and diagnostics can be checked."
+            .to_owned(),
         status: crate::output::ToolExecutionStatus::Skipped,
-    }
     };
     let scope = scope.ok_or_else(replan)?;
     let checked = requested
@@ -565,8 +565,8 @@ async fn run_post_tool_hook(
         .await;
     emit_hook_warnings(sink, &post_outcome.warnings);
     // Non-veto: folded into the result as framed untrusted data, never a
-    // system message. Preserve delegated usage/effect metadata on
-    // `TextWithUsage`; every other variant collapses to `Text` (and e.g. loses
+    // system message. Preserve delegated usage and explicit no-op results.
+    // Other non-image variants collapse to `Text` (and e.g. lose
     // `Command`'s separate stdout/stderr) so a formerly `Trusted` result
     // cannot carry a post-hook note through trusted-context promotion in
     // `apply_tool_result`.
@@ -574,7 +574,7 @@ async fn run_post_tool_hook(
         && !matches!(result, ToolOutput::Image { .. })
     {
         let framed = crate::tool::wrap_untrusted_content("hook:PostToolUse", &text);
-        if let ToolOutput::TextWithUsage { text, .. } = result {
+        if let ToolOutput::TextWithUsage { text, .. } | ToolOutput::Unchanged(text) = result {
             text.push_str("\n\n");
             text.push_str(&framed);
         } else {
