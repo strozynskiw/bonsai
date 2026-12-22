@@ -49,6 +49,7 @@ pub(crate) mod tasks;
 pub(crate) mod terminal;
 pub(crate) mod todo_write;
 mod verification_scheduler;
+pub(crate) mod waits;
 mod webfetch;
 pub(crate) mod websearch;
 mod workspace_lock;
@@ -67,7 +68,9 @@ pub(crate) use agent::{
     builtin_agents, builtin_settings_model_chain, canonical_agent_tool, grantable_agent_tool,
     is_builtin_agent,
 };
-pub(crate) use apply_patch::{patch_target_paths_from_arguments, patched_paths_from_arguments};
+pub(crate) use apply_patch::{
+    patch_target_paths, patch_target_paths_from_arguments, patched_paths_from_arguments,
+};
 pub use bash::BashTool;
 pub(crate) use bash::command::analyze_command as analyze_bash_command;
 pub(crate) use bash::command::single_read_path;
@@ -109,9 +112,10 @@ use async_trait::async_trait;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{UsageTotals, UsageTurn, WaitReason};
+use crate::agent::{UsageTotals, UsageTurn};
 use crate::diff::FileDiff;
 use crate::output::{SharedSink, ToolExecutionStatus};
+use crate::protocol::wait::WaitReason;
 use crate::timing::{SharedTimingLedger, TimingCategory, TimingLane, TimingSpan};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +150,9 @@ pub enum ToolWorkspaceEffect {
 #[derive(Debug)]
 pub enum ToolOutput {
     Text(String),
+    /// A file already had the requested contents. Render the explanation
+    /// as text without invalidating read evidence or pending verification.
+    Unchanged(String),
     Read {
         text: String,
         evidence: ReadEvidence,
@@ -319,6 +326,7 @@ impl ToolOutput {
                 message: message.clone(),
             },
             Self::Text(text)
+            | Self::Unchanged(text)
             | Self::Read { text, .. }
             | Self::ReadReuse { text, .. }
             | Self::ReadDelta { text, .. }
@@ -357,7 +365,7 @@ impl ToolOutput {
     #[must_use]
     pub(crate) fn rendered_summary(&self) -> &str {
         match self {
-            Self::Text(text) => text,
+            Self::Text(text) | Self::Unchanged(text) => text,
             Self::Read { text, .. } => text,
             Self::ReadReuse { text, .. } => text,
             Self::ReadDelta { text, .. } => text,
@@ -382,7 +390,7 @@ impl ToolOutput {
     /// sees the redacted form. Image bytes are left untouched (binary, not text).
     pub(crate) fn redact_secrets(&mut self) {
         match self {
-            Self::Text(text) => crate::redact::redact_in_place(text),
+            Self::Text(text) | Self::Unchanged(text) => crate::redact::redact_in_place(text),
             Self::Read { text, .. } => crate::redact::redact_in_place(text),
             Self::ReadReuse { text, .. } => crate::redact::redact_in_place(text),
             Self::ReadDelta { text, .. } => crate::redact::redact_in_place(text),

@@ -484,13 +484,27 @@ impl Storage {
         model: &str,
         reasoning: ReasoningSelection,
     ) -> Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        Self::write_run_selection(&mut connection, session_id, provider_id, model, reasoning).await
+    }
+
+    /// Record model configuration with the selection itself. Only a startup
+    /// identity becomes a probe, so changing models preserves existing work.
+    pub(super) async fn write_run_selection(
+        connection: &mut sqlx::SqliteConnection,
+        session_id: SessionId,
+        provider_id: &str,
+        model: &str,
+        reasoning: ReasoningSelection,
+    ) -> Result<()> {
         let reasoning_json =
             serde_json::to_string(&reasoning).context("Failed to serialize session reasoning")?;
         let now = now_ms();
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             UPDATE sessions
-            SET provider_id = ?, model = ?, reasoning_json = ?, updated_at_ms = ?
+            SET provider_id = ?, model = ?, reasoning_json = ?, updated_at_ms = ?,
+                kind = CASE WHEN kind = 'lifecycle_only' THEN 'provider_probe' ELSE kind END
             WHERE id = ?
             "#,
         )
@@ -499,9 +513,10 @@ impl Storage {
         .bind(reasoning_json)
         .bind(now)
         .bind(session_id.as_i64())
-        .execute(&self.pool)
+        .execute(connection)
         .await
         .with_context(|| format!("Failed to update run selection for session {session_id}"))?;
+        anyhow::ensure!(result.rows_affected() == 1, "Unknown session {session_id}");
         Ok(())
     }
 
@@ -1008,6 +1023,10 @@ impl Storage {
         &self,
         session_id: SessionId,
     ) -> Result<Option<SessionSnapshot>> {
+        #[cfg(test)]
+        self.read_counts
+            .full
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.load_session_snapshot_inner(session_id, crate::episode::episodes_enabled())
             .await
     }
@@ -1169,7 +1188,7 @@ impl Storage {
         tx.commit().await?;
         // Metadata deletion is authoritative. File cleanup is best effort.
         if !artifacts.is_empty()
-            && let Err(error) = crate::server::artifacts::Artifacts::new(self.home_dir())
+            && let Err(error) = super::artifacts::ArtifactFiles::new(self.home_dir())
                 .and_then(|store| store.remove(&artifacts))
         {
             tracing::warn!(%error, "failed to remove forgotten session artifacts");

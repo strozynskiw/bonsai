@@ -110,7 +110,12 @@ pub(crate) fn patched_paths_from_arguments(arguments: &str) -> Vec<String> {
 /// [`patched_paths_from_arguments`], this includes deletions and both sides of
 /// a move so steering coverage is resolved before any mutation.
 pub(crate) fn patch_target_paths_from_arguments(arguments: &str) -> Vec<String> {
-    parsed_patch_operations_from_arguments(arguments)
+    serde_json::from_str(arguments).map_or_else(|_| Vec::new(), |args| patch_target_paths(&args))
+}
+
+/// All changed paths in the final, already parsed tool arguments.
+pub(crate) fn patch_target_paths(args: &serde_json::Value) -> Vec<String> {
+    parsed_patch_operations(args)
         .map(|ops| {
             let mut paths = Vec::new();
             for operation in ops {
@@ -130,20 +135,14 @@ pub(crate) fn patch_target_paths_from_arguments(arguments: &str) -> Vec<String> 
 }
 
 fn parsed_patch_operations_from_arguments(arguments: &str) -> Option<Vec<PatchOp>> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
-        return None;
-    };
-    let input = if value.is_string() {
-        value.as_str().map(str::to_string)
-    } else {
-        value
-            .get("input")
-            .or_else(|| value.get("patch"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    };
-    let input = input?;
-    parse_patch(&input).ok()
+    parsed_patch_operations(&serde_json::from_str(arguments).ok()?)
+}
+
+fn parsed_patch_operations(value: &serde_json::Value) -> Option<Vec<PatchOp>> {
+    let input = value
+        .as_str()
+        .or_else(|| value.get("input").or_else(|| value.get("patch"))?.as_str())?;
+    parse_patch(input).ok()
 }
 
 #[derive(Debug, PartialEq, Default)]

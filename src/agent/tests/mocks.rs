@@ -65,10 +65,12 @@ impl Provider for MockProvider {
             .push(key.to_owned());
     }
 
-    async fn chat_stream(
+    async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
+        _options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         _cancellation_token: CancellationToken,
         _sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {

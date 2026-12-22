@@ -36,6 +36,7 @@ impl TurnExecution<'_> {
                 context
             };
             ExecutionRequest::new(input)
+                .with_admitted_goal(self.turn.goal.cloned())
                 .execute(&mut self.core.agent, context)
                 .await
         };
@@ -106,6 +107,7 @@ impl TurnExecution<'_> {
                 break;
             }
             result = ExecutionRequest::new(ExecutionInput::Continue)
+                .with_admitted_goal(self.turn.goal.cloned())
                 .execute(
                     &mut self.core.agent,
                     ExecutionContext::new(self.cancel.clone().into(), self.sink.clone())

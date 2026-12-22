@@ -1713,7 +1713,8 @@ mod tests {
                 usage_turn_report(1),
                 usage_turn_report(2),
                 usage_turn_report(3),
-            ],
+            ]
+            .into(),
             ..context_report(42)
         }
     }
@@ -1721,8 +1722,8 @@ mod tests {
     fn authorize_provider_entry(
         provider_id: &str,
         provider_label: &str,
-    ) -> crate::tui::pickers::ProviderOption {
-        crate::tui::pickers::ProviderOption {
+    ) -> crate::commands::inventory::ProviderOption {
+        crate::commands::inventory::ProviderOption {
             provider_id: provider_id.to_string(),
             provider_label: provider_label.to_string(),
             authorized: false,
@@ -2012,7 +2013,7 @@ mod tests {
         assert_eq!(app.context_state().turns_cursor, 2);
 
         let mut refreshed = context_report(42);
-        refreshed.usage_turns = vec![usage_turn_report(1)];
+        refreshed.usage_turns = vec![usage_turn_report(1)].into();
         app.reduce(AppAction::Context(ContextAction::RefreshContextModal(
             Box::new(refreshed),
         )));
@@ -2444,6 +2445,34 @@ mod tests {
         // Dropped: task state was not reset to idle and nothing was applied.
         assert_eq!(app.task_state, TaskState::Command);
         assert_eq!(app.latest_context_report, None);
+    }
+
+    #[test]
+    fn command_failure_only_finishes_the_matching_generation() {
+        let mut app = app();
+        let failure = |generation| {
+            AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+                CommandEvent::Finished(Box::new(CommandOutcomeEvent::failed(
+                    generation,
+                    "probe failed".into(),
+                ))),
+            )))
+        };
+        let old = app.command_generation();
+        app.invalidate_pending_commands();
+        app.task_state = TaskState::Command;
+        app.plan_run.plan_execution = Some(PlanExecution { phase_index: 1 });
+        app.reduce(failure(old));
+        assert_eq!(app.task_state, TaskState::Command);
+        assert!(app.plan_run.plan_execution.is_some());
+        assert!(app.transcript.is_empty());
+        app.reduce(failure(app.command_generation()));
+        assert_eq!(app.task_state, TaskState::Idle);
+        assert!(
+            matches!(app.transcript.as_slice(), [TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Error, text, ..
+        }] if text == "probe failed")
+        );
     }
 
     #[test]
@@ -5396,8 +5425,8 @@ mod tests {
 
     #[test]
     fn provider_manager_search_narrows_then_exit_and_clear() {
-        use crate::tui::provider_manager::{ProviderManagerRow, ProviderOrigin};
-        let row = |id: &str, name: &str| ProviderManagerRow {
+        use crate::commands::inventory::{ProviderEntry, ProviderOrigin};
+        let row = |id: &str, name: &str| ProviderEntry {
             connection_id: id.to_string(),
             display_name: name.to_string(),
             origin: ProviderOrigin::BuiltIn,

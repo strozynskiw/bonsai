@@ -88,8 +88,10 @@ import sys
 with open(sys.argv[1],encoding='utf-8') as stream:
     requests = [json.loads(line) for line in stream if line.strip()]
 assert len(requests) == 4, 'resume must not automatically prompt'
-assert "Unsent follow-up sentinel" in requests[2]["messages"][-1]["content"]
-assert "Explain [Text 1: 4 lines] please" in requests[3]["messages"][-1]["content"]
+# The provider can receive recalled memory after the submitted message.
+for number, expected in [(3, "Unsent follow-up sentinel"), (4, "Explain [Text 1: 4 lines] please")]:
+    inputs = [m["content"] for m in requests[number - 1]["messages"] if m["role"] == "user"]
+    assert inputs.count(expected) == 1, f"request {number} should contain one explicit resend"
 assert "Explain [Text 1: 4 lines] please" not in json.dumps(requests[:3])
 assert "[Text 2: 8 lines]" not in json.dumps(requests)
 payload = json.dumps(requests[1].get('messages',[]))

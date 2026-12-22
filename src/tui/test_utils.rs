@@ -1,7 +1,8 @@
+use crate::commands::inventory::ProviderOption;
 use crate::tui::app::AppState;
 use crate::tui::event::Focus;
 use crate::tui::event::InputAction;
-use crate::tui::pickers::{ModelOption, ProviderOption};
+use crate::tui::pickers::ModelOption;
 
 pub(crate) fn app() -> AppState {
     AppState::new(

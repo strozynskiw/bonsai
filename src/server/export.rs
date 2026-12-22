@@ -263,7 +263,7 @@ mod tests {
         ] {
             assert!(!exported.contains("private-diagnostic-marker"));
             assert!(!exported.contains("private-title"));
-            assert!(exported.contains(super::super::contract::EXECUTION_FAILED_CODE));
+            assert!(exported.contains(crate::protocol::diagnostics::EXECUTION_FAILED_CODE));
         }
     }
 }

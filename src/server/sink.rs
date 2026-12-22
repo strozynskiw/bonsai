@@ -78,6 +78,8 @@ pub(crate) struct OrderedEvent {
 pub(crate) struct Subscription {
     pub(crate) watermark: u64,
     pub(crate) transcript: Vec<TranscriptItem>,
+    pub(crate) total: usize,
+    pub(crate) offset: usize,
     pub(crate) attempt_start: Option<usize>,
     pub(crate) queued_followups: Vec<String>,
     pub(crate) status: Option<String>,
@@ -610,14 +612,18 @@ impl SessionSink {
     }
 
     pub(crate) fn subscribe_snapshot(&self) -> Subscription {
+        self.subscribe_window(|total| 0..total)
+    }
+
+    pub(crate) fn subscribe_window(
+        &self,
+        select: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Subscription {
         let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut transcript = state.prefix.clone();
-        let (recorded, attempt) = self.recorder.snapshot_with_attempt();
-        let attempt_start = attempt.map(|floor| transcript.len() + floor);
-        transcript.extend(recorded);
+        let window = self.recorder.window(&state.prefix, select);
         let queued = state
             .followups
             .as_ref()
@@ -632,8 +638,10 @@ impl SessionSink {
             .unwrap_or_default();
         Subscription {
             watermark: state.sequence,
-            transcript,
-            attempt_start,
+            transcript: window.rows,
+            total: window.total,
+            offset: window.offset,
+            attempt_start: window.attempt_start,
             queued_followups: queued,
             status: state.activity.clone(),
             events: self.events.subscribe(),

@@ -43,8 +43,8 @@ struct Mock {
 struct MockProvider(Arc<Mock>);
 
 #[async_trait]
-impl Provider for MockProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MockProvider {
+    async fn stream(
         &self,
         messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
         tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -183,7 +183,7 @@ struct Factory {
 impl SessionFactory for Factory {
     async fn build(
         &self,
-        id: SessionId,
+        summary: &crate::storage::SessionSummary,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
         execution_root: &std::path::Path,
@@ -191,7 +191,7 @@ impl SessionFactory for Factory {
         self.builds.fetch_add(1, Ordering::SeqCst);
         let core = self
             .runtime
-            .build(id, interaction.clone(), active, execution_root)
+            .build(summary, interaction.clone(), active, execution_root)
             .await?;
         *self.handles.lock().await = Handles {
             interaction: Some(interaction),
@@ -203,6 +203,56 @@ impl SessionFactory for Factory {
         };
         Ok(core)
     }
+}
+
+#[tokio::test]
+async fn session_runtime_restores_reasoning_without_changing_shared_defaults() -> anyhow::Result<()>
+{
+    use crate::provider::{ProviderRegistry, ReasoningSelection};
+    let f = Fixture::new().await;
+    let mut summary = f.db.storage.session_summary(f.id).await?.unwrap();
+    let Fixture {
+        controller,
+        mut factory,
+        ..
+    } = f;
+    drop(controller);
+    let runtime = &mut Arc::get_mut(&mut factory).unwrap().runtime;
+    runtime.registry = Arc::new(ProviderRegistry::from_catalog(&runtime.catalog));
+    runtime.session.ensure_provider("codex");
+    runtime.session.set_current_kind_id("codex");
+    let canonical = "openai/gpt-5.5";
+    runtime
+        .session
+        .session_mut("codex")
+        .store_model_reasoning(canonical, ReasoningSelection::Low);
+    runtime.session.record_mode_model("coding", None);
+    summary.provider_id = "codex".into();
+    for (model, reasoning) in [
+        ("gpt-5.5", ReasoningSelection::High),
+        (canonical, ReasoningSelection::Low),
+    ] {
+        summary.model = model.into();
+        summary.reasoning = reasoning;
+        let session = runtime.session_for(&summary).await?;
+        let target = crate::model_resolution::run_target_for_current_model_with_catalog(
+            &runtime.registry,
+            &session,
+            Some(&runtime.catalog),
+        );
+        assert_eq!(target.reasoning, reasoning);
+        assert_eq!(
+            session.current_session().model_reasoning[canonical],
+            reasoning
+        );
+        assert!(session.mode_model("coding").is_none());
+    }
+    assert_eq!(
+        runtime.session.current_session().model_reasoning[canonical],
+        ReasoningSelection::Low
+    );
+    assert!(runtime.session.mode_model("coding").is_some());
+    Ok(())
 }
 
 mod api_tests;
@@ -409,6 +459,7 @@ async fn active_goal_owns_server_task_and_persists_run_timing() {
     f.resume().await;
     let service = f.factory.handles.lock().await.goal.clone().unwrap();
     let goal = service.set("Explain the implementation").await.unwrap();
+    let generation = service.active_run_lease().await.unwrap();
     f.controller
         .message(f.id, "goal-message", "Explain the implementation")
         .await
@@ -437,6 +488,23 @@ async fn active_goal_owns_server_task_and_persists_run_timing() {
     assert_eq!(
         service.snapshot().await.unwrap().state,
         crate::goal::GoalState::Complete
+    );
+    assert!(generation.is_invalidated());
+    f.mock.immediate.store(true, Ordering::SeqCst);
+    f.controller
+        .message(f.id, "after-goal", "Hello")
+        .await
+        .unwrap();
+    f.wait_idle().await;
+    assert!(
+        !f.mock
+            .advertised
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .iter()
+            .any(|name| name == "goal_complete")
     );
     f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
 }
@@ -582,6 +650,62 @@ fn server_goal_terminal_states_follow_the_classified_evidence() {
 }
 
 #[tokio::test]
+async fn acp_busy_goal_rejects_prompt_and_retiring_worker_allows_new_run() {
+    let f = Fixture::new().await;
+    f.resume().await;
+    f.controller
+        .control_goal(
+            f.id,
+            super::controller::GoalControl::Set("Explain the feature".into()),
+        )
+        .await
+        .unwrap();
+    let first = f
+        .controller
+        .message(f.id, "goal", "Explain the feature")
+        .await
+        .unwrap();
+    f.wait_calls(1).await;
+
+    let err = crate::acp::admit_idle(&f.controller, f.id, "busy", "New request")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, agent_client_protocol::ErrorCode::INVALID_REQUEST);
+    assert!(
+        f.controller
+            .subscribe()
+            .await
+            .unwrap()
+            .0
+            .queued_followups
+            .is_empty()
+    );
+    assert!(
+        f.db.storage
+            .server_command(f.id, "busy", "New request")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Begin admission while the preceding run still owns the worker.
+    let retire = async {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        f.mock.release.notify_one();
+    };
+    let (result, ()) = tokio::join!(
+        crate::acp::admit_idle(&f.controller, f.id, "next", "Next request"),
+        retire
+    );
+    let next = result.unwrap();
+    assert_ne!(next.run_id, first.run_id);
+    f.wait_calls(2).await;
+    f.mock.release.notify_one();
+    f.wait_idle().await;
+    f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn goal_followups_are_delivered_once_and_recorded_in_order() {
     use super::controller::GoalControl;
     let f = Fixture::new().await;
@@ -597,6 +721,25 @@ async fn goal_followups_are_delivered_once_and_recorded_in_order() {
         .await
         .unwrap();
     f.wait_calls(1).await;
+    // The same admission lock covers idempotency, goal queues and ACP.
+    use super::controller::{MessageIntent, SessionBusy};
+    let idle = |request, text| {
+        f.controller
+            .admit_message(f.id, request, text, MessageIntent::IdleOnly, Vec::new())
+    };
+    assert_eq!(idle("first", "Initial request").await.unwrap(), first);
+    assert!(
+        !idle("first", "Different text")
+            .await
+            .unwrap_err()
+            .is::<SessionBusy>()
+    );
+    assert!(
+        idle("editor", "Independent prompt")
+            .await
+            .unwrap_err()
+            .is::<SessionBusy>()
+    );
     let second = f
         .controller
         .message(f.id, "second", "Include edge cases")
@@ -776,6 +919,41 @@ async fn goal_followup_not_delivered_before_interrupt_is_interrupted() {
 }
 
 #[tokio::test]
+async fn idle_release_and_prompt_admission_have_one_winner() {
+    // Model switching and eviction both use release_idle. Poll both calls
+    // against a held FIFO mutex to force each ordering without a timer race.
+    for release_first in [true, false] {
+        let f = Fixture::new().await;
+        f.resume().await;
+        let guard = f.controller.hold_admission_for_test().await;
+        let mut release = std::pin::pin!(f.controller.release_idle());
+        let mut prompt = std::pin::pin!(f.controller.message(f.id, "one", "Hello"));
+        if release_first {
+            assert!(futures::poll!(&mut release).is_pending());
+            assert!(futures::poll!(&mut prompt).is_pending());
+        } else {
+            assert!(futures::poll!(&mut prompt).is_pending());
+            assert!(futures::poll!(&mut release).is_pending());
+        }
+        drop(guard);
+        let (released, admitted) = tokio::join!(release, prompt);
+        if release_first {
+            released.unwrap();
+            assert!(admitted.is_err());
+            assert_eq!(f.mock.calls.load(Ordering::SeqCst), 0);
+        } else {
+            admitted.unwrap();
+            assert!(released.is_err());
+            f.wait_calls(1).await;
+            f.mock.release.notify_one();
+            f.wait_idle().await;
+            assert_eq!(f.mock.cancelled.load(Ordering::SeqCst), 0);
+        }
+        f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn concurrent_messages_deduplicate_and_conflict_without_queue() {
     let f = Fixture::new().await;
     f.resume().await;
@@ -870,6 +1048,7 @@ async fn slot_retained_for_background_children_and_switch_requires_drain() {
         .await
         .unwrap();
     assert!(f.controller.resume(second, &f.selection).await.is_err());
+    assert!(f.controller.release_idle().await.is_err());
     assert_eq!(f.mock.calls.load(Ordering::SeqCst), 0);
     f.controller.release(DRAIN_BUDGET).await.unwrap();
     assert!(
@@ -1071,6 +1250,11 @@ async fn admission_failure_never_starts_execution() {
     sqlx::query("CREATE TRIGGER fail_admission BEFORE INSERT ON server_commands BEGIN SELECT RAISE(FAIL, 'admission unavailable'); END")
         .execute(&pool).await.unwrap();
     assert!(f.controller.message(f.id, "one", "Hello").await.is_err());
+    let error = crate::acp::admit_idle(&f.controller, f.id, "editor", "Hello")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, agent_client_protocol::ErrorCode::INTERNAL_ERROR);
+    assert!(error.message.contains("admission unavailable"), "{error:?}");
     assert_eq!(f.mock.calls.load(Ordering::SeqCst), 0);
     assert!(
         f.db.storage
@@ -1132,7 +1316,7 @@ async fn failed_final_snapshot_still_shuts_down() {
 
 #[tokio::test]
 async fn failed_terminal_bookkeeping_preserves_committed_report_without_publication() {
-    for table in ["task_runs", "server_commands"] {
+    for table in ["task_runs", "server_commands", "server_artifacts"] {
         let f = Fixture::new().await;
         f.resume().await;
         let goal = f.factory.handles.lock().await.goal.clone().unwrap();
@@ -1142,6 +1326,7 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
         f.wait_calls(1).await;
         let pool = failure_pool(&f).await;
         sqlx::query(match table {
+            "server_artifacts" => "CREATE TRIGGER fail_terminal BEFORE INSERT ON server_artifacts BEGIN SELECT RAISE(FAIL, 'publication unavailable'); END",
             "task_runs" => "CREATE TRIGGER fail_terminal BEFORE UPDATE ON task_runs BEGIN SELECT RAISE(FAIL, 'terminal unavailable'); END",
             "server_commands" => "CREATE TRIGGER fail_terminal BEFORE UPDATE ON server_commands BEGIN SELECT RAISE(FAIL, 'terminal unavailable'); END",
             _ => unreachable!("fixed test table"),
@@ -1149,6 +1334,10 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
             .execute(&pool).await.unwrap();
         f.mock.release.notify_one();
         wait_failed(&f).await;
+        if table == "server_artifacts" {
+            let directory = f.db.storage.home_dir().join("server-artifacts");
+            assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
+        }
         assert_eq!(
             goal.snapshot().await.unwrap().state,
             crate::goal::GoalState::Blocked
@@ -1179,6 +1368,7 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
             );
         }
         assert!(f.controller.message(f.id, "two", "Again").await.is_err());
+        assert!(f.controller.release_idle().await.is_err());
         f.controller.release(DRAIN_BUDGET).await.unwrap();
         let after =
             f.db.storage

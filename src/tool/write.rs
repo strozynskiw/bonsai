@@ -130,7 +130,7 @@ mod tests {
     use crate::interaction::InteractionService;
     use crate::output::SharedSink;
     use crate::permissions::PermissionManager;
-    use crate::provider::{Provider, StreamedResponse};
+    use crate::provider::StreamedResponse;
     use crate::tool::test_utils::TestFixture;
     use crate::yolo::YoloMode;
     use async_trait::async_trait;
@@ -218,8 +218,8 @@ mod tests {
     struct RemovedSchemaGate;
 
     #[async_trait]
-    impl Provider for RemovedSchemaGate {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for RemovedSchemaGate {
+        async fn stream(
             &self,
             messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],

@@ -46,12 +46,12 @@ pub(crate) async fn mint(
     );
     let output = parent.join(output.file_name().context("Missing token filename")?);
     for id in &sessions {
-        let snapshot = storage
-            .load_runtime_session_snapshot(crate::storage::SessionId::from_raw(*id))
+        let summary = storage
+            .session_summary(crate::storage::SessionId::from_raw(*id))
             .await?
             .context("Unknown session")?;
         ensure!(
-            snapshot.summary.project_path == root,
+            summary.project_path == root,
             "Session belongs to another workspace"
         );
     }

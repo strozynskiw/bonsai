@@ -1305,16 +1305,25 @@ pub trait Provider: Send + Sync {
         Ok(options.reasoning.unwrap_or_else(|| self.reasoning()))
     }
 
+    /// Stream using the conversation defaults and no replay provenance.
     async fn chat_stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
         cancellation_token: tokio_util::sync::CancellationToken,
         sink: SharedSink,
-    ) -> ProviderResult<StreamedResponse>;
+    ) -> ProviderResult<StreamedResponse> {
+        self.chat_stream_with_options(
+            messages,
+            tools,
+            ProviderRequestOptions::default(),
+            cancellation_token,
+            sink,
+        )
+        .await
+    }
 
-    /// Stream with request-local overrides. Providers that do not expose
-    /// reasoning controls inherit the normal request unchanged.
+    /// Stream with request-local overrides and no replay provenance.
     async fn chat_stream_with_options(
         &self,
         messages: &[ChatCompletionRequestMessage],
@@ -1323,13 +1332,19 @@ pub trait Provider: Send + Sync {
         cancellation_token: tokio_util::sync::CancellationToken,
         sink: SharedSink,
     ) -> ProviderResult<StreamedResponse> {
-        let _ = options;
-        self.chat_stream(messages, tools, cancellation_token, sink)
-            .await
+        self.chat_stream_with_context(
+            messages,
+            tools,
+            options,
+            &ProviderRequestContext::default(),
+            cancellation_token,
+            sink,
+        )
+        .await
     }
 
-    /// Stream with immutable response provenance kept outside wire messages.
-    /// Providers without native replay inherit their normal request behavior.
+    /// Perform one attempt, preserving immutable response provenance outside
+    /// the wire messages. Wrappers count or record the attempt only here.
     async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
@@ -1338,11 +1353,7 @@ pub trait Provider: Send + Sync {
         context: &ProviderRequestContext,
         cancellation_token: tokio_util::sync::CancellationToken,
         sink: SharedSink,
-    ) -> ProviderResult<StreamedResponse> {
-        let _ = context;
-        self.chat_stream_with_options(messages, tools, options, cancellation_token, sink)
-            .await
-    }
+    ) -> ProviderResult<StreamedResponse>;
 }
 
 /// Construct the concrete [`Provider`] for a resolved run target. This is the
@@ -1354,8 +1365,8 @@ pub(crate) fn provider_for(
     target: &RunTarget,
 ) -> Box<dyn Provider> {
     match target.transport {
-        TransportProtocol::OpenAiChat => {
-            Box::new(opencode::OpenAiCompatibleProvider::with_api_key_policy(
+        TransportProtocol::OpenAiChat => Box::new(
+            opencode::OpenAiCompatibleProvider::with_api_key_policy(
                 metadata.id.as_ref(),
                 session,
                 target,
@@ -1366,8 +1377,9 @@ pub(crate) fn provider_for(
                     | AuthRequirement::CodexCache => opencode::ApiKeyPolicy::Required,
                 },
                 metadata.capabilities,
-            ))
-        }
+            )
+            .with_auth_header(metadata.auth_header.clone()),
+        ),
         TransportProtocol::AnthropicMessages => {
             Box::new(anthropic::AnthropicCompatibleProvider::new(
                 metadata.id.as_ref(),

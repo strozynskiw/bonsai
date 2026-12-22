@@ -628,14 +628,16 @@ mod tests {
             sink.watch_output_pipe(tempfile::tempfile().unwrap())
                 .is_none()
         );
-        // Concurrent subprocesses must not inherit a spare reader. With
-        // paused Tokio time the timeout can elapse before a child exits.
         let (reader, writer) = std::io::pipe().unwrap();
         let second_reader = reader.try_clone().unwrap();
         let _watch = sink.watch_output_pipe(writer).unwrap();
         drop(reader);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!run.is_cancelled());
+        // A concurrent fork can briefly hold a reader until exec. The OS
+        // cannot advance with Tokio's virtual clock, so bound the disconnect
+        // wait in real time while keeping the open-reader check deterministic.
+        tokio::time::resume();
         drop(second_reader);
         tokio::time::timeout(Duration::from_secs(1), run.cancelled())
             .await

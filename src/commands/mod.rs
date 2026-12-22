@@ -7,13 +7,14 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{Agent, CompactionReport, CompactionRequest, CompactionSummarySource};
 use crate::provider::ProviderRegistry;
 use crate::session::SessionStore;
-use crate::tui::app::TranscriptItem;
-use crate::tui::pickers::ProviderOption;
+pub(crate) mod inventory;
+use inventory::ProviderOption;
 
 mod handlers {
     pub(super) mod common;
     pub(super) mod headless;
 }
+pub(crate) mod actions;
 mod authorize;
 mod autonomy;
 pub(crate) mod bug;
@@ -25,6 +26,8 @@ pub(crate) mod memory;
 pub(crate) mod metadata;
 pub(crate) mod model_switch;
 pub(crate) mod permissions;
+mod persistence_input;
+pub(crate) use persistence_input::PersistenceCommand;
 pub(crate) mod providers;
 mod providers_manage;
 mod pure;
@@ -55,13 +58,9 @@ pub(crate) use metadata::{
     BusyCommandBehavior, COMMANDS, CommandMetadata, busy_behavior_for, command_completion_preview,
     command_description, command_usage_hint, is_builtin_command,
 };
-pub(crate) use model_switch::{
-    apply_model_selection, context_window_downgrade_warning, rebuild_agent_provider,
-    record_active_mode_model,
-};
-pub(crate) use providers::resolve_model_selection;
+pub(crate) use model_switch::rebuild_agent_provider;
 pub(crate) use providers::{
-    RefreshSourceState, RefreshSourceStatus, ResolvedModelSelection, authorize_provider_choices,
+    RefreshSourceState, RefreshSourceStatus, authorize_provider_choices,
     refresh_all_provider_models,
 };
 pub(crate) use pure::{
@@ -153,7 +152,7 @@ pub enum CommandModalRequest {
     ApiKeyPrompt { provider_id: String },
     /// `/mcp` — inspect detected MCP servers and discovered tools.
     McpServers {
-        rows: Vec<crate::tui::mcp::McpServerRow>,
+        servers: Vec<crate::extension::status::ExtensionStatus>,
     },
     /// `/sandbox status` — open the interactive sandbox modal.
     SandboxStatus,
@@ -198,9 +197,9 @@ impl CommandOutcome {
         matches!(self.modal, Some(CommandModalRequest::SandboxStatus))
     }
 
-    fn mcp_server_rows(&self) -> Option<&[crate::tui::mcp::McpServerRow]> {
+    fn mcp_servers(&self) -> Option<&[crate::extension::status::ExtensionStatus]> {
         match &self.modal {
-            Some(CommandModalRequest::McpServers { rows }) => Some(rows),
+            Some(CommandModalRequest::McpServers { servers }) => Some(servers),
             _ => None,
         }
     }

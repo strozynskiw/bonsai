@@ -51,8 +51,7 @@ pub(crate) struct ToolRegistryDeps {
     pub(crate) plan_store: crate::plan::SharedPlanStore,
     pub(crate) background_tasks: Arc<BackgroundTaskRegistry>,
     pub(crate) terminals: Arc<crate::terminal::TerminalRegistry>,
-    pub(crate) background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
-    pub(crate) background_wakes_parkable: bool,
+    pub(crate) waits: super::waits::WaitCapability,
     pub(crate) yolo_mode: crate::yolo::YoloMode,
     pub(crate) sandbox: crate::sandbox::CommandSandbox,
     pub(crate) workspace_locks: crate::tool::WorkspaceLockContext,
@@ -77,11 +76,6 @@ pub(crate) struct ToolRegistryDeps {
     /// Inter-agent communication bus (peers P2). `None` disables the `peers`
     /// tool (evals stay deterministic; no peer surface exists there).
     pub(crate) peer_bus: Option<Arc<crate::peer::PeerBus>>,
-    /// Whether this surface can park a turn on `AgentRunResult::Waiting` and
-    /// resume it later. Only the TUI can; headless/eval runs treat a
-    /// nonterminal wait as a hard error, so `peers wake_when_done` is gated
-    /// out of their schema entirely.
-    pub(crate) peer_wake_when_done: bool,
     /// Persistent memory. `None` disables the `memory_write` tool
     /// (evals stay deterministic and never touch the user's memory stores).
     pub(crate) memory: Option<Arc<crate::memory::MemoryService>>,
@@ -153,26 +147,53 @@ impl ToolInstances {
     }
 }
 
+/// Bind all tracked reads to a single lane and its workspace. The parent
+/// profiles share these instances, while each child gets fresh evidence.
+struct TrackedReads {
+    read: Arc<dyn Tool>,
+    region: Arc<dyn Tool>,
+    symbol: Arc<dyn Tool>,
+    grep: Arc<dyn Tool>,
+}
+
+impl TrackedReads {
+    fn new(root: &Path, tracker: &ReadTracker, evidence: &super::PathEvidence) -> Self {
+        Self {
+            read: Arc::new(
+                ReadTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+            region: Arc::new(
+                ReadRegionTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+            symbol: Arc::new(
+                ReadSymbolTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+            grep: Arc::new(
+                GrepTool::new(root.to_owned(), tracker.clone())
+                    .with_path_evidence(evidence.clone()),
+            ),
+        }
+    }
+}
+
 impl ReadOnlyCore {
-    /// Binds the tracker-independent read-only core to profile-local tools.
-    /// The descriptor table, rather than insertion order here, owns wire order.
     fn insert_into(
         &self,
         instances: &mut ToolInstances,
         project_info: Arc<dyn Tool>,
-        read: Arc<dyn Tool>,
-        read_region: Arc<dyn Tool>,
-        read_symbol: Arc<dyn Tool>,
-        grep: Arc<dyn Tool>,
+        reads: TrackedReads,
     ) {
         instances.insert(ToolFactoryKey::ProjectInfo, project_info);
-        instances.insert(ToolFactoryKey::Read, read);
+        instances.insert(ToolFactoryKey::Read, reads.read);
         instances.insert(ToolFactoryKey::Glob, self.glob.clone());
-        instances.insert(ToolFactoryKey::Grep, grep);
+        instances.insert(ToolFactoryKey::Grep, reads.grep);
         instances.insert(ToolFactoryKey::SymbolSearch, self.symbol.clone());
         instances.insert(ToolFactoryKey::Git, self.git.clone());
-        instances.insert(ToolFactoryKey::ReadRegion, read_region);
-        instances.insert(ToolFactoryKey::ReadSymbol, read_symbol);
+        instances.insert(ToolFactoryKey::ReadRegion, reads.region);
+        instances.insert(ToolFactoryKey::ReadSymbol, reads.symbol);
     }
 }
 
@@ -292,8 +313,7 @@ pub(crate) fn build_tool_registries(
         plan_store,
         background_tasks,
         terminals,
-        background_wakes,
-        background_wakes_parkable,
+        waits,
         yolo_mode,
         sandbox,
         workspace_locks,
@@ -306,7 +326,6 @@ pub(crate) fn build_tool_registries(
         custom_agents,
         builtin_subagent_settings,
         peer_bus,
-        peer_wake_when_done,
         memory,
         mcp_tools,
         deferred_mcp,
@@ -316,27 +335,12 @@ pub(crate) fn build_tool_registries(
         episode_store,
     } = deps;
 
-    let read_tool = Arc::new(
-        ReadTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
-    let read_region_tool = Arc::new(
-        ReadRegionTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
-    let read_symbol_tool = Arc::new(
-        ReadSymbolTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
+    let reads = TrackedReads::new(&project_root, &read_tracker, &path_evidence);
     let skill_tool = Arc::new(SkillTool::new(skills.clone()));
     let project_info_tool = Arc::new(ProjectInfoTool::new(
         project_root.clone(),
         project_info_runtime.clone(),
     ));
-    let grep_tool = Arc::new(
-        GrepTool::new(project_root.clone(), read_tracker.clone())
-            .with_path_evidence(path_evidence.clone()),
-    );
     let core = ReadOnlyCore {
         glob: Arc::new(
             GlobTool::new(project_root.clone()).with_path_evidence(path_evidence.clone()),
@@ -360,8 +364,7 @@ pub(crate) fn build_tool_registries(
     let terminal_tool = Arc::new(TerminalTool::new(
         terminals.clone(),
         action_policy.clone(),
-        background_wakes.clone(),
-        background_wakes_parkable,
+        waits.clone(),
     ));
     // WebFetch: one shared instance across the coding/planning/subagent
     // registries so the per-domain allowlist is consistent wherever it's granted.
@@ -397,33 +400,11 @@ pub(crate) fn build_tool_registries(
             project_root.clone(),
             subagent_info_runtime.clone(),
         ));
-        let sub_read: Arc<dyn Tool> = Arc::new(
-            ReadTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
-        let sub_read_region: Arc<dyn Tool> = Arc::new(
-            ReadRegionTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
-        let sub_read_symbol: Arc<dyn Tool> = Arc::new(
-            ReadSymbolTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
-        let sub_grep: Arc<dyn Tool> = Arc::new(
-            GrepTool::new(project_root.clone(), subagent_read_tracker.clone())
-                .with_path_evidence(path_evidence.clone()),
-        );
+        let sub_reads = TrackedReads::new(&project_root, &subagent_read_tracker, &path_evidence);
         // The read-only set built-in subagents run with (and a custom agent's
         // default when it declares no `tools:`).
         let mut subagent_instances = ToolInstances::default();
-        core.insert_into(
-            &mut subagent_instances,
-            sub_project_info.clone(),
-            sub_read.clone(),
-            sub_read_region.clone(),
-            sub_read_symbol.clone(),
-            sub_grep.clone(),
-        );
+        core.insert_into(&mut subagent_instances, sub_project_info, sub_reads);
         subagent_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
         subagent_instances.insert(ToolFactoryKey::Question, question_tool.clone());
         // The full grantable set a *custom* subagent's `tools:` scopes from:
@@ -475,6 +456,7 @@ pub(crate) fn build_tool_registries(
             full_sub_registry.set_deferred_tools(deferred.clone());
         }
         let registry_factory = subagent_tool_registry_factory(SubagentToolRunDeps {
+            path_evidence: path_evidence.clone(),
             project_root: project_root.clone(),
             permissions: permissions.clone(),
             interaction: interaction.clone(),
@@ -535,12 +517,12 @@ pub(crate) fn build_tool_registries(
         .with_scoped_http(webfetch_tool.clone()),
     );
     let mut coding_instances = ToolInstances::default();
-    coding_instances.insert(ToolFactoryKey::Read, read_tool.clone());
+    coding_instances.insert(ToolFactoryKey::Read, reads.read.clone());
     mutation_tools.insert(&mut coding_instances, &read_tracker);
     coding_instances.insert(ToolFactoryKey::Bash, bash_tool.clone());
     coding_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
     coding_instances.insert(ToolFactoryKey::Glob, core.glob.clone());
-    coding_instances.insert(ToolFactoryKey::Grep, grep_tool.clone());
+    coding_instances.insert(ToolFactoryKey::Grep, reads.grep.clone());
     coding_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
     coding_instances.insert(
         ToolFactoryKey::StartNewPlan,
@@ -565,8 +547,7 @@ pub(crate) fn build_tool_registries(
             background_tasks.clone(),
             subagents.clone(),
             terminals.clone(),
-            background_wakes,
-            background_wakes_parkable,
+            waits.clone(),
         )),
     );
     // Inter-agent messaging (peers P2): coding only — planning/review are
@@ -574,7 +555,7 @@ pub(crate) fn build_tool_registries(
     if let Some(peer_bus) = &peer_bus {
         coding_instances.insert(
             ToolFactoryKey::Peers,
-            Arc::new(PeersTool::new(peer_bus.clone(), peer_wake_when_done)),
+            Arc::new(PeersTool::new(peer_bus.clone(), waits.can_park())),
         );
     }
     coding_instances.insert(ToolFactoryKey::Question, question_tool.clone());
@@ -638,7 +619,7 @@ pub(crate) fn build_tool_registries(
     // SMOL mutations share the coding read tracker, hooks, and action policy;
     // exact-string edits replace the fragile scripted-sed rewrites small
     // models were previously steered toward.
-    smol_instances.insert(ToolFactoryKey::Read, read_tool.clone());
+    smol_instances.insert(ToolFactoryKey::Read, reads.read.clone());
     for key in [ToolFactoryKey::Write, ToolFactoryKey::Edit] {
         let tool = coding_instances
             .get(key)
@@ -666,14 +647,7 @@ pub(crate) fn build_tool_registries(
     }
 
     let mut planning_instances = ToolInstances::default();
-    core.insert_into(
-        &mut planning_instances,
-        project_info_tool,
-        read_tool,
-        read_region_tool,
-        read_symbol_tool,
-        grep_tool,
-    );
+    core.insert_into(&mut planning_instances, project_info_tool, reads);
     planning_instances.insert(ToolFactoryKey::Bash, Arc::new(bash_tool.for_planning()));
     planning_instances.insert(ToolFactoryKey::Question, question_tool);
     planning_instances.insert(ToolFactoryKey::Skill, skill_tool);
@@ -722,6 +696,7 @@ pub(crate) fn build_tool_registries(
 
 #[derive(Clone)]
 struct SubagentToolRunDeps {
+    path_evidence: super::PathEvidence,
     project_root: PathBuf,
     permissions: PermissionManager,
     interaction: Arc<crate::interaction::InteractionService>,
@@ -742,11 +717,14 @@ impl SubagentToolRunDeps {
         runtime: Arc<ProjectInfoRuntime>,
         read_tracker: ReadTracker,
     ) -> anyhow::Result<Arc<ToolRegistry>> {
+        let evidence = self.path_evidence.fork_for_root(&self.project_root)?;
+        let reads = TrackedReads::new(&self.project_root, &read_tracker, &evidence);
         let mut isolated = ToolRegistry::new();
         isolated.set_authorization_ledger(self.authorization_ledger.clone());
         for name in source.names() {
             isolated.register(self.tool_for_run(
                 &name,
+                &reads,
                 source,
                 runtime.clone(),
                 read_tracker.clone(),
@@ -758,17 +736,23 @@ impl SubagentToolRunDeps {
     fn tool_for_run(
         &self,
         name: &str,
+        reads: &TrackedReads,
         source: &ToolRegistry,
         runtime: Arc<ProjectInfoRuntime>,
         read_tracker: ReadTracker,
     ) -> anyhow::Result<Arc<dyn Tool>> {
-        let tool: Arc<dyn Tool> = match name {
-            "project_info" => Arc::new(ProjectInfoTool::new(self.project_root.clone(), runtime)),
-            "read" => Arc::new(ReadTool::new(self.project_root.clone(), read_tracker)),
-            "read_region" => Arc::new(ReadRegionTool::new(self.project_root.clone(), read_tracker)),
-            "read_symbol" => Arc::new(ReadSymbolTool::new(self.project_root.clone(), read_tracker)),
-            "grep" => Arc::new(GrepTool::new(self.project_root.clone(), read_tracker)),
-            "write" => Arc::new(
+        use ToolFactoryKey as Key;
+        let key =
+            super::profile::descriptor_for(ToolProfile::CustomSubagent, name).map(|d| d.factory);
+        let tool: Arc<dyn Tool> = match key {
+            Some(Key::ProjectInfo) => {
+                Arc::new(ProjectInfoTool::new(self.project_root.clone(), runtime))
+            }
+            Some(Key::Read) => reads.read.clone(),
+            Some(Key::ReadRegion) => reads.region.clone(),
+            Some(Key::ReadSymbol) => reads.symbol.clone(),
+            Some(Key::Grep) => reads.grep.clone(),
+            Some(Key::Write) => Arc::new(
                 WriteTool::with_hooks_and_locks(
                     self.project_root.clone(),
                     read_tracker,
@@ -779,7 +763,7 @@ impl SubagentToolRunDeps {
                 )
                 .with_memory(self.memory.clone()),
             ),
-            "apply_patch" => Arc::new(
+            Some(Key::ApplyPatch) => Arc::new(
                 ApplyPatchTool::with_hooks_and_locks(
                     self.project_root.clone(),
                     read_tracker,
@@ -790,7 +774,7 @@ impl SubagentToolRunDeps {
                 )
                 .with_memory(self.memory.clone()),
             ),
-            "edit" => Arc::new(
+            Some(Key::Edit) => Arc::new(
                 EditTool::with_hooks_and_locks(
                     self.project_root.clone(),
                     read_tracker,
@@ -801,7 +785,7 @@ impl SubagentToolRunDeps {
                 )
                 .with_memory(self.memory.clone()),
             ),
-            "bash" => Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
+            Some(Key::Bash) => Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
                 self.project_root.clone(),
                 self.permissions.clone(),
                 read_tracker,
@@ -845,7 +829,7 @@ pub(crate) struct SessionTitleToolDeps {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use tokio::sync::Mutex;
@@ -857,6 +841,53 @@ mod tests {
     use crate::todo::TodoStore;
     use crate::tool::profile::{ToolProfile, descriptor_for};
     use crate::tool::{ReadTracker, ToolRegistry};
+
+    pub(in crate::tool) fn fixture(
+        db: &crate::storage::test_utils::TestStorage,
+    ) -> ToolRegistryDeps {
+        let project_root = db.project_path().to_path_buf();
+        let (interaction, _rx) = crate::interaction::InteractionService::new();
+        ToolRegistryDeps {
+            project_root: project_root.clone(),
+            read_tracker: ReadTracker::new(),
+            path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
+            project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
+            permissions: PermissionManager::memory_only(),
+            domain_permissions: PermissionManager::memory_only_domains(),
+            interaction: Arc::new(interaction),
+            todo_store: Arc::new(Mutex::new(TodoStore::new())),
+            plan_store: Arc::new(Mutex::new(PlanDoc::default())),
+            background_tasks: Arc::new(BackgroundTaskRegistry::new()),
+            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
+            waits: crate::tool::waits::WaitCapability::Inline,
+            yolo_mode: crate::yolo::YoloMode::new(),
+            sandbox: crate::sandbox::CommandSandbox::disabled(),
+            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
+            workspace_locks: crate::tool::WorkspaceLockContext::disabled(project_root.clone()),
+            session_title: SessionTitleToolDeps {
+                storage: db.storage.clone(),
+                active_session_id: Arc::new(Mutex::new(None)),
+            },
+            skills: crate::resource::skill::shared_registry(
+                crate::resource::skill::SkillRegistry::empty(),
+            ),
+            subagent_provider_factory: None,
+            subagent_background_wake: false,
+            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
+            custom_agents: crate::resource::agent::shared_registry(
+                crate::resource::agent::AgentRegistry::empty(),
+            ),
+            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
+            peer_bus: None,
+            memory: None,
+            mcp_tools: Vec::new(),
+            deferred_mcp: None,
+            extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
+            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
+            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
+            episode_store: None,
+        }
+    }
 
     fn assert_schema_contract(name: &str, schema: &serde_json::Value) {
         if let Some(fields) = schema["properties"].as_object() {
@@ -908,56 +939,8 @@ mod tests {
 
     #[tokio::test]
     async fn planning_registry_omits_mutating_tools() {
-        let (interaction, _rx) = crate::interaction::InteractionService::new();
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let project_root = temp_dir.path().to_path_buf();
-        let storage = crate::storage::Storage::open_at(temp_dir.path().join("bonsai.db"))
-            .await
-            .unwrap();
-        let (coding, planning, smol, _runner) = build_tool_registries(ToolRegistryDeps {
-            project_root: project_root.clone(),
-            read_tracker: ReadTracker::new(),
-            path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
-            permissions: PermissionManager::memory_only(),
-            domain_permissions: PermissionManager::memory_only_domains(),
-            interaction: Arc::new(interaction),
-            todo_store: Arc::new(Mutex::new(TodoStore::new())),
-            plan_store: Arc::new(Mutex::new(PlanDoc::default())),
-            background_tasks: Arc::new(BackgroundTaskRegistry::new()),
-            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-            background_wakes: None,
-            background_wakes_parkable: false,
-            yolo_mode: crate::yolo::YoloMode::new(),
-            sandbox: crate::sandbox::CommandSandbox::disabled(),
-            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-            workspace_locks: crate::tool::WorkspaceLockContext::disabled(
-                temp_dir.path().to_path_buf(),
-            ),
-            session_title: SessionTitleToolDeps {
-                storage,
-                active_session_id: Arc::new(Mutex::new(None)),
-            },
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
-            subagent_provider_factory: None,
-            subagent_background_wake: false,
-            peer_wake_when_done: false,
-            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            peer_bus: None,
-            memory: None,
-            mcp_tools: Vec::new(),
-            deferred_mcp: None,
-            extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
-            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
-            episode_store: None,
-        });
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let (coding, planning, smol, _runner) = build_tool_registries(fixture(&db));
 
         // The planning persona drives the canvas through question and the
         // plan_* tools, so discovery must never hide them there.
@@ -1169,62 +1152,17 @@ mod tests {
 
     #[tokio::test]
     async fn memory_write_registers_at_coding_and_planning_tails() {
-        let (interaction, _rx) = crate::interaction::InteractionService::new();
-        let temp_dir = tempfile::TempDir::new().unwrap();
+        let db = crate::storage::test_utils::TestStorage::new().await;
         let home_dir = tempfile::TempDir::new().unwrap();
-        let project_root = temp_dir.path().to_path_buf();
-        let storage = crate::storage::Storage::open_at(temp_dir.path().join("bonsai.db"))
-            .await
-            .unwrap();
         let memory = Arc::new(crate::memory::MemoryService::load(
             home_dir.path(),
-            &project_root,
-            storage.clone(),
+            db.project_path(),
+            db.storage.clone(),
             0,
         ));
         let (coding, planning, smol, _runner) = build_tool_registries(ToolRegistryDeps {
-            project_root: project_root.clone(),
-            read_tracker: ReadTracker::new(),
-            path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
-            permissions: PermissionManager::memory_only(),
-            domain_permissions: PermissionManager::memory_only_domains(),
-            interaction: Arc::new(interaction),
-            todo_store: Arc::new(Mutex::new(TodoStore::new())),
-            plan_store: Arc::new(Mutex::new(PlanDoc::default())),
-            background_tasks: Arc::new(BackgroundTaskRegistry::new()),
-            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-            background_wakes: None,
-            background_wakes_parkable: false,
-            yolo_mode: crate::yolo::YoloMode::new(),
-            sandbox: crate::sandbox::CommandSandbox::disabled(),
-            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-            workspace_locks: crate::tool::WorkspaceLockContext::disabled(
-                temp_dir.path().to_path_buf(),
-            ),
-            session_title: SessionTitleToolDeps {
-                storage,
-                active_session_id: Arc::new(Mutex::new(None)),
-            },
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
-            subagent_provider_factory: None,
-            subagent_background_wake: false,
-            peer_wake_when_done: false,
-            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            peer_bus: None,
             memory: Some(memory),
-            mcp_tools: Vec::new(),
-            deferred_mcp: None,
-            extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
-            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
-            episode_store: None,
+            ..fixture(&db)
         });
 
         // Both write surfaces carry the tool; SMOL stays memory-free.
@@ -1240,55 +1178,10 @@ mod tests {
 
     #[tokio::test]
     async fn recall_registers_at_registry_tails_only_with_an_episode_store() {
-        let (interaction, _rx) = crate::interaction::InteractionService::new();
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let project_root = temp_dir.path().to_path_buf();
-        let storage = crate::storage::Storage::open_at(temp_dir.path().join("bonsai.db"))
-            .await
-            .unwrap();
+        let db = crate::storage::test_utils::TestStorage::new().await;
         let (coding, planning, smol, _runner) = build_tool_registries(ToolRegistryDeps {
-            project_root: project_root.clone(),
-            read_tracker: ReadTracker::new(),
-            path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
-            permissions: PermissionManager::memory_only(),
-            domain_permissions: PermissionManager::memory_only_domains(),
-            interaction: Arc::new(interaction),
-            todo_store: Arc::new(Mutex::new(TodoStore::new())),
-            plan_store: Arc::new(Mutex::new(PlanDoc::default())),
-            background_tasks: Arc::new(BackgroundTaskRegistry::new()),
-            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-            background_wakes: None,
-            background_wakes_parkable: false,
-            yolo_mode: crate::yolo::YoloMode::new(),
-            sandbox: crate::sandbox::CommandSandbox::disabled(),
-            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-            workspace_locks: crate::tool::WorkspaceLockContext::disabled(
-                temp_dir.path().to_path_buf(),
-            ),
-            session_title: SessionTitleToolDeps {
-                storage,
-                active_session_id: Arc::new(Mutex::new(None)),
-            },
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
-            subagent_provider_factory: None,
-            subagent_background_wake: false,
-            peer_wake_when_done: false,
-            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            peer_bus: None,
-            memory: None,
-            mcp_tools: Vec::new(),
-            deferred_mcp: None,
-            extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
-            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
             episode_store: Some(crate::episode::SharedEpisodeStore::default()),
+            ..fixture(&db)
         });
 
         // Recall rides both conversational registries at their byte-stable
@@ -1308,56 +1201,10 @@ mod tests {
             Arc<crate::tool::ToolRegistry>,
             Option<crate::tool::SubagentRunner>,
         ) {
-            let (interaction, _rx) = crate::interaction::InteractionService::new();
-            let temp_dir = tempfile::TempDir::new().unwrap();
-            let project_root = temp_dir.path().to_path_buf();
-            let storage = crate::storage::Storage::open_at(temp_dir.path().join("bonsai.db"))
-                .await
-                .unwrap();
+            let db = crate::storage::test_utils::TestStorage::new().await;
             build_tool_registries(ToolRegistryDeps {
-                project_root: project_root.clone(),
-                read_tracker: ReadTracker::new(),
-                path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-                project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
-                permissions: PermissionManager::memory_only(),
-                domain_permissions: PermissionManager::memory_only_domains(),
-                interaction: Arc::new(interaction),
-                todo_store: Arc::new(Mutex::new(TodoStore::new())),
-                plan_store: Arc::new(Mutex::new(PlanDoc::default())),
-                background_tasks: Arc::new(BackgroundTaskRegistry::new()),
-                terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-                background_wakes: None,
-                background_wakes_parkable: false,
-                yolo_mode: crate::yolo::YoloMode::new(),
-                sandbox: crate::sandbox::CommandSandbox::disabled(),
-                verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-                workspace_locks: crate::tool::WorkspaceLockContext::disabled(
-                    temp_dir.path().to_path_buf(),
-                ),
-                session_title: SessionTitleToolDeps {
-                    storage,
-                    active_session_id: Arc::new(Mutex::new(None)),
-                },
-                skills: crate::resource::skill::shared_registry(
-                    crate::resource::skill::SkillRegistry::empty(),
-                ),
                 subagent_provider_factory: factory,
-                subagent_background_wake: false,
-                peer_wake_when_done: false,
-                subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-                custom_agents: crate::resource::agent::shared_registry(
-                    crate::resource::agent::AgentRegistry::empty(),
-                ),
-                builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(
-                ),
-                peer_bus: None,
-                memory: None,
-                mcp_tools: Vec::new(),
-                deferred_mcp: None,
-                extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
-                hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-                authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
-                episode_store: None,
+                ..fixture(&db)
             })
         }
 
@@ -1429,9 +1276,10 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_tools_preserve_read_only_subagents() {
-        let (interaction, _rx) = crate::interaction::InteractionService::new();
-        let interaction = Arc::new(interaction);
-        let extensions = Arc::new(crate::extension::status::ExtensionRegistry::new());
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let deps = fixture(&db);
+        let interaction = deps.interaction.clone();
+        let extensions = deps.extensions.clone();
         // A real discovered tool set from the in-process fake server, registering
         // through the same path `McpHub::connect_and_discover` uses.
         let mcp_tools = crate::mcp::test_support::register_fake_server(
@@ -1446,11 +1294,6 @@ mod tests {
         .await;
         assert!(!mcp_tools.is_empty(), "the fake server advertises tools");
 
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let project_root = temp_dir.path().to_path_buf();
-        let storage = crate::storage::Storage::open_at(temp_dir.path().join("bonsai.db"))
-            .await
-            .unwrap();
         let factory: crate::tool::SubagentProviderFactory = Arc::new(
             |_agent: String, _chain: crate::subagent::SubagentModelChain| {
                 Box::pin(async {
@@ -1459,48 +1302,9 @@ mod tests {
             },
         );
         let (coding, planning, smol, runner) = build_tool_registries(ToolRegistryDeps {
-            project_root: project_root.clone(),
-            read_tracker: ReadTracker::new(),
-            path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
-            permissions: PermissionManager::memory_only(),
-            domain_permissions: PermissionManager::memory_only_domains(),
-            interaction,
-            todo_store: Arc::new(Mutex::new(TodoStore::new())),
-            plan_store: Arc::new(Mutex::new(PlanDoc::default())),
-            background_tasks: Arc::new(BackgroundTaskRegistry::new()),
-            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-            background_wakes: None,
-            background_wakes_parkable: false,
-            yolo_mode: crate::yolo::YoloMode::new(),
-            sandbox: crate::sandbox::CommandSandbox::disabled(),
-            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-            workspace_locks: crate::tool::WorkspaceLockContext::disabled(
-                temp_dir.path().to_path_buf(),
-            ),
-            session_title: SessionTitleToolDeps {
-                storage,
-                active_session_id: Arc::new(Mutex::new(None)),
-            },
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
             subagent_provider_factory: Some(factory),
-            subagent_background_wake: false,
-            peer_wake_when_done: false,
-            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            peer_bus: None,
-            memory: None,
             mcp_tools,
-            deferred_mcp: None,
-            extensions,
-            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
-            episode_store: None,
+            ..deps
         });
         let runner = runner.expect("subagent factory must build a runner");
 

@@ -9,14 +9,55 @@ use crate::model_role::ModelShortcutKey;
 use crate::provider::{ModelPricing, ProviderMetadata, ReasoningSelection};
 use crate::session::SessionStore;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderOption {
-    pub provider_id: String,
-    pub provider_label: String,
-    pub authorized: bool,
-    pub current: bool,
-    pub uses_endpoint_auth_form: bool,
+#[cfg(test)]
+thread_local! {
+    pub(in crate::tui) static OPTION_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// Authorized choices follow registry order on every picker surface.
+pub(in crate::tui) fn authorized_model_options(
+    registry: &crate::provider::ProviderRegistry,
+    session: &SessionStore,
+    catalog: Option<&ModelCatalog>,
+) -> Vec<ModelOption> {
+    #[cfg(test)]
+    OPTION_QUERIES.set(OPTION_QUERIES.get() + 1);
+    registry
+        .all()
+        .iter()
+        .flat_map(|factory| {
+            let metadata = factory.metadata();
+            let provider_id = metadata.id.as_ref();
+            let Some(provider_session) = session.providers.get(provider_id) else {
+                return Vec::new();
+            };
+            if !factory.is_authorized(provider_session) {
+                return Vec::new();
+            }
+            let provider_label = metadata.display_name.to_string();
+            crate::model_catalog::available_model_ids_for_provider(
+                catalog,
+                provider_id,
+                metadata,
+                &provider_session.model,
+            )
+            .into_iter()
+            .map(|model| {
+                ModelOption::from_provider_model(
+                    catalog,
+                    provider_id,
+                    &provider_label,
+                    session,
+                    metadata,
+                    model,
+                )
+            })
+            .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+use crate::commands::inventory::ProviderOption;
 
 impl ProviderOption {
     /// Case-insensitive substring match on the label and id — the two fields a

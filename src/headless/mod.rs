@@ -9,12 +9,13 @@ use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::Agent;
+use crate::model_resolution::{ProviderSelection, ProviderSelectionError};
 use crate::output::OutputSink;
 use crate::plan::PlanDoc;
 use crate::provider::ProviderRegistry;
 use crate::recovery::{RecoveryMode, RecoveryWorkspace};
 use crate::runtime::run_session::{RunLimits, RunTimeout, RunWatch, TaskConclusion};
-use crate::session::{DEFAULT_PROVIDER_ID, SessionStore};
+use crate::session::SessionStore;
 use crate::storage::{RecoveryId, SessionId, SessionStatus, Storage};
 use crate::todo::TodoStore;
 use crate::tool::ApprovalLevel;
@@ -317,12 +318,6 @@ impl HeadlessError {
             Self::Runtime(_) => 1,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProviderSelection {
-    pub provider: String,
-    pub model: String,
 }
 
 pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, HeadlessError> {
@@ -985,36 +980,13 @@ fn select_resumed_provider(
             authorization_hint(metadata, session_store.session(&summary.provider_id))
         )));
     }
-    // Resume owns the provider/model binding. Per-mode selections belong to
-    // the global defaults used for new sessions and must not be allowed to
-    // replace this target when shared runtime code dispatches a coding turn.
-    session_store.set_current_kind_id(&summary.provider_id);
-    let resolved = crate::model_resolution::resolved_model_for_provider_model(
-        Some(catalog),
-        &summary.provider_id,
-        &summary.model,
-    );
-    session_store.set_active_model_target(
-        &summary.provider_id,
-        resolved.as_ref().map(|model| model.connection_id.clone()),
-        resolved.as_ref().map(|model| model.model_id.clone()),
-        &summary.model,
-    );
-    let current_model = session_store.session(&summary.provider_id).model.clone();
-    let reasoning = crate::model_resolution::normalize_reasoning_for_provider_model(
-        Some(catalog),
-        &summary.provider_id,
-        &current_model,
+    Ok(crate::model_resolution::restore_model(
+        session_store,
+        catalog,
         metadata,
+        &summary.model,
         summary.reasoning,
-    );
-    session_store
-        .session_mut(&summary.provider_id)
-        .store_model_reasoning(&current_model, reasoning);
-    Ok(ProviderSelection {
-        provider: summary.provider_id.clone(),
-        model: current_model,
-    })
+    ))
 }
 
 pub(crate) fn select_provider(
@@ -1022,61 +994,22 @@ pub(crate) fn select_provider(
     session_store: &mut SessionStore,
     provider_override: Option<&str>,
 ) -> Result<ProviderSelection, HeadlessError> {
-    let factory = match provider_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(provider_id) => registry.get(provider_id).ok_or_else(|| {
-            HeadlessError::AuthConfig(format!(
-                "Unknown provider '{provider_id}' from BONSAI_PROVIDER"
-            ))
-        })?,
-        None => registry
-            .get(session_store.current_kind_id())
-            .or_else(|| registry.get(DEFAULT_PROVIDER_ID))
-            .ok_or_else(|| {
-                HeadlessError::AuthConfig(format!(
-                    "Default provider '{DEFAULT_PROVIDER_ID}' is not registered"
-                ))
-            })?,
-    };
-
-    let metadata = factory.metadata();
-    session_store.ensure_provider(&metadata.id);
-    session_store.set_current_kind_id(metadata.id.as_ref());
-    let session = session_store.session(&metadata.id);
+    let (selection, factory) =
+        ProviderSelection::select(registry, session_store, provider_override).map_err(|error| {
+            HeadlessError::AuthConfig(match error {
+                ProviderSelectionError::Unknown(_) => format!("{error} from BONSAI_PROVIDER"),
+                ProviderSelectionError::NoDefault(_) => error.to_string(),
+            })
+        })?;
+    let session = session_store.current_session();
     if !factory.is_authorized(session) {
         return Err(HeadlessError::AuthConfig(format!(
             "Provider '{}' is not authorized; {}",
-            metadata.id,
-            authorization_hint(metadata, session)
+            selection.provider,
+            authorization_hint(factory.metadata(), session)
         )));
     }
-
-    Ok(ProviderSelection {
-        provider: metadata.id.to_string(),
-        model: session.model.clone(),
-    })
-}
-
-pub(crate) fn apply_model_override(
-    session_store: &mut SessionStore,
-    provider_id: &str,
-    catalog: &crate::model_catalog::ModelCatalog,
-    model: &str,
-) -> String {
-    let resolved = crate::model_resolution::resolved_model_for_provider_model(
-        Some(catalog),
-        provider_id,
-        model,
-    );
-    session_store.set_active_model_target(
-        provider_id,
-        resolved.as_ref().map(|model| model.connection_id.clone()),
-        resolved.as_ref().map(|model| model.model_id.clone()),
-        model,
-    );
-    session_store.session(provider_id).model.clone()
+    Ok(selection)
 }
 
 fn apply_reasoning_override(
@@ -1345,8 +1278,8 @@ mod tests {
     }
 
     #[async_trait]
-    impl Provider for ScenarioProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for ScenarioProvider {
+        async fn stream(
             &self,
             _messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],

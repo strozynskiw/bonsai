@@ -27,15 +27,18 @@ pub(super) async fn handle_toplevel_submit_command(
     persistence: &mut PersistenceCommandState<'_>,
     ctx: ToplevelCommandCtx<'_>,
 ) -> bool {
-    if let Some(handler) = crate::commands::registry::submit_handler(input) {
-        handler(submit::SubmitContext {
-            input,
-            app,
-            tasks,
-            deps,
-            persistence,
-            ctx,
-        })
+    if let Some(action) = crate::commands::registry::submit_action(input) {
+        submit::execute(
+            action,
+            submit::SubmitContext {
+                input,
+                app,
+                tasks,
+                deps,
+                persistence,
+                ctx,
+            },
+        )
         .await;
         return true;
     }
@@ -92,17 +95,20 @@ pub(super) async fn handle_idle_slash_command(
     persistence: &mut PersistenceCommandState<'_>,
 ) {
     tracing::trace!(command = command.name, "dispatching idle command");
-    (command.handler)(idle::IdleContext {
-        input,
-        argument: command.argument,
-        app,
-        tasks,
-        deps,
-        persistence,
-    })
+    idle::execute(
+        command.action,
+        idle::IdleContext {
+            input,
+            argument: command.argument,
+            app,
+            tasks,
+            deps,
+            persistence,
+        },
+    )
     .await;
 }
 
-pub(crate) mod submit;
+mod submit;
 
-pub(crate) mod idle;
+mod idle;

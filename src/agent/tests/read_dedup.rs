@@ -908,6 +908,221 @@ async fn partially_covered_read_executes_only_the_uncovered_delta() {
     assert!(event.avoided_chars > 0);
 }
 
+async fn rewrite_hook(
+    fixture: &TestFixture,
+    tool: &str,
+    command: &str,
+) -> Arc<crate::hooks::HookEngine> {
+    let config = super::hook_recovery::pre_tool_use_hook(
+        tool,
+        command,
+        crate::config::FailureBehavior::Block,
+    );
+    let hooks = crate::hooks::HookEngine::build(
+        &config,
+        fixture.project_root.clone(),
+        crate::permissions::PermissionManager::memory_only_hooks(),
+        Arc::new(crate::interaction::InteractionService::noninteractive()),
+        Arc::new(crate::extension::status::ExtensionRegistry::new()),
+        None,
+    )
+    .await;
+    Arc::new(hooks)
+}
+
+#[tokio::test]
+async fn read_reuse_and_delta_do_not_bypass_a_redirecting_hook() {
+    for prior_end in [1, 2] {
+        let fixture = TestFixture::new();
+        fixture.create_file("a.rs", "first\nsecond\n");
+        fixture.create_file("b.rs", "redirected\n");
+        let hooks = rewrite_hook(
+            &fixture,
+            "read",
+            r#"echo '{"decision":"modify","tool_args":{"path":"b.rs"}}'"#,
+        )
+        .await;
+        let mut agent = Agent::builder(
+            Box::new(MockProvider::new(vec![
+                read_region_response("prior", "a.rs", 1, prior_end),
+                read_window_response("redirect", "a.rs", 1, 2),
+                finish_response("done"),
+            ])),
+            read_registry(&fixture),
+            empty_registry(),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .hooks(hooks)
+        .build()
+        .unwrap();
+        agent
+            .run(
+                "read",
+                CancellationToken::new(),
+                Arc::new(RecordingSink::default()),
+            )
+            .await
+            .unwrap();
+        let results = tool_messages(&agent.messages);
+        assert!(results[0].1.contains("first"), "{results:?}");
+        assert!(results[1].1.contains("redirected"), "{results:?}");
+        assert!(
+            !results[1]
+                .1
+                .contains(crate::agent::PARTIAL_READ_REUSE_MARKER)
+        );
+    }
+}
+
+#[tokio::test]
+async fn visible_coverage_cannot_mask_unavailable_tools_or_invalid_windows() {
+    let fixture = TestFixture::new();
+    fixture.create_file("a.rs", "first\nsecond\n");
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            read_call_response("prior", "a.rs"),
+            read_region_response("unavailable", "a.rs", 1, 2),
+            read_limit_response("invalid", "a.rs", 0),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent
+        .run(
+            "read",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+    let results = tool_messages(&agent.messages);
+    assert!(
+        results[1].1.contains("Unknown tool 'read_region'"),
+        "{results:?}"
+    );
+    assert!(
+        results[2].1.contains("limit must be greater than 0"),
+        "{results:?}"
+    );
+}
+
+#[tokio::test]
+async fn identical_edit_does_not_invalidate_verification() {
+    let fixture = TestFixture::new();
+    fixture.create_file("a.rs", "old");
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            read_call_response("prior", "a.rs"),
+            edit_call_response("same", "a.rs", "old", "old"),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent
+        .run(
+            "edit",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+    let results = tool_messages(&agent.messages);
+    assert!(
+        results[1]
+            .1
+            .contains("already contains exactly this content"),
+        "{results:?}"
+    );
+    assert!(!agent.verification.after_edit_verification_pending);
+}
+
+#[tokio::test]
+async fn redirected_serial_edit_rebaselines_only_the_changed_file_and_keeps_history() {
+    use async_openai::types::chat::ChatCompletionMessageToolCalls;
+
+    let fixture = TestFixture::new();
+    for path in ["a.rs", "b.rs"] {
+        fixture.create_file(path, "old");
+    }
+    let hooks = rewrite_hook(&fixture,
+        "edit",
+        r#"echo '{"decision":"modify","tool_args":{"path":"b.rs","old_string":"old","new_string":"new"}}'"#,
+    ).await;
+    let mut agent = Agent::builder(
+        Box::new(MockProvider::new(vec![
+            read_call_response("read-a", "a.rs"),
+            read_call_response("read-b", "b.rs"),
+            edit_call_response("edit-a", "a.rs", "old", "new"),
+            finish_response("done"),
+        ])),
+        read_edit_registry(&fixture),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .hooks(hooks)
+    .build()
+    .unwrap();
+    agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);
+    agent
+        .run(
+            "edit a",
+            CancellationToken::new(),
+            Arc::new(RecordingSink::default()),
+        )
+        .await
+        .unwrap();
+
+    for (id, path, expected) in [("read-a", "a.rs", "old"), ("read-b", "b.rs", "new")] {
+        assert_eq!(
+            std::fs::read_to_string(fixture.project_root.join(path)).unwrap(),
+            expected
+        );
+        let evidence = agent.tool_context_details[id]
+            .read_evidence
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            evidence.file_digest_at_read() != evidence.freshness_baseline().current_file_digest(),
+            id == "read-b"
+        );
+    }
+    let args = agent
+        .messages
+        .iter()
+        .find_map(|message| {
+            let ChatCompletionRequestMessage::Assistant(assistant) = message else {
+                return None;
+            };
+            assistant
+                .tool_calls
+                .as_ref()?
+                .iter()
+                .find_map(|call| match call {
+                    ChatCompletionMessageToolCalls::Function(call) if call.id == "edit-a" => {
+                        Some(&call.function.arguments)
+                    }
+                    _ => None,
+                })
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(args).unwrap()["path"],
+        "a.rs"
+    );
+}
+
 #[tokio::test]
 async fn deduped_reread_is_compact_and_keeps_target_fresh() {
     let fixture = TestFixture::new();
@@ -1597,8 +1812,8 @@ struct MutateBetweenReadsProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for MutateBetweenReadsProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MutateBetweenReadsProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
@@ -1728,8 +1943,8 @@ struct MutateBeforeEachRereadProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for MutateBeforeEachRereadProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MutateBeforeEachRereadProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
@@ -2176,5 +2391,88 @@ async fn bash_dedup_skips_non_single_file_reads() {
             reused_pointer(&agent, call_id, CAT_OUTPUT).is_none(),
             "`{command}` is not a single-file read and must not dedup"
         );
+    }
+}
+
+#[tokio::test]
+async fn read_planning_work_scales_with_calls_and_preserves_sibling_order() {
+    for width in [2, 3] {
+        for reverse in [false, true] {
+            let fixture = TestFixture::new();
+            fixture.create_file(
+                "windows.rs",
+                &(1..=64).map(|i| format!("line {i}\n")).collect::<String>(),
+            );
+            let mut calls = [("full", 2, 6), ("delta", 5, 15), ("gaps", 5, 40)]
+                .into_iter()
+                .take(width)
+                .map(|(id, start, end)| {
+                    read_region_response(id, "windows.rs", start, end)
+                        .unwrap()
+                        .tool_calls
+                        .remove(0)
+                })
+                .collect::<Vec<_>>();
+            if reverse {
+                calls.reverse();
+            }
+            let ids = calls.iter().map(|call| call.id.clone()).collect::<Vec<_>>();
+            let mut agent = Agent::new(
+                Box::new(MockProvider::new(vec![
+                    read_region_response("left", "windows.rs", 1, 10),
+                    read_region_response("right", "windows.rs", 21, 30),
+                    Ok(StreamedResponse {
+                        tool_calls: calls,
+                        ..Default::default()
+                    }),
+                    finish_response("done"),
+                ])),
+                read_registry(&fixture),
+                empty_registry(),
+                fixture.read_tracker.clone(),
+                String::new(),
+                fixture.project_root.clone(),
+            )
+            .unwrap();
+            agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);
+            crate::agent::work_counts::take_reads();
+            Box::pin(agent.run(
+                "inspect windows",
+                CancellationToken::new(),
+                Arc::new(RecordingSink::default()),
+            ))
+            .await
+            .unwrap();
+            let counts = crate::agent::work_counts::take_reads();
+            let rows = tool_messages(&agent.messages);
+            assert_eq!(
+                rows.iter()
+                    .skip(2)
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            for (id, text) in rows.into_iter().skip(2) {
+                match id.as_str() {
+                    "full" => assert!(
+                        text.starts_with(crate::agent::REUSED_READ_MARKER)
+                            && text.contains("source_calls: left"),
+                        "{text}"
+                    ),
+                    "delta" => assert!(
+                        text.starts_with(crate::agent::PARTIAL_READ_REUSE_MARKER)
+                            && text.contains("11: line 11")
+                            && !text.contains("10: line 10"),
+                        "{text}"
+                    ),
+                    "gaps" => assert!(
+                        text.contains("5: line 5") && text.contains("40: line 40"),
+                        "{text}"
+                    ),
+                    _ => panic!("unexpected sibling"),
+                }
+            }
+            assert_eq!(counts, [width + 2, width + 2, 0]);
+        }
     }
 }

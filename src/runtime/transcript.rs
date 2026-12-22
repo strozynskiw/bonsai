@@ -5,6 +5,15 @@ use std::time::Instant;
 use crate::diff::FileDiff;
 use crate::protocol::{ToolActivity, ToolCallTiming, ToolStatus, TranscriptItem};
 
+/// One coherent range in the combined saved and in-flight transcript.
+#[derive(Debug)]
+pub(crate) struct TranscriptWindow {
+    pub(crate) rows: Vec<TranscriptItem>,
+    pub(crate) offset: usize,
+    pub(crate) total: usize,
+    pub(crate) attempt_start: Option<usize>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptRecorder {
     inner: StdMutex<TranscriptRecorderState>,
@@ -256,22 +265,48 @@ impl TranscriptRecorder {
 
     /// Read rows and their current provider-attempt boundary under one lock.
     pub(crate) fn snapshot_with_attempt(&self) -> (Vec<TranscriptItem>, Option<usize>) {
+        let window = self.window(&[], |total| 0..total);
+        (window.rows, window.attempt_start)
+    }
+
+    /// Compute absolute offsets while the pending text and attempt floor are
+    /// stable. Clone only the rows requested, including any partial responses.
+    pub(crate) fn window(
+        &self,
+        prefix: &[TranscriptItem],
+        select: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> TranscriptWindow {
         let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut items = state.items.clone();
-        if !state.assistant.is_empty() {
-            items.push(TranscriptItem::AssistantMessage {
+        let assistant = prefix.len() + state.items.len();
+        let reasoning = assistant + usize::from(!state.assistant.is_empty());
+        let total = reasoning + usize::from(!state.reasoning.is_empty());
+        let range = select(total);
+        let mut rows: Vec<_> = prefix
+            .iter()
+            .chain(&state.items)
+            .skip(range.start)
+            .take(range.len())
+            .cloned()
+            .collect();
+        if reasoning > assistant && range.contains(&assistant) {
+            rows.push(TranscriptItem::AssistantMessage {
                 text: state.assistant.clone(),
             });
         }
-        if !state.reasoning.is_empty() {
-            items.push(TranscriptItem::ReasoningSummary {
+        if total > reasoning && range.contains(&reasoning) {
+            rows.push(TranscriptItem::ReasoningSummary {
                 text: state.reasoning.clone(),
             });
         }
-        (items, state.attempt_floor)
+        TranscriptWindow {
+            rows,
+            offset: range.start,
+            total,
+            attempt_start: state.attempt_floor.map(|floor| prefix.len() + floor),
+        }
     }
 
     /// Commit pending text and return the row boundary without cloning history.

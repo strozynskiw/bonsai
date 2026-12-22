@@ -13,15 +13,18 @@ configuration loads. See [Distribution](distribution.md) for package layout.
 src/
   main.rs               thin entry; parses CLI, dispatches mode
   cli/                  hand-rolled arg parser (Serve / Acp / Run / Print / eval / recovery / doctor / completions)
-  bootstrap.rs          TUI startup + tool-registry construction
+  bootstrap.rs          TUI startup and runtime wiring
+  tool/registry_assembly.rs  per-profile tool construction shared by runtime and eval
   runtime.rs            RuntimeBuilder — surface-neutral assembly + the TUI/headless capability contract
   agent/                turn coordinator, batching, retry, compaction, episodes, guards, self-review
   tool/                 one file per tool; Tool trait, registries, risk classifier, action plans
   provider/             Provider trait, three wire transports, SSE driver, errors, token counting
   model_catalog/        connections + model TOMLs, models.dev merge, live discovery
+  model_resolution/     model identity, provider selection and reasoning policy
   session/              provider/session state, credential stores
   storage/              SQLite (sqlx), migrations, snapshots, peers, leases, usage
-  commands/             slash-command metadata + shared TUI/headless handlers
+  storage/artifacts.rs  private file staging, publication and row lookup
+  commands/             slash-command grammar, typed actions and shared handlers
   tui/                  event loop (run/), reducer (app/), views, widgets, keymap, themes
   headless/             bonsai -p driver + versioned output sink
   server/               bonsai serve: loopback HTTP + SSE, scoped tokens, admission, artifacts, wire contract
@@ -111,10 +114,11 @@ and, where warranted, a hard stop.
   diff, `Command`, `Image`, …) plus the two context forms: `TrustedContext`
   (skills only; may become a system message) and `UntrustedContext` (framed
   external data; never promoted). All text is redacted at one choke point.
-- **`Provider` trait** (`src/provider/mod.rs`) — `chat_stream` with a
-  cancellation token, typed `ProviderFailure`, model listing, and a
-  `project_state_cache_strategy`. Three transports implement it; the shared
-  SSE driver is the only stream parser.
+- **`Provider` trait** (`src/provider/mod.rs`) — implement
+  `chat_stream_with_context` for one attempt. The simpler entry points
+  supply defaults for options and replay context. Counting and recording
+  wrappers forward the context and cancellation token once per attempt.
+  The three wire transports share the SSE driver.
 - **`SharedSink` / `OutputSink`** (`src/output.rs`) — how the agent reports
   progress without knowing about ratatui: `assistant_delta`,
   `tool_started/finished`, `attempt_started/discarded`, `status`, `context`.
@@ -134,6 +138,33 @@ and, where warranted, a hard stop.
   `## Volatile state` tail, so prompt caches survive across turns
   ([Context](context.md#how-context-is-assembled)).
 
+## Commands and model selection
+
+The [command registry](../src/commands/registry.rs) owns names, aliases and
+argument grammar. It returns typed actions for submission, idle dispatch,
+cached reads and immediate actions. The TUI owns the handlers that need
+widgets or a running task. A confirmation resumes the resolved submission
+so a custom command keeps its expanded prompt.
+
+[Model resolution](../src/model_resolution/selection.rs) looks up identities
+and binds them to a working copy. Callers supply environment overrides and
+check authorization. For an explicit TUI switch, the picker, typed command
+and shortcut use the same [commit path](../src/tui/task.rs). It holds the
+session lock while saving preferences and the active session selection
+in one SQLite transaction. Only then does it take the agent lock to install
+the prepared provider. The commit task publishes the result to the matching
+session even if the command waiter was canceled. A failed save leaves the
+current session and agent unchanged. A retry shortcut takes precedence over
+the persona default for that run.
+
+An [ACP prompt](../src/acp/turn.rs) holds the session’s operation lock
+through the last projected event. A competing prompt, a model switch or
+idle eviction cannot replace the runtime or consume that turn’s updates.
+Cancellation remains available. When loading a session from storage, ACP
+restores its saved model and reasoning if the authorized model list for
+that workspace still offers the target. Otherwise it uses the startup
+selection.
+
 ## Persistence and concurrency
 
 SQLite (WAL) holds sessions, context, transcripts, tool calls, usage,
@@ -143,6 +174,16 @@ one repository coexist through heartbeats, a fenced project-wide write
 lease, per-session change attribution, and the peer message bus
 ([Sessions](sessions.md)). Mutating runs can be isolated in managed
 [recovery worktrees](recovery.md).
+
+A context update shares an immutable revision of the session’s usage ledger
+with the TUI. A background flush prefers the live agent when available.
+If the agent is busy, the writer can use the matching session’s published
+revision while preserving newer child usage.
+
+The server scopes a completion artifact to the saved session’s project path.
+[Storage](../src/storage/artifacts.rs) owns the private file and database row.
+It removes a staged file on a failed insert. If a commit returns an error,
+it first verifies that the row is absent before removing the file.
 
 ## Design rules that shape the code
 

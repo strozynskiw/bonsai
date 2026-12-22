@@ -4,9 +4,9 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use crate::background_wake::TerminalWaitRegistration;
+use super::waits::{TerminalWait, WaitCapability, terminal_output};
 use crate::terminal::{MAX_TERMINAL_DIMENSION, MAX_TERMINAL_INPUT_BYTES, MIN_TERMINAL_DIMENSION};
-use crate::terminal::{TerminalRegistry, TerminalSnapshot, format_terminal_list};
+use crate::terminal::{TerminalRegistry, format_terminal_list};
 use crate::tool::schema::{
     boolean_property, bounded_integer_property, object, parse_args, string_enum_property,
     string_property,
@@ -55,8 +55,7 @@ enum TerminalAction {
 pub struct TerminalTool {
     registry: Arc<TerminalRegistry>,
     action_policy: ActionPolicy,
-    background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
-    can_park: bool,
+    waits: WaitCapability,
 }
 
 impl std::fmt::Debug for TerminalTool {
@@ -72,14 +71,12 @@ impl TerminalTool {
     pub(crate) fn new(
         registry: Arc<TerminalRegistry>,
         action_policy: ActionPolicy,
-        background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
-        can_park: bool,
+        waits: WaitCapability,
     ) -> Self {
         Self {
             registry,
             action_policy,
-            background_wakes,
-            can_park,
+            waits,
         }
     }
 }
@@ -275,47 +272,20 @@ impl TerminalTool {
     ) -> Result<ToolOutput> {
         let wait_seconds = normalize_wait_seconds(args.wait_seconds)?;
         let id = required_terminal_id(args.terminal_id.as_deref(), "wait")?;
-        if !self.can_park {
-            let snapshot = self
-                .registry
-                .wait_for_terminal(
+        self.waits
+            .terminal(
+                &self.registry,
+                context,
+                TerminalWait {
                     id,
-                    std::time::Duration::from_secs(wait_seconds.unwrap_or(1)),
-                )
-                .await?;
-            return Ok(terminal_output(id, &snapshot));
-        }
-        let coordinator = context
-            .and_then(ToolExecutionContext::background_wakes)
-            .or(self.background_wakes.as_ref())
-            .context("Wakeable waits are unavailable on this surface")?;
-        let operation_key = context.map_or("terminal-wait", ToolExecutionContext::tool_call_id);
-        match coordinator
-            .register_terminal_current(
-                id,
-                operation_key,
-                args.observed_version,
-                args.output_threshold,
-                wait_seconds,
+                    observed_version: args.observed_version,
+                    output_threshold: args.output_threshold,
+                    seconds: wait_seconds,
+                    fallback_key: "terminal-wait",
+                },
             )
-            .await?
-        {
-            TerminalWaitRegistration::Ready(snapshot) => Ok(terminal_output(id, &snapshot)),
-            TerminalWaitRegistration::Parked(wait) => Ok(ToolOutput::WaitStarted {
-                message: format!(
-                    "Waiting for {id} from semantic version {}.",
-                    wait.observed_version
-                ),
-                reason: crate::agent::WaitReason::BackgroundWork(wait),
-            }),
-        }
+            .await
     }
-}
-
-/// Frames a terminal's screen and scrollback as untrusted model input.
-fn terminal_output(id: &str, snapshot: &TerminalSnapshot) -> ToolOutput {
-    let (output, _) = snapshot.model_output();
-    ToolOutput::untrusted_context(format!("terminal:{id}"), &output)
 }
 
 fn sent_summary(id: &str, byte_count: usize, append_enter: bool) -> String {
@@ -383,8 +353,7 @@ mod tests {
         let tool = TerminalTool::new(
             Arc::new(TerminalRegistry::new()),
             ActionPolicy::testing(),
-            None,
-            false,
+            WaitCapability::Inline,
         );
 
         let output = tool
@@ -400,8 +369,7 @@ mod tests {
         let tool = TerminalTool::new(
             Arc::new(TerminalRegistry::new()),
             ActionPolicy::testing(),
-            None,
-            false,
+            WaitCapability::Inline,
         );
 
         let error = tool
@@ -444,7 +412,7 @@ mod tests {
             interaction.clone(),
             crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Ask),
         );
-        let tool = TerminalTool::new(registry.clone(), policy, None, false);
+        let tool = TerminalTool::new(registry.clone(), policy, WaitCapability::Inline);
         let terminal_id = terminal.id.clone();
         let execution = tokio::spawn(async move {
             tool.execute(json!({
@@ -504,7 +472,11 @@ mod tests {
             )
             .await
             .expect("PTY fixture should start");
-        let tool = TerminalTool::new(registry.clone(), ActionPolicy::testing(), None, false);
+        let tool = TerminalTool::new(
+            registry.clone(),
+            ActionPolicy::testing(),
+            WaitCapability::Inline,
+        );
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let snapshot = registry

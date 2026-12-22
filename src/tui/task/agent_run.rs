@@ -56,6 +56,7 @@ pub(super) struct AgentRunJob<F> {
     pub(super) budget: Option<SessionRuntimeBudget>,
     pub(super) persona_model_deps: Option<PersonaModelDeps>,
     pub(super) persona: crate::agent::ActivePersona,
+    pub(super) retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
     pub(super) intent: TaskRunIntent,
     pub(super) completion: Option<CompletionRunContext>,
     /// Published as soon as the task row exists, so the controller can report
@@ -72,7 +73,11 @@ fn persistence_failed(err: &anyhow::Error) -> UiError {
 
 impl<F, Fut> AgentRunJob<F>
 where
-    F: FnOnce(RunCancellation, mpsc::UnboundedReceiver<QueuedUserMessageCommand>) -> Fut,
+    F: FnOnce(
+        RunCancellation,
+        mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
+        Option<crate::goal::GoalRunLease>,
+    ) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<AgentRunResult>>,
 {
     /// Run the job and send its single `AgentFinished` event.
@@ -89,6 +94,7 @@ where
             budget,
             persona_model_deps,
             persona,
+            retry_model,
             intent,
             completion,
             task_run_id,
@@ -103,8 +109,12 @@ where
             completion,
         };
         context
-            .select_model(persona_model_deps.as_ref(), &persona)
-            .await;
+            .select_model(
+                persona_model_deps.as_ref(),
+                &persona,
+                retry_model.as_deref(),
+            )
+            .await?;
         let mut admitted = context
             .admit(intent, cancellation.clone(), &task_run_id)
             .await?;
@@ -112,7 +122,7 @@ where
         let result = if admitted.timeout.preflight().is_some() {
             None
         } else {
-            Some(run(cancellation, queue).await)
+            Some(run(cancellation, queue, admitted.goal.clone()).await)
         };
         let finished = admitted.finish_execution(result, deadline).await?;
         admitted.complete(finished).await

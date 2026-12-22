@@ -107,8 +107,8 @@ impl ObservedStreamProvider {
 }
 
 #[async_trait]
-impl crate::provider::Provider for ObservedStreamProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for ObservedStreamProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],

@@ -272,6 +272,7 @@ impl AgentPool {
     }
 
     /// The worktree a loaded session runs in, if any.
+    #[cfg(test)]
     pub(crate) fn worktree(&self, id: SessionId) -> Option<PathBuf> {
         self.slots()
             .get(&id)

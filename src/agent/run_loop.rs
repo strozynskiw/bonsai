@@ -1,4 +1,5 @@
 use super::*;
+use crate::goal::GoalAdmission;
 use crate::util::tool_args::normalize_tool_call_arguments_json;
 use futures::FutureExt;
 
@@ -9,6 +10,8 @@ mod guards;
 use guards::*;
 #[cfg(test)]
 pub(crate) use guards::{ReadGuardBlocker, ReadGuardBlockerReason};
+mod read_plan;
+use read_plan::ReadPlan;
 mod model_call;
 use model_call::ModelCallOutcome;
 pub(super) mod recovery;
@@ -423,6 +426,7 @@ impl Agent {
         files: HashSet<PathBuf>,
         cancellation: CancellationToken,
         sink: SharedSink,
+        admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
         let mut inspectors = self.review_inspectors();
         let (reply_mode, instructions, contract) = if files.is_empty() {
@@ -466,7 +470,9 @@ impl Agent {
         let context = self.system_context_for_registry(&self.tool_registry);
         self.set_system_context_message(system_message_from_prompt(&prompt, &context));
         input.completion_contract = Some(contract);
-        let result = self.run_input(input, cancellation, sink).await;
+        let result = self
+            .run_dispatch(cancellation.into(), sink, None, Some(&input), admission)
+            .await;
         self.mode = mode;
         self.active_persona = persona;
         self.tool_registry = previous;
@@ -515,8 +521,14 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        self.run_dispatch(cancellation_token.into(), sink, None, Some(&input))
-            .await
+        self.run_dispatch(
+            cancellation_token.into(),
+            sink,
+            None,
+            Some(&input),
+            GoalAdmission::Direct,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -538,8 +550,14 @@ impl Agent {
         sink: SharedSink,
         mut queued_messages: mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        self.run_dispatch(cancellation, sink, Some(&mut queued_messages), Some(&input))
-            .await
+        self.run_dispatch(
+            cancellation,
+            sink,
+            Some(&mut queued_messages),
+            Some(&input),
+            GoalAdmission::Direct,
+        )
+        .await
     }
 
     pub async fn run_current_context(
@@ -547,8 +565,14 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        self.run_dispatch(cancellation_token.into(), sink, None, None)
-            .await
+        self.run_dispatch(
+            cancellation_token.into(),
+            sink,
+            None,
+            None,
+            GoalAdmission::Direct,
+        )
+        .await
     }
 
     /// Execute normalized input with the caller's cancellation lanes and queue.
@@ -561,6 +585,7 @@ impl Agent {
         sink: SharedSink,
         queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
         input: Option<&UserInput>,
+        admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
         let foreground = cancellation.foreground_token();
         if let Some(input) = input
@@ -592,7 +617,7 @@ impl Agent {
                 },
                 None => None,
             };
-            self.run_with_turn_context(cancellation, sink, queued_messages, opening)
+            self.run_with_turn_context(cancellation, sink, queued_messages, opening, admission)
                 .await
         })
         .await;
@@ -612,10 +637,13 @@ impl Agent {
         sink: SharedSink,
         queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
         opening: Option<OpeningPrompt>,
+        admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
-        let goal = self.goal.active_run_lease().await;
-        self.goal_run_id = goal.as_ref().map(|goal| goal.record.id.clone());
-        self.goal_run_lease = goal.clone();
+        let direct = matches!(admission, GoalAdmission::Direct);
+        self.goal_run_lease = match admission {
+            GoalAdmission::Direct => self.goal.active_run_lease().await,
+            GoalAdmission::Surface(lease) => lease,
+        };
         #[cfg(unix)]
         let journal = self.rewind_journal();
         let run = coordinator::run(self, cancellation, sink.clone(), queued_messages, opening);
@@ -630,8 +658,7 @@ impl Agent {
         if let Err(error) = self.persist_turn_checkpoint().await {
             sink.status(&format!("Code checkpoint could not be saved: {error:#}"));
         }
-        self.goal_run_id = None;
-        self.goal_run_lease = None;
+        let goal = self.goal_run_lease.take();
         self.set_run_tool_schema(None);
         if self.execution_lane.kind == ExecutionLaneKind::Parent
             && let Some(interaction) = &self.interaction
@@ -639,9 +666,7 @@ impl Agent {
             interaction.set_goal_question_timeout(None);
             interaction.cancel_questions().await;
         }
-        if let Some(goal) = goal
-            && !self.defer_goal_finalization
-        {
+        if direct && let Some(goal) = goal {
             self.finish_goal_run(&goal, &result).await?;
         }
         // Every run variant funnels through here, so this is the one terminal
@@ -738,12 +763,10 @@ impl Agent {
             sink.tool_started(&call.id, &call.name, &call.arguments);
         }
         let mut skipped_rust_edits = Vec::new();
-        for (tool_call, result, status) in skipped_tool_results(skipped_calls, reason) {
-            report_tool_completion(sink, &tool_call, &result, status);
+        for completed in skipped_tool_results(skipped_calls, reason) {
+            completed.report(sink);
             self.apply_tool_result(
-                tool_call,
-                result,
-                status,
+                completed,
                 sink,
                 ToolResultBatchContext {
                     deferred,
@@ -769,7 +792,7 @@ impl Agent {
         &mut self,
         tool_calls: &[ToolCall],
         tool_registry: &Arc<ToolRegistry>,
-        tool_rejections: ToolRejections,
+        tool_decisions: ToolDecisions,
         sink: &SharedSink,
         cancellation_token: CancellationToken,
         queued_messages: QueuedMessageState<'_, '_>,
@@ -794,7 +817,7 @@ impl Agent {
         };
         self.execute_batches(
             planned_batches,
-            tool_rejections,
+            tool_decisions,
             queued_messages,
             &batch_context,
         )
@@ -804,7 +827,7 @@ impl Agent {
     async fn execute_batches(
         &mut self,
         planned_batches: Vec<Vec<ToolCall>>,
-        mut tool_rejections: ToolRejections,
+        mut tool_decisions: ToolDecisions,
         mut queued_messages: QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
     ) -> Result<ToolExecutionOutcome> {
@@ -838,7 +861,7 @@ impl Agent {
             let baselines = match self
                 .preflight_batch(
                     &batch,
-                    &mut tool_rejections,
+                    &mut tool_decisions,
                     &mut changed_scoped_steering,
                     &mut deferred.scoped,
                     &mut queued_messages,
@@ -855,16 +878,14 @@ impl Agent {
             };
             // Reuse decisions were made before the first wave. A write in
             // this wave can invalidate a later full read or partial delta.
-            let pending = if self.mutation_transcript.is_some()
-                || !tool_rejections.precomputed_read.is_empty()
-                || !tool_rejections.precomputed_read_delta.is_empty()
+            let pending = if self.mutation_transcript.is_some() || !tool_decisions.reads.is_empty()
             {
                 batch
                     .iter()
                     .filter(|call| {
                         may_change_external_state(call, batch_context.tool_registry, &self.hooks)
                     })
-                    .filter(|call| tool_rejections.message_for(call).is_none())
+                    .filter(|call| tool_decisions.message_for(call).is_none())
                     .map(|call| call.id.as_str())
                     .collect::<Vec<_>>()
             } else {
@@ -888,7 +909,7 @@ impl Agent {
                 .run_timed_batch(
                     batch,
                     child_budget,
-                    &tool_rejections,
+                    &tool_decisions,
                     &mut outcome.interrupted_mid_tools,
                     &mut queued_messages,
                     batch_context,
@@ -905,8 +926,7 @@ impl Agent {
                 .await?;
 
             if may_change_state {
-                tool_rejections.precomputed_read.clear();
-                tool_rejections.precomputed_read_delta.clear();
+                tool_decisions.reads.clear();
             }
             checkpoint_turn |= checkpoint;
             // Settle writes before another wave can start. The last write is
@@ -1007,11 +1027,11 @@ impl Agent {
         &mut self,
         batch: Vec<ToolCall>,
         child_budget: crate::run_budget::ChildBudget,
-        tool_rejections: &ToolRejections,
+        tool_decisions: &ToolDecisions,
         interrupted_mid_tools: &mut bool,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
-    ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
+    ) -> Vec<ToolCallResult> {
         let BatchContext {
             tool_registry,
             sink,
@@ -1033,12 +1053,18 @@ impl Agent {
         } else {
             // A delegation nests another complete agent on this task. Keep the
             // batch future off the parent stack and bound its recursive type.
+            let mutation_scope = matches!(batch.as_slice(), [call] if is_mutation_tool(&call.name))
+                .then(|| tools::MutationScope {
+                    root: self.project_root.clone(),
+                    hub: self.lsp_hub.clone(),
+                });
             self.run_tool_batch(
                 batch,
                 &ToolCallEnv {
+                    mutation_scope,
                     background_wakes: self.background_wakes.clone(),
                     tool_registry: tool_registry.clone(),
-                    tool_rejections: tool_rejections.clone(),
+                    tool_decisions,
                     sink: sink.clone(),
                     cancellation_token: cancellation_token.clone(),
                     hooks: self.hooks.clone(),
@@ -1095,18 +1121,18 @@ impl Agent {
     fn record_batch_width(
         &mut self,
         inspection_turn_index: Option<usize>,
-        results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+        results: &[ToolCallResult],
     ) {
         if let Some(diagnostics) = inspection_turn_index
-            .and_then(|index| self.usage.usage_turns.get_mut(index))
+            .and_then(|index| self.usage.turns_mut().get_mut(index))
             .and_then(|turn| turn.inspection_batch.as_mut())
         {
             diagnostics.actual_widths.push(
                 results
                     .iter()
-                    .filter(|(_, _, status)| {
+                    .filter(|completed| {
                         matches!(
-                            status,
+                            completed.status,
                             crate::output::ToolExecutionStatus::Succeeded
                                 | crate::output::ToolExecutionStatus::Failed
                                 | crate::output::ToolExecutionStatus::Started
@@ -1148,7 +1174,7 @@ impl Agent {
     async fn preflight_batch(
         &mut self,
         batch: &[ToolCall],
-        tool_rejections: &mut ToolRejections,
+        tool_decisions: &mut ToolDecisions,
         changed_scoped_steering: &mut HashSet<PathBuf>,
         scoped_contexts: &mut Vec<String>,
         queued_messages: &mut QueuedMessageState<'_, '_>,
@@ -1169,7 +1195,7 @@ impl Agent {
         if let Some(runner) = &self.subagent_runner
             && runner.subagents().has_active_detached()
             && batch.iter().any(|call| {
-                tool_rejections.message_for(call).is_none()
+                tool_decisions.message_for(call).is_none()
                     && (conflicts_with_detached_read(call, tool_registry, &self.project_root)
                         || tool_registry.get(&call.name).is_some_and(|tool| {
                             self.hooks.tool_may_rewrite(tool.hook_match_name())
@@ -1192,14 +1218,14 @@ impl Agent {
         self.refresh_scoped_steering_for_batch(
             batch,
             tool_registry,
-            tool_rejections,
+            tool_decisions,
             changed_scoped_steering,
             scoped_contexts,
         )
         .await;
         if self.self_review.baseline_pending()
             && batch.iter().any(|call| {
-                tool_rejections.message_for(call).is_none()
+                tool_decisions.message_for(call).is_none()
                     && may_mutate_workspace_for_self_review(call, tool_registry)
             })
         {
@@ -1207,7 +1233,7 @@ impl Agent {
                 .await?;
         }
         let eligible_calls = self
-            .bind_batch_verification(batch, tool_rejections, queued_messages, cancellation_token)
+            .bind_batch_verification(batch, tool_decisions, queued_messages, cancellation_token)
             .await?;
         let baselines = self
             .capture_batch_baselines(batch, &eligible_calls, queued_messages, batch_context)
@@ -1262,7 +1288,7 @@ impl Agent {
     async fn bind_batch_verification(
         &mut self,
         batch: &[ToolCall],
-        tool_rejections: &mut ToolRejections,
+        tool_decisions: &mut ToolDecisions,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         cancellation_token: &CancellationToken,
     ) -> std::result::Result<Vec<ToolCall>, BatchStop> {
@@ -1271,7 +1297,7 @@ impl Agent {
         // the tool itself never executes.
         let eligible_calls = batch
             .iter()
-            .filter(|call| tool_rejections.message_for(call).is_none())
+            .filter(|call| tool_decisions.message_for(call).is_none())
             .cloned()
             .collect::<Vec<_>>();
         let (verification_rejections, steering) = tokio::select! {
@@ -1284,15 +1310,15 @@ impl Agent {
             self.release_verification_bindings(&eligible_calls);
             return Err(BatchStop::steering_or_interrupted(steering));
         }
-        tool_rejections
+        tool_decisions
             .repeated_failure
             .extend(verification_rejections.unwrap_or_default());
         let eligible_calls = eligible_calls
             .into_iter()
-            .filter(|call| tool_rejections.message_for(call).is_none())
+            .filter(|call| tool_decisions.message_for(call).is_none())
             .collect::<Vec<_>>();
-        tool_rejections.bound_verification_calls.clear();
-        tool_rejections.bound_verification_calls.extend(
+        tool_decisions.bound_verification_calls.clear();
+        tool_decisions.bound_verification_calls.extend(
             batch
                 .iter()
                 .filter(|call| {
@@ -1376,7 +1402,7 @@ impl Agent {
     /// context update. Returns the wait reason when a tool entered a peer wait.
     async fn apply_batch_results(
         &mut self,
-        mut results: Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)>,
+        mut results: Vec<ToolCallResult>,
         baselines: BatchBaselines,
         deferred: &mut DeferredTurnMessages,
         outcome: &mut ToolExecutionOutcome,
@@ -1404,33 +1430,44 @@ impl Agent {
         // hottest path in a turn on long conversations.
         let mut successful_rust_edits = Vec::new();
         let observation_start = outcome.tool_observations.len();
-        let batch_wait_reason = results.iter().find_map(|(_, result, status)| {
-            if status.is_success()
-                && let ToolOutput::WaitStarted { reason, .. } = result
-            {
-                Some(reason.clone())
-            } else {
-                None
-            }
-        });
+        let batch_wait_reason = results.iter().find_map(
+            |ToolCallResult {
+                 output: result,
+                 status,
+                 ..
+             }| {
+                if status.is_success()
+                    && let ToolOutput::WaitStarted { reason, .. } = result
+                {
+                    Some(reason.clone())
+                } else {
+                    None
+                }
+            },
+        );
         self.attach_detached_subagents(&results, launch_group_id.as_deref());
-        for (tool_call, result, status) in results {
-            let mut observation = ToolCallObservation::new(&tool_call, status);
+        let mut diagnostic = baselines.diagnostic;
+        for mut completed in results {
+            if let Some(refreshed) = completed.targets.diagnostics.take() {
+                diagnostic = Some(*refreshed);
+            }
+            let tool_call = &completed.call;
+            let result = &completed.output;
+            let status = completed.status;
+            let mut observation = ToolCallObservation::new(tool_call, status);
             let effect_policy = tool_registry
                 .get(&tool_call.name)
                 .map(|tool| tool.effect_policy());
-            observation.observe_result(&result, effect_policy);
+            observation.observe_result(result, effect_policy);
             if todo_resolution && tool_call.name == "todowrite" && status.is_success() {
                 observation.mark_progress("todo item resolved");
             }
             outcome.tool_observations.push(observation);
-            if let ToolOutput::SubagentStarted { subtask_id, .. } = &result {
+            if let ToolOutput::SubagentStarted { subtask_id, .. } = result {
                 outcome.detached_subagent_ids.push(subtask_id.clone());
             }
             self.apply_tool_result(
-                tool_call,
-                result,
-                status,
+                completed,
                 sink,
                 ToolResultBatchContext {
                     deferred,
@@ -1446,14 +1483,14 @@ impl Agent {
             &mut successful_rust_edits,
         )
         .await;
-        self.inject_new_lsp_diagnostics(baselines.diagnostic, &successful_rust_edits, sink)
+        self.inject_new_lsp_diagnostics(diagnostic, &successful_rust_edits, sink)
             .await;
         self.emit_context_updated(sink);
         Ok(batch_wait_reason)
     }
     async fn refine_batch_delegations(
         &self,
-        results: &mut [(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+        results: &mut [ToolCallResult],
         baseline: Option<WorktreeSnapshot>,
     ) {
         // A write-capable delegated agent reports an unscoped capability.
@@ -1470,15 +1507,16 @@ impl Agent {
         }
     }
 
-    fn attach_detached_subagents(
-        &self,
-        results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
-        launch_group_id: Option<&str>,
-    ) {
+    fn attach_detached_subagents(&self, results: &[ToolCallResult], launch_group_id: Option<&str>) {
         let Some(runner) = &self.subagent_runner else {
             return;
         };
-        for (call, result, _) in results {
+        for ToolCallResult {
+            call,
+            output: result,
+            ..
+        } in results
+        {
             if let ToolOutput::SubagentStarted { subtask_id, .. } = result {
                 let _ = runner.subagents().attach_tool_call_in_group(
                     subtask_id.as_str(),
@@ -1567,7 +1605,7 @@ impl Agent {
         );
         let inspection_turn_index = self.usage.usage_turns.len().checked_sub(1);
         if let Some(diagnostics) = inspection_turn_index
-            .and_then(|index| self.usage.usage_turns.get_mut(index))
+            .and_then(|index| self.usage.turns_mut().get_mut(index))
             .and_then(|turn| turn.inspection_batch.as_mut())
         {
             diagnostics.planned_widths = planned_batches.iter().map(Vec::len).collect();
@@ -1600,7 +1638,7 @@ impl Agent {
         &mut self,
         batch: &[ToolCall],
         tool_registry: &ToolRegistry,
-        tool_rejections: &mut ToolRejections,
+        tool_decisions: &mut ToolDecisions,
         changed_scoped_steering: &mut HashSet<PathBuf>,
         scoped_contexts: &mut Vec<String>,
     ) {
@@ -1613,7 +1651,7 @@ impl Agent {
                     match self.scoped_steering.refresh_subtree(&target_dir) {
                         Ok(updates) => updates,
                         Err(error) => {
-                            tool_rejections.scoped_steering.insert(
+                            tool_decisions.scoped_steering.insert(
                                 tool_call.id.clone(),
                                 format!(
                                     "Tool rejected because scoped project instruction coverage could not be established: {error}"
@@ -1651,7 +1689,7 @@ impl Agent {
                     })
                 });
             if affected {
-                tool_rejections.scoped_steering.insert(
+                tool_decisions.scoped_steering.insert(
                     tool_call.id.clone(),
                     "Scoped project instructions for this path were loaded or changed before mutation. Review the newly injected system instruction, then retry the mutation so it is planned under fresh steering coverage.".to_string(),
                 );
@@ -2072,7 +2110,7 @@ fn completed_tool_workspace_effect(
 }
 
 fn refine_delegated_workspace_effects(
-    results: &mut [(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+    results: &mut [ToolCallResult],
     observed_paths: Option<&[String]>,
 ) {
     let Some(observed_paths) = observed_paths else {
@@ -2080,7 +2118,7 @@ fn refine_delegated_workspace_effects(
     };
     let mut unscoped = results
         .iter_mut()
-        .filter(|(_, result, _)| {
+        .filter(|ToolCallResult { output: result, .. }| {
             matches!(
                 result.workspace_effect(),
                 Some(crate::tool::ToolWorkspaceEffect::Unscoped)
@@ -2093,7 +2131,7 @@ fn refine_delegated_workspace_effects(
         } else {
             crate::tool::ToolWorkspaceEffect::WindowMutation(observed_paths.to_vec())
         };
-        unscoped[0].1.set_workspace_effect(effect);
+        unscoped[0].output.set_workspace_effect(effect);
     }
 }
 

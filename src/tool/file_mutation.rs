@@ -1006,7 +1006,7 @@ pub(crate) fn build_mutation_output(
 /// it as an error only sends models into re-read/retry loops (observed live).
 /// Callers skip the disk write entirely.
 pub(crate) fn noop_mutation_output(args_path: &str) -> ToolOutput {
-    ToolOutput::Text(format!(
+    ToolOutput::Unchanged(format!(
         "File '{args_path}' already contains exactly this content — the change had already been \
          applied. The file on disk already holds this exact content, so the write was a no-op. \
          It is safe to continue."

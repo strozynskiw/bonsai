@@ -36,11 +36,9 @@ use crate::storage::{
 };
 use crate::subagent::SubagentRegistry;
 use crate::task_intent::TaskPromptKind;
-use crate::tui::app::TranscriptItem;
 use crate::tui::event::{
     CommandOutcomeEvent, CommandOutputEvent, ModalKind, ProviderRunSelection, RuntimeEvent, UiError,
 };
-use crate::tui::pickers::ModelOption;
 use crate::tui::run::{ReviewCanvasPreflightDeps, protect_canvas_before_review};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +57,7 @@ mod agent_run;
 mod command_task;
 
 struct TuiExecution {
+    retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
     agent: Arc<tokio::sync::Mutex<Agent>>,
     sink: SharedSink,
     persona: crate::agent::ActivePersona,
@@ -165,49 +164,90 @@ pub(crate) struct PersonaModelDeps {
     pub(crate) custom_agents: crate::resource::agent::SharedAgentRegistry,
 }
 
-/// Apply the model the persona wants (per-mode entry or custom-agent `model:`)
-/// to the session + agent when it differs from the current target, persisting
-/// the session. Returns the applied selection for UI mirrors; `None` when
-/// nothing changed (no entry, unresolvable, or already current). Lock order:
-/// session_store before agent (the canonical order).
+/// Resolve exactly once at admission. A retry overrides the persona for
+/// this dispatch and never changes the persona's saved model binding.
+async fn apply_run_model(
+    deps: &PersonaModelDeps,
+    persona: &crate::agent::ActivePersona,
+    retry: Option<&crate::model_role::ModelShortcutSelection>,
+    session_id: Option<crate::storage::SessionId>,
+) -> anyhow::Result<Option<ProviderRunSelection>> {
+    use crate::commands::model_switch::{
+        PreparedSelection, desired_persona_model_input, resolve_model_input_with_reasoning,
+    };
+    let session = deps.session_store.clone().lock_owned().await;
+    let catalog = Some(deps.model_catalog.as_ref());
+    let (model, reasoning) = if let Some(shortcut) = retry {
+        (
+            crate::model_resolution::ResolvedModelSelection::from(shortcut),
+            shortcut.reasoning,
+        )
+    } else {
+        let Some(input) = desired_persona_model_input(persona, &session, &deps.custom_agents)
+        else {
+            return Ok(None);
+        };
+        let Some(target) =
+            resolve_model_input_with_reasoning(&deps.registry, &session, catalog, &input)
+        else {
+            return Ok(None);
+        };
+        target
+    };
+    if retry.is_none() && model.matches_active(&session, &deps.registry, catalog, reasoning) {
+        return Ok(None);
+    }
+    let selection =
+        PreparedSelection::new(&deps.registry, &session, catalog, &model, reasoning, None)?;
+    let next = ProviderRunSelection::from(selection.candidate());
+    commit_selection(session, deps.agent.clone(), selection, session_id, None).await?;
+    Ok(Some(next))
+}
+
 pub(crate) async fn apply_persona_model(
     deps: &PersonaModelDeps,
     persona: &crate::agent::ActivePersona,
+    session_id: Option<crate::storage::SessionId>,
 ) -> Option<ProviderRunSelection> {
-    // One session acquisition covers both the desired-input read and the
-    // apply, so the input can't go stale between a read and a re-lock.
-    let mut session = deps.session_store.lock().await;
-    let desired = crate::commands::model_switch::desired_persona_model_input(
-        persona,
-        &session,
-        &deps.custom_agents,
-    )?;
-    let mut agent = deps.agent.lock().await;
-    let (model, reasoning) = crate::commands::model_switch::apply_model_input_if_different(
-        &deps.registry,
-        &mut session,
-        Some(&deps.model_catalog),
-        &mut agent,
-        &desired,
-    )?;
-    // Persist a clone after dropping the locks — the same idiom as
-    // `switch_model_selection`. Safe because callers are serialized: the
-    // dispatch path runs under the TaskController's single-active-task slot
-    // and the idle path is busy-guarded, so nothing mutates the live session
-    // between the clone and the save. Re-check if that invariant ever
-    // relaxes.
-    let snapshot = session.clone();
-    drop(agent);
-    drop(session);
-    tracing::info!(persona = ?persona, model = %model, "applied persona model");
-    if let Err(err) = snapshot.save_async().await {
-        tracing::warn!(%err, "failed to persist persona model switch");
+    match apply_run_model(deps, persona, None, session_id).await {
+        Ok(selection) => selection,
+        Err(err) => {
+            tracing::warn!(%err, "failed to persist persona model switch");
+            None
+        }
     }
-    Some(ProviderRunSelection {
-        provider: snapshot.provider_label().to_string(),
-        model,
-        reasoning,
+}
+
+/// Once persistence starts, the commit owns the session guard until both
+/// mirrors are current. Aborting a command only detaches its waiter. The
+/// provider cannot change between a successful save and installation.
+pub(in crate::tui) async fn commit_selection(
+    mut session: tokio::sync::OwnedMutexGuard<SessionStore>,
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    selection: crate::commands::model_switch::PreparedSelection,
+    session_id: Option<crate::storage::SessionId>,
+    notify: Option<mpsc::UnboundedSender<RuntimeEvent>>,
+) -> anyhow::Result<(
+    tokio::sync::OwnedMutexGuard<SessionStore>,
+    crate::agent::ContextReport,
+)> {
+    tokio::spawn(async move {
+        selection.save(session_id).await?;
+        let mut agent = agent.lock().await;
+        selection.install(&mut session, &mut agent);
+        // The command waiter can be cancelled during the save. Publish the
+        // committed state in lock order, independent of its command generation.
+        if let (Some(session_id), Some(sender)) = (session_id, notify) {
+            let _ = sender.send(RuntimeEvent::Run(
+                crate::tui::event::RunEvent::ModelCommitted {
+                    session_id,
+                    selection: Box::new(ProviderRunSelection::from(&*session)),
+                },
+            ));
+        }
+        Ok((session, agent.context_report()))
     })
+    .await?
 }
 
 pub struct TaskController {
@@ -356,13 +396,18 @@ impl TaskController {
     fn spawn_agent_task<F, Fut>(
         &mut self,
         agent_persona: crate::agent::ActivePersona,
+        retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
         queued_messages: Vec<QueuedUserMessage>,
         task_run_intent: TaskRunIntent,
         completion: Option<CompletionRunContext>,
         run: F,
     ) -> Result<(), UiError>
     where
-        F: FnOnce(RunCancellation, mpsc::UnboundedReceiver<QueuedUserMessageCommand>) -> Fut
+        F: FnOnce(
+                RunCancellation,
+                mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
+                Option<crate::goal::GoalRunLease>,
+            ) -> Fut
             + Send
             + 'static,
         Fut: std::future::Future<Output = anyhow::Result<AgentRunResult>> + Send + 'static,
@@ -393,6 +438,7 @@ impl TaskController {
             budget: self.session_runtime_budget.clone(),
             persona_model_deps: self.persona_model_deps.clone(),
             persona: agent_persona.clone(),
+            retry_model,
             intent: task_run_intent,
             completion,
             task_run_id: active_task_run_id.clone(),
@@ -417,6 +463,7 @@ impl TaskController {
 
     fn spawn_execution(&mut self, execution: TuiExecution) -> Result<(), UiError> {
         let TuiExecution {
+            retry_model,
             agent,
             sink,
             persona,
@@ -431,12 +478,14 @@ impl TaskController {
         };
         self.spawn_agent_task(
             persona,
+            retry_model,
             queued_messages,
             intent,
             Some(completion),
-            move |cancellation, mut queue| async move {
+            move |cancellation, mut queue, goal| async move {
                 let mut agent = agent.lock().await;
                 request
+                    .with_admitted_goal(goal)
                     .execute(
                         &mut agent,
                         ExecutionContext::new(cancellation, sink)
@@ -467,6 +516,7 @@ impl TaskController {
     ) -> Result<(), UiError> {
         let task_goal = prompt.clone();
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -488,6 +538,7 @@ impl TaskController {
     ) -> Result<(), UiError> {
         let task_goal = workflow.prompt.clone();
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -505,9 +556,11 @@ impl TaskController {
         agent: Arc<tokio::sync::Mutex<Agent>>,
         sink: SharedSink,
         persona: crate::agent::ActivePersona,
+        retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
     ) -> Result<(), UiError> {
         let request = ExecutionRequest::new(ExecutionInput::Retry).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -542,6 +595,7 @@ impl TaskController {
     ) -> Result<(), UiError> {
         let request = ExecutionRequest::new(ExecutionInput::Continue).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -573,6 +627,7 @@ impl TaskController {
         let request =
             ExecutionRequest::new(ExecutionInput::Prompt(input)).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -620,6 +675,7 @@ impl TaskController {
             format!("Implement plan: {}", plan.title)
         };
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -705,6 +761,7 @@ impl TaskController {
             .map_err(|err| UiError::new("Review setup failed", format!("{err:#}")))?;
 
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Quiet,
             agent,
             sink,
@@ -728,6 +785,7 @@ impl TaskController {
         let persona = crate::agent::ActivePersona::Builtin(mode);
         let request = ExecutionRequest::new(ExecutionInput::Continue).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -741,13 +799,11 @@ impl TaskController {
     pub fn start_command(
         &mut self,
         input: String,
-        transcript: Vec<TranscriptItem>,
         generation: u64,
         deps: CommandTaskDeps,
     ) -> Result<(), UiError> {
         let job = command_task::CommandJob {
             input,
-            transcript,
             generation,
             deps,
             runtime: self.session_runtime_budget.clone(),
@@ -1493,6 +1549,19 @@ fn perf_report_title(input: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
+pub(super) async fn fail_model_save(storage: &Storage) {
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_binding BEFORE INSERT ON user_preferences
+            WHEN NEW.key = 'mode_models_json' BEGIN SELECT RAISE(ABORT, 'binding failure'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1575,8 +1644,8 @@ mod tests {
     struct NoopProvider;
 
     #[async_trait::async_trait]
-    impl crate::provider::Provider for NoopProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for NoopProvider {
+        async fn stream(
             &self,
             _messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1728,10 +1797,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Implement issue 138".to_string()),
                 None,
-                |_token, _queue| async move { Ok(AgentRunResult::Completed("done".to_string())) },
+                |_token, _queue, _goal| async move { Ok(AgentRunResult::Completed("done".to_string())) },
             )
             .unwrap();
 
@@ -1833,10 +1903,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Keep one deterministic shutdown writer".to_string()),
                 None,
-                |_token, _queue| async move {
+                |_token, _queue, _goal| async move {
                     std::future::pending::<anyhow::Result<AgentRunResult>>().await
                 },
             )
@@ -1886,10 +1957,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Call provider".to_string()),
                 None,
-                |_token, _queue| async move {
+                |_token, _queue, _goal| async move {
                     Err(anyhow::Error::new(
                         crate::provider::ProviderFailure::configuration("invalid endpoint"),
                     ))
@@ -1927,10 +1999,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 None,
-                |cancellation, _queue| async move {
+                |cancellation, _queue, _goal| async move {
                     cancellation.foreground_token().cancelled().await;
                     let detached_was_cancelled =
                         cancellation.detached_subagents_token().is_cancelled();
@@ -1976,10 +2049,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                |token, _queue| async move {
+                |token, _queue, _goal| async move {
                     token.foreground_token().cancelled().await;
                     Ok(AgentRunResult::Interrupted(String::new()))
                 },
@@ -2029,10 +2103,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     // The demotion needs a detected loop (the same invocation
                     // failing repeatedly) — a single adaptive failure now stays
                     // a Completed-with-caveat, not a failure.
@@ -2071,6 +2146,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replaced_goal_ignores_a_stale_tui_completion() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut tasks = TaskController::new(sender);
+        let (completion, _) = completion_context();
+        let service = completion.agent.lock().await.goal.clone();
+        let first = service.set("first objective").await.unwrap();
+        let worker = service.clone();
+        tasks
+            .spawn_agent_task(
+                crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
+                Vec::new(),
+                TaskRunIntent::ContinueActive,
+                Some(completion),
+                move |_, _, lease| async move {
+                    let admitted = lease.unwrap();
+                    assert_eq!(admitted.record.id, first.id);
+                    worker.set("replacement objective").await?;
+                    assert!(admitted.is_invalidated());
+                    Ok(AgentRunResult::Interrupted(String::new()))
+                },
+            )
+            .unwrap();
+        while let Some(event) = receiver.recv().await {
+            if let RuntimeEvent::Run(RunEvent::Finished(result)) = event {
+                result.unwrap();
+                break;
+            }
+        }
+        let current = service.snapshot().await.unwrap();
+        assert_eq!(current.objective, "replacement objective");
+        assert_eq!(current.state, crate::goal::GoalState::Active);
+    }
+
+    #[tokio::test]
     async fn goal_waits_for_classified_completion_evidence() {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut tasks = TaskController::new(sender);
@@ -2081,11 +2191,15 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                move |_token, _queue| async move {
-                    assert!(agent.lock().await.defer_goal_finalization);
+                move |_token, _queue, lease| async move {
+                    let service = agent.lock().await.goal.clone();
+                    let lease = lease.unwrap();
+                    assert!(service.snapshot_for_run(&lease).await.is_some());
+                    service.claim_completion(&lease).await.unwrap();
                     for call in ["call-1", "call-2", "call-3"] {
                         sink.tool_started(call, "bash", r#"{"command":"cargo test"}"#);
                         sink.tool_finished(
@@ -2127,10 +2241,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
-                |_token, _queue| async move { Ok(AgentRunResult::Interrupted(String::new())) },
+                |_token, _queue, _goal| async move { Ok(AgentRunResult::Interrupted(String::new())) },
             )
             .unwrap();
 
@@ -2205,10 +2320,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Budget-limited task".to_string()),
                 None,
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     invoked_by_run.store(true, Ordering::Release);
                     Ok(AgentRunResult::Completed(String::new()))
                 },
@@ -2273,10 +2389,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Crashing task".to_string()),
                 Some(completion),
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     // Left open on purpose: a crash cannot close what it opened.
                     let _model = ledger.begin(
                         crate::timing::TimingCategory::ModelRequest,
@@ -2347,10 +2464,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Failing task".to_string()),
                 Some(completion),
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     // A provider failure reaches the controller as `Err`, so the
                     // run never takes its own checkpoint with these open.
                     let _model = ledger.begin(
@@ -2423,10 +2541,11 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Compute-limited task".to_string()),
                 None,
-                move |_token, _queue| async move {
+                move |_token, _queue, _goal| async move {
                     invoked_by_run.store(true, Ordering::Release);
                     Ok(AgentRunResult::Completed(String::new()))
                 },

@@ -977,28 +977,12 @@ impl Provider for RecoveryReasoningProvider {
         self.reasoning_escalation
     }
 
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_options(
-            messages,
-            tools,
-            crate::provider::ProviderRequestOptions::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
-    async fn chat_stream_with_options(
+    async fn chat_stream_with_context(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
         options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         _cancellation_token: CancellationToken,
         _sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {

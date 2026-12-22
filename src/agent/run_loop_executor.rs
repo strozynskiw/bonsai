@@ -80,8 +80,14 @@ fn validate_tool_arguments(
     mut value: Value,
     mut repairs: Vec<RepairNote>,
 ) -> Result<Value, String> {
-    if !value.is_object() {
-        return Err(format_tool_argument_error(
+    if value.is_object() {
+        repairs.extend(repair_arguments(schema, &mut value));
+        repairs.extend(tool.coerce_arguments(&mut value));
+    }
+
+    // Tool-specific coercion can change the shape of the entire payload.
+    let object = value.as_object().ok_or_else(|| {
+        format_tool_argument_error(
             name,
             schema,
             arguments,
@@ -89,14 +95,12 @@ fn validate_tool_arguments(
                 "must be a JSON object matching the tool schema (got {})",
                 json_type_name(&value)
             ),
-            ArgumentFailure::default(),
-        ));
-    };
-
-    repairs.extend(repair_arguments(schema, &mut value));
-    repairs.extend(tool.coerce_arguments(&mut value));
-
-    let object = value.as_object().expect("checked to be an object above");
+            ArgumentFailure {
+                repairs: &repairs,
+                ..Default::default()
+            },
+        )
+    })?;
     let missing = missing_required_fields(schema, object);
     let rejected = rejected_fields(schema, object);
     if missing.is_empty() && rejected.is_empty() {
@@ -302,37 +306,56 @@ fn truncate_command_result(rendered: &str, max_chars: usize) -> String {
 
 pub(super) const INTERRUPTED_TOOL_MESSAGE: &str = "Error: tool interrupted before completion.";
 
-/// Balance calls in later batches that were never started. Only started
-/// calls receive a terminal event on the sink.
-pub(super) fn interrupted_tool_results(
-    batch: Vec<ToolCall>,
-) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
-    batch
+/// A completed request retains its provider identity even if a hook
+/// redirected a filesystem operation before execution.
+pub(super) struct ToolCallResult {
+    pub(super) call: ToolCall,
+    pub(super) output: ToolOutput,
+    pub(super) status: crate::output::ToolExecutionStatus,
+    pub(super) targets: MutationTargets,
+}
+
+#[derive(Default)]
+pub(super) struct MutationTargets {
+    /// Includes removed paths and both sides of moves for review.
+    pub(super) paths: Vec<String>,
+    /// A serial rewrite can require a new pre-edit baseline.
+    pub(super) diagnostics: Option<Box<crate::lsp::DiagnosticSnapshot>>,
+}
+
+impl ToolCallResult {
+    pub(super) fn report(&self, sink: &SharedSink) {
+        report_tool_completion(sink, &self.call, &self.output, self.status);
+    }
+}
+
+/// Balance calls in later batches that were never started.
+fn unexecuted_calls(
+    calls: Vec<ToolCall>,
+    message: &str,
+    status: crate::output::ToolExecutionStatus,
+) -> Vec<ToolCallResult> {
+    calls
         .into_iter()
-        .map(|tool_call| {
-            (
-                tool_call,
-                ToolOutput::Text(INTERRUPTED_TOOL_MESSAGE.to_owned()),
-                crate::output::ToolExecutionStatus::Interrupted,
-            )
+        .map(|call| ToolCallResult {
+            call,
+            output: ToolOutput::Text(message.to_owned()),
+            status,
+            targets: MutationTargets::default(),
         })
         .collect()
 }
 
-pub(super) fn skipped_tool_results(
-    calls: Vec<ToolCall>,
-    message: &str,
-) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
-    calls
-        .into_iter()
-        .map(|call| {
-            (
-                call,
-                ToolOutput::Text(message.to_string()),
-                crate::output::ToolExecutionStatus::Skipped,
-            )
-        })
-        .collect()
+pub(super) fn interrupted_tool_results(batch: Vec<ToolCall>) -> Vec<ToolCallResult> {
+    unexecuted_calls(
+        batch,
+        INTERRUPTED_TOOL_MESSAGE,
+        crate::output::ToolExecutionStatus::Interrupted,
+    )
+}
+
+pub(super) fn skipped_tool_results(calls: Vec<ToolCall>, message: &str) -> Vec<ToolCallResult> {
+    unexecuted_calls(calls, message, crate::output::ToolExecutionStatus::Skipped)
 }
 
 /// Build the synthetic user message that carries an image tool result back to
@@ -496,6 +519,35 @@ mod tests {
 
         async fn execute(&self, _args: Value) -> anyhow::Result<ToolOutput> {
             unreachable!("parse-only tests never execute the tool")
+        }
+    }
+
+    #[test]
+    fn scalar_coercion_returns_the_original_payload_and_schema_error() {
+        struct Scalar;
+        #[async_trait]
+        impl Tool for Scalar {
+            fn name(&self) -> &str {
+                "scalar"
+            }
+            fn description(&self) -> &str {
+                "parse-only"
+            }
+            fn parameters_schema(&self) -> Value {
+                RepairableTool.parameters_schema()
+            }
+            fn coerce_arguments(&self, args: &mut Value) -> Vec<RepairNote> {
+                *args = json!(false);
+                Vec::new()
+            }
+            async fn execute(&self, _: Value) -> anyhow::Result<ToolOutput> {
+                unreachable!()
+            }
+        }
+        let payload = r#"{"files":["main.rs"]}"#;
+        let error = parse_tool_arguments(&Scalar, Scalar.name(), payload).unwrap_err();
+        for detail in ["scalar", "Required fields: files", payload, "got bool"] {
+            assert!(error.contains(detail), "{error}");
         }
     }
 

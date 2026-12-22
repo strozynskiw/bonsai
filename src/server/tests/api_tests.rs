@@ -3958,6 +3958,128 @@ async fn http_stream_tail_joins_the_previous_transcript_page() {
 }
 
 #[tokio::test]
+async fn long_session_read_costs_and_projection_parity() -> anyhow::Result<()> {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionReport, CompletionSessionEvidence, CompletionStatus,
+    };
+    use crate::output::OutputSink;
+    use crate::protocol::{
+        ExecutionGroup, TranscriptItem,
+        inspection::tests::{activity, evidence},
+    };
+    let h = HttpFixture::new().await;
+    let db = &h.f.db.storage;
+    let id = h.f.id;
+    let path = format!("/sessions/{id}");
+    let evidence = evidence();
+    let mut items: Vec<_> = (0..512)
+        .map(|i| TranscriptItem::UserMessage {
+            text: format!("message {i}"),
+        })
+        .collect();
+    items.push(TranscriptItem::ExecutionGroup(ExecutionGroup {
+        id: 1,
+        finished: true,
+        tools: vec![activity(evidence.clone())],
+    }));
+    db.replace_transcript_snapshot(id, &items).await?;
+    db.admit_server_followup(id, "queued", "follow-up", "run", 0)
+        .await?;
+    let saved = db.load_runtime_session_snapshot(id).await?.unwrap();
+    let n = saved.transcript.len();
+    assert_eq!(n, 514);
+    let counts = &db.read_counts;
+    counts.take();
+    let token = h.token(&["read"], vec![id.as_i64()], 3600).await;
+    assert!(!token.is_empty());
+    assert_eq!(counts.take(), [0, 0, 0], "token");
+    let report = CompletionReport::from_evidence(
+        CompletionStatus::Completed,
+        CompletionEvidenceSnapshot::default(),
+        CompletionSessionEvidence {
+            completion_guard: None,
+            verification: None,
+            review: None,
+            authorization_decisions: &[],
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    );
+    h.api
+        .0
+        .artifacts
+        .publish_completion(db, id.as_i64(), "test", &report)
+        .await?;
+    assert_eq!(counts.take(), [0, 0, 0], "completion");
+    let export = h
+        .get(&format!("{path}/export"))
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let expected = crate::server::export::render(
+        crate::server::export::Format::from_query(None).unwrap(),
+        &saved.summary,
+        &saved.transcript,
+    );
+    assert_eq!(export.as_ref(), expected.as_bytes());
+    assert_eq!(counts.take(), [0, n, 0], "export");
+    let inspection: Value = h
+        .get(&format!("{path}/inspections/{}", evidence.id.as_str()))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(inspection["inspection"], json!(evidence));
+    assert_eq!(counts.take(), [0, n, 0], "inspection");
+    let page = format!("{path}?offset=507&limit=7");
+    let value: Value = h
+        .get(&page)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let rows = saved.transcript[507..]
+        .iter()
+        .map(crate::server::contract::transcript_item)
+        .collect::<Vec<_>>();
+    assert_eq!(value["transcript"], json!(rows));
+    assert_eq!(value["total"], n);
+    assert_eq!(value["offset"], 507);
+    assert_eq!(value["plan"], json!(saved.plan));
+    assert_eq!(value["todos"], json!(saved.todos));
+    assert_eq!(value["goal"], json!(db.current_goal(id).await?));
+    assert_eq!(
+        value["usage"]["prompt_tokens"],
+        saved.summary.prompt_token_count
+    );
+    assert_eq!(counts.take(), [0, n, 0], "saved page");
+    h.resume().await;
+    assert_eq!(counts.take(), [1, n, 0], "resume");
+    let (_, sink) = h.ctl().snapshot().await?;
+    sink.user_message("in flight");
+    sink.attempt_started();
+    sink.assistant_delta("partial");
+    let (full, _) = h.ctl().subscribe().await?;
+    counts.take();
+    let value: Value = h
+        .get(&format!("{path}?offset=509&limit=7"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(value, crate::server::contract::snapshot(&full, 509, 7));
+    assert_eq!(counts.take(), [0, 0, 7], "loaded page");
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn http_snapshots_keep_retry_boundaries_absolute_when_history_is_paged() {
     use crate::output::OutputSink;
     let h = HttpFixture::new().await;

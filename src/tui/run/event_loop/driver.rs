@@ -597,7 +597,7 @@ impl TuiLoop {
                 crate::tui::event::ManagerModal::McpServers { rows, .. },
             )) = &mut self.app.modal
             {
-                let current = crate::tui::mcp::mcp_server_rows(extensions);
+                let current = crate::tui::mcp::mcp_server_rows(extensions.mcp_snapshot());
                 frame.needs_redraw |= *rows != current;
                 *rows = current;
             }
@@ -946,25 +946,8 @@ impl TuiLoop {
     /// `/subagents` refresh, then the runtime action table.
     async fn on_key_action(&mut self, action: AppAction) -> Result<Option<Flow>> {
         if matches!(action, AppAction::Picker(PickerAction::BudgetWarningSubmit)) {
-            if let Some((source, submission)) = take_budget_warning_submission(&mut self.app) {
-                let input = super::goal::command_input(&submission);
-                match source {
-                    crate::tui::event::SubmissionSource::Composer => {
-                        self.dispatch_submission(submission, input).await?;
-                    }
-                    crate::tui::event::SubmissionSource::Queue => {
-                        submit_and_start_run(
-                            source,
-                            submission,
-                            &input,
-                            &mut self.app,
-                            &mut self.tasks,
-                            self.action_deps.clone(),
-                            &mut self.repo_map,
-                        )
-                        .await;
-                    }
-                }
+            if let Some(submission) = take_budget_warning_submission(&mut self.app) {
+                self.dispatch_submission(submission).await?;
             }
             return Ok(Some(Flow::Continue));
         }
@@ -1010,98 +993,79 @@ impl TuiLoop {
         // detection and the transcript, while
         // `submission.input` carries the expanded model
         // payload (chip text spliced in, images attached).
-        let submission = self.app.composer.submission();
-        let input = super::goal::command_input(&submission);
-        if input.is_empty() {
+        let Some(mut submission) = resolve_composer_submit(&mut self.app) else {
             return Ok(Some(Flow::Continue));
-        }
-        // A custom command (`.bonsai/commands/<name>.md`) becomes an ordinary
-        // prompt before routing, so it shares the budget gate, vision gate
-        // and run start of a typed prompt. Busy states keep the existing
-        // slash-command handling (blocked as a follow-up).
-        let (submission, input) = if matches!(self.app.task_state, TaskState::Idle) {
-            match resolve_custom_command_submit(&mut self.app, &submission, &input) {
-                CustomCommandSubmit::NotCustom => (submission, input),
-                CustomCommandSubmit::Rejected => return Ok(Some(Flow::Continue)),
-                CustomCommandSubmit::Run {
-                    submission,
-                    routing_input,
-                } => (submission, routing_input),
-            }
-        } else {
-            (submission, input)
         };
-        if matches!(self.app.task_state, TaskState::Idle)
-            && submitted_input_dispatches_model_work(&input)
-            && open_budget_warning_if_reached(
-                &mut self.app,
-                &self.tasks,
-                &self.agent,
-                submission.clone(),
-                crate::tui::event::SubmissionSource::Composer,
-            )
-            .await
-        {
-            return Ok(Some(Flow::Continue));
+        let model_work = match &submission.route {
+            SubmissionRoute::Composer(input) => submitted_input_dispatches_model_work(input),
+            SubmissionRoute::CustomPrompt | SubmissionRoute::Queue(_) => true,
+        };
+        if matches!(self.app.task_state, TaskState::Idle) && model_work {
+            let Some(ready) =
+                open_budget_warning_if_reached(&mut self.app, &self.tasks, &self.agent, submission)
+                    .await
+            else {
+                return Ok(Some(Flow::Continue));
+            };
+            submission = ready;
         }
-        self.dispatch_submission(submission, input).await
+        self.dispatch_submission(submission).await
     }
+
     async fn dispatch_submission(
         &mut self,
-        submission: crate::tui::app::ComposerSubmission,
-        input: String,
+        submission: ResolvedSubmission,
     ) -> Result<Option<Flow>> {
-        let mut persistence = PersistenceCommandState {
-            current_session_id: &mut self.current_session_id,
-            signatures: &mut self.persisted_signatures,
-        };
-        if handle_toplevel_submit_command(
-            &input,
-            &mut self.app,
-            &mut self.tasks,
-            self.action_deps.clone(),
-            &mut persistence,
-            ToplevelCommandCtx {
-                subagents: &self.subagents,
-                peer_bus: &self.peer_bus,
-                update_config: &self.update_config,
-                goal: &self.goal_service,
-            },
-        )
-        .await
-        {
-            return Ok(Some(Flow::Continue));
-        }
-        if let Some(command) = idle_slash_command(&input) {
-            // Every inline command echoes into the
-            // transcript the same way; the arms below do
-            // only their distinctive work.
-            self.app
-                .reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
-            self.app
-                .reduce(AppAction::Input(InputAction::SubmitCommandInput(
-                    input.clone(),
-                )));
+        if let SubmissionRoute::Composer(input) = &submission.route {
             let mut persistence = PersistenceCommandState {
                 current_session_id: &mut self.current_session_id,
                 signatures: &mut self.persisted_signatures,
             };
-            handle_idle_slash_command(
-                command,
-                &input,
+            if handle_toplevel_submit_command(
+                input,
                 &mut self.app,
                 &mut self.tasks,
                 self.action_deps.clone(),
                 &mut persistence,
+                ToplevelCommandCtx {
+                    subagents: &self.subagents,
+                    peer_bus: &self.peer_bus,
+                    update_config: &self.update_config,
+                    goal: &self.goal_service,
+                },
             )
-            .await;
-            return Ok(Some(Flow::Continue));
+            .await
+            {
+                return Ok(Some(Flow::Continue));
+            }
+            if let Some(command) = idle_slash_command(input) {
+                // Every inline command echoes into the
+                // transcript the same way; the arms below do
+                // only their distinctive work.
+                self.app
+                    .reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+                self.app
+                    .reduce(AppAction::Input(InputAction::SubmitCommandInput(
+                        input.clone(),
+                    )));
+                let mut persistence = PersistenceCommandState {
+                    current_session_id: &mut self.current_session_id,
+                    signatures: &mut self.persisted_signatures,
+                };
+                handle_idle_slash_command(
+                    command,
+                    input,
+                    &mut self.app,
+                    &mut self.tasks,
+                    self.action_deps.clone(),
+                    &mut persistence,
+                )
+                .await;
+                return Ok(Some(Flow::Continue));
+            }
         }
-
         if submit_and_start_run(
-            crate::tui::event::SubmissionSource::Composer,
             submission,
-            &input,
             &mut self.app,
             &mut self.tasks,
             self.action_deps.clone(),

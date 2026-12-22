@@ -4,13 +4,13 @@ use async_openai::types::chat::{ChatCompletionRequestMessage, ChatCompletionTool
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::provider::{FinishReason, Provider, StreamTerminal, StreamedResponse};
+use crate::provider::{FinishReason, StreamTerminal, StreamedResponse};
 
 struct RecordingProvider(Arc<Mutex<Vec<Vec<ChatCompletionRequestMessage>>>>);
 
 #[async_trait::async_trait]
-impl Provider for RecordingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for RecordingProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],

@@ -9,8 +9,8 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use crate::agent::WaitReason;
 use crate::peer::{PEER_MESSAGE_MAX_CHARS, PeerBus, PeerOverview, peer_tool_operation_key};
+use crate::protocol::wait::WaitReason;
 use crate::storage::{SessionId, WakeSubscriptionOutcome};
 use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, string_enum_property, string_property,
@@ -402,7 +402,7 @@ impl PeersTool {
             "No new note was sent — you were already waiting on this session."
         };
         Ok(ToolOutput::WaitStarted {
-            reason: WaitReason::Peer(crate::agent::PeerWait {
+            reason: WaitReason::Peer(crate::protocol::wait::PeerWait {
                 session_id: target,
                 subscription_id: registration.subscription_id.ok_or_else(|| {
                     anyhow::anyhow!("wake registration did not return a subscription identity")

@@ -694,10 +694,8 @@ impl Agent {
     }
 
     pub(super) fn merge_completion_steering(&mut self, prompt: &str) {
-        if self.goal_run_id.is_some() {
-            if let Some(lease) = &self.goal_run_lease {
-                lease.invalidate_completion_claim();
-            }
+        if let Some(lease) = &self.goal_run_lease {
+            lease.invalidate_completion_claim();
             // An explicit session objective changes only through /goal. A
             // mid-run message may add requirements without discarding the
             // original contract or its evidence baseline.
@@ -799,12 +797,12 @@ impl Agent {
         // Verification/review evidence is reported, but only an explicit goal
         // run waits on it: the harness cannot reliably see checks the model ran
         // itself, and Tier A showed it downgrading 41 of 42 passing runs (#265).
-        let mut gaps = completion_gaps(&evidence, self.goal_run_id.is_some());
+        let mut gaps = completion_gaps(&evidence, self.goal_run_lease.is_some());
         if matches!(
             evidence.contract.intent,
             TaskIntent::Review | TaskIntent::Diagnosis
         ) && evidence.contract.effect == CompletionEffectRequirement::None
-            && (signals.promises_future_action || self.goal_run_id.is_some())
+            && (signals.promises_future_action || self.goal_run_lease.is_some())
             && !evidence.action_observed
         {
             // Inspection may already be available through snippets, mentions
@@ -818,9 +816,8 @@ impl Agent {
         {
             gaps.push(CompletionGap::GoalCompletionUnconfirmed);
         }
-        if let Some(goal_id) = self.goal_run_id.as_deref()
-            && let Some(goal) = self.goal.snapshot().await
-            && goal.id == goal_id
+        if let Some(lease) = &self.goal_run_lease
+            && let Some(goal) = self.goal.snapshot_for_run(lease).await
             && reports_unfinished_goal_work(response, &goal.objective)
         {
             gaps.push(CompletionGap::GoalWorkRemaining);
@@ -881,7 +878,7 @@ impl Agent {
                 CompletionGap::GoalWorkRemaining | CompletionGap::GoalCompletionUnconfirmed
             )
         });
-        let goal_needs_verification = self.goal_run_id.is_some()
+        let goal_needs_verification = self.goal_run_lease.is_some()
             && !gaps.is_empty()
             && gaps.iter().all(|gap| {
                 matches!(

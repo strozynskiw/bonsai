@@ -2,7 +2,7 @@ use crate::tui::event::RunEvent;
 use std::sync::Arc;
 
 use super::super::{
-    apply_persona_model, begin_session_timing, begin_task_run, block_goal_after_failure,
+    apply_run_model, begin_session_timing, begin_task_run, block_goal_after_failure,
     capture_completion_baseline, finish_session_timing,
 };
 use super::{
@@ -18,17 +18,42 @@ impl RunContext {
         &self,
         deps: Option<&PersonaModelDeps>,
         persona: &ActivePersona,
-    ) {
-        // Every dispatch applies its persona's model before taking the run lock.
-        if let Some(deps) = deps
-            && let Some(selection) = apply_persona_model(deps, persona).await
-        {
-            let _ = self
-                .sender
-                .send(RuntimeEvent::Run(RunEvent::PersonaModelApplied(Box::new(
-                    selection,
-                ))));
+        retry: Option<&crate::model_role::ModelShortcutSelection>,
+    ) -> Result<(), UiError> {
+        let Some(deps) = deps else {
+            return if retry.is_some() {
+                Err(UiError::new(
+                    "Cannot retry",
+                    "Model selection is unavailable.",
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        let session_id = match &self.budget {
+            Some(runtime) => *runtime.active_session_id.lock().await,
+            None => None,
+        };
+        let Some(selection) = apply_run_model(deps, persona, retry, session_id)
+            .await
+            .map_err(|err| persistence_failed(&err))?
+        else {
+            return Ok(());
+        };
+        if let (Some(shortcut), Some(context)) = (retry, &self.completion) {
+            context.sink.transient_status(&format!(
+                "Retry model set to {} ({}, reasoning: {}).",
+                selection.model,
+                shortcut.key.as_command(),
+                selection.reasoning
+            ));
         }
+        let _ = self
+            .sender
+            .send(RuntimeEvent::Run(RunEvent::PersonaModelApplied(Box::new(
+                selection,
+            ))));
+        Ok(())
     }
 
     pub(super) async fn admit(
@@ -73,7 +98,6 @@ impl RunContext {
             } else {
                 agent.begin_timing_run();
             }
-            agent.defer_goal_finalization = goal.is_some();
         }
         let baseline = match completion {
             Some(context) => {

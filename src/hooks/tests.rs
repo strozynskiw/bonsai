@@ -792,8 +792,8 @@ struct ScriptedProvider {
 }
 
 #[async_trait]
-impl Provider for ScriptedProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for ScriptedProvider {
+    async fn stream(
         &self,
         messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
         _tools: &[async_openai::types::chat::ChatCompletionTool],

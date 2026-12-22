@@ -14,8 +14,8 @@ struct ChildProvider {
 }
 
 #[async_trait]
-impl Provider for ChildProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for ChildProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _: &[ChatCompletionTool],
@@ -253,7 +253,7 @@ async fn completed_child_is_recoverable_before_its_sibling_finishes() {
             completion_tokens: 3,
             ..Default::default()
         },
-        turns: vec![],
+        turns: Default::default(),
     };
     crate::persistence::SessionSnapshotWriter::new(&storage.storage, session)
         .persist(

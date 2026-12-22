@@ -176,14 +176,15 @@ async fn queued_follow_up_warns_before_starting_after_current_run() {
             app.modal,
             Some(ModalKind::Picker(
                 crate::tui::event::PickerModal::BudgetWarning { ref submission, .. }
-            )) if submission.display_text == "queued follow-up"
+            )) if submission.content.display_text == "queued follow-up"
         ));
     }
     app.reduce(AppAction::Picker(
         crate::tui::event::PickerAction::BudgetWarningMove(1),
     ));
-    let (source, submission) = take_budget_warning_submission(&mut app).expect("first warning");
-    app.record_submission(source, submission.transcript_text);
+    let submission = take_budget_warning_submission(&mut app).expect("first warning");
+    assert!(matches!(submission.route, SubmissionRoute::Queue(_)));
+    app.record_submission(SubmissionSource::Queue, submission.content.transcript_text);
     assert_eq!(app.input(), "draft");
     assert_eq!(app.composer.history_contents().len(), 2);
     assert_eq!(app.queue.queued_inputs[0].text, "second");
@@ -197,13 +198,63 @@ fn smol_off() -> crate::smol::SmolProfile {
 }
 
 #[test]
+fn budget_warning_keeps_custom_expansion_even_if_the_file_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".bonsai/commands");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("my-note.md");
+    std::fs::write(&path, "Summarize $ARGUMENTS").unwrap();
+    let mut app = app();
+    app.resources.custom_commands =
+        crate::resource::command::SharedCommandRegistry::load(root.path(), true);
+    app.composer.set_text("/my-note docs".into());
+    let resolved = resolve_composer_submit(&mut app).unwrap();
+    assert_eq!(resolved.route, SubmissionRoute::CustomPrompt);
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        crate::tui::event::PickerModal::BudgetWarning {
+            submission: Box::new(resolved),
+            usage: crate::run_budget::SessionBudgetUsage::default(),
+            cursor: 1,
+        },
+    ))));
+    std::fs::write(path, "Changed $ARGUMENTS").unwrap();
+    let confirmed = take_budget_warning_submission(&mut app).unwrap();
+    assert_eq!(confirmed.route, SubmissionRoute::CustomPrompt);
+    assert_eq!(confirmed.content.transcript_text, "/my-note docs");
+    assert_eq!(confirmed.content.input.text, "Summarize docs");
+    assert!(take_budget_warning_submission(&mut app).is_none());
+    std::fs::write(dir.join("late-note.md"), "A new command").unwrap();
+    app.composer.set_text("/help".into());
+    assert_eq!(
+        resolve_composer_submit(&mut app).unwrap().route,
+        SubmissionRoute::Composer("/help".into())
+    );
+    assert!(
+        app.resources
+            .custom_commands
+            .snapshot()
+            .get("late-note")
+            .is_some()
+    );
+
+    app.composer.set_text("/my-note ".into());
+    assert!(
+        app.composer
+            .insert_text_chip("private payload\nsecond line")
+    );
+    let resolved = resolve_composer_submit(&mut app).unwrap();
+    assert!(resolved.content.input.text.contains("private payload"));
+    assert!(!resolved.content.display_text.contains("private payload"));
+    assert!(resolved.content.display_text.starts_with("/my-note "));
+}
+
+#[test]
 fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_once() {
     let mut app = app();
     app.composer.set_text("keep this prompt".to_string());
-    let submission = app.composer.submission();
+    let submission = resolve_composer_submit(&mut app).unwrap();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
-            source: crate::tui::event::SubmissionSource::Composer,
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
                 turns: 5,
@@ -215,12 +266,11 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
     ))));
 
     assert_eq!(take_budget_warning_submission(&mut app), None);
-    assert_eq!(app.composer.submission(), submission);
+    assert_eq!(app.composer.submission(), submission.content);
     assert!(app.transcript.is_empty());
 
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
-            source: crate::tui::event::SubmissionSource::Composer,
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
                 turns: 5,
@@ -230,10 +280,7 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
             cursor: 1,
         },
     ))));
-    assert_eq!(
-        take_budget_warning_submission(&mut app),
-        Some((crate::tui::event::SubmissionSource::Composer, submission))
-    );
+    assert_eq!(take_budget_warning_submission(&mut app), Some(submission));
     assert!(take_budget_warning_submission(&mut app).is_none());
 }
 
@@ -244,8 +291,8 @@ impl OutputSink for NullSink {}
 struct BlockingProvider;
 
 #[async_trait]
-impl Provider for BlockingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for BlockingProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -260,8 +307,8 @@ impl Provider for BlockingProvider {
 struct CompleteProvider;
 
 #[async_trait]
-impl Provider for CompleteProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CompleteProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -282,6 +329,7 @@ impl Provider for CompleteProvider {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RecordedProviderRequest {
+    original_prompt_count: usize,
     provider_id: String,
     model: String,
     reasoning: ReasoningSelection,
@@ -348,14 +396,20 @@ struct RecordingProvider {
 
 #[async_trait]
 impl Provider for RecordingProvider {
-    async fn chat_stream(
+    async fn chat_stream_with_context(
         &self,
-        _messages: &[ChatCompletionRequestMessage],
+        messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
+        _options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         _cancellation_token: tokio_util::sync::CancellationToken,
         _sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {
         self.requests.lock().await.push(RecordedProviderRequest {
+            original_prompt_count: serde_json::to_string(&messages)
+                .unwrap()
+                .matches("recorded retry request")
+                .count(),
             provider_id: self.provider_id.clone(),
             model: self.model.clone(),
             reasoning: self.reasoning,
@@ -429,8 +483,8 @@ impl CapturingProvider {
 }
 
 #[async_trait]
-impl Provider for CapturingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CapturingProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -2263,8 +2317,8 @@ async fn normal_follow_up_reaches_the_active_run() {
         calls: AtomicUsize,
     }
     #[async_trait]
-    impl Provider for BoundaryProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for BoundaryProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             tools: &[ChatCompletionTool],
@@ -2341,8 +2395,8 @@ async fn goal_follow_up_reaches_the_same_run_without_interrupting_or_replacing_o
         calls: AtomicUsize,
     }
     #[async_trait]
-    impl Provider for BoundaryProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for BoundaryProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             tools: &[ChatCompletionTool],
@@ -4873,6 +4927,8 @@ async fn theme_export_writes_starter_file_and_refuses_overwrite() {
 
 #[tokio::test]
 async fn model_picker_selection_preserves_agent_context() {
+    use crate::storage::SessionKind;
+
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
         .await
@@ -4894,7 +4950,24 @@ async fn model_picker_selection_preserves_agent_context() {
     let session_store = Arc::new(Mutex::new(
         SessionStore::load_with_storage(&storage).await.unwrap(),
     ));
-    let agent = test_agent(Box::new(CompleteProvider));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(ProviderRegistry::new(vec![
+        Arc::new(RecordingProviderFactory::new("codex", requests.clone())),
+        Arc::new(RecordingProviderFactory::new("anthropic", requests.clone())),
+    ]));
+    let catalog = test_model_catalog();
+    let original = session_store.lock().await.clone();
+    let target = crate::model_resolution::run_target_for_current_model_with_catalog(
+        &registry,
+        &original,
+        Some(&catalog),
+    );
+    let agent = test_agent(
+        registry
+            .lookup("codex")
+            .unwrap()
+            .build_target(original.current_session(), &target),
+    );
     {
         let mut guard = agent.lock().await;
         guard
@@ -4910,24 +4983,88 @@ async fn model_picker_selection_preserves_agent_context() {
     }
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let mut app = app();
+    let id = storage
+        .start_lifecycle_session(
+            temp_dir.path(),
+            original.current_kind_id(),
+            &original.current_session().model,
+            original.current_session().reasoning,
+        )
+        .await
+        .unwrap();
+    app.set_session_identity(id, "workspace", "");
 
-    switch_model_selection(
-        ModelSelection {
-            provider_id: "anthropic".to_string(),
-            connection_id: "anthropic".to_string(),
-            model_id: Some("anthropic/claude-sonnet-4-5".to_string()),
-            model: "claude-sonnet-4-5".to_string(),
-            selection_input: Some("anthropic:claude-sonnet-4-5".to_string()),
-            reasoning: crate::provider::ReasoningSelection::default(),
-        },
-        &mut app,
-        agent.clone(),
-        session_store,
-        Arc::new(ProviderRegistry::default_registry()),
-        Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
-        sender,
+    let select = |state: &mut AppState| {
+        switch_model_selection(
+            ModelSelection {
+                provider_id: "anthropic".to_string(),
+                connection_id: "anthropic".to_string(),
+                model_id: Some("anthropic/claude-sonnet-4-5".to_string()),
+                model: "claude-sonnet-4-5".to_string(),
+                selection_input: Some("anthropic:claude-sonnet-4-5".to_string()),
+                reasoning: crate::provider::ReasoningSelection::default(),
+            },
+            state,
+            agent.clone(),
+            session_store.clone(),
+            registry.clone(),
+            catalog.clone(),
+            sender.clone(),
+        )
+    };
+
+    crate::tui::task::fail_model_save(&storage).await;
+    select(&mut app);
+    let error = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    app.reduce(AppAction::Core(CoreAction::Runtime(error)));
+    assert_eq!(app.task_state, TaskState::Idle);
+    assert_eq!(
+        storage.session_kind(id).await.unwrap(),
+        SessionKind::LifecycleOnly
     );
-
+    assert!(app.transcript.iter().any(|item| matches!(item, TranscriptItem::CommandOutput{kind:CommandOutputKind::Error,text} if text.contains("binding failure"))));
+    for current in [
+        session_store.lock().await.clone(),
+        SessionStore::load_with_storage(&storage).await.unwrap(),
+    ] {
+        assert_eq!(
+            current.current_model_selection_input(),
+            original.current_model_selection_input()
+        );
+    }
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query("DROP TRIGGER reject_binding")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let send = || async {
+        Box::pin(agent.lock().await.run(
+            "check installed provider",
+            tokio_util::sync::CancellationToken::new(),
+            Arc::new(NullSink),
+        ))
+        .await
+        .unwrap();
+    };
+    send().await;
+    assert_eq!(requests.lock().await[0].provider_id, "codex");
+    select(&mut app);
+    let committed = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(committed, RuntimeEvent::Run(RunEvent::ModelCommitted { session_id, .. }) if session_id == id)
+    );
+    assert_eq!(
+        storage.session_kind(id).await.unwrap(),
+        SessionKind::ProviderProbe
+    );
+    app.reduce(AppAction::Core(CoreAction::Runtime(committed)));
     let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
         .await
         .unwrap()
@@ -4944,6 +5081,18 @@ async fn model_picker_selection_preserves_agent_context() {
             text,
         } if text.starts_with("Model set to ")
     )));
+    send().await;
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].provider_id, "anthropic");
+    drop(requests);
+    assert_eq!(
+        SessionStore::load_with_storage(&storage)
+            .await
+            .unwrap()
+            .current_kind_id(),
+        "anthropic"
+    );
     let context_report = agent.lock().await.context_report();
     assert!(
         context_report
@@ -7077,7 +7226,6 @@ async fn authorize_command_task_opens_provider_picker() {
     tasks
         .start_command(
             "/authorize".to_string(),
-            Vec::new(),
             0,
             CommandTaskDeps {
                 agent: test_agent(Box::new(CompleteProvider)),
@@ -7135,7 +7283,6 @@ async fn authorize_command_task_opens_key_prompt_without_status_message() {
     tasks
         .start_command(
             "/authorize opencode".to_string(),
-            Vec::new(),
             0,
             CommandTaskDeps {
                 agent: test_agent(Box::new(CompleteProvider)),
@@ -7189,7 +7336,6 @@ async fn perf_command_task_opens_report_modal_without_status_message() {
     tasks
         .start_command(
             "/perf".to_string(),
-            Vec::new(),
             0,
             CommandTaskDeps {
                 agent: test_agent(Box::new(CompleteProvider)),
@@ -7834,6 +7980,158 @@ async fn resume_without_argument_restores_latest_prior_project_session() {
 }
 
 #[tokio::test]
+async fn explicit_retry_reaches_the_chosen_provider_once_and_plain_retry_restores_coding() {
+    let root = tempfile::tempdir().unwrap();
+    let storage = Storage::open_at(root.path().join("retry.db"))
+        .await
+        .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(ProviderRegistry::new(vec![
+        Arc::new(RecordingProviderFactory::new("opencode", requests.clone())),
+        Arc::new(RecordingProviderFactory::new("codex", requests.clone())),
+    ]));
+    let model_catalog = test_model_catalog();
+    let mut store = SessionStore::load_with_storage_and_catalog(&storage, Some(&model_catalog))
+        .await
+        .unwrap();
+    let coding_model = registry
+        .lookup("opencode")
+        .unwrap()
+        .metadata()
+        .default_model
+        .to_string();
+    store.set_active_model_target("opencode", None, None, &coding_model);
+    store.record_mode_model("coding", None);
+    assert!(
+        crate::model_resolution::resolve_model_selection(
+            &registry,
+            &store,
+            Some(&model_catalog),
+            store.mode_model("coding").unwrap(),
+        )
+        .is_some()
+    );
+    store.set_model_shortcut_binding(
+        "f".parse().unwrap(),
+        crate::model_role::ModelShortcutBinding {
+            provider_id: "codex".parse().unwrap(),
+            connection_id: Some("codex".parse().unwrap()),
+            model_id: Some("openai/gpt-5.5".parse().unwrap()),
+            model: "gpt-5.5".into(),
+            reasoning: ReasoningSelection::High,
+        },
+    );
+    let agent = test_agent(Box::new(CompleteProvider));
+    Box::pin(agent.lock().await.run(
+        "recorded retry request",
+        tokio_util::sync::CancellationToken::new(),
+        Arc::new(NullSink),
+    ))
+    .await
+    .unwrap();
+    store.save_async().await.unwrap();
+    let id = storage
+        .start_session(
+            root.path(),
+            "opencode",
+            &coding_model,
+            ReasoningSelection::Default,
+        )
+        .await
+        .unwrap();
+    let session_store = Arc::new(Mutex::new(store));
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(sender);
+    tasks.configure_session_runtime_budget(
+        storage.clone(),
+        Arc::new(Mutex::new(Some(id))),
+        None,
+        Arc::new(crate::subagent::SubagentRegistry::new()),
+    );
+    tasks.set_persona_model_deps(crate::tui::task::PersonaModelDeps {
+        agent: agent.clone(),
+        session_store: session_store.clone(),
+        registry: registry.clone(),
+        model_catalog: model_catalog.clone(),
+        custom_agents: crate::resource::agent::shared_registry(
+            crate::resource::agent::AgentRegistry::empty(),
+        ),
+    });
+    let mut app = app();
+    app.set_session_identity(id, "workspace", "");
+    let deps = || RetryCommandDeps {
+        agent: agent.clone(),
+        sink: Arc::new(NullSink),
+        session_store: session_store.clone(),
+        registry: registry.clone(),
+        model_catalog: model_catalog.clone(),
+    };
+    assert!(!retry_last_turn("/retry z", &mut app, &mut tasks, deps()).await);
+    assert!(!tasks.is_busy());
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_selection BEFORE UPDATE OF model ON sessions
+        BEGIN SELECT RAISE(ABORT, 'selection failure'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(retry_last_turn("/retry f", &mut app, &mut tasks, deps()).await);
+    drain_tasks(&mut tasks).await;
+    while let Ok(event) = events.try_recv() {
+        app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+    }
+    assert!(requests.lock().await.is_empty());
+    assert_eq!(session_store.lock().await.current_kind_id(), "opencode");
+    assert_eq!(
+        SessionStore::load_with_storage(&storage)
+            .await
+            .unwrap()
+            .current_kind_id(),
+        "opencode"
+    );
+    assert_eq!(
+        storage
+            .session_summary(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .provider_id,
+        "opencode"
+    );
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query("DROP TRIGGER reject_selection")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    for (input, expected) in [("/retry f", "codex"), ("/retry", "opencode")] {
+        assert!(retry_last_turn(input, &mut app, &mut tasks, deps()).await);
+        drain_tasks(&mut tasks).await;
+        while let Ok(event) = events.try_recv() {
+            app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+        }
+        assert_eq!(app.provider, expected);
+        let saved = storage.session_summary(id).await.unwrap().unwrap();
+        assert_eq!(saved.provider_id, expected);
+        assert_eq!(saved.model, app.model);
+        assert_eq!(saved.reasoning, app.reasoning);
+    }
+    let recorded = requests.lock().await;
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].provider_id, "codex");
+    assert_eq!(recorded[0].reasoning, ReasoningSelection::High);
+    assert_eq!(recorded[1].provider_id, "opencode");
+    assert!(
+        recorded
+            .iter()
+            .all(|request| request.original_prompt_count == 1)
+    );
+}
+
+#[tokio::test]
 async fn resume_uses_pinned_provider_for_first_coding_request() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
@@ -7876,6 +8174,9 @@ async fn resume_uses_pinned_provider_for_first_coding_request() {
             .unwrap();
     global_store.ensure_provider("opencode");
     global_store.ensure_provider("codex");
+    global_store
+        .session_mut("codex")
+        .store_model_reasoning("openai/gpt-5.5", ReasoningSelection::Low);
     global_store.session_mut("opencode").model = "opencode/qwen3.7-max".to_string();
     global_store.set_current_kind_id("opencode");
     global_store
@@ -9745,14 +10046,14 @@ async fn apply_persona_model_switches_to_the_modes_recorded_entry() {
     // Modes without an entry (Coding here) and Review keep the current model.
     let coding = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
     assert!(
-        crate::tui::task::apply_persona_model(&deps, &coding)
+        crate::tui::task::apply_persona_model(&deps, &coding, None)
             .await
             .is_none(),
         "no recorded entry should keep the current model"
     );
     let review = crate::agent::ActivePersona::Builtin(AgentMode::Review);
     assert!(
-        crate::tui::task::apply_persona_model(&deps, &review)
+        crate::tui::task::apply_persona_model(&deps, &review, None)
             .await
             .is_none(),
         "review follows the current model"
@@ -9760,7 +10061,7 @@ async fn apply_persona_model_switches_to_the_modes_recorded_entry() {
 
     // Planning applies its entry: session + agent switch to codex/gpt-5.5.
     let planning = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
-    let selection = crate::tui::task::apply_persona_model(&deps, &planning)
+    let selection = crate::tui::task::apply_persona_model(&deps, &planning, None)
         .await
         .expect("planning's recorded model should apply");
     // The session persists the canonical model id the catalog resolves.
@@ -9773,7 +10074,7 @@ async fn apply_persona_model_switches_to_the_modes_recorded_entry() {
 
     // Idempotent: a second apply for the same persona is a no-op.
     assert!(
-        crate::tui::task::apply_persona_model(&deps, &planning)
+        crate::tui::task::apply_persona_model(&deps, &planning, None)
             .await
             .is_none(),
         "an already-current model should not reapply"

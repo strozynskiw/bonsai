@@ -177,35 +177,6 @@ impl Storage {
             .with_context(|| format!("Failed to save agent mode for session #{id}"))?;
         Ok(())
     }
-    pub(crate) async fn api_artifact_insert(
-        &self,
-        workspace: &str,
-        session: i64,
-        artifact: &crate::server::artifacts::Artifact,
-    ) -> Result<()> {
-        sqlx::query("INSERT INTO server_artifacts(id,workspace,session_id,size,digest,name) VALUES(?,?,?,?,?,?)")
-            .bind(&artifact.id).bind(workspace).bind(session).bind(artifact.size as i64).bind(&artifact.digest).bind(&artifact.name).execute(&self.pool).await?;
-        Ok(())
-    }
-    pub(crate) async fn api_artifacts(
-        &self,
-        workspace: &str,
-        session: i64,
-        id: Option<&str>,
-    ) -> Result<Vec<crate::server::artifacts::Artifact>> {
-        let rows=sqlx::query("SELECT id,size,digest,name FROM server_artifacts WHERE workspace=? AND session_id=? AND (? IS NULL OR id=?) ORDER BY id LIMIT 100")
-            .bind(workspace).bind(session).bind(id).bind(id).fetch_all(&self.pool).await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(crate::server::artifacts::Artifact {
-                    id: row.try_get("id")?,
-                    size: row.try_get::<i64, _>("size")? as u64,
-                    digest: row.try_get("digest")?,
-                    name: row.try_get("name")?,
-                })
-            })
-            .collect()
-    }
     pub(crate) async fn api_insert_token(&self, token: &ApiToken, digest: &str) -> Result<()> {
         sqlx::query("INSERT INTO server_tokens(id,digest,workspace,sessions_json,scopes_json,expires_at_ms) VALUES(?,?,?,?,?,?)")
             .bind(&token.id).bind(digest).bind(&token.workspace).bind(serde_json::to_string(&token.sessions)?)

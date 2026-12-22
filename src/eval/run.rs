@@ -17,8 +17,8 @@ use crate::agent::{
 };
 use crate::background::BackgroundTaskRegistry;
 use crate::context;
-use crate::headless::{ProviderSelection, select_provider};
 use crate::interaction::InteractionService;
+use crate::model_resolution::ProviderSelection;
 use crate::output::{OutputSink, SharedSink, ToolCallStart};
 use crate::permissions::PermissionManager;
 use crate::plan::PlanDoc;
@@ -504,21 +504,19 @@ impl ProviderSetup {
                 .await?;
                 let env_provider = std::env::var("BONSAI_PROVIDER").ok();
                 let provider_override = config.provider.as_deref().or(env_provider.as_deref());
-                let mut selection =
-                    select_provider(&registry, &mut session_store, provider_override)?;
+                let (mut selection, factory) =
+                    ProviderSelection::select(&registry, &mut session_store, provider_override)?;
+                anyhow::ensure!(
+                    factory.is_authorized(session_store.current_session()),
+                    "Provider '{}' is not authorized for live evaluation. Run /authorize {}.",
+                    selection.provider,
+                    selection.provider
+                );
                 if let Some(model) = config.model.as_deref() {
-                    selection.model = crate::headless::apply_model_override(
-                        &mut session_store,
-                        &selection.provider,
-                        &model_catalog,
-                        model,
-                    );
+                    selection.override_model(&mut session_store, &model_catalog, model);
                 }
                 if let Some(effort) = config.effort {
-                    let metadata = registry
-                        .lookup(&selection.provider)
-                        .with_context(|| format!("Unknown live provider '{}'", selection.provider))?
-                        .metadata();
+                    let metadata = factory.metadata();
                     let applied = apply_eval_reasoning_override(
                         &mut session_store,
                         &model_catalog,
@@ -1016,48 +1014,49 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
             None
         };
     let (tool_registry, planning_registry, smol_registry, subagent_runner) =
-        crate::bootstrap::build_tool_registries(crate::bootstrap::ToolRegistryDeps {
-            project_root: config.worktree_path.to_path_buf(),
-            read_tracker: read_tracker.clone(),
-            path_evidence,
-            project_info_runtime: project_info_runtime.clone(),
-            permissions,
-            domain_permissions,
-            interaction,
-            todo_store: todo_store.clone(),
-            plan_store,
-            background_tasks: background_tasks.clone(),
-            terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
-            background_wakes: None,
-            background_wakes_parkable: false,
-            yolo_mode: yolo_mode.clone(),
-            sandbox: crate::sandbox::CommandSandbox::disabled(),
-            workspace_locks,
-            verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
-            session_title: crate::bootstrap::SessionTitleToolDeps {
-                storage: config.storage.clone(),
-                active_session_id,
+        crate::tool::registry_assembly::build_tool_registries(
+            crate::tool::registry_assembly::ToolRegistryDeps {
+                project_root: config.worktree_path.to_path_buf(),
+                read_tracker: read_tracker.clone(),
+                path_evidence,
+                project_info_runtime: project_info_runtime.clone(),
+                permissions,
+                domain_permissions,
+                interaction,
+                todo_store: todo_store.clone(),
+                plan_store,
+                background_tasks: background_tasks.clone(),
+                terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
+                waits: crate::tool::waits::WaitCapability::Inline,
+                yolo_mode: yolo_mode.clone(),
+                sandbox: crate::sandbox::CommandSandbox::disabled(),
+                workspace_locks,
+                verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
+                session_title: crate::tool::registry_assembly::SessionTitleToolDeps {
+                    storage: config.storage.clone(),
+                    active_session_id,
+                },
+                skills: crate::resource::skill::shared_registry(
+                    crate::resource::skill::SkillRegistry::empty(),
+                ),
+                subagent_provider_factory: review_factory,
+                subagent_background_wake: false,
+                subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
+                custom_agents: crate::resource::agent::shared_registry(
+                    crate::resource::agent::AgentRegistry::empty(),
+                ),
+                builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(
+                ),
+                peer_bus: peer_bus.clone(),
+                memory: None,
+                mcp_tools: Vec::new(),
+                deferred_mcp: None,
+                extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
+                hooks: Arc::new(crate::hooks::HookEngine::disabled()),
+                authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
+                episode_store: episode_store.clone(),
             },
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
-            subagent_provider_factory: review_factory,
-            subagent_background_wake: false,
-            peer_wake_when_done: false,
-            subagents: Arc::new(crate::subagent::SubagentRegistry::new()),
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            builtin_subagent_settings: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            peer_bus: peer_bus.clone(),
-            memory: None,
-            mcp_tools: Vec::new(),
-            deferred_mcp: None,
-            extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
-            hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-            authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
-            episode_store: episode_store.clone(),
-        });
+        );
 
     let (tool_registry, planning_registry, smol_registry) = if config.stream.is_some() {
         (
@@ -1475,11 +1474,7 @@ async fn run_task(
     let completion_guard = agent.completion_guard_trace();
     let execution_policy = agent.execution_policy_snapshot().map(str::to_owned);
     let usage = UsageReport::from_totals(usage_totals);
-    let usage_turns = agent
-        .usage_turns()
-        .iter()
-        .map(crate::agent::UsageTurnReport::from)
-        .collect::<Vec<_>>();
+    let usage_turns = agent.usage_turns().to_vec();
     let repair_turns = agent
         .verification_runs()
         .iter()
@@ -2462,35 +2457,6 @@ impl Provider for CountingProvider {
         self.inner.take_last_request_diagnostics()
     }
 
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.record_attempt(messages, tools)
-            .map_err(|error| crate::provider::ProviderFailure::configuration(error.to_string()))?;
-        self.inner
-            .chat_stream(messages, tools, cancellation_token, sink)
-            .await
-    }
-
-    async fn chat_stream_with_options(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        options: crate::provider::ProviderRequestOptions,
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.record_attempt(messages, tools)
-            .map_err(|error| crate::provider::ProviderFailure::configuration(error.to_string()))?;
-        self.inner
-            .chat_stream_with_options(messages, tools, options, cancellation_token, sink)
-            .await
-    }
-
     async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
@@ -3057,6 +3023,79 @@ pub(crate) fn millis_u64(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streaming_entry_points_forward_one_attempt_with_request_state() {
+        use crate::provider::{ProviderRequestContext, ProviderRequestOptions, ProviderResult};
+        #[derive(Default)]
+        struct Recorder(Arc<StdMutex<Vec<(ProviderRequestOptions, ProviderRequestContext, bool)>>>);
+        #[async_trait]
+        impl Provider for Recorder {
+            async fn chat_stream_with_context(
+                &self,
+                _: &[ChatCompletionRequestMessage],
+                _: &[ChatCompletionTool],
+                options: ProviderRequestOptions,
+                context: &ProviderRequestContext,
+                token: CancellationToken,
+                _: SharedSink,
+            ) -> ProviderResult<StreamedResponse> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((options, context.clone(), token.is_cancelled()));
+                Ok(StreamedResponse::interrupted())
+            }
+        }
+
+        let inner = Recorder::default();
+        let calls = inner.0.clone();
+        let stats = Arc::new(EvalProviderStats::default());
+        let provider = CountingProvider::new(Box::new(inner), stats.clone(), Some(4));
+        let sink: SharedSink = Arc::new(crate::provider::test_utils::RecordingSink::default());
+        let token = CancellationToken::new();
+        let options = ProviderRequestOptions::with_reasoning(ReasoningSelection::Max);
+        let context = ProviderRequestContext {
+            assistant_response_ids: Some(vec![]),
+            response_id: Some(Default::default()),
+        };
+        provider
+            .chat_stream(&[], &[], token.clone(), sink.clone())
+            .await
+            .unwrap();
+        provider
+            .chat_stream_with_context(
+                &[],
+                &[],
+                Default::default(),
+                &Default::default(),
+                token.clone(),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        provider
+            .chat_stream_with_options(&[], &[], options, token.clone(), sink.clone())
+            .await
+            .unwrap();
+        token.cancel();
+        let response = provider
+            .chat_stream_with_context(&[], &[], options, &context, token, sink)
+            .await
+            .unwrap();
+        assert!(response.is_interrupted());
+        assert_eq!(stats.attempts.load(Ordering::Acquire), 4);
+        assert_eq!(stats.logical_turns.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                (Default::default(), Default::default(), false),
+                (Default::default(), Default::default(), false),
+                (options, Default::default(), false),
+                (options, context, true),
+            ]
+        );
+    }
 
     #[cfg(unix)]
     #[test]

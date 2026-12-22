@@ -1,4 +1,8 @@
 //! Experimental transport projections, independent of provider/TUI wire formats.
+use crate::protocol::diagnostics::{
+    EXECUTION_FAILED_CODE, EXECUTION_FAILED_MESSAGE, without_error_diagnostics,
+};
+#[cfg(test)]
 use std::borrow::Cow;
 
 use super::sink::SessionEvent;
@@ -6,30 +10,10 @@ use crate::interaction::{
     EscalationDecision as E, InteractionAnswer, InteractionOutcome as O, InteractionRequest as R,
     PermissionDecision as P,
 };
+#[cfg(test)]
 use crate::protocol::{CommandOutputKind, TranscriptError, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-pub(crate) const EXECUTION_FAILED_CODE: &str = "execution_failed";
-pub(crate) const EXECUTION_FAILED_MESSAGE: &str = "Execution failed; inspect local diagnostics";
-
-/// Keep internal diagnostics out of every browser transcript projection.
-/// Other entries stay borrowed so exports retain their inspection evidence.
-pub(crate) fn without_error_diagnostics(item: &TranscriptItem) -> Cow<'_, TranscriptItem> {
-    match item {
-        TranscriptItem::Error { .. }
-        | TranscriptItem::CommandOutput {
-            kind: CommandOutputKind::Error,
-            ..
-        } => Cow::Owned(TranscriptItem::Error {
-            error: TranscriptError {
-                title: EXECUTION_FAILED_CODE.into(),
-                detail: EXECUTION_FAILED_MESSAGE.into(),
-            },
-        }),
-        _ => Cow::Borrowed(item),
-    }
-}
 
 pub(crate) fn interaction(request: &R) -> Value {
     let permissions = [
@@ -288,7 +272,7 @@ pub(crate) fn snapshot(
 ) -> Value {
     json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),"supports_images":s.control.supports_images,
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
-        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"queued_followups":s.queued_followups,
+        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset.saturating_sub(s.transcript_offset)).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript_total,"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
 }
 

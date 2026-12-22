@@ -44,10 +44,12 @@ impl Provider for DeterministicProvider {
     fn reasoning(&self) -> ReasoningSelection {
         ReasoningSelection::Off
     }
-    async fn chat_stream(
+    async fn chat_stream_with_context(
         &self,
         _m: &[ChatCompletionRequestMessage],
         _t: &[ChatCompletionTool],
+        _options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         token: CancellationToken,
         sink: SharedSink,
     ) -> ProviderResult<StreamedResponse> {

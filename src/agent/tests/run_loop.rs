@@ -79,8 +79,8 @@ struct PartialRetryProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for PartialRetryProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for PartialRetryProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -183,28 +183,12 @@ impl Provider for EffortRetryProvider {
             .unwrap_or_else(|| options.reasoning.unwrap_or_else(|| self.reasoning())))
     }
 
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_options(
-            messages,
-            tools,
-            crate::provider::ProviderRequestOptions::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
-    async fn chat_stream_with_options(
+    async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
         options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         _cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {
@@ -261,8 +245,8 @@ impl StreamingMockProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for StreamingMockProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for StreamingMockProvider {
+    async fn stream(
         &self,
         messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -290,8 +274,8 @@ impl Provider for StreamingMockProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for CancellationRaceProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CancellationRaceProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -545,10 +529,12 @@ impl Provider for DeltaProvider {
         crate::provider::ProviderRequestDiagnostics::take(&self.diagnostics)
     }
 
-    async fn chat_stream(
+    async fn chat_stream_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
+        _options: crate::provider::ProviderRequestOptions,
+        _context: &crate::provider::ProviderRequestContext,
         _cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {
@@ -3734,8 +3720,8 @@ async fn steering_arriving_during_provider_stream_skips_first_tool_batch() {
     }
 
     #[async_trait::async_trait]
-    impl Provider for SteeringProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for SteeringProvider {
+        async fn stream(
             &self,
             messages: &[ChatCompletionRequestMessage],
             _tools: &[ChatCompletionTool],

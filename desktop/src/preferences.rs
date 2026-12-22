@@ -82,12 +82,8 @@ impl Change {
 }
 
 fn access(dir: &Path, path: &Path, change: Option<Change>) -> Result<View> {
-    let file = dir.join("preferences.json");
-    let mut saved: Saved = match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
-        Err(e) => return Err(e.into()),
-    };
+    const FILE: &str = "preferences.json";
+    let mut saved: Saved = crate::json_file::load(dir, FILE)?;
     if let Some(change) = change {
         ensure!(change.valid(), "Invalid preference");
         let fields = if change.project {
@@ -124,10 +120,7 @@ fn access(dir: &Path, path: &Path, change: Option<Change>) -> Result<View> {
             fields.insert(change.key, change.value);
         }
         saved.projects.retain(|_, fields| !fields.is_empty());
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("preferences-{}.tmp", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec(&saved)?)?;
-        std::fs::rename(tmp, file)?;
+        crate::json_file::replace(dir, FILE, &saved)?;
     }
     Ok(View {
         app: saved.app,

@@ -1,6 +1,28 @@
 use super::*;
 
+/// Durable history and the domain data displayed beside a saved page.
+pub(crate) struct SavedPage {
+    pub(crate) summary: SessionSummary,
+    pub(crate) transcript: Vec<TranscriptItem>,
+    pub(crate) plan: PlanDoc,
+    pub(crate) todos: Vec<TodoItem>,
+}
+
 impl Storage {
+    pub(crate) async fn load_session_page(&self, id: SessionId) -> Result<Option<SavedPage>> {
+        // Tool groups and durable follow-up receipts can change row counts.
+        // Reconcile before applying absolute page coordinates.
+        let Some((summary, transcript)) = self.load_session_export(id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(SavedPage {
+            summary,
+            transcript,
+            plan: self.load_plan_snapshot(id).await?,
+            todos: self.load_todos_snapshot(id).await?,
+        }))
+    }
+
     #[cfg(test)]
     pub async fn replace_transcript_snapshot(
         &self,
@@ -173,6 +195,10 @@ impl Storage {
         self.restore_followup_delivery(session_id, &mut items)
             .await?;
         reconcile_completed_tools(&mut items);
+        #[cfg(test)]
+        self.read_counts
+            .reconciled
+            .fetch_add(items.len(), std::sync::atomic::Ordering::Relaxed);
         Ok(items)
     }
     fn decode_block(

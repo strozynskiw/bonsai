@@ -13,9 +13,6 @@ impl AdmittedRun {
         result: Option<anyhow::Result<AgentRunResult>>,
         deadline: RunDeadline,
     ) -> Result<FinishedRun, UiError> {
-        if let Some(context) = &self.context.completion {
-            context.agent.lock().await.defer_goal_finalization = false;
-        }
         deadline.stop();
         let active_ms = match finish_session_timing(self.lease.as_mut()).await {
             Ok(active_ms) => active_ms,

@@ -27,12 +27,12 @@ pub(crate) use rewind::{CheckpointList, ForkRequest, RewindError, RewindRequest}
 /// Operator-owned construction. Requests cannot change workspace or authority.
 #[async_trait]
 pub(crate) trait SessionFactory: Send + Sync {
-    /// Builds the runtime for `id`. Tools act in `execution_root`: the
+    /// Builds the runtime for the claimed session. Tools act in `execution_root`: the
     /// workspace itself, or a managed worktree of it for a parallel agent.
     /// The session stays recorded under the workspace either way.
     async fn build(
         &self,
-        id: SessionId,
+        summary: &crate::storage::SessionSummary,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
         execution_root: &Path,
@@ -46,9 +46,15 @@ pub(crate) enum AutonomyScope {
     PerSession,
 }
 
+/// Only an occupied worker can be retried by an idle-only client.
+#[derive(Debug, thiserror::Error)]
+#[error("Session is busy")]
+pub(crate) struct SessionBusy;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MessageIntent<'a> {
     Prompt,
+    IdleOnly,
     Review {
         display: &'a str,
         comments: &'a [crate::protocol::SentReview],
@@ -97,29 +103,42 @@ pub(crate) struct SessionRuntime {
     pub(crate) trust: crate::workspace_trust::WorkspaceTrustGate,
 }
 
-#[async_trait]
-impl SessionFactory for SessionRuntime {
-    async fn build(
+impl SessionRuntime {
+    /// Apply the durable binding only to this runtime's working copy.
+    pub(super) async fn session_for(
         &self,
-        id: SessionId,
-        interaction: Arc<InteractionService>,
-        active: crate::tool::SharedActiveSessionId,
-        execution_root: &Path,
-    ) -> Result<RuntimeCore> {
-        let snapshot = self
-            .storage
-            .load_runtime_session_snapshot(id)
-            .await?
-            .context("Missing session")?;
+        summary: &crate::storage::SessionSummary,
+    ) -> Result<crate::session::SessionStore> {
         let mut session = match &self.connections {
             Some(connections) => connections.session.lock().await.clone(),
             None => self.session.clone(),
         };
-        session.ensure_provider(&snapshot.summary.provider_id);
-        let selected = session.session_mut(&snapshot.summary.provider_id);
-        selected.model = snapshot.summary.model.clone();
-        selected.reasoning = snapshot.summary.reasoning;
-        session.set_current_kind_id(&snapshot.summary.provider_id);
+        let factory = self
+            .registry
+            .lookup(&summary.provider_id)
+            .with_context(|| format!("Unknown provider '{}'", summary.provider_id))?;
+        crate::model_resolution::restore_model(
+            &mut session,
+            &self.catalog,
+            factory.metadata(),
+            &summary.model,
+            summary.reasoning,
+        );
+        Ok(session)
+    }
+}
+
+#[async_trait]
+impl SessionFactory for SessionRuntime {
+    async fn build(
+        &self,
+        summary: &crate::storage::SessionSummary,
+        interaction: Arc<InteractionService>,
+        active: crate::tool::SharedActiveSessionId,
+        execution_root: &Path,
+    ) -> Result<RuntimeCore> {
+        let id = summary.id;
+        let session = self.session_for(summary).await?;
         let autonomy = match self.autonomy_scope {
             AutonomyScope::Shared => self.autonomy.clone(),
             AutonomyScope::PerSession => {
@@ -296,6 +315,8 @@ pub(crate) struct SessionSnapshot {
     pub(crate) control: ControlSnapshot,
     pub(crate) watermark: u64,
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
+    pub(crate) transcript_total: usize,
+    pub(crate) transcript_offset: usize,
     /// Absolute transcript entry where the current provider attempt began.
     pub(crate) attempt_start: Option<usize>,
     pub(crate) status: Option<String>,
@@ -437,6 +458,12 @@ impl Drop for AbortTask {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseMode {
+    IdleOnly,
+    Cancel,
+}
+
 struct State {
     loaded: Option<Loaded>,
     closed: bool,
@@ -545,12 +572,12 @@ impl Controller {
         owner: crate::storage::SessionOwnerGuard,
     ) -> Result<Loaded> {
         self.storage.interrupt_abandoned_server_commands(id).await?;
-        let snapshot = self
+        let mut snapshot = self
             .storage
             .load_runtime_session_snapshot(id)
             .await?
             .context("Session disappeared after claim")?;
-        let sink = SessionSink::new(snapshot.transcript.clone());
+        let sink = SessionSink::new(std::mem::take(&mut snapshot.transcript));
         let (interaction, receiver) = InteractionService::new();
         let interaction = Arc::new(interaction);
         let control = Self::idle_control(id);
@@ -571,7 +598,7 @@ impl Controller {
         let mut core = self
             .factory
             .build(
-                id,
+                &snapshot.summary,
                 interaction.clone(),
                 active.clone(),
                 &self.execution_root,
@@ -735,7 +762,6 @@ impl Controller {
         // Reattach the durable goal before exposing this runtime. Binding
         // pauses an interrupted active goal; it never starts autonomous work.
         core.agent.goal.bind(self.storage.clone(), id).await?;
-        core.agent.defer_goal_finalization = true;
         core.agent
             .goal
             .set_change_listener({
@@ -898,7 +924,7 @@ impl Controller {
             return Err(super::images::UnsupportedModel.into());
         }
         let review = match intent {
-            MessageIntent::Prompt => None,
+            MessageIntent::Prompt | MessageIntent::IdleOnly => None,
             MessageIntent::QueuedAfter(run) => {
                 let control = loaded.control.lock().await;
                 anyhow::ensure!(
@@ -936,6 +962,9 @@ impl Controller {
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
         {
+            if matches!(intent, MessageIntent::IdleOnly) {
+                return Err(SessionBusy.into());
+            }
             return self
                 .admit_followup(loaded, request, prompt, &images, &references)
                 .await;
@@ -1516,6 +1545,24 @@ impl Controller {
         tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
         Arc<SessionSink>,
     )> {
+        self.subscribe_window(|total| 0..total).await
+    }
+
+    pub(crate) async fn page(
+        &self,
+        select: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Result<SessionSnapshot> {
+        Ok(self.subscribe_window(select).await?.0)
+    }
+
+    async fn subscribe_window(
+        &self,
+        select: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> Result<(
+        SessionSnapshot,
+        tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
+        Arc<SessionSink>,
+    )> {
         let state = self.state.lock().await;
         let loaded = state.loaded.as_ref().context("No loaded session")?;
         let control = loaded.control.lock().await;
@@ -1529,15 +1576,22 @@ impl Controller {
             .with_snapshot(|goal| {
                 let goal = goal.cloned();
                 loaded.sink.goal_updated(goal.clone());
-                (goal, loaded.sink.subscribe_snapshot())
+                (goal, loaded.sink.subscribe_window(select))
             })
             .await;
         let live = live_goal_runtime(&loaded.goal_clock);
         let sink = loaded.sink.clone();
+        #[cfg(test)]
+        self.storage.read_counts.copied.fetch_add(
+            subscription.transcript.len(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let mut snapshot = SessionSnapshot {
             control: control.clone(),
             watermark: subscription.watermark,
             transcript: subscription.transcript,
+            transcript_total: subscription.total,
+            transcript_offset: subscription.offset,
             attempt_start: subscription.attempt_start,
             status: (control.state == "running")
                 .then_some(subscription.status)
@@ -1577,45 +1631,48 @@ impl Controller {
         self.storage.goal_elapsed_ms(id, goal_id, live).await
     }
 
-    /// True while the loaded session or any of its children still runs, or
-    /// a prompt waits on it, or it requires recovery.
+    /// True while a worker or child is active, or recovery is required.
     pub(crate) async fn is_busy(&self) -> bool {
-        self.ensure_idle().await.is_err()
+        let state = self.state.lock().await;
+        Self::ensure_idle(&state).await.is_err()
     }
 
-    async fn ensure_idle(&self) -> Result<()> {
-        {
-            let state = self.state.lock().await;
-            if let Some(loaded) = &state.loaded {
-                anyhow::ensure!(
-                    loaded.control.lock().await.failure.is_none(),
-                    "Session requires recovery before it can be unloaded"
-                );
-                anyhow::ensure!(
-                    loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
-                    "Session is busy"
-                );
-                let core = loaded.core.lock().await;
-                anyhow::ensure!(
-                    !core.agent.has_active_subagent_runs()
-                        && !core.background_tasks.has_running().await
-                        && core
-                            .terminals
-                            .list()
-                            .await
-                            .iter()
-                            .all(|t| t.status.is_finished()),
-                    "Children are busy"
-                );
-            }
+    async fn ensure_idle(state: &State) -> Result<()> {
+        if let Some(loaded) = &state.loaded {
+            anyhow::ensure!(
+                loaded.control.lock().await.failure.is_none(),
+                "Session requires recovery before it can be unloaded"
+            );
+            anyhow::ensure!(
+                loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
+                "Session is busy"
+            );
+            let core = loaded.core.lock().await;
+            anyhow::ensure!(
+                !core.agent.has_active_subagent_runs()
+                    && !core.background_tasks.has_running().await
+                    && core
+                        .terminals
+                        .list()
+                        .await
+                        .iter()
+                        .all(|t| t.status.is_finished()),
+                "Children are busy"
+            );
         }
         Ok(())
     }
 
-    /// Release only an actually idle runtime; never cancel another token's work.
+    /// Check idle and drain under the same admission lock. A new prompt must
+    /// either claim the slot first or observe that it has been released.
     pub(crate) async fn release_idle(&self) -> Result<()> {
-        self.ensure_idle().await?;
-        self.release(Duration::from_secs(5)).await
+        self.release_with(ReleaseMode::IdleOnly, Duration::from_secs(5))
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn hold_admission_for_test(&self) -> impl Drop + '_ {
+        self.state.lock().await
     }
 
     pub(crate) async fn interrupt(&self, id: SessionId) -> Result<()> {
@@ -1768,14 +1825,21 @@ impl Controller {
 
     /// Explicitly relinquish an idle or cancelled session before switching.
     pub(crate) async fn release(&self, timeout: Duration) -> Result<()> {
-        tokio::time::timeout(timeout, self.drain())
+        self.release_with(ReleaseMode::Cancel, timeout).await
+    }
+
+    async fn release_with(&self, mode: ReleaseMode, timeout: Duration) -> Result<()> {
+        tokio::time::timeout(timeout, self.drain(mode))
             .await
             .context("Session drain timed out; ownership retained")?
     }
 
-    async fn drain(&self) -> Result<()> {
+    async fn drain(&self, mode: ReleaseMode) -> Result<()> {
         let timeout = Duration::from_secs(5);
         let mut state = self.state.lock().await;
+        if mode == ReleaseMode::IdleOnly {
+            Self::ensure_idle(&state).await?;
+        }
         let Some(loaded) = state.loaded.as_mut() else {
             return Ok(());
         };

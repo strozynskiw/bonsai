@@ -258,14 +258,10 @@ async fn prepare_runtime_for(
     if ui == OpenUi::Desktop {
         desktop_trust(root, &trust).await?;
     }
-    let trusted = matches!(
-        trust.state(),
-        crate::workspace_trust::WorkspaceTrust::Trusted
-    );
     startup.record("workspace_trust");
     let catalog = Arc::new(crate::model_catalog::load_catalog_from_home_and_project(
         storage.home_dir(),
-        trusted.then_some(root),
+        trust.admitted_project_root(root),
     )?);
     crate::model_catalog::spawn_models_dev_refresh(
         storage.home_dir().to_path_buf(),

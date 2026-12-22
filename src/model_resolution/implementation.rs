@@ -323,26 +323,22 @@ fn try_run_config_for_override(
             return Some(config);
         }
     } else {
-        let config = crate::commands::resolve_model_selection(
-            registry,
-            session_store,
-            catalog,
-            &override_.model,
-        )
-        .and_then(|selection| {
-            run_config_for_selected_model(
-                registry,
-                session_store,
-                catalog,
-                SubagentModelSelection {
-                    provider_id: &selection.provider_id,
-                    connection_id: selection.connection_id.as_ref(),
-                    model_id: selection.model_id.as_ref(),
-                    model: &selection.model,
-                    reasoning: override_.reasoning,
-                },
-            )
-        });
+        let config =
+            super::resolve_model_selection(registry, session_store, catalog, &override_.model)
+                .and_then(|selection| {
+                    run_config_for_selected_model(
+                        registry,
+                        session_store,
+                        catalog,
+                        SubagentModelSelection {
+                            provider_id: &selection.provider_id,
+                            connection_id: selection.connection_id.as_ref(),
+                            model_id: selection.model_id.as_ref(),
+                            model: &selection.model,
+                            reasoning: override_.reasoning,
+                        },
+                    )
+                });
         if let Some(config) = config {
             return Some(config);
         }

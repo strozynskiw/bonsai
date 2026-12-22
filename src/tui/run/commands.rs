@@ -5,8 +5,9 @@ use crate::tui::event::{ContextAction, CoreAction, InputAction, ModalAction, Scr
 pub(in crate::tui::run) use crate::commands::registry::{
     IdleCommand as IdleSlashCommand, idle_command as idle_slash_command,
 };
-pub(crate) mod busy;
+mod busy;
 mod persistence;
+pub(in crate::tui::run) use crate::commands::PersistenceCommand;
 #[cfg(test)]
 pub(in crate::tui::run) use persistence::open_saved_plan_clean;
 pub(in crate::tui) use persistence::{
@@ -15,8 +16,6 @@ pub(in crate::tui) use persistence::{
     protect_canvas_before_review,
 };
 pub(in crate::tui::run) use persistence::{apply_persistence_command, persistence_command};
-pub(crate) mod persistence_input;
-pub(crate) use persistence_input::PersistenceCommand;
 
 /// `/update`: force a signed-release check + install in a detached background
 /// task and report the outcome to the transcript when it finishes. Works in
@@ -773,13 +772,16 @@ pub(in crate::tui) async fn apply_non_idle_read_only_command(
     deps: PersistenceCommandDeps<'_>,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    if let Some(handler) = crate::commands::registry::busy_read_handler(input) {
-        handler(busy::BusyContext {
-            input,
-            app,
-            deps,
-            state,
-        })
+    if let Some(action) = crate::commands::registry::busy_read_action(input) {
+        busy::execute_read(
+            action,
+            busy::BusyContext {
+                input,
+                app,
+                deps,
+                state,
+            },
+        )
         .await;
     } else {
         open_busy_command_modal(app, input, crate::commands::BusyCommandBehavior::Block);
@@ -806,18 +808,18 @@ async fn apply_non_idle_immediate_command(
     yolo_mode: &YoloMode,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    if let Some(handler) = crate::commands::registry::busy_immediate_handler(input) {
-        handler
-            .execute(
-                busy::BusyContext {
-                    input,
-                    app,
-                    deps,
-                    state,
-                },
-                yolo_mode,
-            )
-            .await;
+    if let Some(action) = crate::commands::registry::busy_immediate_action(input) {
+        busy::execute_immediate(
+            action,
+            busy::BusyContext {
+                input,
+                app,
+                deps,
+                state,
+            },
+            yolo_mode,
+        )
+        .await;
     } else {
         let command_name = slash_command_name(input).unwrap_or_default();
         push_command_message(
@@ -1132,65 +1134,54 @@ fn todo_markdown(todos: &[crate::todo::TodoItem]) -> String {
     markdown
 }
 
-/// Outcome of matching a composer submit against the custom slash commands.
-#[derive(Debug)]
-pub(in crate::tui::run) enum CustomCommandSubmit {
-    /// Not a custom command; route the submit as usual.
-    NotCustom,
-    /// A custom command that cannot run; the error is already in the
-    /// transcript and the composer is left intact.
-    Rejected,
-    /// Run this rewritten submission as an ordinary prompt. `routing_input`
-    /// replaces the display text for summary labels and routing.
-    Run {
-        submission: crate::tui::app::ComposerSubmission,
-        routing_input: String,
-    },
-}
-
-/// Resolve an idle composer submit that invokes a custom command
-/// (`.bonsai/commands/<name>.md`). The command files are re-scanned first so
-/// edits apply without a restart. The transcript keeps what the user typed;
-/// the model receives the expanded prompt, with pasted chips already spliced
-/// into the arguments.
-pub(in crate::tui::run) fn resolve_custom_command_submit(
+/// Expand a custom command once. The model sees the resolved prompt and
+/// pasted arguments while history keeps the slash command the user typed.
+pub(in crate::tui::run) fn resolve_composer_submit(
     app: &mut AppState,
-    submission: &crate::tui::app::ComposerSubmission,
-    input: &str,
-) -> CustomCommandSubmit {
-    if input.trim_start().starts_with("/mcp:") {
-        return CustomCommandSubmit::NotCustom;
+) -> Option<crate::tui::event::ResolvedSubmission> {
+    use crate::tui::event::{ResolvedSubmission, SubmissionRoute};
+    let mut content = app.composer.submission();
+    let input = super::goal::command_input(&content);
+    if input.is_empty() {
+        return None;
     }
-    let Some(name) = slash_command_name(input) else {
-        return CustomCommandSubmit::NotCustom;
-    };
-    // Re-scan on every slash submit (cheap: a handful of directory reads), so
-    // `/help` and a just-written command file reflect the disk immediately.
-    let registry = app.resources.custom_commands.reload();
-    if crate::commands::is_builtin_command(name) {
-        return CustomCommandSubmit::NotCustom;
-    }
-    // Expand from the model payload so pasted chips in the arguments carry
-    // their content; fall back to the display text.
-    let resolved = match registry.resolve(&submission.input.text) {
-        Ok(None) => registry.resolve(input),
-        other => other,
-    };
-    let expansion = match resolved {
-        Ok(Some(expansion)) => expansion,
-        Ok(None) => return CustomCommandSubmit::NotCustom,
-        Err(err) => {
-            push_command_message(app, CommandOutputKind::Error, &format!("{err}."));
-            return CustomCommandSubmit::Rejected;
+    if matches!(app.task_state, TaskState::Idle)
+        && !input.starts_with("/mcp:")
+        && let Some(name) = slash_command_name(&input)
+    {
+        // Built-ins such as /help display this snapshot too. Refresh it
+        // before selecting the route, but never shadow a built-in.
+        let registry = app.resources.custom_commands.reload();
+        if crate::commands::is_builtin_command(name) {
+            return Some(ResolvedSubmission {
+                route: SubmissionRoute::Composer(input),
+                content,
+            });
         }
-    };
-    let mut rewritten = submission.clone();
-    rewritten.transcript_text = input.trim().to_string();
-    rewritten.input.text = expansion.prompt.clone();
-    CustomCommandSubmit::Run {
-        submission: rewritten,
-        routing_input: expansion.prompt,
+        let resolved = match registry.resolve(&content.input.text) {
+            Ok(None) => registry.resolve(&input),
+            other => other,
+        };
+        match resolved {
+            Ok(Some(expansion)) => {
+                content.transcript_text = input;
+                content.input.text = expansion.prompt;
+                return Some(ResolvedSubmission {
+                    route: SubmissionRoute::CustomPrompt,
+                    content,
+                });
+            }
+            Err(err) => {
+                push_command_message(app, CommandOutputKind::Error, &format!("{err}."));
+                return None;
+            }
+            Ok(None) => {}
+        }
     }
+    Some(ResolvedSubmission {
+        route: SubmissionRoute::Composer(input),
+        content,
+    })
 }
 
 fn submit_running_command(app: &mut AppState, input: &str) {
@@ -1300,7 +1291,7 @@ pub(in crate::tui) async fn open_cached_model_picker(
 ) {
     let entries = {
         let session = session_store.lock().await;
-        cached_model_picker_entries(&registry, &session, Some(&model_catalog))
+        crate::tui::pickers::authorized_model_options(&registry, &session, Some(&model_catalog))
     };
     if entries.is_empty() {
         push_command_message(
@@ -1317,46 +1308,6 @@ pub(in crate::tui) async fn open_cached_model_picker(
             state: Default::default(),
         },
     ))));
-}
-
-fn cached_model_picker_entries(
-    registry: &ProviderRegistry,
-    session: &SessionStore,
-    catalog: Option<&ModelCatalog>,
-) -> Vec<ModelOption> {
-    registry
-        .all()
-        .iter()
-        .flat_map(|factory| {
-            let metadata = factory.metadata();
-            let provider_id = metadata.id.as_ref();
-            let Some(provider_session) = session.providers.get(provider_id) else {
-                return Vec::new();
-            };
-            if !factory.is_authorized(provider_session) {
-                return Vec::new();
-            }
-            let provider_label = metadata.display_name.to_string();
-            crate::model_catalog::available_model_ids_for_provider(
-                catalog,
-                provider_id,
-                metadata,
-                &provider_session.model,
-            )
-            .into_iter()
-            .map(|model| {
-                ModelOption::from_provider_model(
-                    catalog,
-                    provider_id,
-                    &provider_label,
-                    session,
-                    metadata,
-                    model,
-                )
-            })
-            .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 /// Build the focused workflow prompt used by `/commit`.
@@ -1559,21 +1510,19 @@ pub(in crate::tui) async fn run_build_profile(
     .await
 }
 
-pub(in crate::tui::run) struct RetryCommandDeps<'a> {
+pub(in crate::tui::run) struct RetryCommandDeps {
     pub(in crate::tui::run) agent: Arc<Mutex<Agent>>,
     pub(in crate::tui::run) sink: SharedSink,
     pub(in crate::tui::run) session_store: Arc<Mutex<SessionStore>>,
     pub(in crate::tui::run) registry: Arc<ProviderRegistry>,
     pub(in crate::tui::run) model_catalog: Arc<ModelCatalog>,
-    pub(in crate::tui::run) storage: &'a Storage,
-    pub(in crate::tui::run) session_id: SessionId,
 }
 
 pub(in crate::tui::run) async fn retry_last_turn(
     input: &str,
     app: &mut AppState,
     tasks: &mut TaskController,
-    deps: RetryCommandDeps<'_>,
+    deps: RetryCommandDeps,
 ) -> bool {
     let request = match crate::commands::retry::parse_retry_command(input) {
         Ok(request) => request,
@@ -1594,29 +1543,29 @@ pub(in crate::tui::run) async fn retry_last_turn(
         return false;
     }
 
-    if let Some(shortcut) = request.model_shortcut {
-        let switched = switch_retry_model(shortcut, &deps).await;
-        let selection = match switched {
-            Ok(selection) => selection,
-            Err(message) => {
-                push_command_message(app, CommandOutputKind::Error, &message);
-                return false;
-            }
+    let retry_model = if let Some(key) = request.model_shortcut {
+        let session = deps.session_store.lock().await;
+        let Some(selection) = crate::model_role::resolve_model_shortcut(
+            &deps.registry,
+            &session,
+            Some(&deps.model_catalog),
+            key,
+        ) else {
+            push_command_message(
+                app,
+                CommandOutputKind::Error,
+                &format!(
+                    "No model shortcut is assigned to {}. Open /model, focus the Reasoning pane, and press {} on a model to assign it.",
+                    key.as_command(),
+                    key.as_char()
+                ),
+            );
+            return false;
         };
-        app.provider = selection.provider.clone();
-        app.model = selection.model.clone();
-        app.reasoning = selection.reasoning;
-        app.refresh_agent_mirrors(&*deps.agent.lock().await);
-        push_transient_notice(
-            app,
-            &format!(
-                "Retry model set to {} ({}, reasoning: {}).",
-                selection.model,
-                shortcut.as_command(),
-                selection.reasoning
-            ),
-        );
-    }
+        Some(Box::new(selection))
+    } else {
+        None
+    };
 
     app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
     app.reduce(AppAction::Core(CoreAction::SetTaskState(
@@ -1628,7 +1577,7 @@ pub(in crate::tui::run) async fn retry_last_turn(
     ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &deps.agent).await;
     let persona = app.persona.active_persona.clone();
-    if let Err(err) = tasks.start_agent_retry(deps.agent, deps.sink, persona) {
+    if let Err(err) = tasks.start_agent_retry(deps.agent, deps.sink, persona, retry_model) {
         app.reduce(AppAction::Core(CoreAction::Runtime(
             RuntimeEvent::TaskPanicked(err),
         )));
@@ -1637,102 +1586,6 @@ pub(in crate::tui::run) async fn retry_last_turn(
     true
 }
 
-async fn switch_retry_model(
-    shortcut: crate::model_role::ModelShortcutKey,
-    deps: &RetryCommandDeps<'_>,
-) -> Result<ProviderRunSelection, String> {
-    let (selection, prepared) = {
-        let mut session = deps.session_store.lock().await;
-        let original_session = session.clone();
-        let Some(shortcut_selection) = crate::model_role::resolve_model_shortcut(
-            &deps.registry,
-            &session,
-            Some(&deps.model_catalog),
-            shortcut,
-        ) else {
-            return Err(format!(
-                "No model shortcut is assigned to {}. Open /model, focus the Reasoning pane, and press {} on a model to assign it.",
-                shortcut.as_command(),
-                shortcut.as_char()
-            ));
-        };
-        let resolved = crate::commands::ResolvedModelSelection::from(&shortcut_selection);
-        let reasoning = crate::commands::apply_model_selection(
-            &deps.registry,
-            &mut session,
-            Some(&deps.model_catalog),
-            &resolved,
-            shortcut_selection.reasoning,
-        );
-        let selection = ProviderRunSelection {
-            provider: session.provider_label().to_string(),
-            model: session.current_session().model.clone(),
-            reasoning,
-        };
-        if let Err(err) = session.save_async().await {
-            *session = original_session;
-            return Err(format!("Failed to save retry model: {err:#}"));
-        }
-
-        (
-            selection,
-            PreparedModel::new(&session, &deps.registry, &deps.model_catalog),
-        )
-    };
-    prepared.install(&mut *deps.agent.lock().await, &deps.registry);
-    if let Err(err) = deps
-        .storage
-        .set_session_run_selection(
-            deps.session_id,
-            &selection.provider,
-            &selection.model,
-            selection.reasoning,
-        )
-        .await
-    {
-        tracing::warn!(
-            error = %format!("{err:#}"),
-            "failed to persist retry model on active session"
-        );
-    }
-    Ok(selection)
-}
-struct PreparedModel {
-    session: SessionStore,
-    provider: Box<dyn crate::provider::Provider>,
-    window: usize,
-    estimator: crate::provider::PromptEstimator,
-}
-impl PreparedModel {
-    fn new(session: &SessionStore, registry: &ProviderRegistry, catalog: &ModelCatalog) -> Self {
-        Self {
-            session: session.clone(),
-            provider: build_provider(registry, session, Some(catalog)),
-            window: context_window_for_current_model_with_catalog(registry, session, Some(catalog))
-                as usize,
-            estimator: prompt_estimator_for_current_model_with_catalog(
-                registry,
-                session,
-                Some(catalog),
-            ),
-        }
-    }
-    fn install(self, agent: &mut Agent, registry: &ProviderRegistry) {
-        agent.set_provider(
-            self.provider,
-            self.window,
-            self.estimator,
-            crate::model_resolution::active_model_identity(&self.session),
-        );
-        agent.set_project_info_provider(crate::model_resolution::project_info_provider_state(
-            registry,
-            &self.session,
-        ));
-    }
-}
-
-/// Starts a focused coding-agent workflow that creates or reuses a pull request
-/// for the current branch through the existing `bash`/`gh` path.
 pub(in crate::tui) async fn create_pull_request(
     app: &mut AppState,
     tasks: &mut TaskController,
@@ -2074,6 +1927,7 @@ pub(in crate::tui) fn switch_model_selection(
         TaskState::Command,
     )));
     let generation = app.command_generation();
+    let session_id = app.session.id;
     // Captured before the spawn: the picker choice is recorded against the
     // mode that was active when the user made it.
     let active_mode = app.persona.active_persona.builtin();
@@ -2086,138 +1940,63 @@ pub(in crate::tui) fn switch_model_selection(
         "switching model"
     );
     tokio::spawn(async move {
-        let result = apply_picker_selection(
-            selection,
-            active_mode,
-            &session_store,
-            &registry,
-            &model_catalog,
-            &agent,
-        )
+        let result = async {
+            let session = session_store.lock_owned().await;
+            let reasoning = selection.reasoning;
+            let model = resolve_picker_selection(selection, &session, &registry, &model_catalog)?;
+            let mut prepared = crate::commands::model_switch::PreparedSelection::new(
+                &registry,
+                &session,
+                Some(&model_catalog),
+                &model,
+                reasoning,
+                active_mode,
+            )?;
+            let messages = std::mem::take(&mut prepared.warnings)
+                .into_iter()
+                .map(|text| CommandOutputEvent {
+                    kind: CommandOutputKind::Status,
+                    text,
+                })
+                .collect();
+            let (session, report) = crate::tui::task::commit_selection(
+                session,
+                agent,
+                prepared,
+                session_id,
+                Some(sender.clone()),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(CommandOutcomeEvent::Applied {
+                generation: Some(generation),
+                clear_transcript: false,
+                messages,
+                provider: Some(Box::new(ProviderRunSelection::from(&*session))),
+                context_report: Some(Box::new(report)),
+                quit: false,
+                open_modal: None,
+            })
+        }
         .await;
-        let event = match result {
-            Ok((provider, status_messages, context_report)) => {
-                let mut messages = Vec::new();
-                for text in status_messages {
-                    messages.push(CommandOutputEvent {
-                        kind: CommandOutputKind::Status,
-                        text,
-                    });
-                }
-                RuntimeEvent::Command(CommandEvent::Finished(Box::new(
-                    CommandOutcomeEvent::Applied {
-                        generation: Some(generation),
-                        clear_transcript: false,
-                        messages,
-                        provider: Some(Box::new(provider)),
-                        context_report: Some(Box::new(context_report)),
-                        quit: false,
-                        open_modal: None,
-                    },
-                )))
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "model switch failed");
-                RuntimeEvent::Command(CommandEvent::Finished(Box::new(
-                    CommandOutcomeEvent::Applied {
-                        generation: Some(generation),
-                        clear_transcript: false,
-                        messages: vec![CommandOutputEvent {
-                            kind: CommandOutputKind::Error,
-                            text: format!("Failed to save model selection: {err:#}"),
-                        }],
-                        provider: None,
-                        context_report: None,
-                        quit: false,
-                        open_modal: None,
-                    },
-                )))
-            }
-        };
-        let _ = sender.send(event);
+        let outcome = result.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "model switch failed");
+            CommandOutcomeEvent::failed(
+                generation,
+                format!("Failed to save model selection: {err:#}"),
+            )
+        });
+        let _ = sender.send(RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+            outcome,
+        ))));
     });
 }
-async fn apply_picker_selection(
-    selection: ModelSelection,
-    active_mode: Option<crate::agent::AgentMode>,
-    store: &Mutex<SessionStore>,
-    registry: &ProviderRegistry,
-    catalog: &ModelCatalog,
-    agent: &Mutex<Agent>,
-) -> anyhow::Result<(
-    ProviderRunSelection,
-    Vec<String>,
-    crate::agent::ContextReport,
-)> {
-    let (prepared, selection, messages) = {
-        let mut session = store.lock().await;
-        let reasoning = selection.reasoning;
-        let model_selection = resolve_picker_selection(selection, &session, registry, catalog)?;
-        let display_name = registry
-            .lookup(&model_selection.provider_id)
-            .ok_or_else(|| anyhow::anyhow!("Unknown provider '{}'", model_selection.provider_id))?
-            .metadata()
-            .display_name
-            .to_string();
-        let old_context_window =
-            crate::model_resolution::context_window_for_current_model_with_catalog(
-                registry,
-                &session,
-                Some(catalog),
-            ) as usize;
-        let previous_selection = session.current_model_selection_input();
-        let normalized_reasoning = crate::commands::apply_model_selection(
-            registry,
-            &mut session,
-            Some(catalog),
-            &model_selection,
-            reasoning,
-        );
-        crate::commands::record_active_mode_model(&mut session, active_mode, previous_selection);
-        let mut messages = Vec::new();
-        if let Some(fallback) = (normalized_reasoning != reasoning).then(|| {
-            format!(
-                "Reasoning {} is not supported by {} / {}; using default.",
-                reasoning, display_name, model_selection.model
-            )
-        }) {
-            messages.push(fallback);
-        }
-        let new_context_window =
-            crate::model_resolution::context_window_for_current_model_with_catalog(
-                registry,
-                &session,
-                Some(catalog),
-            ) as usize;
-        if let Some(warning) = crate::commands::context_window_downgrade_warning(
-            old_context_window,
-            new_context_window,
-        ) {
-            messages.push(warning);
-        }
-        let selection = ProviderRunSelection {
-            provider: session.provider_label().to_string(),
-            model: session.current_session().model.clone(),
-            reasoning: normalized_reasoning,
-        };
 
-        (
-            PreparedModel::new(&session, registry, catalog),
-            selection,
-            messages,
-        )
-    };
-    prepared.session.save_async().await?;
-    let mut guard = agent.lock().await;
-    prepared.install(&mut guard, registry);
-    Ok((selection, messages, guard.context_report()))
-}
 fn resolve_picker_selection(
     selection: ModelSelection,
     session: &SessionStore,
     registry: &ProviderRegistry,
     catalog: &ModelCatalog,
-) -> anyhow::Result<crate::commands::ResolvedModelSelection> {
+) -> anyhow::Result<crate::model_resolution::ResolvedModelSelection> {
     let ModelSelection {
         provider_id,
         connection_id: selected_connection_id,
@@ -2227,7 +2006,7 @@ fn resolve_picker_selection(
         ..
     } = selection;
     let resolved_selection = selection_input.as_deref().and_then(|input| {
-        crate::commands::resolve_model_selection(registry, session, Some(catalog), input)
+        crate::model_resolution::resolve_model_selection(registry, session, Some(catalog), input)
     });
     if let Some(resolved) = resolved_selection {
         return Ok(resolved);
@@ -2240,7 +2019,7 @@ fn resolve_picker_selection(
         .map(str::parse::<crate::model_catalog::ModelId>)
         .transpose()
         .context("Invalid selected model id")?;
-    Ok(crate::commands::ResolvedModelSelection {
+    Ok(crate::model_resolution::ResolvedModelSelection {
         provider_id,
         connection_id,
         model_id,

@@ -212,19 +212,15 @@ pub(super) fn session_title_loop_stop_message() -> String {
         .to_string()
 }
 
-#[derive(Debug, Clone, Default)]
-pub(super) struct ToolRejections {
+#[derive(Debug, Default)]
+pub(super) struct ToolDecisions {
     /// Title calls after the one metadata attempt permitted at a human boundary.
     pub(super) session_title: HashMap<String, String>,
     /// Mutations planned before newly discovered or changed scoped steering was
     /// active. The update is injected and the model must re-plan the write.
     pub(super) scoped_steering: HashMap<String, String>,
-    /// Fresh interval coverage resolved before execution. These calls return a
-    /// successful compact pointer without touching the filesystem again.
-    pub(super) precomputed_read: HashMap<String, PrecomputedReadReuse>,
-    /// Partially covered reads rewritten to their one uncovered interval.
-    pub(super) precomputed_read_delta: HashMap<String, PrecomputedReadDelta>,
-    /// Known slow ad-hoc verification calls promoted off the foreground lane.
+    /// Only shortcuts are stored. No entry means execute normally.
+    pub(super) reads: HashMap<String, ReadPlan>,
     pub(super) auto_background: HashSet<String>,
     pub(super) planning_research: Option<String>,
     /// Broad parent reads that duplicate current full-file delegated evidence
@@ -244,7 +240,7 @@ pub(super) struct ToolRejections {
     pub(super) finalization: HashMap<String, String>,
 }
 
-impl ToolRejections {
+impl ToolDecisions {
     pub(super) fn message_for(&self, tool_call: &ToolCall) -> Option<String> {
         if let Some(message) = self.session_title.get(&tool_call.id) {
             return Some(message.clone());
@@ -991,6 +987,7 @@ pub(super) fn semantic_evidence_for_result(
         | ToolOutput::BackgroundTaskStarted { .. }
         | ToolOutput::SubagentStarted { .. }
         | ToolOutput::WaitStarted { .. }
+        | ToolOutput::Unchanged(_)
         | ToolOutput::Edit { .. } => return None,
     };
     Some(SemanticEvidence {

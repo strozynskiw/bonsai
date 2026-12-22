@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::UserInput;
 use crate::goal::GoalState;
 
 fn goal_agent(fixture: &TestFixture, responses: Vec<StreamedResponse>) -> Agent {
@@ -124,8 +125,8 @@ async fn paused_and_resumed_goal_rejects_old_provider_response() {
     }
 
     #[async_trait]
-    impl Provider for PauseResumeProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for PauseResumeProvider {
+        async fn stream(
             &self,
             _messages: &[ChatCompletionRequestMessage],
             _tools: &[ChatCompletionTool],
@@ -348,9 +349,8 @@ async fn goal_requires_a_current_claim_and_new_steering_revokes_it() {
 
     let fixture = TestFixture::new();
     let mut agent = goal_agent(&fixture, vec![]);
-    let goal = agent.goal.set("Review all four files").await.unwrap();
+    agent.goal.set("Review all four files").await.unwrap();
     let lease = agent.goal.active_run_lease().await.unwrap();
-    agent.goal_run_id = Some(goal.id);
     agent.goal_run_lease = Some(lease.clone());
     agent.begin_inferred_completion_task("Review all four files");
     agent.note_completion_action();
@@ -378,8 +378,10 @@ async fn explicit_unfinished_goal_work_triggers_recovery_before_completion() {
 
     let fixture = TestFixture::new();
     let mut agent = goal_agent(&fixture, vec![]);
-    let goal = agent.goal.set("Review all four files").await.unwrap();
-    agent.goal_run_id = Some(goal.id);
+    agent.goal.set("Review all four files").await.unwrap();
+    let lease = agent.goal.active_run_lease().await.unwrap();
+    agent.goal.claim_completion(&lease).await.unwrap();
+    agent.goal_run_lease = Some(lease);
     agent.begin_inferred_completion_task("Review all four files");
     agent.note_completion_action();
 
@@ -400,7 +402,7 @@ async fn explicit_unfinished_goal_work_triggers_recovery_before_completion() {
         CompletionGuardVerdict::Accept
     ));
 
-    agent.goal_run_id = None;
+    agent.goal_run_lease = None;
     agent.begin_inferred_completion_task("Report the review progress");
     agent.note_completion_action();
     assert!(matches!(
@@ -410,8 +412,10 @@ async fn explicit_unfinished_goal_work_triggers_recovery_before_completion() {
         CompletionGuardVerdict::Accept
     ));
 
-    let reporting_goal = agent.goal.set("List the unreviewed files").await.unwrap();
-    agent.goal_run_id = Some(reporting_goal.id);
+    agent.goal.set("List the unreviewed files").await.unwrap();
+    let lease = agent.goal.active_run_lease().await.unwrap();
+    agent.goal.claim_completion(&lease).await.unwrap();
+    agent.goal_run_lease = Some(lease);
     agent.begin_inferred_completion_task("List the unreviewed files");
     agent.note_completion_action();
     assert!(matches!(
@@ -427,8 +431,10 @@ async fn goal_retries_unconfirmed_verification_before_pausing() {
     use crate::agent::completion::{CompletionGuardVerdict, TaskCompletionContract};
     let fixture = TestFixture::new();
     let mut agent = goal_agent(&fixture, vec![]);
-    let goal = agent.goal.set("Improve the interface").await.unwrap();
-    agent.goal_run_id = Some(goal.id);
+    agent.goal.set("Improve the interface").await.unwrap();
+    let lease = agent.goal.active_run_lease().await.unwrap();
+    agent.goal.claim_completion(&lease).await.unwrap();
+    agent.goal_run_lease = Some(lease);
     agent.begin_completion_task(TaskCompletionContract::verification_action());
     agent.note_completion_action();
     for _ in 0..2 {
@@ -463,9 +469,10 @@ async fn goal_recovery_continues_with_progress_but_bounds_repeated_status() {
 
     let fixture = TestFixture::new();
     let mut agent = goal_agent(&fixture, vec![]);
-    let goal = agent.goal.set("Review all four files").await.unwrap();
+    agent.goal.set("Review all four files").await.unwrap();
     let lease = agent.goal.active_run_lease().await.unwrap();
-    agent.goal_run_id = Some(goal.id);
+    agent.goal.claim_completion(&lease).await.unwrap();
+    agent.goal_run_lease = Some(lease.clone());
     agent.begin_inferred_completion_task("Review all four files");
     agent.note_completion_action();
     let partial = "The remaining files are unreviewed.";
@@ -549,6 +556,74 @@ async fn goal_recovery_continues_with_progress_but_bounds_repeated_status() {
 }
 
 #[tokio::test]
+async fn surface_admission_owns_its_claim_and_never_adopts_a_later_goal() {
+    use crate::goal::GoalAdmission;
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(
+        &fixture,
+        vec![
+            StreamedResponse {
+                content: "Hello.".into(),
+                ..Default::default()
+            },
+            StreamedResponse {
+                tool_calls: vec![test_tool_call(
+                    "claim",
+                    "goal_complete",
+                    r#"{"evidence":"Answered the question"}"#,
+                )],
+                ..Default::default()
+            },
+            StreamedResponse {
+                content: "Hello.".into(),
+                ..Default::default()
+            },
+        ],
+    );
+    agent.goal.set("Say hello").await.unwrap();
+    let input = UserInput::from_text("Hello");
+    let result = agent
+        .run_dispatch(
+            CancellationToken::new().into(),
+            Arc::new(StdoutSink),
+            None,
+            Some(&input),
+            GoalAdmission::Surface(None),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)));
+    let lease = agent.goal.active_run_lease().await.unwrap();
+    let result = agent
+        .run_dispatch(
+            CancellationToken::new().into(),
+            Arc::new(StdoutSink),
+            None,
+            Some(&input),
+            GoalAdmission::Surface(Some(lease.clone())),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)));
+    assert!(agent.goal.completion_claimed(&lease).await);
+    assert!(agent.goal_run_lease.is_none());
+    agent
+        .goal
+        .transition_for_run(&lease, GoalState::Complete, None)
+        .await
+        .unwrap();
+    agent
+        .goal
+        .transition_for_run(&lease, GoalState::Blocked, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        agent.goal.snapshot().await.unwrap().state,
+        GoalState::Complete
+    );
+}
+
+#[tokio::test]
 async fn deferred_goal_finalization_leaves_the_surface_to_classify_the_result() {
     let fixture = TestFixture::new();
     let responses = (0..3)
@@ -563,9 +638,15 @@ async fn deferred_goal_finalization_leaves_the_surface_to_classify_the_result() 
         .set("Implement a tested authentication feature")
         .await
         .unwrap();
-    agent.defer_goal_finalization = true;
+    let lease = agent.goal.active_run_lease().await;
     let result = agent
-        .run("Start", CancellationToken::new(), Arc::new(StdoutSink))
+        .run_dispatch(
+            CancellationToken::new().into(),
+            Arc::new(StdoutSink),
+            None,
+            Some(&UserInput::from_text("Start")),
+            crate::goal::GoalAdmission::Surface(lease),
+        )
         .await
         .unwrap();
     assert!(matches!(result, AgentRunResult::Incomplete { .. }));
@@ -631,7 +712,6 @@ async fn goal_note_is_reconstructed_after_compaction_and_provider_change() {
     let mut agent = goal_agent(&fixture, vec![]);
     let objective = "Preserve every requirement, including the original acceptance criteria.";
     let record = agent.goal.set(objective).await.unwrap();
-    agent.goal_run_id = Some(record.id.clone());
     agent.goal_run_lease = agent.goal.active_run_lease().await;
     agent.refresh_goal_context().await.unwrap();
     for index in 0..40 {

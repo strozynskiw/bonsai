@@ -321,6 +321,10 @@ impl Agent {
         }
     }
 
+    pub(crate) fn shared_usage_turns(&self) -> std::sync::Arc<Vec<UsageTurn>> {
+        self.usage.usage_turns.clone()
+    }
+
     pub(crate) fn usage_turns(&self) -> &[UsageTurn] {
         &self.usage.usage_turns
     }
@@ -613,7 +617,6 @@ impl Agent {
         self.caches.last_sent_prompt_estimate = None;
         self.caches.last_perf_report = None;
         self.caches.previous_request_body = None;
-        self.cached_models.clear();
     }
 
     /// Install a backup used by delegated subagents after a model request fails.

@@ -37,6 +37,8 @@ impl Agent {
         summary_text: Option<&str>,
         summary_message_id: Option<&str>,
     ) -> Result<CompactionCandidate> {
+        #[cfg(test)]
+        crate::agent::work_counts::candidate(1, 0, 0);
         let CandidateRows {
             messages,
             message_ids,
@@ -48,60 +50,52 @@ impl Agent {
             .iter()
             .map(|stub| stub.tool_id.clone())
             .collect::<HashSet<_>>();
-        let controls = self.reindexed_controls_for_candidate(
-            &old_to_new,
-            &messages,
-            &message_ids,
-            &stubbed_tool_ids,
-        );
-        let mut summary_sources =
-            self.reindexed_sources_for_candidate(&old_to_new, &messages, &message_ids);
-        let mut summary_source_stable_ids =
-            self.reindexed_source_stable_ids_for_candidate(&old_to_new, &messages, &message_ids);
-        let mut native_source_response_bindings =
-            self.candidate_bindings(&messages, &message_ids, &old_to_new);
-        if let Some(summary_index) = summary_index {
-            let summary_id = id_at_or_synthetic(&message_ids, summary_index);
-            let originals = draft.omitted_originals().cloned().collect::<Vec<_>>();
-            if !originals.is_empty() {
-                summary_sources.insert(summary_id.clone(), originals);
-                native_source_response_bindings.insert(
-                    summary_id.clone(),
-                    draft
-                        .omitted
-                        .iter()
-                        .flat_map(|item| item.response_ids.iter().cloned())
-                        .collect(),
-                );
-                summary_source_stable_ids
-                    .insert(summary_id, draft.omitted_stable_ids().cloned().collect());
+        #[cfg(test)]
+        crate::agent::work_counts::candidate(0, 1, 0);
+        let valid = valid_context_control_ids(&messages, &message_ids);
+        let remap = |id: &str| {
+            let canonical = canonical_context_control_id(id);
+            if let Some(old) = self.message_index_for_control_id(&canonical) {
+                old_to_new
+                    .get(&old)
+                    .map(|&index| id_at_or_synthetic(&message_ids, index))
+            } else {
+                valid.contains(&canonical).then_some(canonical)
+            }
+        };
+        let mut controls = HashMap::new();
+        for (id, &state) in &self.context_controls {
+            let Some(target) = remap(id) else { continue };
+            let mut state = state;
+            if stubbed_tool_ids.contains(&target) {
+                state.stubbed = false;
+                state.stub_reason = None;
+            }
+            if state.is_active() && valid.contains(&target) {
+                controls.insert(target, state);
             }
         }
-        for stub in &draft.tool_outputs_to_stub {
-            if !summary_sources.contains_key(&stub.tool_id) {
-                let (messages, stable_ids, response_ids) =
-                    self.original_source_snapshot_for_message(stub.old_index, &stub.original);
-                summary_sources.insert(stub.tool_id.clone(), messages);
-                summary_source_stable_ids.insert(stub.tool_id.clone(), stable_ids);
-                native_source_response_bindings.insert(stub.tool_id.clone(), response_ids);
-            }
-        }
-
-        for (id, bindings) in &native_source_response_bindings {
-            anyhow::ensure!(
-                summary_sources
-                    .get(id)
-                    .is_some_and(|source| source.len() == bindings.len()),
-                "native response provenance does not align with compaction source {id}"
-            );
-        }
+        let source_key = |id: &String| remap(id).map(|target| (target, id.clone()));
+        let restore = RestorePlan {
+            sources: self.summary_sources.keys().filter_map(source_key).collect(),
+            stable_ids: self
+                .summary_source_stable_ids
+                .keys()
+                .filter_map(source_key)
+                .collect(),
+            bindings: self
+                .native_source_response_bindings
+                .keys()
+                .filter_map(source_key)
+                .collect(),
+            summary_id: summary_index.map(|index| id_at_or_synthetic(&message_ids, index)),
+        };
+        self.validate_candidate_sources(&restore, draft)?;
         Ok(CompactionCandidate {
             messages,
             message_ids,
             controls,
-            summary_sources,
-            summary_source_stable_ids,
-            native_source_response_bindings,
+            restore,
             messages_omitted: draft.messages_omitted,
             tool_outputs_stubbed: draft.tool_outputs_to_stub.len(),
             summary_source_available: summary_index.is_some()
@@ -110,29 +104,117 @@ impl Agent {
         })
     }
 
-    fn candidate_bindings(
+    /// Preview must fail on the same mismatched provenance as installation.
+    fn validate_candidate_sources(
         &self,
-        messages: &[ChatCompletionRequestMessage],
-        message_ids: &[String],
-        old_to_new: &HashMap<usize, usize>,
-    ) -> std::collections::BTreeMap<String, Vec<Option<crate::provider::ResponseId>>> {
-        let mut native_source_response_bindings = std::collections::BTreeMap::new();
-        let valid_ids = valid_context_control_ids(messages, message_ids);
-        for (id, bindings) in &self.native_source_response_bindings {
-            let canonical = canonical_context_control_id(id);
-            let target = if let Some(old_index) = self.message_index_for_control_id(&canonical) {
-                old_to_new
-                    .get(&old_index)
-                    .map(|&index| id_at_or_synthetic(message_ids, index))
-            } else {
-                valid_ids.contains(&canonical).then_some(canonical)
-            };
-            if let Some(target) = target {
-                native_source_response_bindings.insert(target, bindings.clone());
+        plan: &RestorePlan,
+        draft: &CompactionDraft,
+    ) -> Result<()> {
+        for (target, id) in &plan.bindings {
+            let source = plan
+                .sources
+                .get(target)
+                .and_then(|key| self.summary_sources.get(key));
+            let bindings = self.native_source_response_bindings.get(id);
+            anyhow::ensure!(
+                source
+                    .zip(bindings)
+                    .is_some_and(|(rows, ids)| rows.len() == ids.len()),
+                "native response provenance does not align with compaction source {target}"
+            );
+        }
+        if let Some(id) = &plan.summary_id {
+            anyhow::ensure!(
+                draft
+                    .omitted
+                    .iter()
+                    .all(|item| item.originals.len() == item.response_ids.len()),
+                "native response provenance does not align with compaction source {id}"
+            );
+        }
+        for stub in &draft.tool_outputs_to_stub {
+            if !plan.sources.contains_key(&stub.tool_id) {
+                let key = self.message_id_or_synthetic(stub.old_index);
+                for id in [&key, &stub.tool_id] {
+                    if let Some(rows) = self.summary_sources.get(id) {
+                        anyhow::ensure!(
+                            self.native_source_response_bindings
+                                .get(id)
+                                .is_none_or(|ids| ids.len() == rows.len()),
+                            "native response provenance does not align with compaction source {id}"
+                        );
+                        break;
+                    }
+                }
             }
         }
+        Ok(())
+    }
 
-        native_source_response_bindings
+    /// The draft and live source maps stay immutable from scoring until here.
+    pub(super) fn restore_archive(
+        &self,
+        plan: &RestorePlan,
+        draft: &CompactionDraft,
+    ) -> Result<RestoreArchive> {
+        #[cfg(test)]
+        crate::agent::work_counts::candidate(0, 0, 1);
+        let mut archive = RestoreArchive::default();
+        for (target, key) in &plan.sources {
+            archive.sources.insert(
+                target.clone(),
+                self.summary_sources
+                    .get(key)
+                    .context("Missing restore source")?
+                    .clone(),
+            );
+        }
+        for (target, key) in &plan.stable_ids {
+            archive.stable_ids.insert(
+                target.clone(),
+                self.summary_source_stable_ids
+                    .get(key)
+                    .context("Missing source identities")?
+                    .clone(),
+            );
+        }
+        for (target, key) in &plan.bindings {
+            archive.bindings.insert(
+                target.clone(),
+                self.native_source_response_bindings
+                    .get(key)
+                    .context("Missing native response bindings")?
+                    .clone(),
+            );
+        }
+        if let Some(id) = &plan.summary_id
+            && draft.omitted_originals().next().is_some()
+        {
+            archive
+                .sources
+                .insert(id.clone(), draft.omitted_originals().cloned().collect());
+            archive
+                .stable_ids
+                .insert(id.clone(), draft.omitted_stable_ids().cloned().collect());
+            archive.bindings.insert(
+                id.clone(),
+                draft
+                    .omitted
+                    .iter()
+                    .flat_map(|item| item.response_ids.iter().cloned())
+                    .collect(),
+            );
+        }
+        for stub in &draft.tool_outputs_to_stub {
+            if !archive.sources.contains_key(&stub.tool_id) {
+                let (messages, stable_ids, response_ids) =
+                    self.original_source_snapshot_for_message(stub.old_index, &stub.original);
+                archive.sources.insert(stub.tool_id.clone(), messages);
+                archive.stable_ids.insert(stub.tool_id.clone(), stable_ids);
+                archive.bindings.insert(stub.tool_id.clone(), response_ids);
+            }
+        }
+        Ok(archive)
     }
 
     fn candidate_rows(
@@ -196,82 +278,6 @@ impl Agent {
             old_to_new,
             summary_index,
         })
-    }
-
-    pub(super) fn reindexed_controls_for_candidate(
-        &self,
-        old_to_new: &HashMap<usize, usize>,
-        messages: &[ChatCompletionRequestMessage],
-        message_ids: &[String],
-        stubbed_tool_ids: &HashSet<String>,
-    ) -> HashMap<String, ContextControlState> {
-        let valid_ids = valid_context_control_ids(messages, message_ids);
-        let mut reindexed = HashMap::new();
-        for (id, state) in &self.context_controls {
-            let mut state = *state;
-            let canonical = canonical_context_control_id(id);
-            let target_id = if let Some(old_index) = self.message_index_for_control_id(&canonical) {
-                let Some(new_index) = old_to_new.get(&old_index).copied() else {
-                    continue;
-                };
-                id_at_or_synthetic(message_ids, new_index)
-            } else {
-                canonical
-            };
-            if stubbed_tool_ids.contains(&target_id) {
-                state.stubbed = false;
-                state.stub_reason = None;
-            }
-            if state.is_active() && valid_ids.contains(&target_id) {
-                reindexed.insert(target_id, state);
-            }
-        }
-        reindexed
-    }
-
-    pub(super) fn reindexed_sources_for_candidate(
-        &self,
-        old_to_new: &HashMap<usize, usize>,
-        messages: &[ChatCompletionRequestMessage],
-        message_ids: &[String],
-    ) -> HashMap<String, Vec<ChatCompletionRequestMessage>> {
-        let valid_ids = valid_context_control_ids(messages, message_ids);
-        let mut reindexed = HashMap::new();
-        for (id, source) in &self.summary_sources {
-            let canonical = canonical_context_control_id(id);
-            if let Some(old_index) = self.message_index_for_control_id(&canonical) {
-                if let Some(new_index) = old_to_new.get(&old_index).copied() {
-                    reindexed.insert(id_at_or_synthetic(message_ids, new_index), source.clone());
-                }
-            } else if valid_ids.contains(&canonical) {
-                reindexed.insert(canonical, source.clone());
-            }
-        }
-        reindexed
-    }
-
-    pub(super) fn reindexed_source_stable_ids_for_candidate(
-        &self,
-        old_to_new: &HashMap<usize, usize>,
-        messages: &[ChatCompletionRequestMessage],
-        message_ids: &[String],
-    ) -> HashMap<String, Vec<String>> {
-        let valid_ids = valid_context_control_ids(messages, message_ids);
-        let mut reindexed = HashMap::new();
-        for (id, stable_ids) in &self.summary_source_stable_ids {
-            let canonical = canonical_context_control_id(id);
-            if let Some(old_index) = self.message_index_for_control_id(&canonical) {
-                if let Some(new_index) = old_to_new.get(&old_index).copied() {
-                    reindexed.insert(
-                        id_at_or_synthetic(message_ids, new_index),
-                        stable_ids.clone(),
-                    );
-                }
-            } else if valid_ids.contains(&canonical) {
-                reindexed.insert(canonical, stable_ids.clone());
-            }
-        }
-        reindexed
     }
 
     pub(super) async fn estimate_candidate_tokens(

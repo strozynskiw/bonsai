@@ -396,11 +396,7 @@ async fn live_mention_read_evidence_rebaselines_after_agent_mutation() {
         .await
         .unwrap();
     agent
-        .rebaseline_read_evidence_for_mutation(&test_tool_call(
-            "write-1",
-            "write",
-            r#"{"path":"live.txt","content":"agent changed this\n"}"#,
-        ))
+        .rebaseline_read_evidence_for_mutation(&["live.txt".into()])
         .await;
     agent.refresh_read_evidence_freshness().await;
     agent.refresh_stale_read_advisory();

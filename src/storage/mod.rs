@@ -35,6 +35,7 @@ macro_rules! storage_op {
     };
 }
 
+pub(crate) mod artifacts;
 mod authorization;
 mod background_wakes;
 mod builtin_subagents;
@@ -203,6 +204,8 @@ impl BonsaiPaths {
 
 #[derive(Debug, Clone)]
 pub struct Storage {
+    #[cfg(test)]
+    pub(crate) read_counts: std::sync::Arc<test_utils::ReadCounts>,
     pool: SqlitePool,
     paths: BonsaiPaths,
 }
@@ -509,7 +512,12 @@ impl Storage {
             tracing::warn!(%error, "migration backup retention failed");
         }
 
-        Ok(Self { pool, paths })
+        Ok(Self {
+            pool,
+            paths,
+            #[cfg(test)]
+            read_counts: Default::default(),
+        })
     }
 
     pub fn db_path(&self) -> &Path {

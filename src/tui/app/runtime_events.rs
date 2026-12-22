@@ -63,7 +63,9 @@ impl AppState {
                     .map(|(run, evidence)| (run.status, check_summary(run, evidence.freshness)));
             }
             RunEvent::Finished(result) => self.apply_agent_finish(result),
-            RunEvent::PersonaModelApplied(selection) => {
+            RunEvent::ModelCommitted { session_id, .. } if self.session.id != Some(session_id) => {}
+            RunEvent::ModelCommitted { selection, .. }
+            | RunEvent::PersonaModelApplied(selection) => {
                 let selection = *selection;
                 self.provider = selection.provider;
                 self.model = selection.model;

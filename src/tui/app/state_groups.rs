@@ -1,6 +1,7 @@
 //! Grouped sub-state of [`AppState`](super::AppState).
 
-use crate::tui::pickers::{ModelOption, ProviderOption};
+use crate::commands::inventory::ProviderOption;
+use crate::tui::pickers::ModelOption;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 

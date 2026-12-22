@@ -470,11 +470,8 @@ pub struct Agent {
     #[cfg(unix)]
     rewind: rewind::TurnCheckpointState,
     pub(crate) goal: crate::goal::GoalService,
-    goal_run_id: Option<String>,
     goal_run_lease: Option<crate::goal::GoalRunLease>,
     active_run_tool_schema: Option<ToolSchemaPayload>,
-    /// The server finalizes its goal only after its completion evidence is durable.
-    pub(crate) defer_goal_finalization: bool,
     provider: Box<dyn Provider>,
     tool_call_identities: crate::provider::ToolCallIdentityStore,
     native_replay: crate::provider::NativeReplayStore,
@@ -534,7 +531,6 @@ pub struct Agent {
     /// Full-persona pressure threshold. Defaults to the cache-preserving 75%; a
     /// guarded environment override exists only to make paired A/B runs possible.
     context_gc_trigger_percent: usize,
-    cached_models: Vec<String>,
     transcript_logger: Option<Arc<TranscriptLogger>>,
     checkpoint_logger: Option<CheckpointLogger>,
     /// Project-context block (cwd, git, steering files) appended to the persona
@@ -851,7 +847,7 @@ impl Agent {
     }
 
     fn apply_last_usage_invocation_timing(&mut self, timing: perf::InvocationTiming) {
-        if let Some(turn) = self.usage.usage_turns.last_mut() {
+        if let Some(turn) = self.usage.turns_mut().last_mut() {
             turn.latency_ms = Some(crate::util::time::duration_to_ms(timing.total_duration));
             turn.ttft_ms = timing
                 .first_output_duration
@@ -2114,6 +2110,7 @@ mod types;
 mod usage_ledger;
 mod verification;
 
+pub use crate::protocol::wait::{PeerWait, WaitReason};
 use batching::*;
 use compaction::*;
 pub use completion::{CompletionFailureOutcome, CompletionGap, CompletionGuardFailure};
@@ -2137,9 +2134,9 @@ use types::PreparedModelRequest;
 pub use types::{
     ActiveModelIdentity, AgentRunResult, CompactionMode, CompactionReport, CompactionRequest,
     CompactionSummaryPolicy, CompactionSummarySource, ContextRewriteKind, ExecutionLane,
-    ExecutionLaneKind, ImageAttachment, InspectionBatchClass, InspectionBatchDiagnostics, PeerWait,
+    ExecutionLaneKind, ImageAttachment, InspectionBatchClass, InspectionBatchDiagnostics,
     ProviderAttemptOutcome, ProviderAttemptReport, QueuedUserMessage, QueuedUserMessageCommand,
-    UsageTotals, UsageTurn, UsageTurnStatus, UserInput, WaitReason,
+    UsageTotals, UsageTurn, UsageTurnStatus, UserInput,
 };
 pub(crate) use types::{ContextMessageSnapshot, NativeReplaySnapshot};
 use types::{context_message_seq, format_context_message_id};
@@ -2151,3 +2148,27 @@ use verification::workspace::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod work_counts {
+    // Measured fixtures run on their own current-thread test runtimes.
+    use std::cell::Cell;
+    thread_local! {
+        static READS: Cell<[usize; 3]> = const { Cell::new([0;3]) };
+        static COMPACTION: Cell<[usize; 3]> = const { Cell::new([0;3]) };
+    }
+    pub(super) fn read(intervals: usize, coverage: usize, copies: usize) {
+        let [a, b, c] = READS.get();
+        READS.set([a + intervals, b + coverage, c + copies]);
+    }
+    pub(super) fn take_reads() -> [usize; 3] {
+        READS.take()
+    }
+    pub(super) fn candidate(scores: usize, sets: usize, archives: usize) {
+        let [a, b, c] = COMPACTION.get();
+        COMPACTION.set([a + scores, b + sets, c + archives]);
+    }
+    pub(super) fn take_candidates() -> [usize; 3] {
+        COMPACTION.take()
+    }
+}

@@ -32,7 +32,7 @@ use crate::interaction::{InteractionRequest, InteractionService};
 use crate::model_catalog::ModelCatalog;
 use crate::model_resolution::{
     build_provider, context_window_for_current_model_with_catalog,
-    prompt_estimator_for_current_model_with_catalog, resolved_model_for_provider_model,
+    prompt_estimator_for_current_model_with_catalog,
 };
 use crate::output::{OutputSink, SharedSink, ToolCallStart};
 use crate::plan::SharedPlanStore;
@@ -55,7 +55,7 @@ use crate::tui::event::{
 };
 use crate::tui::keymap::{KeyIntent, map_key};
 use crate::tui::mouse::map_mouse;
-use crate::tui::pickers::{ModelOption, ModelSelection};
+use crate::tui::pickers::ModelSelection;
 use crate::tui::runtime_actions::{RuntimeActionDeps, RuntimeActionResult, handle_runtime_action};
 use crate::tui::task::{CommandTaskDeps, TaskController};
 use crate::yolo::YoloMode;
@@ -63,8 +63,6 @@ use crate::yolo::YoloMode;
 mod commands;
 mod ctrl_c;
 mod event_loop;
-pub(crate) use commands::{busy as busy_commands, persistence_input};
-pub(crate) use event_loop::{idle_commands, submit_commands};
 mod goal;
 mod persistence;
 mod setup;

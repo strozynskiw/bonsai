@@ -434,7 +434,6 @@ pub(crate) fn descriptors_for(
     descriptors
 }
 
-#[cfg(test)]
 pub(crate) fn descriptor_for(profile: ToolProfile, name: &str) -> Option<&'static ToolDescriptor> {
     TOOL_DESCRIPTORS
         .iter()

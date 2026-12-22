@@ -17,7 +17,7 @@ use crate::agent::Agent;
 use crate::background::BackgroundTaskRegistry;
 use crate::output::SharedSink;
 use crate::provider::{
-    AuthInput, AuthorizeOutcome, Provider, ProviderFactory, ProviderMetadata, ProviderRegistry,
+    AuthInput, AuthorizeOutcome, ProviderFactory, ProviderMetadata, ProviderRegistry,
     StreamedResponse,
 };
 use crate::session::SessionStore;
@@ -27,8 +27,8 @@ use crate::tool::test_utils::TestFixture;
 struct MockProvider;
 
 #[async_trait]
-impl Provider for MockProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for MockProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -169,7 +169,6 @@ async fn handle_command(
     agent: &mut Agent,
     session_store: &mut SessionStore,
     project_root: &std::path::Path,
-    transcript: &[crate::tui::app::TranscriptItem],
     registry: Arc<ProviderRegistry>,
 ) -> anyhow::Result<super::CommandOutcome> {
     super::handle_command_with_catalog(
@@ -177,7 +176,6 @@ async fn handle_command(
         agent,
         session_store,
         project_root,
-        transcript,
         registry,
         super::CommandRuntimeContext {
             catalog: None,
@@ -193,7 +191,6 @@ async fn handle_command_with_model_catalog(
     agent: &mut Agent,
     session_store: &mut SessionStore,
     project_root: &std::path::Path,
-    transcript: &[crate::tui::app::TranscriptItem],
     registry: Arc<ProviderRegistry>,
     catalog: &crate::model_catalog::ModelCatalog,
 ) -> anyhow::Result<super::CommandOutcome> {
@@ -202,7 +199,6 @@ async fn handle_command_with_model_catalog(
         agent,
         session_store,
         project_root,
-        transcript,
         registry,
         super::CommandRuntimeContext {
             catalog: Some(catalog),
@@ -220,7 +216,7 @@ async fn help_opens_command_modal() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/help", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/help", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -235,7 +231,7 @@ async fn perf_reports_empty_state_before_first_run() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/perf", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/perf", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -262,16 +258,9 @@ async fn episodes_opens_lifecycle_modal() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/episodes",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/episodes", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(outcome.opens_episodes());
     assert_eq!(outcome.messages.len(), 1);
@@ -285,7 +274,7 @@ async fn cost_alias_reports_perf_usage() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/cost", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/cost", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -306,7 +295,6 @@ async fn sandbox_status_opens_status_modal() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -342,16 +330,19 @@ async fn mcp_opens_server_modal() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/mcp", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/mcp", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
     let rows = outcome
-        .mcp_server_rows()
+        .mcp_servers()
         .expect("/mcp should open the MCP modal");
     assert!(outcome.messages.is_empty());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].name, "demo");
+    assert_eq!(
+        rows[0].id,
+        crate::extension::ExtensionId::McpServer("demo".into())
+    );
     assert_eq!(rows[0].tools[0].name, "read_note");
 }
 
@@ -367,7 +358,6 @@ async fn self_review_command_sets_mode_and_reports_status() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -385,7 +375,6 @@ async fn self_review_command_sets_mode_and_reports_status() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -402,7 +391,6 @@ async fn self_review_command_sets_mode_and_reports_status() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -431,7 +419,6 @@ async fn yolo_command_toggles_and_reports_state() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -446,7 +433,6 @@ async fn yolo_command_toggles_and_reports_state() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -459,16 +445,9 @@ async fn yolo_command_toggles_and_reports_state() {
             .any(|message| message.text.starts_with("Autonomy is yolo. Bash yolo"))
     );
 
-    let disabled = handle_command(
-        "/yolo off",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let disabled = handle_command("/yolo off", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
     assert!(!agent.yolo_enabled());
     assert!(
         disabled
@@ -490,7 +469,6 @@ async fn yolo_command_accepts_on_and_rejects_bad_args() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -498,16 +476,9 @@ async fn yolo_command_accepts_on_and_rejects_bad_args() {
     let _ = enabled;
     assert!(agent.yolo_enabled());
 
-    let bad = handle_command(
-        "/yolo maybe",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let bad = handle_command("/yolo maybe", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
     assert!(bad.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Error && message.text == "Usage: /yolo [on|off|status]"
     }));
@@ -526,7 +497,6 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -544,7 +514,6 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -561,7 +530,6 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -571,16 +539,9 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
     }));
     assert!(agent.smol_mode());
 
-    let disabled = handle_command(
-        "/smol off",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let disabled = handle_command("/smol off", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
     assert!(!agent.smol_mode());
     assert!(disabled.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Status
@@ -673,16 +634,9 @@ async fn tasks_command_lists_background_tasks() {
     agent.set_background_tasks(background_tasks);
     let mut store = session_store();
 
-    let outcome = handle_command(
-        "/tasks",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry(),
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/tasks", &mut agent, &mut store, dir.path(), registry())
+        .await
+        .unwrap();
 
     let message = outcome.messages.first().expect("status message");
     assert_eq!(message.kind, CommandMessageKind::Status);
@@ -708,7 +662,6 @@ async fn tasks_stop_command_stops_background_task() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -726,7 +679,7 @@ async fn copy_command_returns_tui_handoff_message() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/copy", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/copy", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -748,16 +701,9 @@ async fn copy_all_command_returns_tui_handoff_message() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/copy all",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/copy all", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert_eq!(
         outcome
@@ -782,7 +728,6 @@ async fn compact_preview_reports_without_opening_context_modal() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -814,16 +759,9 @@ async fn compact_reports_without_opening_context_modal() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/compact",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/compact", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(!outcome.opens_context_report());
     assert!(outcome.messages.iter().any(|message| {
@@ -854,7 +792,6 @@ async fn compact_accepts_target_and_summary_policy_arguments() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -874,16 +811,9 @@ async fn compact_rejects_unknown_arguments() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/compact now",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/compact now", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(outcome.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Error
@@ -900,7 +830,7 @@ async fn start_returns_tui_handoff_message_for_non_tui_callers() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/start", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/start", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -919,7 +849,7 @@ async fn commit_returns_tui_handoff_message_for_non_tui_callers() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/commit", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/commit", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -943,7 +873,6 @@ async fn init_is_tui_only_and_rejects_arguments_for_non_tui_callers() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -952,16 +881,9 @@ async fn init_is_tui_only_and_rejects_arguments_for_non_tui_callers() {
         message.kind == CommandMessageKind::Status && message.text.contains("TUI workflow")
     }));
 
-    let with_args = handle_command(
-        "/init extra",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let with_args = handle_command("/init extra", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
     assert!(with_args.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Error && message.text == "Usage: /init"
     }));
@@ -974,7 +896,7 @@ async fn pr_returns_tui_handoff_message_for_non_tui_callers() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/pr", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/pr", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -998,16 +920,9 @@ async fn every_listed_command_is_dispatched() {
         let dir = tempdir().unwrap();
         let registry = registry();
 
-        let outcome = handle_command(
-            command.name,
-            &mut agent,
-            &mut store,
-            dir.path(),
-            &[],
-            registry,
-        )
-        .await
-        .unwrap();
+        let outcome = handle_command(command.name, &mut agent, &mut store, dir.path(), registry)
+            .await
+            .unwrap();
 
         assert!(
             !outcome
@@ -1025,7 +940,7 @@ async fn shared_dispatch_preserves_canonical_case_and_legacy_alias_case() {
     let mut agent = agent();
     let mut store = session_store();
     let dir = tempdir().unwrap();
-    let upper = handle_command("/HELP", &mut agent, &mut store, dir.path(), &[], registry())
+    let upper = handle_command("/HELP", &mut agent, &mut store, dir.path(), registry())
         .await
         .unwrap();
     assert!(
@@ -1035,7 +950,7 @@ async fn shared_dispatch_preserves_canonical_case_and_legacy_alias_case() {
             .any(|message| message.kind == CommandMessageKind::Error
                 && message.text == "Unknown command: /HELP")
     );
-    let canonical = handle_command("/help", &mut agent, &mut store, dir.path(), &[], registry())
+    let canonical = handle_command("/help", &mut agent, &mut store, dir.path(), registry())
         .await
         .unwrap();
     assert!(canonical.opens_command_help());
@@ -1044,7 +959,6 @@ async fn shared_dispatch_preserves_canonical_case_and_legacy_alias_case() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -1068,7 +982,6 @@ async fn shared_episode_handler_precedes_the_legacy_interactive_fallback() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -1091,7 +1004,6 @@ async fn shared_episode_handler_precedes_the_legacy_interactive_fallback() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -1117,7 +1029,6 @@ async fn doctor_json_returns_versioned_redacted_report() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -1144,16 +1055,9 @@ async fn doctor_text_opens_summary_modal_instead_of_dumping_text() {
     let mut store = session_store();
     let dir = tempdir().unwrap();
 
-    let outcome = handle_command(
-        "/doctor",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry(),
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/doctor", &mut agent, &mut store, dir.path(), registry())
+        .await
+        .unwrap();
 
     // Text mode is now a modal: no transcript spam, and the report rides along
     // so the TUI can render it.
@@ -1183,7 +1087,6 @@ async fn doctor_online_adds_explicit_reachability_checks() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -1208,16 +1111,9 @@ async fn start_rejects_arguments() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/start now",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/start now", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(
         outcome
@@ -1235,16 +1131,9 @@ async fn commit_rejects_arguments() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/commit now",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/commit now", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(
         outcome
@@ -1262,7 +1151,7 @@ async fn pr_rejects_arguments() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/pr now", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/pr now", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1282,7 +1171,7 @@ async fn review_returns_tui_handoff_message_for_non_tui_callers() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/review", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/review", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1301,16 +1190,9 @@ async fn review_rejects_arguments() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/review now",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/review now", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(
         outcome
@@ -1333,7 +1215,6 @@ async fn security_review_returns_tui_handoff_and_rejects_arguments() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -1350,7 +1231,6 @@ async fn security_review_returns_tui_handoff_and_rejects_arguments() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -1368,7 +1248,7 @@ async fn wizard_returns_tui_handoff_message_for_non_tui_callers() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/wizard", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/wizard", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1392,7 +1272,6 @@ async fn wizard_with_argument_defers_to_tui() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -1414,7 +1293,7 @@ async fn clear_marks_transcript_for_reset() {
     let registry = registry();
     seed_quality_evidence(&mut agent).await;
 
-    let outcome = handle_command("/clear", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/clear", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1437,7 +1316,7 @@ async fn new_marks_transcript_for_session_reset() {
     let registry = registry();
     seed_quality_evidence(&mut agent).await;
 
-    let outcome = handle_command("/new", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/new", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1489,7 +1368,7 @@ async fn model_without_argument_opens_picker() {
 
     store.session_mut("opencode").api_key = "sk-oc".to_string();
 
-    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1504,7 +1383,7 @@ async fn model_blocks_when_no_authorized_provider() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1527,7 +1406,7 @@ async fn model_opens_picker_when_current_provider_authorized() {
     store.session_mut("opencode").api_key = "sk-oc".to_string();
     store.set_current_kind_id("opencode");
 
-    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1543,7 +1422,7 @@ async fn model_opens_picker_when_any_authorized_provider_exists() {
 
     store.session_mut("minimax-coding-plan").api_key = "sk-mm".to_string();
 
-    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -1564,7 +1443,6 @@ async fn unknown_model_error_names_refresh_and_local_catalog_actions() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -1602,7 +1480,6 @@ async fn model_picker_surfaces_cached_catalog_fallback() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -1633,7 +1510,6 @@ async fn refresh_updates_active_provider_model_cache() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -1671,7 +1547,6 @@ async fn refresh_requires_active_provider_authorization() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -1702,7 +1577,6 @@ async fn authorize_keyboard_returns_prompt_request() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -1721,16 +1595,9 @@ async fn authorize_without_argument_opens_provider_picker() {
     store.session_mut("opencode").api_key = "sk-oc".to_string();
     store.set_current_kind_id("opencode");
 
-    let outcome = handle_command(
-        "/authorize",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/authorize", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     let picker = outcome
         .authorize_provider_picker()
@@ -1763,7 +1630,6 @@ async fn authorize_codex_does_not_prompt_for_key() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -1779,16 +1645,9 @@ async fn authorize_accepts_numeric_provider() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/authorize 1",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/authorize 1", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(outcome.api_key_prompt_provider().is_some());
     assert_eq!(outcome.api_key_prompt_provider(), Some("opencode"));
@@ -1806,7 +1665,6 @@ async fn removed_provider_commands_are_unknown() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -1818,16 +1676,9 @@ async fn removed_provider_commands_are_unknown() {
 
     // `/providers` is a registered command again (the provider manager); only
     // the old singular `/provider` stays unknown.
-    let outcome = handle_command(
-        "/providers",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/providers", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(!outcome.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Error && message.text.starts_with("Unknown command")
@@ -1881,7 +1732,7 @@ async fn unbound_one_letter_command_suggests_real_slash_commands() {
     let mut agent = agent();
     let mut store = session_store();
     let dir = tempdir().unwrap();
-    let result = handle_command("/h", &mut agent, &mut store, dir.path(), &[], registry())
+    let result = handle_command("/h", &mut agent, &mut store, dir.path(), registry())
         .await
         .unwrap();
     assert!(result.messages.iter().any(|message| {
@@ -1914,7 +1765,6 @@ async fn model_shortcut_commands_accept_bare_and_model_forms_only() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry.clone(),
     )
     .await
@@ -1926,16 +1776,9 @@ async fn model_shortcut_commands_accept_bare_and_model_forms_only() {
             && message.text.contains("Unknown command: /f")
     }));
 
-    let direct = handle_command(
-        "/f",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry.clone(),
-    )
-    .await
-    .unwrap();
+    let direct = handle_command("/f", &mut agent, &mut store, dir.path(), registry.clone())
+        .await
+        .unwrap();
 
     assert_eq!(store.session("opencode").model, "beta");
     assert!(direct.messages.iter().any(|message| {
@@ -1944,16 +1787,9 @@ async fn model_shortcut_commands_accept_bare_and_model_forms_only() {
     }));
 
     store.session_mut("opencode").model = "alpha".to_string();
-    let via_model = handle_command(
-        "/model f",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let via_model = handle_command("/model f", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert_eq!(store.session("opencode").model, "beta");
     assert!(via_model.messages.iter().any(|message| {
@@ -2212,7 +2048,6 @@ async fn model_numeric_argument_uses_current_provider_model() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -2249,7 +2084,6 @@ async fn model_command_records_selection_against_the_active_mode() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -2280,7 +2114,6 @@ async fn model_canonical_argument_switches_to_matching_connection() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -2319,7 +2152,6 @@ async fn model_connection_prefixed_argument_selects_connection_target() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -2381,14 +2213,18 @@ fn model_display_alias_argument_selects_remote_target() {
     store.ensure_provider("openai-compatible");
     store.set_current_kind_id("openai-compatible");
 
-    let selection =
-        super::resolve_model_selection(registry.as_ref(), &store, Some(&catalog), "Qwen").unwrap();
-    assert_eq!(selection.model, "Qwen");
-    super::apply_model_selection(
+    let selection = crate::model_resolution::resolve_model_selection(
         registry.as_ref(),
+        &store,
+        Some(&catalog),
+        "Qwen",
+    )
+    .unwrap();
+    assert_eq!(selection.model, "Qwen");
+    selection.bind(
         &mut store,
         Some(&catalog),
-        &selection,
+        registry.lookup(&selection.provider_id).unwrap().metadata(),
         crate::provider::ReasoningSelection::Default,
     );
 
@@ -2446,7 +2282,7 @@ fn per_mode_selection_resolves_uncatalogued_connection_model() {
     store.session_mut("openai-compatible").model = "mock-model".to_string();
     assert_ne!(store.current_kind_id(), "openai-compatible");
 
-    let selection = super::resolve_model_selection(
+    let selection = crate::model_resolution::resolve_model_selection(
         registry.as_ref(),
         &store,
         Some(&catalog),
@@ -2457,7 +2293,7 @@ fn per_mode_selection_resolves_uncatalogued_connection_model() {
     assert_eq!(selection.model, "mock-model");
 
     // `/model` records the canonical id, connection-prefixed.
-    let canonical = super::resolve_model_selection(
+    let canonical = crate::model_resolution::resolve_model_selection(
         registry.as_ref(),
         &store,
         Some(&catalog),
@@ -2468,7 +2304,7 @@ fn per_mode_selection_resolves_uncatalogued_connection_model() {
     assert_eq!(canonical.model, "mock-model");
 
     assert!(
-        super::resolve_model_selection(
+        crate::model_resolution::resolve_model_selection(
             registry.as_ref(),
             &store,
             Some(&catalog),
@@ -2491,7 +2327,7 @@ async fn model_opens_picker_without_switching_when_current_provider_unauthorized
     store.session_mut("codex").api_key = "codex-token".to_string();
     store.session_mut("codex").account_id = "codex-account".to_string();
 
-    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/model", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -2524,7 +2360,6 @@ async fn model_command_uses_live_availability_catalog() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
         &catalog,
     )
@@ -2698,7 +2533,7 @@ async fn skills_lists_available_skills() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/skills", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/skills", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -2726,7 +2561,7 @@ async fn skills_shows_builtin_active_and_disabled() {
     let mut store = session_store();
     let registry = registry();
 
-    let outcome = handle_command("/skills", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/skills", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
     let text = outcome
@@ -2756,7 +2591,6 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -2776,7 +2610,6 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -2800,7 +2633,6 @@ async fn skills_disable_rejects_unknown_name() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -2838,7 +2670,6 @@ async fn skills_disable_persists_for_a_user_skill() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry(),
     )
     .await
@@ -2878,7 +2709,7 @@ async fn skills_reports_empty_state() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/skills", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/skills", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -2902,7 +2733,6 @@ async fn skill_loads_named_skill_into_context() {
         &mut agent,
         &mut store,
         dir.path(),
-        &[],
         registry,
     )
     .await
@@ -2922,16 +2752,9 @@ async fn skill_unknown_name_guides_with_available() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command(
-        "/skill nope",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry,
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/skill nope", &mut agent, &mut store, dir.path(), registry)
+        .await
+        .unwrap();
 
     assert!(outcome.messages.iter().any(|message| matches!(
         message.kind,
@@ -2948,7 +2771,7 @@ async fn skill_without_argument_shows_usage() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/skill", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/skill", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -2968,7 +2791,7 @@ async fn agents_lists_builtin_subagents() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/agents", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/agents", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
 
@@ -3021,7 +2844,7 @@ async fn agents_lists_custom_with_provenance_and_invalid_note() {
     let dir = tempdir().unwrap();
     let registry = registry();
 
-    let outcome = handle_command("/agents", &mut agent, &mut store, dir.path(), &[], registry)
+    let outcome = handle_command("/agents", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
     let text = outcome
@@ -3059,16 +2882,9 @@ async fn agents_lists_disabled_agent_with_marker_and_model() {
     let mut store = session_store();
     let dir = tempdir().unwrap();
 
-    let outcome = handle_command(
-        "/agents",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry(),
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/agents", &mut agent, &mut store, dir.path(), registry())
+        .await
+        .unwrap();
     let text = outcome
         .messages
         .iter()
@@ -3116,16 +2932,9 @@ async fn agents_list_separates_mode_agents_and_applies_builtin_settings() {
     let mut store = session_store();
     let dir = tempdir().unwrap();
 
-    let outcome = handle_command(
-        "/agents",
-        &mut agent,
-        &mut store,
-        dir.path(),
-        &[],
-        registry(),
-    )
-    .await
-    .unwrap();
+    let outcome = handle_command("/agents", &mut agent, &mut store, dir.path(), registry())
+        .await
+        .unwrap();
     let text = outcome
         .messages
         .iter()
@@ -3162,7 +2971,6 @@ async fn agents_init_writes_disabled_example() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await
@@ -3179,7 +2987,6 @@ async fn agents_init_writes_disabled_example() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await
@@ -3199,7 +3006,7 @@ async fn memory_commands_error_without_memory_service() {
     let dir = tempdir().unwrap();
 
     for input in ["/memory", "/remember use tabs"] {
-        let outcome = handle_command(input, &mut agent, &mut store, dir.path(), &[], registry())
+        let outcome = handle_command(input, &mut agent, &mut store, dir.path(), registry())
             .await
             .unwrap();
         assert_eq!(outcome.messages.len(), 1, "input: {input}");
@@ -3234,7 +3041,6 @@ async fn remember_list_view_forget_round_trip() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await
@@ -3253,7 +3059,6 @@ async fn remember_list_view_forget_round_trip() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await
@@ -3266,7 +3071,6 @@ async fn remember_list_view_forget_round_trip() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await
@@ -3278,7 +3082,6 @@ async fn remember_list_view_forget_round_trip() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await
@@ -3291,7 +3094,6 @@ async fn remember_list_view_forget_round_trip() {
         &mut agent,
         &mut store,
         project.path(),
-        &[],
         registry(),
     )
     .await

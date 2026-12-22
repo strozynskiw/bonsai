@@ -379,18 +379,10 @@ async fn fetch_openai_compatible_models(
     auth_header: Option<&str>,
 ) -> Result<LiveModelAvailability> {
     let base = base_url.trim_end_matches('/');
-    let api_key = api_key.trim();
-    let mut builder = crate::provider::http_client()
+    let request = crate::provider::http_client()
         .get(format!("{base}/models"))
         .header("Accept", "application/json");
-    if !api_key.is_empty() {
-        // A connection override sends the raw key under its own header;
-        // otherwise the OpenAI default `Authorization: Bearer`.
-        builder = match auth_header {
-            Some(header) => builder.header(header, api_key),
-            None => builder.header("Authorization", format!("Bearer {api_key}")),
-        };
-    }
+    let builder = super::auth::with_openai_key(request, api_key, auth_header)?;
 
     let response = builder
         .send()
@@ -1371,6 +1363,93 @@ mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn compatible_discovery_and_stream_share_the_key_policy() {
+        use crate::provider::test_utils::{provider_session, user_message};
+        use crate::provider::{
+            AuthRequirement, ProviderRegistry, fallback_run_target, provider_for,
+        };
+        let registry = ProviderRegistry::from_catalog(
+            &crate::model_catalog::ModelCatalog::load_builtin().unwrap(),
+        );
+        for (name, key, expected) in [
+            (None, "dummy", Some(("authorization", "Bearer dummy"))),
+            (Some("x-local-key"), "dummy", Some(("x-local-key", "dummy"))),
+            (Some("x-local-key"), "", None),
+            (None, "", None),
+            (Some("invalid name"), "dummy", None),
+        ] {
+            let server = MockServer::start().await;
+            let base = format!("{}/v1", server.uri());
+            let metadata = registry
+                .lookup("openai-compatible")
+                .unwrap()
+                .metadata()
+                .clone()
+                .with_auth_requirement(AuthRequirement::ApiKeyOptional)
+                .with_auth_header(name.map(Into::into));
+            let session = provider_session(key, &base, "local");
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data":[{"id":"local"}]})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n",
+                )))
+                .mount(&server)
+                .await;
+
+            let models = fetch_openai_compatible_models(
+                "local",
+                &base,
+                key,
+                metadata.auth_header.as_deref(),
+            )
+            .await;
+            let target = fallback_run_target(&metadata, &session);
+            let response = provider_for(&metadata, &session, &target)
+                .chat_stream(
+                    &[user_message("hello")],
+                    &[],
+                    tokio_util::sync::CancellationToken::new(),
+                    std::sync::Arc::new(crate::output::StdoutSink),
+                )
+                .await;
+            let requests = server.received_requests().await.unwrap();
+            if name == Some("invalid name") {
+                assert!(models.unwrap_err().to_string().contains("auth_header"));
+                assert!(response.unwrap_err().to_string().contains("auth_header"));
+                assert!(requests.is_empty());
+                continue;
+            }
+            assert_eq!(models.unwrap().models.len(), 1);
+            assert_eq!(response.unwrap().content, "ok");
+            assert_eq!(requests.len(), 2);
+            for request in requests {
+                for header in ["authorization", "x-local-key"] {
+                    let actual = request
+                        .headers
+                        .get_all(header)
+                        .iter()
+                        .map(|value| value.to_str().unwrap())
+                        .collect::<Vec<_>>();
+                    let wanted = expected
+                        .filter(|(name, _)| *name == header)
+                        .map(|(_, value)| value);
+                    assert_eq!(actual, wanted.into_iter().collect::<Vec<_>>());
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn anthropic_compatible_discovery_pages_and_reuses_rich_metadata() {

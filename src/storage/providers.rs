@@ -321,6 +321,17 @@ impl Storage {
         store: &SessionStore,
         auth_policy: SaveAuthPolicy,
     ) -> Result<()> {
+        self.save_provider_settings(store, auth_policy, None).await
+    }
+
+    /// The current preferences and the resumed conversation must agree, even
+    /// if SQLite rejects the last write in the transaction.
+    pub(crate) async fn save_provider_settings(
+        &self,
+        store: &SessionStore,
+        auth_policy: SaveAuthPolicy,
+        session_id: Option<SessionId>,
+    ) -> Result<()> {
         let mut store = store.clone_for_persistence();
         if matches!(auth_policy, SaveAuthPolicy::PreserveExisting)
             && let Some(existing) = self.load_session_store_raw().await?
@@ -363,6 +374,18 @@ impl Storage {
 
         if matches!(auth_policy, SaveAuthPolicy::AllowClear) {
             Self::remove_absent_providers(&mut tx, &store).await?;
+        }
+
+        if let Some(id) = session_id {
+            let selected = store.current_session();
+            Self::write_run_selection(
+                &mut tx,
+                id,
+                store.current_kind_id(),
+                &selected.model,
+                selected.reasoning,
+            )
+            .await?;
         }
 
         tx.commit()

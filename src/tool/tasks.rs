@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 
+use super::waits::{TerminalWait, WaitCapability};
 use crate::background::{BackgroundTaskRegistry, format_task_list};
-use crate::background_wake::TerminalWaitRegistration;
 use crate::subagent::{SubagentRegistry, SubagentSnapshot, format_subagent_list};
 use crate::terminal::{TerminalRegistry, TerminalSnapshot, format_terminal_list};
 use crate::tool::schema::{
@@ -41,8 +41,7 @@ pub struct TasksTool {
     registry: Arc<BackgroundTaskRegistry>,
     subagents: Option<Arc<SubagentRegistry>>,
     terminals: Option<Arc<TerminalRegistry>>,
-    background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
-    can_park: bool,
+    waits: WaitCapability,
 }
 
 impl TasksTool {
@@ -51,8 +50,7 @@ impl TasksTool {
             registry,
             subagents: None,
             terminals: None,
-            background_wakes: None,
-            can_park: false,
+            waits: WaitCapability::Inline,
         }
     }
 
@@ -69,13 +67,11 @@ impl TasksTool {
         registry: Arc<BackgroundTaskRegistry>,
         subagents: Arc<SubagentRegistry>,
         terminals: Arc<TerminalRegistry>,
-        background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
-        can_park: bool,
+        waits: WaitCapability,
     ) -> Self {
         let mut tool = Self::with_subagents(registry, subagents);
         tool.terminals = Some(terminals);
-        tool.background_wakes = background_wakes;
-        tool.can_park = can_park;
+        tool.waits = waits;
         tool
     }
 }
@@ -317,14 +313,6 @@ impl TasksTool {
             .detail())
     }
 
-    async fn wait_for_terminal(&self, task_id: &str, wait: Duration) -> Result<String> {
-        let Some(terminals) = &self.terminals else {
-            bail!("Unknown interactive terminal: {task_id}");
-        };
-        let snapshot = terminals.wait_for_terminal(task_id, wait).await?;
-        Ok(snapshot.model_output().0)
-    }
-
     async fn wait_for_background_wakeable(
         &self,
         task_id: &str,
@@ -339,14 +327,14 @@ impl TasksTool {
         if snapshot.status.is_finished() {
             return Ok(ToolOutput::Text(snapshot.detail()));
         }
-        if !self.can_park {
+        let Some(coordinator) = self.waits.coordinator(context) else {
             return Ok(ToolOutput::Text(
                 self.registry
                     .wait_for_task(task_id, Duration::from_secs(args.wait_seconds.unwrap_or(1)))
                     .await?
                     .detail(),
             ));
-        }
+        };
         let observed_version = args.observed_version.unwrap_or(snapshot.version);
         if observed_version != snapshot.version {
             bail!(
@@ -363,10 +351,6 @@ impl TasksTool {
                 snapshot.total_output_chars
             );
         }
-        let coordinator = context
-            .and_then(ToolExecutionContext::background_wakes)
-            .or(self.background_wakes.as_ref())
-            .context("Wakeable waits are unavailable on this surface")?;
         let operation_key =
             context.map_or("tasks-background-wait", ToolExecutionContext::tool_call_id);
         let wait = coordinator
@@ -382,7 +366,7 @@ impl TasksTool {
             )
             .await?;
         Ok(ToolOutput::WaitStarted {
-            reason: crate::agent::WaitReason::BackgroundWork(wait),
+            reason: crate::protocol::wait::WaitReason::BackgroundWork(wait),
             message: format!("Waiting for {task_id} after version {observed_version}."),
         })
     }
@@ -393,49 +377,23 @@ impl TasksTool {
         args: &TasksArgs,
         context: Option<&ToolExecutionContext>,
     ) -> Result<ToolOutput> {
-        self.terminals
+        let terminals = self
+            .terminals
             .as_ref()
             .context("Interactive terminals are unavailable")?;
-        if !self.can_park {
-            let output = self
-                .wait_for_terminal(task_id, Duration::from_secs(args.wait_seconds.unwrap_or(1)))
-                .await?;
-            return Ok(ToolOutput::untrusted_context(
-                format!("terminal:{task_id}"),
-                &output,
-            ));
-        }
-        let coordinator = context
-            .and_then(ToolExecutionContext::background_wakes)
-            .or(self.background_wakes.as_ref())
-            .context("Wakeable waits are unavailable on this surface")?;
-        let operation_key =
-            context.map_or("tasks-terminal-wait", ToolExecutionContext::tool_call_id);
-        match coordinator
-            .register_terminal_current(
-                task_id,
-                operation_key,
-                args.observed_version,
-                args.output_threshold,
-                args.wait_seconds,
+        self.waits
+            .terminal(
+                terminals,
+                context,
+                TerminalWait {
+                    id: task_id,
+                    observed_version: args.observed_version,
+                    output_threshold: args.output_threshold,
+                    seconds: args.wait_seconds,
+                    fallback_key: "tasks-terminal-wait",
+                },
             )
-            .await?
-        {
-            TerminalWaitRegistration::Ready(snapshot) => {
-                let (output, _) = snapshot.model_output();
-                Ok(ToolOutput::untrusted_context(
-                    format!("terminal:{task_id}"),
-                    &output,
-                ))
-            }
-            TerminalWaitRegistration::Parked(wait) => Ok(ToolOutput::WaitStarted {
-                message: format!(
-                    "Waiting for {task_id} from semantic version {}.",
-                    wait.observed_version
-                ),
-                reason: crate::agent::WaitReason::BackgroundWork(wait),
-            }),
-        }
+            .await
     }
 
     async fn tail_terminal(&self, task_id: &str) -> Result<String> {
@@ -595,8 +553,7 @@ mod tests {
             registry.clone(),
             Arc::new(SubagentRegistry::new()),
             terminals,
-            Some(coordinator.clone()),
-            true,
+            WaitCapability::Parkable(coordinator.clone()),
         );
         let task = registry
             .start(
@@ -621,7 +578,7 @@ mod tests {
             .await
             .expect("interactive wait should park");
         let ToolOutput::WaitStarted {
-            reason: crate::agent::WaitReason::BackgroundWork(wait),
+            reason: crate::protocol::wait::WaitReason::BackgroundWork(wait),
             ..
         } = parked
         else {
@@ -754,8 +711,7 @@ mod tests {
             Arc::new(BackgroundTaskRegistry::new()),
             Arc::new(SubagentRegistry::new()),
             terminals,
-            None,
-            false,
+            WaitCapability::Inline,
         );
 
         let listed = tool

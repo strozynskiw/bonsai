@@ -202,6 +202,27 @@ async fn compare_digest(
     }
 }
 
+/// Inclusive one-based coverage for both live dispatch and history compaction.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CoverageRange {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+impl CoverageRange {
+    pub(crate) const fn new(start: usize, end: usize) -> Option<Self> {
+        if start == 0 || end < start {
+            None
+        } else {
+            Some(Self { start, end })
+        }
+    }
+
+    pub(crate) const fn covers(self, other: Self) -> bool {
+        self.start <= other.start && self.end >= other.end
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReadWindow {
     pub requested_offset: usize,
@@ -618,6 +639,16 @@ pub(crate) struct ReadEvidenceRecord {
     pub(crate) requested_chars: usize,
     pub(crate) returned_chars: usize,
     pub(crate) avoided_chars: usize,
+}
+
+impl ReadEvidenceRecord {
+    pub(crate) fn is_live_and_current(&self) -> bool {
+        self.target_live && !self.target_stubbed && self.evidence.observation_is_current()
+    }
+
+    pub(crate) fn is_visible_parent_read(&self) -> bool {
+        self.provenance == ReadProvenance::ParentVisible && self.is_live_and_current()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

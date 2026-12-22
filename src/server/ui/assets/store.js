@@ -33,10 +33,17 @@ export function emptySession(id) {
     historyVersion: 0,
     /** Text owned by this attempt; older pages never shift this boundary. */
     attemptItems: new Set(),
+    /** Absolute entry boundary in the snapshot, independent of row expansion. */
+    attemptStart: /** @type {number|null} */ (null),
+    // A later run cannot inherit unfinished tools from an older history page.
+    historySettled: false,
     // Index of the first durable transcript entry shown. Long sessions
     // arrive as their newest entries; older ones are paged in on request.
     offset: 0,
     paging: '',
+    // Removing text from an unseen prefix can shift surviving non-text rows.
+    needsSnapshot: false,
+    pageVersion: 0,
     // Indexes that keep per-event work independent of transcript length.
     /** Tool items by call id. @type {Map<string, Item>} */ tools: new Map(),
     /** Invocation-owned evidence; provider call ids can be reused. */ inspections: new Map(),
@@ -65,20 +72,27 @@ export function applySnapshot(session, snap) {
   next.usage = snap.usage ?? next.usage;
   next.status = next.state === 'running' && typeof snap.status === 'string' ? snap.status : '';
   next.offset = snap.offset ?? 0;
-  const floor = Number.isSafeInteger(snap.attempt_start) && snap.attempt_start >= 0 ? snap.attempt_start : null;
-  for (const [index,entry] of (snap.transcript ?? []).entries()) {
-    const start = next.items.length;
-    fromTranscript(next, entry);
-    if (floor !== null && next.offset + index >= floor) {
-      for (let row = start; row < next.items.length; row++) {
-        const item = next.items[row];
-        if (item.kind === 'assistant' || item.kind === 'reasoning') next.attemptItems.add(item);
-      }
-    }
-  }
+  next.attemptStart = Number.isSafeInteger(snap.attempt_start) && snap.attempt_start >= 0 ? snap.attempt_start : null;
+  next.historySettled = snap.state != null && !isRunning(next);
+  indexEntries(next, snap.transcript ?? [], next.offset, next.attemptStart);
+  if (next.historySettled) settleTools(next);
   if (Array.isArray(snap.queued_followups)) next.queuedFollowups = new Set(snap.queued_followups.map(request => followupKey(next.runId, request)));
   if (snap.failure || next.state === 'failed') ensureExecutionError(next);
   return next;
+}
+
+// A durable entry can produce zero, one or several rows. Mark ownership
+// before moving on to the next absolute entry, including on earlier pages.
+function indexEntries(target, entries, offset, attemptStart) {
+  for (const [index,entry] of entries.entries()) {
+    const start = target.items.length;
+    fromTranscript(target, entry);
+    if (attemptStart === null || offset + index < attemptStart) continue;
+    for (let row = start; row < target.items.length; row++) {
+      const item = target.items[row];
+      if (item.kind === 'assistant' || item.kind === 'reasoning') target.attemptItems.add(item);
+    }
+  }
 }
 
 /**
@@ -90,7 +104,10 @@ export function applySnapshot(session, snap) {
 export function prependTranscript(session, entries, offset) {
   const older = emptySession(session.id);
   older.seq = session.seq;
-  for (const entry of entries) fromTranscript(older, entry);
+  indexEntries(older, entries, offset, session.attemptStart);
+  if (session.historySettled) settleTools(older);
+  for (const item of older.running) session.running.add(item);
+  for (const item of older.attemptItems) session.attemptItems.add(item);
   const added = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId)));
   // Only the turn spanning the page boundary can gain or lose an output link.
   const first = session.items.find(item => ['user', 'completion', 'retried'].includes(item.kind));
@@ -101,6 +118,12 @@ export function prependTranscript(session, entries, offset) {
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
   for (const [id, tool] of older.inspections) if (!session.inspections.has(id)) session.inspections.set(id, tool);
   for (const [id, item] of older.followups) if (!session.followups.has(id)) session.followups.set(id, item);
+  for (const id of older.queuedFollowups) {
+    const item = older.followups.get(id);
+    if (!item || session.followups.get(id) !== item) continue;
+    if (session.historySettled) item.queued = 'unknown';
+    else session.queuedFollowups.add(id);
+  }
   if (session.outcome === null) session.outcome = older.outcome;
   for (const [path, count] of older.files) {
     const known = session.files.get(path);
@@ -273,6 +296,14 @@ function settleTools(session) {
   session.running.clear();
 }
 
+function closeHistory(session) {
+  finishStreaming(session);
+  session.attemptStart = null;
+  session.attemptItems.clear();
+  session.historySettled = true;
+  settleTools(session);
+}
+
 /** Applies one live event (docs/server.md event table). Mutates `session`. */
 export function applyEvent(session, ev) {
   switch (ev.kind) {
@@ -298,11 +329,18 @@ export function applyEvent(session, ev) {
       finishStreaming(session);
       break;
     case 'attempt_started':
+      session.attemptStart = null;
       finishStreaming(session);
       session.attemptItems.clear();
       break;
     case 'attempt_discarded': {
       // Output of a discarded attempt must be dropped, not shown as final.
+      // The server retains interleaved follow-ups and tools. If any part
+      // of the attempt is unseen we cannot derive the new offset locally.
+      if (session.attemptStart !== null && session.attemptStart < session.offset) {
+        session.needsSnapshot = true;
+      }
+      session.attemptStart = null;
       const visible = [...session.attemptItems].some(item => item.text?.trim());
       session.items = session.items.filter(item => !session.attemptItems.has(item));
       session.open = session.open.filter(item => !session.attemptItems.has(item));
@@ -341,7 +379,10 @@ export function applyEvent(session, ev) {
     }
     case 'tool_result': {
       const item = findTool(session, ev.id);
-      if (!item) break;
+      if (!item) {
+        session.pageVersion++;
+        break;
+      }
       item.status = ev.result?.status ?? item.status;
       if (item.status !== 'running') session.running.delete(item);
       item.preview = ev.result?.preview ?? '';
@@ -362,7 +403,7 @@ export function applyEvent(session, ev) {
       if (item) {
         item.inspection = inspection;
         touch(session, item);
-      }
+      } else session.pageVersion++;
       break;
     }
     case 'usage':
@@ -379,9 +420,7 @@ export function applyEvent(session, ev) {
       session.plan = ev.plan ?? null;
       break;
     case 'completion':
-      finishStreaming(session);
-      session.attemptItems.clear();
-      settleTools(session);
+      closeHistory(session);
       push(session, 'completion', { report: ev.report });
       break;
     case 'status':
@@ -406,6 +445,7 @@ export function applyEvent(session, ev) {
       session.pending = session.pending.filter((p) => p.request_id !== ev.request_id);
       break;
     case 'lifecycle':
+      if (ev.state === 'running' && session.runId && ev.run_id && ev.run_id !== session.runId) closeHistory(session);
       if (ev.state !== 'running' || (ev.run_id && ev.run_id !== session.runId)) session.stopping = false;
       if (ev.run_id) session.runId = ev.run_id;
       // A new run drafts afresh: an earlier change (a task toggle, the last
@@ -414,9 +454,7 @@ export function applyEvent(session, ev) {
       session.state = ev.state;
       if (ev.state === 'failed') ensureExecutionError(session);
       if (ev.state !== 'running') {
-        finishStreaming(session);
-        session.attemptItems.clear();
-        settleTools(session);
+        closeHistory(session);
         session.status = '';
         for (const key of session.queuedFollowups) {
           const item = session.followups.get(key);

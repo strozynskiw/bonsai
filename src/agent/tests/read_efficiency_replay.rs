@@ -592,8 +592,8 @@ struct CancellationReplayProvider {
 }
 
 #[async_trait]
-impl Provider for StaleReplayProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for StaleReplayProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],
@@ -616,8 +616,8 @@ impl Provider for StaleReplayProvider {
 }
 
 #[async_trait]
-impl Provider for CancellationReplayProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for CancellationReplayProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         _tools: &[ChatCompletionTool],

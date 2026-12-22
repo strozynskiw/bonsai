@@ -6,6 +6,7 @@ use crate::todo::TodoItem;
 use crate::tool::read_evidence::{InspectionEventRecord, ReadEvidenceRecord};
 use async_openai::types::chat::ChatCompletionRequestMessage;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(crate) struct AgentStateSnapshot {
@@ -19,7 +20,7 @@ pub(crate) struct AgentStateSnapshot {
     pub(super) sources: HashMap<String, Vec<ChatCompletionRequestMessage>>,
     pub(super) source_stable_ids: HashMap<String, Vec<String>>,
     pub(super) compaction_events: Vec<CompactionEvent>,
-    pub(super) usage_turns: Vec<UsageTurn>,
+    pub(super) usage_turns: Arc<Vec<UsageTurn>>,
     pub(super) verification_runs: Vec<crate::verification::VerificationRunRecord>,
     pub(super) self_review_runs: Vec<crate::self_review::SelfReviewRunRecord>,
     /// `None` when the episodes feature is unwired — persistence then never
@@ -41,7 +42,7 @@ impl AgentStateSnapshot {
             sources: agent.summary_sources().clone(),
             source_stable_ids: agent.summary_source_stable_ids().clone(),
             compaction_events: agent.compaction_events().to_vec(),
-            usage_turns: agent.usage_turns().to_vec(),
+            usage_turns: agent.shared_usage_turns(),
             verification_runs: agent.verification_runs().to_vec(),
             self_review_runs: agent.self_review_runs().to_vec(),
             episodes: agent.episodes_snapshot(),
@@ -140,7 +141,7 @@ impl AgentStateSnapshot {
 #[derive(Debug)]
 pub(crate) struct UsageStateSnapshot {
     pub(crate) usage: UsageTotals,
-    pub(crate) turns: Vec<UsageTurn>,
+    pub(crate) turns: Arc<Vec<UsageTurn>>,
 }
 
 #[derive(Debug)]

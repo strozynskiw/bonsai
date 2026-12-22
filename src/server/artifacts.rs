@@ -1,59 +1,44 @@
 //! Explicit trusted-backend publication only. No model/HTTP registration path.
 use crate::storage::Storage;
+use crate::storage::artifacts::{Artifact, ArtifactFiles};
 use anyhow::{Context, Result, ensure};
+#[cfg(test)]
 use nix::{
     fcntl::{OFlag, open, openat},
     sys::stat::Mode,
 };
-use serde::Serialize;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    path::{Component, Path},
-    sync::Arc,
+    path::Path,
 };
 const MAX: u64 = 64 * 1024 * 1024;
+#[cfg(test)]
+use std::path::Component;
+#[cfg(test)]
 const DIR: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
+#[cfg(test)]
 const READ: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_NONBLOCK)
     .union(OFlag::O_CLOEXEC);
 #[derive(Clone, Debug)]
 pub(crate) struct Artifacts {
-    directory: Arc<File>,
-}
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct Artifact {
-    pub id: String,
-    pub size: u64,
-    pub digest: String,
-    pub name: String,
+    files: ArtifactFiles,
 }
 impl Artifacts {
     pub fn new(home: &Path) -> Result<Self> {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        let path = home.join("server-artifacts");
-        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
-        }
-        let directory = File::from(open(&path, DIR, Mode::empty())?);
-        let meta = directory.metadata()?;
-        ensure!(
-            meta.uid() == nix::unistd::geteuid().as_raw() && meta.mode() & 0o077 == 0,
-            "Artifact store must be private"
-        );
         Ok(Self {
-            directory: Arc::new(directory),
+            files: ArtifactFiles::new(home)?,
         })
     }
     /// Caller must explicitly qualify a generated deliverable under the existing
     /// read policy. This conservative adapter rejects config/secret names and
     /// unsupported outputs; a tool trace alone is never qualification.
+    #[cfg(test)]
     pub(crate) async fn register(
         &self,
         storage: &Storage,
@@ -61,13 +46,13 @@ impl Artifacts {
         session: i64,
         relative: &Path,
     ) -> Result<Artifact> {
-        let snapshot = storage
-            .load_runtime_session_snapshot(crate::storage::SessionId::from_raw(session))
+        let summary = storage
+            .session_summary(crate::storage::SessionId::from_raw(session))
             .await?
             .context("Unknown session")?;
         let workspace = workspace.canonicalize()?;
         ensure!(
-            Path::new(&snapshot.summary.project_path) == workspace,
+            Path::new(&summary.project_path) == workspace,
             "Wrong workspace"
         );
         for part in relative.components() {
@@ -91,16 +76,8 @@ impl Artifacts {
             "Unsupported artifact type"
         );
         let source = open_below(&workspace, relative)?;
-        let (mut copy, size, digest) = copy_checked(source)?;
+        let (copy, size, digest) = copy_checked(source)?;
         let id = super::auth::random_id()?;
-        let mut target = File::from(openat(
-            &*self.directory,
-            id.as_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::from_bits_truncate(0o400),
-        )?);
-        std::io::copy(&mut copy, &mut target)?;
-        target.sync_all()?;
         let record = Artifact {
             id,
             size,
@@ -111,10 +88,9 @@ impl Artifacts {
                 .to_string_lossy()
                 .into_owned(),
         };
-        storage
-            .api_artifact_insert(&workspace.to_string_lossy(), session, &record)
-            .await?;
-        Ok(record)
+        self.files
+            .publish(storage, &workspace.to_string_lossy(), session, record, copy)
+            .await
     }
     /// Publish only a backend-generated completion report, never model-selected
     /// workspace bytes. The report is already persisted as session evidence.
@@ -125,8 +101,8 @@ impl Artifacts {
         run: &str,
         report: &crate::completion_report::CompletionReport,
     ) -> Result<Artifact> {
-        let snapshot = storage
-            .load_runtime_session_snapshot(crate::storage::SessionId::from_raw(session))
+        let summary = storage
+            .session_summary(crate::storage::SessionId::from_raw(session))
             .await?
             .context("Unknown session")?;
         let bytes = completion_bytes(report)?;
@@ -135,47 +111,21 @@ impl Artifacts {
             "Completion report exceeds artifact limit"
         );
         let id = super::auth::random_id()?;
-        let mut target = File::from(openat(
-            &*self.directory,
-            id.as_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::from_bits_truncate(0o400),
-        )?);
-        target.write_all(&bytes)?;
-        target.sync_all()?;
         let record = Artifact {
             id,
             size: bytes.len() as u64,
             digest: blake3::hash(&bytes).to_hex().to_string(),
             name: format!("completion-{run}.json"),
         };
-        storage
-            .api_artifact_insert(&snapshot.summary.project_path, session, &record)
-            .await?;
-        Ok(record)
-    }
-
-    /// Remove private copies after their metadata has been committed as deleted.
-    /// Missing files are harmless; failed cleanup leaves no downloadable record.
-    pub(crate) fn remove(&self, ids: &[String]) -> Result<()> {
-        for id in ids {
-            ensure!(
-                id.len() == 43
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-                "Invalid artifact ID"
-            );
-            match nix::unistd::unlinkat(
-                &*self.directory,
-                id.as_str(),
-                nix::unistd::UnlinkatFlags::NoRemoveDir,
-            ) {
-                Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
+        self.files
+            .publish(
+                storage,
+                &summary.project_path,
+                session,
+                record,
+                std::io::Cursor::new(bytes),
+            )
+            .await
     }
 
     pub async fn list(
@@ -193,20 +143,14 @@ impl Artifacts {
         session: i64,
         id: &str,
     ) -> Result<(Artifact, File)> {
-        ensure!(
-            id.len() == 43
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-            "Invalid artifact ID"
-        );
+        ArtifactFiles::validate_id(id)?;
         let record = storage
             .api_artifacts(workspace, session, Some(id))
             .await?
             .into_iter()
             .next()
             .context("Unknown artifact")?;
-        let source = File::from(openat(&*self.directory, id, READ, Mode::empty())?);
+        let source = self.files.open(id)?;
         // Return an anonymous validated private copy, never a live replaceable file.
         let (file, size, digest) = copy_checked(source)?;
         ensure!(
@@ -241,6 +185,7 @@ fn completion_bytes(report: &crate::completion_report::CompletionReport) -> Resu
     })?)
 }
 
+#[cfg(test)]
 fn open_below(root: &Path, relative: &Path) -> Result<File> {
     let mut directory = open(root, DIR, Mode::empty())?;
     let mut parts = relative.components().peekable();

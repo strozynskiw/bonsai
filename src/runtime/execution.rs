@@ -39,6 +39,7 @@ pub(crate) enum ExecutionInput {
 /// admitted run's clocks instead of starting another lifecycle.
 #[derive(Debug)]
 pub(crate) struct ExecutionRequest {
+    admission: crate::goal::GoalAdmission,
     input: ExecutionInput,
     persona: Option<ActivePersona>,
     max_turns: Option<usize>,
@@ -47,10 +48,16 @@ pub(crate) struct ExecutionRequest {
 impl ExecutionRequest {
     pub(crate) fn new(input: ExecutionInput) -> Self {
         Self {
+            admission: crate::goal::GoalAdmission::Direct,
             input,
             persona: None,
             max_turns: None,
         }
+    }
+
+    pub(crate) fn with_admitted_goal(mut self, lease: Option<crate::goal::GoalRunLease>) -> Self {
+        self.admission = crate::goal::GoalAdmission::Surface(lease);
+        self
     }
 
     pub(crate) fn with_persona(mut self, persona: ActivePersona) -> Self {
@@ -118,6 +125,7 @@ impl ExecutionRequest {
                     files,
                     context.cancellation.foreground_token(),
                     context.sink,
+                    self.admission,
                 ))
                 .await;
             }
@@ -129,6 +137,7 @@ impl ExecutionRequest {
                 context.sink,
                 context.queue,
                 input.as_ref(),
+                self.admission,
             )
             .await
     }

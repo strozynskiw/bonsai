@@ -178,3 +178,31 @@ pub(crate) fn sample_tool() -> ChatCompletionTool {
     }))
     .unwrap()
 }
+
+/// Minimal test scripts receive the original input, cancellation and output.
+/// Tests observing reasoning or native response IDs implement Provider directly.
+#[async_trait::async_trait]
+pub(crate) trait ScriptedProvider: Send + Sync {
+    async fn stream(
+        &self,
+        messages: &[ChatCompletionRequestMessage],
+        tools: &[ChatCompletionTool],
+        token: tokio_util::sync::CancellationToken,
+        sink: crate::output::SharedSink,
+    ) -> super::ProviderResult<super::StreamedResponse>;
+}
+
+#[async_trait::async_trait]
+impl<T: ScriptedProvider> super::Provider for T {
+    async fn chat_stream_with_context(
+        &self,
+        messages: &[ChatCompletionRequestMessage],
+        tools: &[ChatCompletionTool],
+        _options: super::ProviderRequestOptions,
+        _context: &super::ProviderRequestContext,
+        token: tokio_util::sync::CancellationToken,
+        sink: crate::output::SharedSink,
+    ) -> super::ProviderResult<super::StreamedResponse> {
+        self.stream(messages, tools, token, sink).await
+    }
+}

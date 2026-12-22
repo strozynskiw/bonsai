@@ -12,44 +12,14 @@ fn usage_snapshot_from_context_report(
     if !has_usage {
         return None;
     }
-    let turn_no_cache_cost = report.session_cost_micros.and_then(|session_cost| {
-        let mut saw_priced_turn = false;
-        let mut actual = 0u64;
-        let mut no_cache = 0u64;
-        for turn in &report.usage_turns {
-            match (turn.turn_cost_micros, turn.no_cache_cost_micros) {
-                (Some(turn_actual), Some(turn_no_cache)) => {
-                    saw_priced_turn = true;
-                    actual = actual.saturating_add(turn_actual);
-                    no_cache = no_cache.saturating_add(turn_no_cache);
-                }
-                (Some(_), None) => return None,
-                (None, _) => {}
-            }
-        }
-        (saw_priced_turn && actual == session_cost).then_some(no_cache)
-    });
     let usage = crate::agent::UsageTotals {
         prompt_tokens: report.session_prompt_tokens,
         completion_tokens: report.session_completion_tokens,
         cost_micros: report.session_cost_micros,
-        // IMPORTANT ACCOUNTING INVARIANT: prefer per-turn pricing only when it
-        // completely covers the restored actual-cost total. Do not use a plain
-        // filter/sum here; one unpriced turn would persist a misleading partial
-        // no-cache baseline during a busy-agent fallback.
-        no_cache_cost_micros: turn_no_cache_cost.or_else(|| {
-            report
-                .session_cost_micros
-                .zip(report.session_savings_micros)
-                .map(|(cost, savings)| cost.saturating_add(savings))
-        }),
+        no_cache_cost_micros: report.session_no_cache_cost_micros,
         input_cache: report.session_input_cache,
     };
-    let turns = report
-        .usage_turns
-        .iter()
-        .map(crate::context_view::UsageTurnReport::to_usage_turn)
-        .collect::<Vec<_>>();
+    let turns = report.usage_turns.clone();
     Some(crate::persistence::UsageStateSnapshot { usage, turns })
 }
 
@@ -251,14 +221,13 @@ pub(in crate::tui::run) fn failed_persistence_flush_for_tests(
     }
 }
 
-fn capture_app_snapshot(app: &AppState, agent_busy: bool) -> CapturedSnapshot {
-    let fallback_usage = if agent_busy {
+fn capture_app_snapshot(app: &AppState, busy_session: Option<SessionId>) -> CapturedSnapshot {
+    let fallback_usage = busy_session.and_then(|session_id| {
         app.latest_context_report
             .as_ref()
+            .filter(|report| report.usage_session == Some(session_id))
             .and_then(usage_snapshot_from_context_report)
-    } else {
-        None
-    };
+    });
 
     CapturedSnapshot {
         transcript: app.transcript.shared_items(),
@@ -278,8 +247,8 @@ async fn persist_captured_snapshot(
     let session_id = ticket.session_id();
     let stamp = ticket.stamp();
     // The agent half of the snapshot is captured HERE, on the flush task rather
-    // than the input frame (#171): it clones the full message history, usage
-    // ledger, read evidence, and episode archives — the dominant capture cost.
+    // than the input frame (#171): it clones the message history,
+    // read evidence, and episode archives — the dominant capture cost.
     let capture_started = Instant::now();
     let agent_snapshot = agent
         .try_lock()
@@ -391,7 +360,7 @@ pub(in crate::tui::run) fn spawn_changed_snapshot_flush(
     // A run holds the agent lock for its whole duration, so a busy agent is
     // exactly when the input frame has to build the usage fallback itself.
     let agent_busy = agent.try_lock().is_err();
-    let capture = capture_app_snapshot(app, agent_busy);
+    let capture = capture_app_snapshot(app, agent_busy.then_some(session_id));
     let agent = agent.clone();
     // IMPORTANT UI RESPONSIVENESS INVARIANT: neither the SQLite snapshot write
     // nor the agent-state capture may run inside the input frame. Sessions 94+
@@ -412,7 +381,7 @@ pub(in crate::tui::run) async fn persist_changed_snapshots(
 ) {
     let ticket = SnapshotTicket::new(storage, session_id);
     let agent_busy = agent.try_lock().is_err();
-    let capture = capture_app_snapshot(app, agent_busy);
+    let capture = capture_app_snapshot(app, agent_busy.then_some(session_id));
     let flush = persist_captured_snapshot(ticket, capture, agent.clone(), *signatures).await;
     apply_persistence_flush_result(flush, session_id, app, &agent, signatures);
 }
@@ -443,8 +412,8 @@ mod tests {
     struct FrameStubProvider;
 
     #[async_trait::async_trait]
-    impl crate::provider::Provider for FrameStubProvider {
-        async fn chat_stream(
+    impl crate::provider::test_utils::ScriptedProvider for FrameStubProvider {
+        async fn stream(
             &self,
             _messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
             _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -454,6 +423,132 @@ mod tests {
             Err(crate::provider::ProviderFailure::configuration(
                 "capture frame-budget stub must not be invoked",
             ))
+        }
+    }
+
+    fn usage_fixture(n: usize) -> (Agent, crate::tool::test_utils::TestFixture) {
+        use crate::agent::{ContextRewriteKind, ExecutionLane, ExecutionLaneKind, UsageTurnStatus};
+        let fixture = crate::tool::test_utils::TestFixture::new();
+        let mut agent = Agent::new(
+            Box::new(FrameStubProvider),
+            Arc::new(crate::tool::ToolRegistry::new()),
+            Arc::new(crate::tool::ToolRegistry::new()),
+            fixture.read_tracker.clone(),
+            String::new(),
+            fixture.project_root.clone(),
+        )
+        .unwrap();
+        agent.set_execution_lane(ExecutionLane::parent("42"));
+        let mut rows: Vec<_> = (1..=n)
+            .map(|seq| {
+                crate::storage::test_utils::usage_turn(
+                    seq,
+                    UsageTurnStatus::Reported,
+                    ContextRewriteKind::None,
+                )
+            })
+            .collect();
+        rows[0].provider_id = None;
+        rows[0].model = None;
+        rows[0].effective_reasoning = None;
+        rows[0].no_cache_cost_micros = None;
+        rows[1].lane_kind = ExecutionLaneKind::Subagent;
+        rows[1].lane_id = "child".into();
+        rows[1].provider_id = Some("codex".into());
+        rows[1].provider_attempts[0].outcome = crate::agent::ProviderAttemptOutcome::Failed;
+        agent.restore_usage_totals(
+            n as u64 * 1000,
+            n as u64 * 200,
+            Some(123 * n as u64),
+            None,
+            None,
+        );
+        agent.restore_usage_turns(rows);
+        (agent, fixture)
+    }
+
+    #[tokio::test]
+    async fn mixed_usage_preserves_report_and_busy_snapshot() {
+        let (agent, _fixture) = usage_fixture(4);
+        let report = agent.context_report();
+        let bytes = serde_json::to_vec(report.usage_turns.as_slice()).unwrap();
+        assert_eq!(
+            blake3::hash(&bytes).to_hex().as_str(),
+            "7f6d6865b323d71129074e6593e0ed9c3253f6218b286e33fd2e42d6df208d39"
+        );
+        let snapshot = usage_snapshot_from_context_report(&report).unwrap();
+        assert_eq!(snapshot.turns.as_slice(), agent.usage_turns());
+        // No baseline on this legacy snapshot means zero savings.
+        assert_eq!(snapshot.usage.no_cache_cost_micros, Some(492));
+        assert_eq!(snapshot.usage.cost_micros, Some(492));
+    }
+
+    #[tokio::test]
+    async fn busy_frames_pin_only_the_matching_usage_revision() {
+        let (mut agent, _fixture) = usage_fixture(4);
+        let mut app = crate::tui::test_utils::app();
+        app.latest_context_report = Some(agent.context_report());
+        let published = agent.context_report().usage_turns;
+        for _ in 0..64 {
+            let frame = capture_app_snapshot(&app, Some(SessionId::from_raw(42)));
+            assert!(Arc::ptr_eq(
+                &frame.fallback_usage.unwrap().turns,
+                &published
+            ));
+        }
+        assert!(
+            capture_app_snapshot(&app, Some(SessionId::from_raw(43)))
+                .fallback_usage
+                .is_none()
+        );
+        let more = crate::storage::test_utils::usage_turn(
+            5,
+            crate::agent::UsageTurnStatus::Reported,
+            crate::agent::ContextRewriteKind::None,
+        );
+        let mut rows = agent.usage_turns().to_vec();
+        rows.push(more);
+        agent.restore_usage_turns(rows);
+        assert_eq!(agent.usage_turns().len(), 5);
+        assert_eq!(published.len(), 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "local comparison of per-frame and context publication costs"]
+    async fn measure_usage_capture_and_publication() {
+        for n in [16, 256, 1024] {
+            let (agent, _fixture) = usage_fixture(n);
+            let mut app = crate::tui::test_utils::app();
+            app.latest_context_report = Some(agent.context_report());
+            let mut samples = (0..31)
+                .map(|_| {
+                    let t = Instant::now();
+                    let report = std::hint::black_box(agent.context_report());
+                    let publish = t.elapsed().as_nanos();
+                    std::hint::black_box(&report);
+                    let t = Instant::now();
+                    let capture = std::hint::black_box(capture_app_snapshot(
+                        &app,
+                        Some(SessionId::from_raw(42)),
+                    ));
+                    let busy = t.elapsed().as_nanos();
+                    let snapshot = capture.fallback_usage.unwrap();
+                    let copied = snapshot
+                        .turns
+                        .iter()
+                        .zip(agent.usage_turns())
+                        .filter(|(a, b)| a.lane_id.as_ptr() != b.lane_id.as_ptr())
+                        .count();
+                    (publish, busy, copied)
+                })
+                .collect::<Vec<_>>();
+            samples.sort_by_key(|s| s.0);
+            let publish = samples[15].0;
+            samples.sort_by_key(|s| s.1);
+            let (_, busy, copied) = samples[15];
+            eprintln!(
+                "turns={n} publish_ns={publish} busy_ns={busy} allocated_lane_strings={copied}"
+            );
         }
     }
 
@@ -514,7 +609,7 @@ mod tests {
         // What the input frame does on every flush interval.
         let frame_capture = || {
             let started = Instant::now();
-            let snapshot = capture_app_snapshot(&app, false);
+            let snapshot = capture_app_snapshot(&app, None);
             let elapsed = started.elapsed();
             std::hint::black_box(&snapshot);
             elapsed

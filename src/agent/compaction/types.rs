@@ -69,15 +69,30 @@ pub(in crate::agent) struct CompactionStub {
     pub(super) replacement: ChatCompletionRequestMessage,
 }
 
-#[derive(Debug, Clone)]
+/// Only keys are retained while alternatives compete for the token budget.
+/// Each key names an immutable source in the agent or the current draft.
+#[derive(Debug)]
+pub(super) struct RestorePlan {
+    pub(super) sources: HashMap<String, String>,
+    pub(super) stable_ids: HashMap<String, String>,
+    pub(super) bindings: HashMap<String, String>,
+    pub(super) summary_id: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RestoreArchive {
+    pub(super) sources: HashMap<String, Vec<ChatCompletionRequestMessage>>,
+    pub(super) stable_ids: HashMap<String, Vec<String>>,
+    pub(super) bindings:
+        std::collections::BTreeMap<String, Vec<Option<crate::provider::ResponseId>>>,
+}
+
+#[derive(Debug)]
 pub(super) struct CompactionCandidate {
     pub(super) messages: Vec<ChatCompletionRequestMessage>,
     pub(super) message_ids: Vec<String>,
     pub(super) controls: HashMap<String, ContextControlState>,
-    pub(super) summary_sources: HashMap<String, Vec<ChatCompletionRequestMessage>>,
-    pub(super) summary_source_stable_ids: HashMap<String, Vec<String>>,
-    pub(super) native_source_response_bindings:
-        std::collections::BTreeMap<String, Vec<Option<crate::provider::ResponseId>>>,
+    pub(super) restore: RestorePlan,
     pub(super) messages_omitted: usize,
     pub(super) tool_outputs_stubbed: usize,
     pub(super) summary_source_available: bool,

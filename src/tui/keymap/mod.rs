@@ -1161,6 +1161,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
+    use crate::commands::inventory::ProviderOption;
     use crate::diff::{DiffStatus, FileDiff};
     use crate::interaction::QuestionOption;
     use crate::provider::ReasoningSelection;
@@ -1169,7 +1170,7 @@ mod tests {
         ToolActivity, ToolStatus, TranscriptItem, TranscriptPosition, TranscriptSelection,
     };
     use crate::tui::event::{ModalKind, PromptDecision, PromptFamily, SubtaskListPane};
-    use crate::tui::pickers::{ModelOption, ProviderOption};
+    use crate::tui::pickers::ModelOption;
     use crate::tui::test_utils::{app, input_app_with_provider_choices, input_app_with_text};
 
     #[test]
@@ -3321,12 +3322,12 @@ mod tests {
 
     #[test]
     fn provider_manager_slash_toggles_search_mode_routing() {
-        use crate::tui::provider_manager::{ProviderManagerRow, ProviderOrigin};
+        use crate::commands::inventory::{ProviderEntry, ProviderOrigin};
         let manager = |filter: &str, searching: bool| {
             Some(ModalKind::Manager(
                 crate::tui::event::ManagerModal::ProviderManager {
                     offset: Default::default(),
-                    rows: vec![ProviderManagerRow {
+                    rows: vec![ProviderEntry {
                         connection_id: "qwencloud".to_string(),
                         display_name: "Qwen Cloud API".to_string(),
                         origin: ProviderOrigin::BuiltIn,
@@ -4783,7 +4784,7 @@ mod tests {
         let mut app = app();
         // Endpoint-form providers are catalog connections now; the form flag
         // rides on the provider choices seeded by `/authorize`.
-        app.choices.provider_choices = vec![crate::tui::pickers::ProviderOption {
+        app.choices.provider_choices = vec![crate::commands::inventory::ProviderOption {
             provider_id: "local-endpoint".to_string(),
             provider_label: "Local Endpoint".to_string(),
             authorized: false,

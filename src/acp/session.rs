@@ -56,17 +56,34 @@ pub(crate) struct Handle {
     /// Custom slash commands for this workspace, loaded within its trust
     /// boundary and advertised as `available_commands_update`.
     pub(crate) commands: Arc<CommandRegistry>,
-    pub(crate) mcp_hub: Option<Arc<crate::mcp::McpHub>>,
-    pub(crate) lifecycle: tokio_util::sync::CancellationToken,
+    pub(super) menu: Arc<super::commands::CommandMenu>,
+    // Prompt projection and model replacement must own the same runtime.
+    operation: Arc<Mutex<()>>,
     workspace: Option<Arc<Mutex<RecoveryWorkspace>>>,
 }
 
 impl Handle {
+    pub(super) fn begin_operation(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, Error> {
+        self.operation.clone().try_lock_owned().map_err(|_| {
+            Error::new(
+                ErrorCode::INVALID_REQUEST,
+                "Wait for the current prompt or model switch to finish",
+            )
+        })
+    }
+
     pub(crate) fn current_selection(&self) -> SessionRunSelection {
         self.selection
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    async fn reclaim(&self, selection: &SessionRunSelection) -> anyhow::Result<()> {
+        self.controller.resume(self.id, selection).await?;
+        let (hub, lifecycle) = self.controller.mcp_state().await?;
+        self.menu.rebind(hub, lifecycle);
+        Ok(())
     }
 
     async fn shutdown(&self, timeout: Duration) -> anyhow::Result<()> {
@@ -131,7 +148,28 @@ impl Sessions {
             }
             return Ok(handle);
         }
-        let prepared = self.controller(&root).await?;
+        let mut prepared = self.controller(&root).await?;
+        // A claim persists the supplied selection. Restore the saved target
+        // only if it is still offered by an authorized connection in this
+        // workspace. Otherwise retain the startup fallback.
+        let saved = self
+            .storage
+            .session_summary(id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| not_found(acp_id))?;
+        if Path::new(&saved.project_path) != root {
+            return Err(invalid("session belongs to a different workspace"));
+        }
+        if prepared.models.iter().any(|group| {
+            group.provider_id == saved.provider_id && group.models.contains(&saved.model)
+        }) {
+            prepared.selection = SessionRunSelection {
+                provider_id: saved.provider_id,
+                model: saved.model,
+                reasoning: saved.reasoning,
+            };
+        }
         self.claim(prepared, root, cwd, id).await
     }
 
@@ -241,12 +279,18 @@ impl Sessions {
             || cwd.to_path_buf(),
             |workspace| workspace.execution_path().to_path_buf(),
         );
+        let acp_id = AcpSessionId::new(id.as_i64().to_string());
         let handle = Handle {
-            mcp_hub,
-            lifecycle,
+            menu: super::commands::CommandMenu::new(
+                acp_id.clone(),
+                commands.clone(),
+                mcp_hub,
+                lifecycle,
+            ),
+            operation: Arc::new(Mutex::new(())),
             controller,
             id,
-            acp_id: AcpSessionId::new(id.as_i64().to_string()),
+            acp_id,
             root,
             display_root,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -347,6 +391,7 @@ impl Sessions {
             .iter()
             .find(|g| g.provider_id == provider_id && g.models.iter().any(|m| m == model))
             .ok_or_else(|| invalid("model is not offered by an authorized connection"))?;
+        let _switch = handle.begin_operation()?;
         let current = handle.current_selection();
         if current.provider_id == provider_id && current.model == model {
             return Ok(handle);
@@ -362,11 +407,16 @@ impl Sessions {
                 "Wait for the current prompt to finish before switching models",
             )
         })?;
-        if let Err(error) = handle.controller.resume(handle.id, &next).await {
-            // Put the session back on its previous model rather than leave it unloaded.
-            let restored = handle.controller.resume(handle.id, &current).await;
-            if restored.is_err() {
-                self.loaded.lock().await.retain(|h| h.id != handle.id);
+        if let Err(error) = handle.reclaim(&next).await {
+            if let Err(rollback) = handle.reclaim(&current).await {
+                tracing::warn!(%rollback, "failed to reclaim previous ACP model");
+                self.loaded
+                    .lock()
+                    .await
+                    .retain(|h| !Arc::ptr_eq(&h.controller, &handle.controller));
+                if let Err(cleanup) = handle.shutdown(Duration::from_secs(5)).await {
+                    tracing::warn!(%cleanup, "failed to drain unloaded ACP session");
+                }
             }
             return Err(internal(error));
         }
@@ -400,6 +450,10 @@ impl Sessions {
     async fn evict(&self, loaded: &mut Vec<Handle>) {
         let mut index = 0;
         while loaded.len() > MAX_LOADED && index + 1 < loaded.len() {
+            let Ok(_switch) = loaded[index].begin_operation() else {
+                index += 1;
+                continue;
+            };
             if loaded[index].controller.release_idle().await.is_ok() {
                 let evicted = loaded.remove(index);
                 if let Err(error) = evicted.shutdown(Duration::from_secs(5)).await {

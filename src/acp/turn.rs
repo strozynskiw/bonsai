@@ -6,10 +6,9 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-    EmbeddedResourceResource, PromptResponse, RequestPermissionRequest, SessionNotification,
-    SessionUpdate, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, UnstructuredCommandInput,
+    ContentBlock, ContentChunk, EmbeddedResourceResource, PromptResponse, RequestPermissionRequest,
+    SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallContent,
+    ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::{Client, Error, ErrorCode};
 use tokio::sync::broadcast::error::RecvError;
@@ -33,73 +32,6 @@ pub(crate) fn expand_custom_command(handle: &Handle, text: String) -> Result<Str
         Ok(None) => Ok(text),
         Err(error) => Err(invalid(&error.to_string())),
     }
-}
-
-/// The workspace's custom commands as an `available_commands_update`, or
-/// `None` when there are none to offer.
-pub(crate) fn available_commands(handle: &Handle) -> Option<SessionUpdate> {
-    let remote = handle
-        .mcp_hub
-        .as_ref()
-        .map(|hub| hub.prompt_candidates())
-        .unwrap_or_default();
-    if handle.commands.is_empty() && remote.is_empty() {
-        return None;
-    }
-    let mut commands: Vec<AvailableCommand> = handle
-        .commands
-        .iter()
-        .map(|def| {
-            let command = AvailableCommand::new(def.name.clone(), def.description.clone());
-            match &def.argument_hint {
-                Some(hint) => command.input(AvailableCommandInput::Unstructured(
-                    UnstructuredCommandInput::new(hint.clone()),
-                )),
-                None => command,
-            }
-        })
-        .collect();
-    commands.extend(remote.into_iter().map(|(name, description)| {
-        AvailableCommand::new(name.trim_start_matches('/'), description).input(
-            AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
-                "name=value ... or JSON argument object",
-            )),
-        )
-    }));
-    Some(SessionUpdate::AvailableCommandsUpdate(
-        AvailableCommandsUpdate::new(commands),
-    ))
-}
-
-/// Send the command list after `session/new` or `session/load` responded.
-/// A failed send only costs the editor its command menu, so it is logged.
-pub(crate) fn announce_commands(connection: &Connection, handle: &Handle) {
-    let changes = handle.mcp_hub.as_ref().map(|hub| hub.changes.subscribe());
-    if let Some(update) = available_commands(handle)
-        && let Err(error) = notify(connection, handle, update)
-    {
-        tracing::debug!(%error, "failed to announce ACP commands");
-    }
-    let Some(mut changes) = changes else {
-        return;
-    };
-    let handle = handle.clone();
-    let connection = connection.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = handle.lifecycle.cancelled() => break,
-                result = changes.changed() => if result.is_err() { break; },
-            }
-            // An empty update removes previously advertised remote commands.
-            let update = available_commands(&handle).unwrap_or_else(|| {
-                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(Vec::new()))
-            });
-            if notify(&connection, &handle, update).is_err() {
-                break;
-            }
-        }
-    });
 }
 
 /// Flatten ACP prompt blocks into the user turn bonsai runs. Only text and
@@ -145,11 +77,14 @@ pub(crate) async fn run(
     connection: Connection,
     prompt: String,
 ) -> Result<PromptResponse, Error> {
+    // A competing prompt must not clear cancellation or consume updates from
+    // this turn. Pin the runtime until the last projected event is sent.
+    let _operation = handle.begin_operation()?;
     handle.cancelled.store(false, Ordering::Release);
     // Subscribe before admitting the message so no event of this run is missed.
     let (_, mut events) = handle.controller.subscribe().await.map_err(internal)?;
     let request = uuid::Uuid::now_v7().to_string();
-    let command = admit(&handle, &request, &prompt).await?;
+    let command = admit_idle(&handle.controller, handle.id, &request, &prompt).await?;
     if command.state != "accepted" {
         return Err(internal(anyhow::anyhow!(
             "Message was not accepted ({})",
@@ -157,6 +92,11 @@ pub(crate) async fn run(
         )));
     }
     let run = command.run_id;
+    if handle.cancelled.load(Ordering::Acquire) {
+        // Cancellation may have arrived after subscribing but before the
+        // worker was admitted, when there was nothing to interrupt.
+        let _ = handle.controller.interrupt_run(handle.id, Some(&run)).await;
+    }
     let mut projector = Projector::new(&handle.display_root);
     let state = loop {
         let event = match events.recv().await {
@@ -248,26 +188,28 @@ fn finish_open_tools(
 
 /// The previous run publishes its terminal lifecycle a moment before its
 /// worker task finishes; tolerate that window instead of failing the prompt.
-async fn admit(
-    handle: &Handle,
+pub(crate) async fn admit_idle(
+    controller: &crate::server::controller::Controller,
+    id: crate::storage::SessionId,
     request: &str,
     prompt: &str,
 ) -> Result<crate::storage::ServerCommand, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        match handle.controller.message(handle.id, request, prompt).await {
+        use crate::server::controller::{MessageIntent, SessionBusy};
+        match controller
+            .admit_message(id, request, prompt, MessageIntent::IdleOnly, Vec::new())
+            .await
+        {
             Ok(command) => return Ok(command),
-            Err(error)
-                if error.to_string() == "Session is busy"
-                    && tokio::time::Instant::now() < deadline =>
-            {
+            Err(error) if error.is::<SessionBusy>() => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::new(
+                        ErrorCode::INVALID_REQUEST,
+                        "A prompt is already running in this session",
+                    ));
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            Err(error) if error.to_string() == "Session is busy" => {
-                return Err(Error::new(
-                    ErrorCode::INVALID_REQUEST,
-                    "A prompt is already running in this session",
-                ));
             }
             Err(error) => return Err(internal(error)),
         }

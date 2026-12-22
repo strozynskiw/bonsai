@@ -40,8 +40,8 @@ struct SchemaRecordingProvider {
 }
 
 #[async_trait]
-impl Provider for SchemaRecordingProvider {
-    async fn chat_stream(
+impl crate::provider::test_utils::ScriptedProvider for SchemaRecordingProvider {
+    async fn stream(
         &self,
         _messages: &[ChatCompletionRequestMessage],
         tools: &[ChatCompletionTool],
@@ -184,15 +184,16 @@ async fn parallel_or_bound_check_rejects_arguments_rewritten_after_planning() {
         (true, false, "retry so the batch can be replanned"),
         (false, true, "retry so the check can be replanned"),
     ] {
-        let mut rejections = ToolRejections::default();
+        let mut rejections = ToolDecisions::default();
         if bound {
             rejections.bound_verification_calls.insert("ready-1".into());
         }
-        let (_, output, status) = Agent::execute_single_tool_call(
+        let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
             ToolCallEnv {
+                mutation_scope: None,
                 background_wakes: None,
                 tool_registry: registry.clone(),
-                tool_rejections: rejections,
+                tool_decisions: &rejections,
                 sink: Arc::new(crate::output::StdoutSink),
                 cancellation_token: CancellationToken::new(),
                 hooks: hooks.clone(),
@@ -425,7 +426,7 @@ async fn rejected_verification_does_not_capture_git_or_run_filters() {
     )
     .unwrap();
     let tool_call = call("bash", r#"{"command":"cargo test"}"#);
-    let mut rejections = ToolRejections::default();
+    let mut rejections = ToolDecisions::default();
     rejections
         .repeated_failure
         .insert(tool_call.id.clone(), "blocked before execution".to_string());
@@ -467,11 +468,12 @@ async fn tool_runtime_budget_interrupts_a_stalled_tool() {
     let sink: SharedSink = Arc::new(crate::output::StdoutSink);
     let started = std::time::Instant::now();
 
-    let (_, output, status) = Agent::execute_single_tool_call(
+    let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
         ToolCallEnv {
+            mutation_scope: None,
             background_wakes: None,
             tool_registry: Arc::new(registry),
-            tool_rejections: ToolRejections::default(),
+            tool_decisions: &ToolDecisions::default(),
             sink,
             cancellation_token: CancellationToken::new(),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
@@ -505,11 +507,12 @@ async fn zero_duration_budget_wins_over_ready_tool_execution() {
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(ReadyTool));
 
-    let (_, output, status) = Agent::execute_single_tool_call(
+    let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
         ToolCallEnv {
+            mutation_scope: None,
             background_wakes: None,
             tool_registry: Arc::new(registry),
-            tool_rejections: ToolRejections::default(),
+            tool_decisions: &ToolDecisions::default(),
             sink: Arc::new(crate::output::StdoutSink),
             cancellation_token: CancellationToken::new(),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
@@ -606,36 +609,35 @@ fn completed_effect_uses_observed_delegation_effect() {
 
 #[test]
 fn delegated_effect_refinement_only_proves_a_lone_noop() {
-    let result = |id: &str| {
-        (
-            ToolCall {
-                id: id.to_string(),
-                name: "agent".to_string(),
-                arguments: r#"{"agent":"fixer","prompt":"fix"}"#.to_string(),
-            },
-            ToolOutput::TextWithUsage {
-                text: "done".to_string(),
-                status: crate::output::ToolExecutionStatus::Succeeded,
-                usage: UsageTotals::default(),
-                usage_turns: Vec::new(),
-                delegated_read_evidence: Vec::new(),
-                workspace_effect: crate::tool::ToolWorkspaceEffect::Unscoped,
-            },
-            crate::output::ToolExecutionStatus::Succeeded,
-        )
+    let result = |id: &str| ToolCallResult {
+        call: ToolCall {
+            id: id.to_string(),
+            name: "agent".to_string(),
+            arguments: r#"{"agent":"fixer","prompt":"fix"}"#.to_string(),
+        },
+        output: ToolOutput::TextWithUsage {
+            text: "done".to_string(),
+            status: crate::output::ToolExecutionStatus::Succeeded,
+            usage: UsageTotals::default(),
+            usage_turns: Vec::new(),
+            delegated_read_evidence: Vec::new(),
+            workspace_effect: crate::tool::ToolWorkspaceEffect::Unscoped,
+        },
+        status: crate::output::ToolExecutionStatus::Succeeded,
+        targets: MutationTargets::default(),
     };
 
     let mut noop = vec![result("noop")];
     refine_delegated_workspace_effects(&mut noop, Some(&[]));
     assert_eq!(
-        noop[0].1.workspace_effect(),
+        noop[0].output.workspace_effect(),
         Some(&crate::tool::ToolWorkspaceEffect::NoMutation)
     );
 
     let mut changed = vec![result("changed")];
     refine_delegated_workspace_effects(&mut changed, Some(&["src/lib.rs".to_string()]));
     assert_eq!(
-        changed[0].1.workspace_effect(),
+        changed[0].output.workspace_effect(),
         Some(&crate::tool::ToolWorkspaceEffect::WindowMutation(vec![
             "src/lib.rs".to_string()
         ])),
@@ -644,10 +646,61 @@ fn delegated_effect_refinement_only_proves_a_lone_noop() {
 
     let mut batched_noops = vec![result("first"), result("second")];
     refine_delegated_workspace_effects(&mut batched_noops, Some(&[]));
-    assert!(batched_noops.iter().all(|(_, output, _)| matches!(
-        output.workspace_effect(),
-        Some(crate::tool::ToolWorkspaceEffect::Unscoped)
-    )));
+    assert!(
+        batched_noops
+            .iter()
+            .all(|ToolCallResult { output, .. }| matches!(
+                output.workspace_effect(),
+                Some(crate::tool::ToolWorkspaceEffect::Unscoped)
+            ))
+    );
+}
+
+#[tokio::test]
+async fn redirected_mutation_scopes_review_and_diagnostics_and_rejects_unchecked_dirs() {
+    let fixture = crate::tool::test_utils::TestFixture::new();
+    for file in ["a.rs", "b.rs", "nested/c.rs"] {
+        fixture.create_file(file, "fn main() {}");
+    }
+    let mut agent = Agent::new(
+        Box::new(SchemaRecordingProvider {
+            tools: Default::default(),
+            failure: None,
+        }),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ToolRegistry::new()),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let scope = tools::MutationScope {
+        root: fixture.project_root.clone(),
+        hub: None,
+    };
+    let original = call("edit", r#"{"path":"a.rs"}"#);
+    let targets =
+        tools::mutation_targets(&original, &serde_json::json!({"path":"b.rs"}), Some(&scope))
+            .await
+            .unwrap();
+    agent.lsp_hub = Some(Arc::new(LspHub::new(fixture.project_root.clone())));
+    assert_eq!(
+        agent.project_relative_mutation_paths(&targets.paths),
+        ["b.rs"]
+    );
+    assert_eq!(
+        agent.resolve_rust_mutation_paths(&original.id, &targets.paths),
+        [fixture.project_root.join("b.rs").canonicalize().unwrap()]
+    );
+    assert!(
+        tools::mutation_targets(
+            &original,
+            &serde_json::json!({"path":"nested/c.rs"}),
+            Some(&scope)
+        )
+        .await
+        .is_err()
+    );
 }
 
 #[test]
@@ -666,6 +719,11 @@ fn mutation_paths_extracts_every_apply_patch_target() {
     paths.sort();
     // Add → target, Update+Move → destination, Delete → omitted.
     assert_eq!(paths, vec!["src/model.rs", "src/root.rs"]);
+    let changed = crate::tool::patch_target_paths(&serde_json::json!({"input":patch}));
+    assert_eq!(
+        changed,
+        ["src/model.rs", "src/lib.rs", "src/root.rs", "gone.rs"]
+    );
 }
 
 fn is_reject(action: Option<RepeatedInspectionAction>) -> bool {
@@ -1560,7 +1618,7 @@ fn read_storm_guard_decays_when_path_is_not_seen() {
 #[test]
 fn read_storm_rejection_only_blocks_the_stormed_target() {
     let stormed = HashSet::from(["read src/tool/agent.rs".to_string()]);
-    let rejections = ToolRejections {
+    let rejections = ToolDecisions {
         read_storm: Some(stormed),
         ..Default::default()
     };
@@ -1919,13 +1977,14 @@ async fn only_resolver_selected_calls_are_rewritten_and_labelled() {
     let registry = Arc::new(registry);
     let mut results = Vec::new();
     for call in calls {
-        let (_, output, status) = Agent::execute_single_tool_call(
+        let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
             ToolCallEnv {
+                mutation_scope: None,
                 background_wakes: None,
                 tool_registry: registry.clone(),
-                tool_rejections: ToolRejections {
+                tool_decisions: &ToolDecisions {
                     auto_background: selected.clone(),
-                    ..ToolRejections::default()
+                    ..ToolDecisions::default()
                 },
                 sink: Arc::new(crate::output::StdoutSink),
                 cancellation_token: CancellationToken::new(),

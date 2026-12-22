@@ -88,15 +88,19 @@ impl Agent {
     /// message (plus a trailing image message) pushed into history.
     pub(super) async fn apply_tool_result(
         &mut self,
-        tool_call: ToolCall,
-        result: ToolOutput,
-        status: crate::output::ToolExecutionStatus,
+        completed: ToolCallResult,
         sink: &SharedSink,
         mut batch: ToolResultBatchContext<'_>,
     ) -> Result<()> {
-        let success = status.is_success();
-        self.record_tool_result_effects(&tool_call, &result, status, &mut batch)
+        self.record_tool_result_effects(&completed, &mut batch)
             .await;
+        let ToolCallResult {
+            call: tool_call,
+            output: result,
+            status,
+            ..
+        } = completed;
+        let success = status.is_success();
         let rendered_summary = result.rendered_summary().to_string();
         let model_content =
             self.admit_tool_result_content(&tool_call, &result, success, rendered_summary, sink);
@@ -154,11 +158,16 @@ impl Agent {
     /// typed workspace effect fed into verification and review.
     async fn record_tool_result_effects(
         &mut self,
-        tool_call: &ToolCall,
-        result: &ToolOutput,
-        status: crate::output::ToolExecutionStatus,
+        completed: &ToolCallResult,
         batch: &mut ToolResultBatchContext<'_>,
     ) {
+        let ToolCallResult {
+            call: tool_call,
+            output: result,
+            targets,
+            ..
+        } = completed;
+        let status = completed.status;
         let success = status.is_success();
         // Episode title signal: successful title-bearing tools are observed
         // here, before their result message is appended; resolution waits for
@@ -205,21 +214,27 @@ impl Agent {
                 .attach_tool_call(task_id, tool_call.id.clone())
                 .await;
         }
-        if success && is_mutation_tool(&tool_call.name) {
+        if matches!(result, ToolOutput::Unchanged(_)) {
+            return;
+        }
+        if success && !targets.paths.is_empty() {
             batch
                 .successful_rust_edits
-                .extend(self.resolve_rust_mutation_paths(tool_call).await);
-            self.rebaseline_read_evidence_for_mutation(tool_call).await;
+                .extend(self.resolve_rust_mutation_paths(&tool_call.id, &targets.paths));
+            self.rebaseline_read_evidence_for_mutation(&targets.paths)
+                .await;
         }
-        self.record_workspace_effect(tool_call, result, success);
+        self.record_workspace_effect(completed);
     }
 
-    fn record_workspace_effect(
-        &mut self,
-        tool_call: &ToolCall,
-        result: &ToolOutput,
-        success: bool,
-    ) {
+    fn record_workspace_effect(&mut self, completed: &ToolCallResult) {
+        let ToolCallResult {
+            call: tool_call,
+            output: result,
+            targets,
+            ..
+        } = completed;
+        let success = completed.status.is_success();
         // Feed one typed post-execution effect into verification and review.
         // A resolved read-only delegation and a write-capable delegation with
         // no observed delta are both `NoMutation`; a lone delegated snapshot
@@ -232,7 +247,7 @@ impl Agent {
         // review diff to the agent's own work.
         if success || result.workspace_effect().is_some() {
             let typed_paths = if is_mutation_tool(&tool_call.name) {
-                self.project_relative_mutation_paths(tool_call)
+                self.project_relative_mutation_paths(&targets.paths)
             } else {
                 Vec::new()
             };

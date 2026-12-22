@@ -271,4 +271,118 @@ requests.at(-1).resolve(page(0, 2));
 await closing;
 assert.equal(state.session.offset, 2, 'closing Review cancels its pending page');
 assert.equal(state.session.paging, '');
+// Compare logical rows rather than transient row keys. Absolute entry 1
+// expands into two different running tools with the same provider call ID.
+const activity = name => ({id:'reused', name, status:'running', arguments:'{}'});
+const textEntry = (type, text) => ({type, data:{text}});
+const followup = {type:'followup_message',data:{run_id:'r',request_id:'next',text:'next',state:'queued'}};
+const history = [
+  user('previous'),
+  {type:'execution_group',data:{tools:[activity('read'),activity('grep')]}},
+  followup,
+  textEntry('reasoning_summary', 'withdrawn'),
+  textEntry('assistant_message', 'partial'),
+];
+const snapshot = offset => applySnapshot(emptySession(7), {
+  state:'running',run_id:'r',attempt_start:3,offset,transcript:history.slice(offset),
+});
+const rowsOf = s => s.items.map(({kind,text,status,name,queued}) => [kind,text,status,name,queued]);
+{
+  const full = snapshot(0);
+  const paged = snapshot(4);
+  prependTranscript(paged, history.slice(0,4), 0);
+  for (const s of [full, paged]) {
+    assert.equal(s.running.size, 2);
+    assert.equal(s.tools.get('reused').name, 'grep');
+    assert.equal(s.attemptItems.size, 2);
+    assert.equal(s.followups.size, 1);
+    applyEvent(s,{kind:'attempt_discarded'});
+    applyEvent(s,{kind:'lifecycle',state:'idle'});
+    assert.equal(s.attemptStart, null);
+    assert.equal(s.running.size, 0);
+    assert.deepEqual(s.items.filter(item => item.kind === 'tool').map(item => item.status), ['interrupted','interrupted']);
+    assert.deepEqual(s.items.map(item => item.kind), ['user','tool','tool','user','retried']);
+  }
+  assert.deepEqual(rowsOf(full), rowsOf(paged));
+}
+{
+  const s = snapshot(4);
+  applyEvent(s,{kind:'followup_message',message:{...followup.data,state:'delivered'}});
+  prependTranscript(s,history.slice(0,4),0);
+  assert.equal(s.items.filter(item => item.requestId === 'next').length,1);
+  assert.equal(s.queuedFollowups.size,0);
+}
+
+for (const transition of ['idle','new attempt','another session']) {
+  state.followTail = false;
+  const s = state.session = snapshot(3);
+  state.updates.reset(s.items);
+  const loading = loadEarlier();
+  applyEvent(s,{kind:'attempt_discarded'});
+  applyEvent(s,{kind:'lifecycle',state:'idle'});
+  if (transition === 'new attempt') {
+    applyEvent(s,{kind:'lifecycle',state:'running',run_id:'r2'});
+    applyEvent(s,{kind:'attempt_started'});
+    applyEvent(s,{kind:'assistant_delta',text:'new'});
+  }
+  if (transition === 'another session') state.session = emptySession(8);
+  requests.at(-1).resolve({session_id:7,offset:0,transcript:history.slice(0,3)});
+  await loading;
+  if (transition === 'another session') {
+    assert.deepEqual(state.session.items, []);
+    assert.equal(s.offset, 3);
+    continue;
+  }
+  assert.equal(s.offset, 0);
+  assert.equal(s.items[0].text, 'previous');
+  assert.equal(s.running.size, 0);
+  assert.equal(s.items.some(item => item.text === 'withdrawn' || item.status === 'running'),false);
+  assert.deepEqual([...s.attemptItems].map(item => item.text),transition === 'idle' ? [] : ['new']);
+}
+// Retraction across the page boundary preserves non-text entries at
+// shifted indices. Only an authoritative snapshot knows their new offsets.
+{
+  state.followTail = false;
+  const s = state.session = applySnapshot(emptySession(7), {
+    state:'running',run_id:'r',attempt_start:1,offset:3,queued_followups:['next'],
+    transcript:[textEntry('assistant_message','partial')],
+  });
+  const pending = loadEarlier();
+  applyEvent(s,{kind:'attempt_discarded'});
+  assert.equal(s.needsSnapshot,true);
+  requests.at(-1).resolve({session_id:7,offset:0,transcript:[
+    user('previous'),textEntry('reasoning_summary','withdrawn'),followup,
+  ]});
+  await pending;
+  assert.equal(s.items.some(item => item.text === 'withdrawn'),false);
+  assert.equal(s.offset,3);
+  const next = state.session = applySnapshot(s, {
+    state:'running',run_id:'r',offset:0,queued_followups:['next'],transcript:[user('previous'),followup],
+  });
+  assert.equal(next.needsSnapshot,false);
+  assert.equal(next.followups.size,1);
+  assert.equal(next.queuedFollowups.size,1);
+}
+
+// A result for an unseen row invalidates an in-flight page, even after idle.
+{
+  state.followTail = false;
+  const s = state.session = applySnapshot(emptySession(7), {
+    state:'running',run_id:'r',offset:1,transcript:[user('later')],
+  });
+  const pending = loadEarlier();
+  const first = requests.at(-1);
+  const tool = activity('read');
+  applyEvent(s,{kind:'tool_result',id:tool.id,result:{status:'succeeded',preview:'done'}});
+  applyEvent(s,{kind:'lifecycle',state:'idle'});
+  first.resolve({session_id:7,offset:0,transcript:[{type:'tool_activity',data:tool}]});
+  await Promise.resolve();
+  assert.notEqual(requests.at(-1),first);
+  requests.at(-1).resolve({session_id:7,offset:0,transcript:[{type:'tool_activity',
+    data:{...tool,status:'succeeded',tool_result:{preview:'done'}}}]});
+  await pending;
+  assert.equal(s.items[0].status,'succeeded');
+  assert.equal(s.items[0].preview,'done');
+  assert.equal(s.running.size,0);
+}
 console.log('paging checks passed');

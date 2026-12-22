@@ -1,7 +1,6 @@
 //! Tool-batch orchestration and individual tool-call execution for the agent
 //! run loop.
 
-use super::settlement::ToolCallResult;
 use super::*;
 use futures::FutureExt;
 
@@ -17,10 +16,11 @@ fn verification_binding_arguments_changed(
 /// Everything a tool call needs besides the call itself. One value is built
 /// per batch and cloned per call, replacing a dozen positional parameters.
 #[derive(Clone)]
-pub(super) struct ToolCallEnv {
+pub(super) struct ToolCallEnv<'a> {
     pub(super) background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
     pub(super) tool_registry: Arc<ToolRegistry>,
-    pub(super) tool_rejections: ToolRejections,
+    pub(super) tool_decisions: &'a ToolDecisions,
+    pub(super) mutation_scope: Option<MutationScope>,
     pub(super) sink: SharedSink,
     pub(super) cancellation_token: CancellationToken,
     pub(super) delegation_cancellation: Option<CancellationToken>,
@@ -31,7 +31,15 @@ pub(super) struct ToolCallEnv {
     pub(super) timing: crate::timing::SharedTimingLedger,
 }
 
+/// A serialized mutation may be redirected within its preflighted scope.
+#[derive(Clone)]
+pub(super) struct MutationScope {
+    pub(super) root: PathBuf,
+    pub(super) hub: Option<Arc<LspHub>>,
+}
+
 struct PreparedTool {
+    targets: MutationTargets,
     tool: Arc<dyn crate::tool::Tool>,
     hook_name: String,
     args: serde_json::Value,
@@ -43,7 +51,7 @@ impl Agent {
     /// arguments, or execute it — in that order, each a guard clause rather
     /// than a further nesting level.
     pub(super) async fn execute_single_tool_call(
-        env: ToolCallEnv,
+        env: ToolCallEnv<'_>,
         tool_call: ToolCall,
         batch_is_parallel: bool,
     ) -> ToolCallResult {
@@ -57,9 +65,11 @@ impl Agent {
             _ = preparation.cancelled() => Err(Box::new(CallStop::interrupted().into_outcome())),
             prepared = Self::prepare_tool_execution(&env, &tool_call, batch_is_parallel) => prepared,
         };
+        let mut targets = MutationTargets::default();
         let (mut result, status) = match prepared {
             Err(outcome) => *outcome,
             Ok(PreparedTool {
+                targets: prepared_targets,
                 tool,
                 hook_name,
                 args,
@@ -90,13 +100,16 @@ impl Agent {
                     &tool_call,
                     env.max_tool_duration,
                     &tool_cancellation,
-                    &env.tool_rejections,
+                    env.tool_decisions,
                 )
                 .await;
                 tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => {},
                     () = run_post_tool_hook(&env.hooks, &env.sink, &hook_name, &mut result) => {},
+                }
+                if status.is_success() {
+                    targets = prepared_targets;
                 }
                 (result, status)
             }
@@ -109,23 +122,28 @@ impl Agent {
         // `ToolOutput::sanitize_for_context`).
         result.sanitize_for_context();
 
-        (tool_call, result, status)
+        ToolCallResult {
+            call: tool_call,
+            output: result,
+            status,
+            targets,
+        }
     }
 
     async fn prepare_tool_execution(
-        env: &ToolCallEnv,
+        env: &ToolCallEnv<'_>,
         tool_call: &ToolCall,
         batch_is_parallel: bool,
     ) -> std::result::Result<PreparedTool, Box<(ToolOutput, crate::output::ToolExecutionStatus)>>
     {
         let ToolCallEnv {
             tool_registry,
-            tool_rejections,
+            tool_decisions,
             sink,
             hooks,
             ..
         } = env;
-        if let Some(outcome) = Self::precomputed_outcome(tool_call, tool_rejections) {
+        if let Some(outcome) = Self::precomputed_outcome(tool_call, tool_decisions) {
             return Err(Box::new(outcome));
         }
         let Some(tool) = tool_registry.get(&tool_call.name) else {
@@ -143,20 +161,17 @@ impl Agent {
             effect_policy = ?effect_policy,
             "executing tool under declared effect contract"
         );
-        let mut args =
-            match parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments) {
-                Ok(args) => args,
-                Err(message) => {
-                    return Err(Box::new((
+        let mut args = match tool_decisions.reads.get(&tool_call.id) {
+            Some(ReadPlan::Delta { arguments, .. }) => arguments.clone(),
+            _ => parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments)
+                .map_err(|message| {
+                    Box::new((
                         ToolOutput::Text(message),
                         crate::output::ToolExecutionStatus::Failed,
-                    )));
-                }
-            };
-        if let Some(delta) = tool_rejections.precomputed_read_delta.get(&tool_call.id) {
-            args = delta.arguments.clone();
-        }
-        if tool_rejections.auto_background.contains(&tool_call.id)
+                    ))
+                })?,
+        };
+        if tool_decisions.auto_background.contains(&tool_call.id)
             && let Some(object) = args.as_object_mut()
         {
             object.insert(
@@ -173,7 +188,7 @@ impl Agent {
             &hook_name,
             args,
             batch_is_parallel,
-            tool_rejections,
+            tool_decisions,
         )
         .await
         {
@@ -192,7 +207,11 @@ impl Agent {
                 crate::output::ToolExecutionStatus::Skipped,
             )));
         }
+        let targets = mutation_targets(tool_call, &args, env.mutation_scope.as_ref())
+            .await
+            .map_err(|stop| Box::new(stop.into_outcome()))?;
         Ok(PreparedTool {
+            targets,
             tool,
             hook_name,
             args,
@@ -201,13 +220,13 @@ impl Agent {
 
     fn precomputed_outcome(
         tool_call: &ToolCall,
-        tool_rejections: &ToolRejections,
+        tool_decisions: &ToolDecisions,
     ) -> Option<(ToolOutput, crate::output::ToolExecutionStatus)> {
         // Loop/policy guards reject the model turn, not filesystem I/O.
         // Resolve them before compact read reuse; otherwise an already
         // covered read silently becomes another successful pointer and the
         // model can keep spending turns past the storm boundary forever.
-        if let Some(message) = tool_rejections.message_for(tool_call) {
+        if let Some(message) = tool_decisions.message_for(tool_call) {
             return Some((
                 ToolOutput::Text(message),
                 // Policy rejected the call before the tool ran. Keep that
@@ -217,12 +236,17 @@ impl Agent {
                 crate::output::ToolExecutionStatus::Skipped,
             ));
         }
-        if let Some(reuse) = tool_rejections.precomputed_read.get(&tool_call.id) {
+        if let Some(ReadPlan::Reuse {
+            pointer,
+            target_call_ids,
+            requested_chars,
+        }) = tool_decisions.reads.get(&tool_call.id)
+        {
             return Some((
                 ToolOutput::ReadReuse {
-                    text: reuse.pointer.clone(),
-                    target_call_ids: reuse.target_call_ids.clone(),
-                    requested_chars: reuse.requested_chars,
+                    text: pointer.clone(),
+                    target_call_ids: target_call_ids.clone(),
+                    requested_chars: *requested_chars,
                 },
                 crate::output::ToolExecutionStatus::Succeeded,
             ));
@@ -237,7 +261,7 @@ impl Agent {
         tool_call: &ToolCall,
         max_tool_duration: Option<Duration>,
         tool_cancellation: &CancellationToken,
-        tool_rejections: &ToolRejections,
+        tool_decisions: &ToolDecisions,
     ) -> (ToolOutput, crate::output::ToolExecutionStatus) {
         #[cfg(unix)]
         observe_rewind_effect(tool.as_ref(), &args);
@@ -254,7 +278,7 @@ impl Agent {
         {
             Err(stop) => stop.into_outcome(),
             Ok(Ok(result)) => {
-                let result = reshape_precomputed_result(result, &tool_call.id, tool_rejections);
+                let result = reshape_precomputed_result(result, &tool_call.id, tool_decisions);
                 let status = result.execution_status();
                 (result, status)
             }
@@ -271,10 +295,60 @@ impl Agent {
     }
 }
 
+pub(super) async fn mutation_targets(
+    call: &ToolCall,
+    args: &serde_json::Value,
+    scope: Option<&MutationScope>,
+) -> Result<MutationTargets, CallStop> {
+    let paths = match call.name.as_str() {
+        "apply_patch" => crate::tool::patch_target_paths(args),
+        "write" | "edit" => path_arg(args).map(str::to_owned).into_iter().collect(),
+        _ => return Ok(MutationTargets::default()),
+    };
+    let requested = scoped_instruction_paths(call);
+    let mut targets = MutationTargets {
+        paths,
+        diagnostics: None,
+    };
+    if requested == targets.paths {
+        return Ok(targets);
+    }
+
+    // Only the original directories have had their scoped instructions
+    // admitted. A different scope requires a new turn before writing.
+    let replan = || CallStop {
+        message: "Mutation targets changed outside preflight coverage. Retry with the effective \
+                  paths so steering and diagnostics can be checked."
+            .to_owned(),
+        status: crate::output::ToolExecutionStatus::Skipped,
+    };
+    let scope = scope.ok_or_else(replan)?;
+    let checked = requested
+        .iter()
+        .filter_map(|path| scoped_target_dir(&scope.root, path))
+        .collect::<HashSet<_>>();
+    if targets
+        .paths
+        .iter()
+        .any(|path| scoped_target_dir(&scope.root, path).is_none_or(|dir| !checked.contains(&dir)))
+    {
+        return Err(replan());
+    }
+    if let Some(hub) = &scope.hub {
+        let baseline = Agent::diagnostic_baseline_for_paths(hub, &targets.paths)
+            .await.map_err(|err| CallStop {
+                message: format!("Cannot refresh diagnostics for rewritten targets: {err}. Retry with the effective paths."),
+                status: crate::output::ToolExecutionStatus::Skipped,
+            })?;
+        targets.diagnostics = Some(Box::new(baseline));
+    }
+    Ok(targets)
+}
+
 /// A call that ends before or instead of a normal execution: the text the
 /// model sees and the status it is reported with.
 #[derive(Debug)]
-struct CallStop {
+pub(super) struct CallStop {
     message: String,
     status: crate::output::ToolExecutionStatus,
 }
@@ -326,7 +400,7 @@ async fn run_pre_tool_hook(
     hook_name: &str,
     args: serde_json::Value,
     batch_is_parallel: bool,
-    tool_rejections: &ToolRejections,
+    tool_decisions: &ToolDecisions,
 ) -> std::result::Result<serde_json::Value, CallStop> {
     #[cfg(unix)]
     if crate::recovery::rewind::journal_is_active() && !hooks.hook_names().is_empty() {
@@ -352,7 +426,7 @@ async fn run_pre_tool_hook(
         }),
         crate::hooks::HookDecision::ModifyArgs { args: rewritten } => {
             if (batch_is_parallel && rewritten != args)
-                || (tool_rejections
+                || (tool_decisions
                     .bound_verification_calls
                     .contains(&tool_call.id)
                     && verification_binding_arguments_changed(&args, &rewritten))
@@ -435,20 +509,26 @@ async fn within_runtime_budget(
 fn reshape_precomputed_result(
     mut result: ToolOutput,
     tool_call_id: &str,
-    tool_rejections: &ToolRejections,
+    tool_decisions: &ToolDecisions,
 ) -> ToolOutput {
-    if let Some(delta) = tool_rejections.precomputed_read_delta.get(tool_call_id) {
+    if let Some(ReadPlan::Delta {
+        prefix,
+        target_call_ids,
+        avoided_chars,
+        ..
+    }) = tool_decisions.reads.get(tool_call_id)
+    {
         result = match result {
             ToolOutput::Read { text, evidence } => ToolOutput::ReadDelta {
-                text: format!("{}\n{}", delta.prefix, text),
+                text: format!("{}\n{}", prefix, text),
                 evidence,
-                target_call_ids: delta.target_call_ids.clone(),
-                avoided_chars: delta.avoided_chars,
+                target_call_ids: target_call_ids.clone(),
+                avoided_chars: *avoided_chars,
             },
             other => other,
         };
     }
-    if tool_rejections.auto_background.contains(tool_call_id)
+    if tool_decisions.auto_background.contains(tool_call_id)
         && let ToolOutput::BackgroundTaskStarted { message, .. } = &mut result
     {
         *message =
@@ -482,8 +562,8 @@ async fn run_post_tool_hook(
         .await;
     emit_hook_warnings(sink, &post_outcome.warnings);
     // Non-veto: folded into the result as framed untrusted data, never a
-    // system message. Preserve delegated usage/effect metadata on
-    // `TextWithUsage`; every other variant collapses to `Text` (and e.g. loses
+    // system message. Preserve delegated usage and explicit no-op results.
+    // Other non-image variants collapse to `Text` (and e.g. lose
     // `Command`'s separate stdout/stderr) so a formerly `Trusted` result
     // cannot carry a post-hook note through trusted-context promotion in
     // `apply_tool_result`.
@@ -491,7 +571,7 @@ async fn run_post_tool_hook(
         && !matches!(result, ToolOutput::Image { .. })
     {
         let framed = crate::tool::wrap_untrusted_content("hook:PostToolUse", &text);
-        if let ToolOutput::TextWithUsage { text, .. } = result {
+        if let ToolOutput::TextWithUsage { text, .. } | ToolOutput::Unchanged(text) = result {
             text.push_str("\n\n");
             text.push_str(&framed);
         } else {

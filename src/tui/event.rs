@@ -21,16 +21,32 @@ pub enum Focus {
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::commands::inventory::ProviderOption;
 use crate::interaction::QuestionOption;
 use crate::output::ToolCallStart;
 use crate::provider::ReasoningSelection;
 use crate::storage::SavedPlanId;
-use crate::tui::pickers::{ModelOption, ProviderOption};
+use crate::tui::pickers::ModelOption;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmissionSource {
     Composer,
     Queue,
+}
+
+/// Routing is fixed before a budget confirmation. The slash-command
+/// label can differ from both the resolved prompt and its summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSubmission {
+    pub route: SubmissionRoute,
+    pub content: crate::tui::app::ComposerSubmission,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmissionRoute {
+    Composer(String),
+    CustomPrompt,
+    Queue(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,8 +84,7 @@ pub enum PickerModal {
         cursor: usize,
     },
     BudgetWarning {
-        source: SubmissionSource,
-        submission: Box<crate::tui::app::ComposerSubmission>,
+        submission: Box<ResolvedSubmission>,
         usage: crate::run_budget::SessionBudgetUsage,
         cursor: usize,
     },
@@ -99,7 +114,7 @@ pub enum ManagerModal {
     ProviderManager {
         /// First visible row, reconciled against the rendered height.
         offset: std::cell::Cell<usize>,
-        rows: Vec<crate::tui::provider_manager::ProviderManagerRow>,
+        rows: Vec<crate::commands::inventory::ProviderEntry>,
         filter: String,
         searching: bool,
         cursor: usize,
@@ -776,6 +791,16 @@ pub struct ProviderRunSelection {
     pub reasoning: ReasoningSelection,
 }
 
+impl From<&crate::session::SessionStore> for ProviderRunSelection {
+    fn from(store: &crate::session::SessionStore) -> Self {
+        Self {
+            provider: store.provider_label().to_owned(),
+            model: store.current_session().model.clone(),
+            reasoning: store.current_session().reasoning,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     AssistantDelta(String),
@@ -947,6 +972,11 @@ pub enum RunEvent {
     /// mirrors so the composer meta line names the model actually serving the
     /// run.
     PersonaModelApplied(Box<ProviderRunSelection>),
+    /// The selection is durable even if the command's waiter was cancelled.
+    ModelCommitted {
+        session_id: crate::storage::SessionId,
+        selection: Box<ProviderRunSelection>,
+    },
 }
 
 /// Command results and changes to the shared catalog or task list.
@@ -1061,12 +1091,8 @@ impl UiError {
 #[derive(Debug, Clone)]
 pub enum CommandOutcomeEvent {
     Applied {
-        /// Generation tag for command-style spawns that run outside
-        /// `TaskController`. `Some(g)` means "apply only while the app's command
-        /// generation is still `g`" — cancelling bumps the generation so a late
-        /// result is dropped as stale. `None` is not generation-guarded (e.g.
-        /// `TaskController`-routed slash commands, cancelled by aborting the
-        /// task handle).
+        /// A canceled command can finish after its replacement starts. Tag
+        /// asynchronous results with the generation active at dispatch.
         generation: Option<u64>,
         clear_transcript: bool,
         messages: Vec<CommandOutputEvent>,
@@ -1075,6 +1101,23 @@ pub enum CommandOutcomeEvent {
         quit: bool,
         open_modal: Option<ModalKind>,
     },
+}
+
+impl CommandOutcomeEvent {
+    pub(in crate::tui) fn failed(generation: u64, text: String) -> Self {
+        Self::Applied {
+            generation: Some(generation),
+            clear_transcript: false,
+            messages: vec![CommandOutputEvent {
+                kind: CommandOutputKind::Error,
+                text,
+            }],
+            provider: None,
+            context_report: None,
+            quit: false,
+            open_modal: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

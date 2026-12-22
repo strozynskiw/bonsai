@@ -291,51 +291,66 @@ pub(crate) async fn collect_standalone(
         .map(|storage| storage.home_dir().to_path_buf())
         .or_else(|| discovered_paths.map(|paths| paths.home_dir().to_path_buf()))
         .unwrap_or_else(|| PathBuf::from(".bonsai"));
-    let trusted = trusted_project(storage.as_ref(), project_root).await;
+    let report =
+        collect_from_storage(project_root, network_mode, storage.as_ref(), &home_dir).await;
+    if let Some(storage) = storage {
+        storage.close().await;
+    }
+    report
+}
+
+async fn collect_from_storage(
+    project_root: &Path,
+    network_mode: DoctorNetworkMode,
+    storage: Option<&Storage>,
+    home_dir: &Path,
+) -> DoctorReport {
+    let admitted_root = admitted_project_root(storage, project_root).await;
+    let trusted = admitted_root.is_some();
     let config = if trusted {
-        crate::config::load(project_root, &home_dir)
+        crate::config::load(project_root, home_dir)
     } else {
-        crate::config::load_without_project_config(project_root, &home_dir)
+        crate::config::load_without_project_config(project_root, home_dir)
     };
-    let disabled = crate::mcp::disabled::try_disabled_servers(project_root, &home_dir, trusted)
+    let disabled = crate::mcp::disabled::try_disabled_servers(project_root, home_dir, trusted)
         .unwrap_or_else(|error| {
             tracing::warn!("MCP probes deferred: {error:#}");
             config.mcp_servers.keys().cloned().collect()
         });
 
     let catalog_result =
-        crate::model_catalog::load_catalog_from_home_and_project(&home_dir, Some(project_root));
+        crate::model_catalog::load_catalog_from_home_and_project(home_dir, admitted_root);
     let catalog_loaded_cleanly = catalog_result.is_ok();
     let catalog = catalog_result
         .ok()
         .or_else(|| ModelCatalog::load_builtin().ok());
     let registry = catalog.as_ref().map(ProviderRegistry::from_catalog);
-    let session_store = diagnostic_session(storage.as_ref(), catalog.as_ref()).await;
+    let session_store = diagnostic_session(storage, catalog.as_ref()).await;
     let sandbox = CommandSandbox::from_config(
         crate::sandbox::detect_backend(),
         project_root,
         &config.sandbox,
     );
-    let credential_persistence = doctor_credentials(storage.as_ref()).await;
+    let credential_persistence = doctor_credentials(storage).await;
     let (mcp_reachability, release_status) = if network_mode == DoctorNetworkMode::Online {
         let mcp = crate::mcp::probe_configured_reachability(
             &config,
             &disabled,
             &sandbox,
             project_root,
-            crate::session::CredentialStore::with_home(&home_dir),
+            crate::session::CredentialStore::with_home(home_dir),
             credential_persistence,
         );
         let release = crate::release::check();
         let (mcp, release) = tokio::join!(mcp, release);
-        let release = crate::update::refine_release_status(release, &home_dir).await;
+        let release = crate::update::refine_release_status(release, home_dir).await;
         (Some(mcp), Some(release))
     } else {
         (None, None)
     };
-    let report = collect(DoctorContext {
+    collect(DoctorContext {
         project_root,
-        storage: storage.as_ref(),
+        storage,
         catalog: catalog.as_ref(),
         catalog_loaded_cleanly,
         config: &config,
@@ -347,14 +362,9 @@ pub(crate) async fn collect_standalone(
         mcp_reachability: mcp_reachability.as_ref(),
         release_status: release_status.as_ref(),
     })
-    .await;
-
-    drop(session_store);
-    if let Some(storage) = &storage {
-        storage.close().await;
-    }
-    report
+    .await
 }
+
 async fn diagnostic_session(
     storage: Option<&Storage>,
     catalog: Option<&ModelCatalog>,
@@ -363,17 +373,18 @@ async fn diagnostic_session(
         .await
         .ok()
 }
-async fn trusted_project(storage: Option<&Storage>, project_root: &Path) -> bool {
-    match storage {
-        Some(storage) => match storage.ensure_project(project_root).await {
-            Ok(id) => crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), id)
-                .await
-                .is_ok_and(|gate| gate.state() == crate::workspace_trust::WorkspaceTrust::Trusted),
-            Err(_) => false,
-        },
-        None => false,
-    }
+async fn admitted_project_root<'a>(
+    storage: Option<&Storage>,
+    project_root: &'a Path,
+) -> Option<&'a Path> {
+    let storage = storage?;
+    let id = storage.ensure_project(project_root).await.ok()?;
+    crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), id)
+        .await
+        .ok()?
+        .admitted_project_root(project_root)
 }
+
 async fn doctor_credentials(storage: Option<&Storage>) -> crate::session::CredentialPersistence {
     match storage {
         Some(storage) => storage
@@ -1118,6 +1129,71 @@ fn is_executable_file(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn standalone_catalog_obeys_workspace_trust() -> anyhow::Result<()> {
+        use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
+
+        fn provider(id: &str) -> String {
+            format!(
+                r#"[[connections]]
+id = "{id}"
+display_name = "{id}"
+auth = "optional-api-key"
+transport = "openai-chat"
+default_base_url = "http://localhost:11434/v1"
+"#
+            )
+        }
+        let builtin_count = ModelCatalog::load_builtin()?.connections().len();
+        for user in [false, true] {
+            let fixture = crate::storage::test_utils::TestStorage::new().await;
+            let storage = &fixture.storage;
+            let home = storage.home_dir();
+            let project = tempfile::tempdir()?;
+            let root = project.path();
+            let gate =
+                WorkspaceTrustGate::load(storage.clone(), storage.ensure_project(root).await?)
+                    .await?;
+            let project_dir = root.join(".bonsai/providers");
+            std::fs::create_dir_all(&project_dir)?;
+            let file = project_dir.join("fixture.toml");
+            if user {
+                std::fs::create_dir_all(home.join("providers"))?;
+                std::fs::write(home.join("providers/user.toml"), provider("user-only"))?;
+            }
+            let check = || async {
+                let report =
+                    collect_from_storage(root, DoctorNetworkMode::Offline, Some(storage), home)
+                        .await;
+                report
+                    .checks
+                    .into_iter()
+                    .find(|c| c.id == "model_catalog")
+                    .unwrap()
+            };
+            let baseline = check().await;
+            let count = builtin_count + usize::from(user);
+            assert_eq!(
+                baseline.summary,
+                format!("Loaded {count} provider connections.")
+            );
+            std::fs::write(&file, provider("project-only"))?;
+            assert_eq!(check().await, baseline);
+            gate.set_state(WorkspaceTrust::Restricted).await?;
+            std::fs::write(&file, "[[connections")?;
+            assert_eq!(check().await, baseline);
+            gate.set_state(WorkspaceTrust::Trusted).await?;
+            assert_eq!(check().await.status, DoctorStatus::Fail);
+            std::fs::write(&file, provider("project-only"))?;
+            assert_eq!(
+                check().await.summary,
+                format!("Loaded {} provider connections.", count + 1)
+            );
+            assert!(admitted_project_root(None, root).await.is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn slash_request_parser_accepts_options_in_either_order_and_is_strict() {

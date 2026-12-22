@@ -124,6 +124,7 @@ pub struct OpenAiCompatibleProvider {
     model: String,
     base_url: String,
     api_key: String,
+    auth_header: Option<Box<str>>,
     endpoint_path: String,
     output_limit: Option<u32>,
     reasoning: crate::provider::ReasoningSelection,
@@ -171,14 +172,13 @@ impl OpenAiCompatibleProvider {
         &self,
         serialized_body: Vec<u8>,
     ) -> crate::provider::ProviderResult<reqwest::RequestBuilder> {
-        let mut builder = self
+        let request = self
             .http
             .post(self.chat_completions_url())
             .header("Content-Type", "application/json")
             .body(serialized_body);
-        if !self.api_key.trim().is_empty() {
-            builder = builder.header("Authorization", format!("Bearer {}", self.api_key));
-        }
+        let mut builder =
+            super::auth::with_openai_key(request, &self.api_key, self.auth_header.as_deref())?;
         // OpenCode Go requires a stable conversation identifier for routing and
         // prompt-cache affinity. The persisted cache key remains stable across
         // provider rebuilds and session resumes, unlike a per-request UUID.
@@ -333,6 +333,11 @@ impl OpenAiCompatibleProvider {
         self.http = reqwest::Client::new();
         self
     }
+    pub(super) fn with_auth_header(mut self, name: Option<Box<str>>) -> Self {
+        self.auth_header = name;
+        self
+    }
+
     pub(crate) fn with_api_key_policy(
         provider_id: impl Into<String>,
         session: &ProviderSession,
@@ -372,6 +377,7 @@ impl OpenAiCompatibleProvider {
             model,
             base_url,
             api_key,
+            auth_header: None,
             endpoint_path,
             output_limit: target.output_limit,
             reasoning: target.reasoning,
@@ -1484,42 +1490,6 @@ impl Provider for OpenAiCompatibleProvider {
 
     fn take_last_request_diagnostics(&self) -> Option<ProviderRequestDiagnostics> {
         ProviderRequestDiagnostics::take(&self.last_request_diagnostics)
-    }
-
-    async fn chat_stream(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_options(
-            messages,
-            tools,
-            crate::provider::ProviderRequestOptions::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
-    }
-
-    async fn chat_stream_with_options(
-        &self,
-        messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        options: crate::provider::ProviderRequestOptions,
-        cancellation_token: CancellationToken,
-        sink: SharedSink,
-    ) -> crate::provider::ProviderResult<StreamedResponse> {
-        self.chat_stream_with_context(
-            messages,
-            tools,
-            options,
-            &crate::provider::ProviderRequestContext::default(),
-            cancellation_token,
-            sink,
-        )
-        .await
     }
 
     async fn chat_stream_with_context(

@@ -849,7 +849,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if has_other_tool && let Some(lease) = &self.agent.goal_run_lease {
             lease.invalidate_completion_claim();
         }
-        let tool_rejections = self.evaluate_tool_guards(&response, has_other_tool).await?;
+        let tool_decisions = self.evaluate_tool_guards(&response, has_other_tool).await?;
 
         self.agent
             .push_model_response_message(build_assistant_message(&response)?, response_id);
@@ -861,7 +861,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             .execute_tool_calls(
                 &response.tool_calls,
                 &self.tool_registry,
-                tool_rejections,
+                tool_decisions,
                 &self.sink,
                 self.cancellation_token.clone(),
                 QueuedMessageState {
@@ -942,24 +942,12 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         &mut self,
         response: &StreamedResponse,
         has_other_tool: bool,
-    ) -> Result<ToolRejections> {
+    ) -> Result<ToolDecisions> {
         let guards = self.resolve_turn_guards(response).await?;
         self.record_inspection_declaration(response);
-        let read_records = if response
-            .tool_calls
-            .iter()
-            .any(|call| matches!(call.name.as_str(), "read" | "read_region"))
-        {
-            self.agent.read_evidence_snapshot()
-        } else {
-            Vec::new()
-        };
-        let precomputed_read = self
+        let reads = self
             .agent
-            .preexecution_read_reuses(&response.tool_calls, &read_records);
-        let precomputed_read_delta = self
-            .agent
-            .preexecution_read_deltas(&response.tool_calls, &read_records);
+            .plan_reads(&response.tool_calls, &self.tool_registry);
         let auto_background = self
             .agent
             .auto_background_verification_calls(&response.tool_calls);
@@ -977,16 +965,15 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             }
         }
 
-        Ok(ToolRejections {
-            precomputed_read,
-            precomputed_read_delta,
+        Ok(ToolDecisions {
+            reads,
             auto_background,
             finalization,
             ..guards
         })
     }
 
-    async fn resolve_turn_guards(&mut self, response: &StreamedResponse) -> Result<ToolRejections> {
+    async fn resolve_turn_guards(&mut self, response: &StreamedResponse) -> Result<ToolDecisions> {
         let policies = &mut self.state.policies;
         let session_title_action = policies.session_title.action_for(&response.tool_calls);
         let session_title_rejection =
@@ -1024,7 +1011,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             repeated_failure_action,
             response,
         )?;
-        Ok(ToolRejections {
+        Ok(ToolDecisions {
             session_title: session_title_rejection.unwrap_or_default(),
 
             planning_research: planning_research_rejection,
@@ -1033,7 +1020,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             read_storm: read_storm_rejection,
             repeated_failure: repeated_failure_rejection.unwrap_or_default(),
 
-            ..ToolRejections::default()
+            ..ToolDecisions::default()
         })
     }
 
@@ -1089,7 +1076,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             return;
         }
         let (classification, dependency_reason) = inspection_declaration(&response.content);
-        if let Some(turn) = self.agent.usage.usage_turns.last_mut() {
+        if let Some(turn) = self.agent.usage.turns_mut().last_mut() {
             turn.inspection_batch = Some(InspectionBatchDiagnostics {
                 emitted_calls: response.tool_calls.len(),
                 planned_widths: Vec::new(),
@@ -1144,7 +1131,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if implementation_stall.made_progress {
             self.state.policies.empty_response_nudges = 0;
         }
-        if self.agent.goal_run_id.is_some()
+        if self.agent.goal_run_lease.is_some()
             && !tool_execution.reset_loop_guards
             && self
                 .state
@@ -1204,8 +1191,8 @@ mod tests {
 
         struct FinishedProvider;
         #[async_trait::async_trait]
-        impl crate::provider::Provider for FinishedProvider {
-            async fn chat_stream(
+        impl crate::provider::test_utils::ScriptedProvider for FinishedProvider {
+            async fn stream(
                 &self,
                 _messages: &[ChatCompletionRequestMessage],
                 _tools: &[async_openai::types::chat::ChatCompletionTool],
@@ -1283,8 +1270,8 @@ mod tests {
         struct UnusedProvider;
 
         #[async_trait::async_trait]
-        impl crate::provider::Provider for UnusedProvider {
-            async fn chat_stream(
+        impl crate::provider::test_utils::ScriptedProvider for UnusedProvider {
+            async fn stream(
                 &self,
                 _messages: &[ChatCompletionRequestMessage],
                 _tools: &[async_openai::types::chat::ChatCompletionTool],

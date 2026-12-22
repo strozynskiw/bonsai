@@ -283,15 +283,12 @@ impl Agent {
             todo_store: None,
             completion: CompletionGuardState::default(),
             goal: crate::goal::GoalService::default(),
-            goal_run_id: None,
             goal_run_lease: None,
             active_run_tool_schema: None,
-            defer_goal_finalization: false,
             finalization: FinalizationState::default(),
             messages: Vec::new(),
             budget,
             context_gc_trigger_percent: builder.context_gc_trigger_percent,
-            cached_models: Vec::new(),
             transcript_logger: TranscriptLogger::from_env().map(Arc::new),
             checkpoint_logger: (builder.execution_lane.kind == ExecutionLaneKind::Parent)
                 .then(CheckpointLogger::from_env)

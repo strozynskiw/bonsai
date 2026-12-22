@@ -7,12 +7,15 @@
 //! dispatch loop is blocked while a handler runs and `session/cancel` must
 //! still get through mid-turn.
 
+mod commands;
 pub(crate) mod external;
 mod mcp;
 mod permission;
 pub(crate) mod projection;
 mod session;
 mod turn;
+#[cfg(test)]
+pub(crate) use turn::admit_idle;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -154,7 +157,7 @@ async fn create_session(
             // The client learns the session id from the
             // response, so the command list follows it.
             if responder.respond_with_result(Ok(response)).is_ok() {
-                turn::announce_commands(&cx, &handle);
+                handle.menu.announce(&cx);
             }
         }
         Err(error) => {
@@ -194,7 +197,7 @@ async fn load_session(
     match loaded {
         Ok((response, handle)) => {
             if responder.respond_with_result(Ok(response)).is_ok() {
-                turn::announce_commands(&cx, &handle);
+                handle.menu.announce(&cx);
             }
         }
         Err(error) => {

@@ -106,6 +106,7 @@ fn tool_context_result(output: &ToolOutput) -> ToolContextResult {
             truncation: truncation.clone(),
         },
         ToolOutput::Text(_)
+        | ToolOutput::Unchanged(_)
         | ToolOutput::Read { .. }
         | ToolOutput::ReadReuse { .. }
         | ToolOutput::ReadDelta { .. }

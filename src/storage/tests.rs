@@ -3,7 +3,7 @@ use crate::permissions::Permission;
 use crate::protocol::ToolCallTiming;
 use crate::provider::{EstimateConfidence, ReasoningEffort, TokenCounterKind};
 use crate::session::{CredentialSource, CredentialStore};
-use crate::storage::test_utils::TestStorage;
+use crate::storage::test_utils::{TestStorage, usage_turn};
 use crate::tool::read_evidence::{
     InspectionEventRecord, InspectionOutcome, InspectionReason, ReadAdmissionMetadata,
     ReadEvidenceRecord, ReadProvenance,
@@ -2449,95 +2449,6 @@ async fn compaction_events_ledger_is_append_only_and_byte_stable() {
         .unwrap();
     assert_eq!(snapshot.compaction_events, events);
 }
-
-fn usage_turn(
-    seq: usize,
-    status: crate::agent::UsageTurnStatus,
-    rewrite_kind: crate::agent::ContextRewriteKind,
-) -> crate::agent::UsageTurn {
-    crate::agent::UsageTurn {
-        seq,
-        lane_kind: crate::agent::ExecutionLaneKind::Parent,
-        lane_id: "parent-42".to_string(),
-        lane_seq: seq,
-        parent_tool_call_id: Some(format!("call-{seq}")),
-        launch_group_id: Some("group-1".to_string()),
-        status,
-        finish_reason: Some(crate::provider::FinishReason::Stop),
-        reasoning_chars: seq * 100,
-        provider_attempts: vec![crate::agent::ProviderAttemptReport {
-            attempt: 1,
-            outcome: crate::agent::ProviderAttemptOutcome::Completed,
-            latency_ms: 250,
-            assistant_chars: 80,
-            reasoning_chars: 20,
-            finish_reason: Some(crate::provider::FinishReason::Stop),
-            error_class: None,
-            backoff_ms: None,
-            prompt_tokens: Some(1_000),
-            completion_tokens: Some(200),
-            cache_read_input_tokens: Some(800),
-            cache_creation_input_tokens: Some(0),
-            cache_measured_input_tokens: Some(1_000),
-        }],
-        // Real values so the roundtrip proves per-turn attribution survives
-        // the DELETE+INSERT snapshot rewrite.
-        provider_id: Some("anthropic".to_string()),
-        model: Some(format!("model-{seq}")),
-        effective_reasoning: Some(crate::provider::ReasoningSelection::BudgetTokens(
-            8_192 + seq as u32,
-        )),
-        prompt_tokens: (status != crate::agent::UsageTurnStatus::Missing).then_some(1_000),
-        completion_tokens: (status != crate::agent::UsageTurnStatus::Missing).then_some(200),
-        cache_read_input_tokens: Some(400),
-        cache_creation_input_tokens: Some(50),
-        cache_measured_input_tokens: Some(1_000),
-        turn_cost_micros: Some(123),
-        no_cache_cost_micros: Some(456),
-        estimated_prompt_tokens: Some(1_100),
-        estimate_source: Some(TokenCounterKind::Heuristic),
-        estimate_confidence: Some(EstimateConfidence::Low),
-        tool_schema_tokens: Some(75),
-        tool_schema_hash: Some(format!("schema{seq:0>10}")),
-        tool_schema_names: vec!["read".to_string(), "bash".to_string()],
-        request_body_bytes: Some(4_096 + seq),
-        request_body_hash: Some(format!("request{seq:0>9}")),
-        cache_mechanism: Some("prompt_cache_key".to_string()),
-        cache_route_fingerprint: Some("route1234567890".to_string()),
-        expected_cacheable_percent: Some(81),
-        actual_cache_read_percent: Some(40),
-        local_reusable_prefix_tokens: Some(850),
-        local_reusable_prefix_percent: Some(77),
-        cacheable_prefix_tokens: Some(900),
-        volatile_tail_tokens: Some(200),
-        context_window_tokens: Some(128_000),
-        rewrite_kind,
-        rewrite_saved_tokens: Some(8_500),
-        episode_seq: None,
-        // Distinct per-turn timestamps so the roundtrip proves they are not
-        // collapsed to a shared flush time.
-        created_at_ms: 1_700_000_000_000 + seq as i64 * 1_000,
-        latency_ms: Some(3_000 + seq as u64),
-        ttft_ms: Some(500 + seq as u64),
-        prefix_hash: Some(format!("prefix{seq:0>10}")),
-        inspection_executed: seq,
-        inspection_reused: seq + 1,
-        inspection_rejected: seq + 2,
-        inspection_returned_chars: 1_000 + seq,
-        inspection_avoided_chars: 2_000 + seq,
-        delegated_parent_overlap: seq % 2,
-        inspection_batch: Some(crate::agent::InspectionBatchDiagnostics {
-            emitted_calls: 1,
-            planned_widths: vec![1],
-            actual_widths: vec![1],
-            classification: crate::agent::InspectionBatchClass::Dependent,
-            dependency_reason: Some("previous search identified the target".to_string()),
-            singleton_streak: seq,
-            advisory_emitted: seq == 3,
-        }),
-    }
-}
-
 #[tokio::test]
 async fn usage_turns_snapshot_roundtrips() {
     let fixture = TestStorage::new().await;
@@ -2588,10 +2499,9 @@ async fn usage_turns_snapshot_roundtrips() {
         .unwrap()
         .unwrap();
     assert_eq!(reloaded.usage_turns, turns);
-    let report = crate::agent::UsageTurnReport::from(&turns[0]);
-    assert_eq!(report.to_usage_turn(), turns[0]);
+    let report = &turns[0];
     assert_eq!(
-        serde_json::to_value(&report).unwrap()["effective_reasoning"],
+        serde_json::to_value(report).unwrap()["effective_reasoning"],
         serde_json::json!("budget:8193")
     );
     let created: Vec<i64> = reloaded
@@ -3906,20 +3816,6 @@ async fn usage_dashboard_aggregates_across_sessions() {
     );
 }
 
-/// The TUI flush maps `UsageTurn` → `UsageTurnReport` → `to_usage_turn` before
-/// persisting, so a field dropped by that projection is silently erased on the
-/// next DELETE+INSERT snapshot. Lock the full round-trip down.
-#[test]
-fn usage_turn_report_projection_roundtrips() {
-    let turn = usage_turn(
-        1,
-        crate::agent::UsageTurnStatus::Reported,
-        crate::agent::ContextRewriteKind::Gc,
-    );
-    let report = crate::context_view::UsageTurnReport::from(&turn);
-    assert_eq!(report.to_usage_turn(), turn);
-}
-
 #[tokio::test]
 async fn batched_session_snapshot_rolls_back_on_error() {
     let fixture = TestStorage::new().await;
@@ -4245,6 +4141,7 @@ async fn session_run_selection_is_persisted() {
         .unwrap();
 
     let summary = storage.session_summary(session_id).await.unwrap().unwrap();
+    assert_eq!(summary.kind, SessionKind::Task);
     assert_eq!(summary.provider_id, "anthropic");
     assert_eq!(summary.model, "claude-sonnet-4-5");
     assert_eq!(

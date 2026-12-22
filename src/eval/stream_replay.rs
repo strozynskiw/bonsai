@@ -228,27 +228,6 @@ impl Provider for ReplayProvider {
     fn reasoning(&self) -> ReasoningSelection {
         ReasoningSelection::Off
     }
-    async fn chat_stream(
-        &self,
-        m: &[ChatCompletionRequestMessage],
-        t: &[ChatCompletionTool],
-        cancel: CancellationToken,
-        sink: SharedSink,
-    ) -> ProviderResult<StreamedResponse> {
-        self.chat_stream_with_context(m, t, Default::default(), &Default::default(), cancel, sink)
-            .await
-    }
-    async fn chat_stream_with_options(
-        &self,
-        m: &[ChatCompletionRequestMessage],
-        t: &[ChatCompletionTool],
-        o: ProviderRequestOptions,
-        cancel: CancellationToken,
-        sink: SharedSink,
-    ) -> ProviderResult<StreamedResponse> {
-        self.chat_stream_with_context(m, t, o, &Default::default(), cancel, sink)
-            .await
-    }
     async fn chat_stream_with_context(
         &self,
         m: &[ChatCompletionRequestMessage],

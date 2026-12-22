@@ -5,8 +5,8 @@ use async_openai::types::chat::ChatCompletionRequestMessage;
 use tokio_util::sync::CancellationToken;
 
 use crate::model_catalog::ConnectionId;
+use crate::protocol::wait::WaitReason;
 use crate::provider::{EstimateConfidence, InputCacheUsage, TokenCounterKind};
-use crate::storage::SessionId;
 
 /// An image attached to a user turn, already encoded and ready to become an
 /// image content part. `base64` is the STANDARD-encoded image bytes and `mime`
@@ -84,28 +84,6 @@ pub enum AgentRunResult {
     },
     Interrupted(String),
     Waiting(WaitReason),
-}
-
-/// Nonterminal reason an agent released its foreground task slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WaitReason {
-    Subagents(Vec<String>),
-    /// Waiting for another live session to finish its current run.
-    Peer(PeerWait),
-    /// Waiting for one versioned process-local background task or PTY update.
-    BackgroundWork(crate::background_wake::BackgroundWorkWait),
-    /// The coding agent confirmed a fresh planning continuation. Before
-    /// switching persona, the TUI protects any non-empty canvas in the saved
-    /// plan library and clears the working canvas. Failure leaves the coding
-    /// persona and canvas untouched.
-    StartNewPlan,
-}
-
-/// Exact one-shot peer wait whose done notice may resume a parked turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PeerWait {
-    pub session_id: SessionId,
-    pub subscription_id: i64,
 }
 
 /// Origin and trust class of a message injected into model context.
@@ -592,8 +570,21 @@ pub struct InspectionBatchDiagnostics {
     pub advisory_emitted: bool,
 }
 
+fn serialize_optional_reasoning<S>(
+    reasoning: &Option<crate::provider::ReasoningSelection>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match reasoning {
+        Some(reasoning) => serializer.serialize_some(&reasoning.label()),
+        None => serializer.serialize_none(),
+    }
+}
+
 /// Persisted usage/cache diagnostics for one provider response.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct UsageTurn {
     pub(crate) seq: usize,
     pub(crate) lane_kind: ExecutionLaneKind,
@@ -612,6 +603,7 @@ pub struct UsageTurn {
     pub(crate) model: Option<String>,
     /// Reasoning setting that governed this exact provider request. `None` is
     /// reserved for rows persisted before per-turn reasoning attribution.
+    #[serde(serialize_with = "serialize_optional_reasoning")]
     pub(crate) effective_reasoning: Option<crate::provider::ReasoningSelection>,
     pub(crate) prompt_tokens: Option<u64>,
     pub(crate) completion_tokens: Option<u64>,

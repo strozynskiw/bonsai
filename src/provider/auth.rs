@@ -4,6 +4,39 @@ use serde::{Deserialize, Serialize};
 use crate::provider::{AuthRequirement, ProviderMetadata};
 use crate::session::{CredentialPersistence, ProviderSession};
 
+/// OpenAI-compatible discovery and chat use exactly the same header policy.
+/// An empty optional key omits authentication. Required-key checks remain
+/// with the calling transport.
+pub(super) fn with_openai_key(
+    request: reqwest::RequestBuilder,
+    key: &str,
+    override_name: Option<&str>,
+) -> super::ProviderResult<reqwest::RequestBuilder> {
+    use reqwest::header::{HeaderName, HeaderValue};
+    let name = override_name
+        .map(|name| HeaderName::from_bytes(name.as_bytes()))
+        .transpose()
+        .map_err(|error| {
+            super::ProviderFailure::configuration(format!(
+                "Invalid OpenAI-compatible auth_header name: {error}"
+            ))
+        })?;
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(request);
+    }
+    match name {
+        None => Ok(request.bearer_auth(key)),
+        Some(name) => {
+            let mut value = HeaderValue::from_str(key).map_err(|_| {
+                super::ProviderFailure::configuration("Invalid API key header value")
+            })?;
+            value.set_sensitive(true);
+            Ok(request.header(name, value))
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum AuthInput {
     FromEnv,
