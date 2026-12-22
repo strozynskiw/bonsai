@@ -538,6 +538,10 @@ export function createConsole({
             }
           } else if (message.event === 'event') {
             applyEvent(state.session, data);
+            if (state.session.needsSnapshot) {
+              lastEventId = null;
+              break;
+            }
             if (data.kind === 'lifecycle') refreshSessions().catch(() => {});
           } else if (message.event === 'reset') {
             // The cursor cannot continue: reconnect without it for a fresh snapshot.
@@ -1194,13 +1198,15 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
   async function loadEarlier() {
     const s = state.session;
-    if (!s?.offset || s.paging === 'loading') return;
+    if (!s?.offset || s.needsSnapshot || s.paging === 'loading') return;
+    const version = s.pageVersion;
     const reviewing = state.reviewing;
     if (!reviewing) state.followTail = false;
     s.paging = 'loading';
     schedule();
-    const limit = Math.min(100, s.offset);
-    const start = s.offset - limit;
+    const end = s.offset;
+    const limit = Math.min(100, end);
+    const start = end - limit;
     let page;
     try {
       page = await state.api.session(s.id, start, limit);
@@ -1208,9 +1214,13 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
       // The inline retry control handles both failed and incomplete pages.
     }
     s.paging = '';
-    if (state.session !== s) return;
+    if (state.session !== s || s.needsSnapshot) return;
     if (reviewing ? !state.reviewing : state.followTail || !box.clientHeight) return schedule();
-    if (page?.session_id !== s.id || page.offset !== start || page.transcript?.length !== limit) {
+    // A tool outside the viewport finished while this older page was in
+    // flight. Read the updated durable entry before settling running rows.
+    if (s.pageVersion !== version) return loadEarlier();
+    if (page?.session_id !== s.id || page.offset !== start || !Array.isArray(page.transcript)
+        || page.transcript.length !== limit) {
       s.paging = 'failed';
       return schedule();
     }
