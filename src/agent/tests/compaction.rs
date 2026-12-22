@@ -726,6 +726,7 @@ async fn compaction_carries_forward_summary_sources_and_prunes_omitted_controls(
 
 #[tokio::test]
 async fn manual_compaction_preview_does_not_mutate_or_call_provider() {
+    crate::agent::work_counts::take_candidates();
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![]);
     let requests = provider.requests();
@@ -755,6 +756,50 @@ async fn manual_compaction_preview_does_not_mutate_or_call_provider() {
     assert!(report.messages_omitted > 0);
     assert_eq!(agent.context_messages(), before.as_slice());
     assert!(requests.lock().await.is_empty());
+    assert_eq!(crate::agent::work_counts::take_candidates(), [1, 1, 0]);
+}
+
+#[tokio::test]
+async fn preview_rejects_misaligned_retained_source_before_building_an_archive() {
+    crate::agent::work_counts::take_candidates();
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![]);
+    let requests = provider.requests();
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .build()
+    .unwrap();
+    for index in 0..25 {
+        agent.push_user_message_raw(&compaction_history_message(index));
+    }
+    let before = agent.context_messages().to_vec();
+    let ids = agent.message_ids.clone();
+    let retained = ids.last().unwrap().clone();
+    agent
+        .summary_sources
+        .insert(retained.clone(), vec![test_user_message("original")]);
+    agent
+        .native_source_response_bindings
+        .insert(retained, Vec::new());
+    let sources = agent.summary_sources.clone();
+    let error = agent
+        .compact_context(
+            CompactionRequest::manual(true, CancellationToken::new()).with_target_tokens(1),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("provenance"), "{error:#}");
+    assert_eq!(agent.context_messages(), before.as_slice());
+    assert_eq!(agent.message_ids, ids);
+    assert_eq!(agent.summary_sources, sources);
+    assert!(agent.compaction_events.is_empty());
+    assert!(requests.lock().await.is_empty());
+    assert_eq!(crate::agent::work_counts::take_candidates(), [1, 1, 0]);
 }
 
 #[tokio::test]
@@ -885,6 +930,7 @@ async fn automatic_compaction_cancellation_returns_interrupted_without_mutation(
 
 #[tokio::test]
 async fn cancelled_manual_compaction_leaves_context_unchanged() {
+    crate::agent::work_counts::take_candidates();
     let fixture = TestFixture::new();
     let mut agent = Agent::new(
         MockProvider::empty(),
@@ -909,6 +955,7 @@ async fn cancelled_manual_compaction_leaves_context_unchanged() {
 
     assert!(format!("{err:#}").contains("cancelled"));
     assert_eq!(agent.context_messages(), before.as_slice());
+    assert_eq!(crate::agent::work_counts::take_candidates(), [0, 0, 0]);
 }
 
 #[tokio::test]
@@ -3414,6 +3461,7 @@ async fn rolling_summary_updates_a_prior_summary_instead_of_resummarizing() {
 
 #[tokio::test]
 async fn repeated_compaction_rolls_forward_live_summary_and_restores_all_originals() {
+    crate::agent::work_counts::take_candidates();
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![
         Ok(StreamedResponse {
@@ -3436,6 +3484,7 @@ async fn repeated_compaction_rolls_forward_live_summary_and_restores_all_origina
     .build()
     .unwrap();
     let mut originals = agent.context_messages().to_vec();
+    let response_id = crate::provider::ResponseId::new();
     for phase in 0..2 {
         for index in 0..25 {
             let message = test_user_message(&format!(
@@ -3444,6 +3493,11 @@ async fn repeated_compaction_rolls_forward_live_summary_and_restores_all_origina
             ));
             originals.push(message.clone());
             agent.push_message(message);
+            if phase == 0 && index == 2 {
+                let reply: ChatCompletionRequestMessage = serde_json::from_value(serde_json::json!({"role":"assistant","content":"Response with native provenance."})).unwrap();
+                originals.push(reply.clone());
+                agent.push_model_response_message(reply, response_id.clone());
+            }
         }
         agent
             .compact_context(
@@ -3475,10 +3529,24 @@ async fn repeated_compaction_rolls_forward_live_summary_and_restores_all_origina
         agent.apply_context_control_action(&summary_id, ContextControlAction::RestoreSummarySource)
     );
     assert_eq!(agent.context_messages(), originals);
+    let native = agent.native_replay_snapshot();
+    native
+        .validate(&agent.messages, &agent.message_ids, &agent.summary_sources)
+        .unwrap();
+    let index = originals
+        .iter()
+        .position(|row| matches!(row, ChatCompletionRequestMessage::Assistant(_)))
+        .unwrap();
+    assert_eq!(
+        native.live_bindings.get(&agent.message_ids[index]),
+        Some(&response_id)
+    );
+    assert_eq!(crate::agent::work_counts::take_candidates(), [4, 4, 2]);
 }
 
 #[tokio::test]
 async fn oversized_generated_summary_falls_back_without_growing_context() {
+    crate::agent::work_counts::take_candidates();
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![Ok(StreamedResponse {
         content: "excessive summary ".repeat(5_000),
@@ -3508,6 +3576,7 @@ async fn oversized_generated_summary_falls_back_without_growing_context() {
     assert!(report.after_tokens < report.before_tokens);
     assert_eq!(requests.lock().await.len(), 1);
     assert_eq!(agent.compaction_events().len(), 1);
+    assert_eq!(crate::agent::work_counts::take_candidates(), [2, 2, 1]);
 }
 
 #[tokio::test]

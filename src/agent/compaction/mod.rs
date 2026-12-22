@@ -487,7 +487,14 @@ impl Agent {
             before_messages,
             after_messages: candidate.messages.len(),
         };
-        self.commit_compaction(candidate, summary_source, framing, &request, &tool_schema)
+        self.commit_compaction(
+            candidate,
+            &draft,
+            summary_source,
+            framing,
+            &request,
+            &tool_schema,
+        )
     }
 
     async fn preview_compaction(
@@ -542,6 +549,7 @@ impl Agent {
     fn commit_compaction(
         &mut self,
         candidate: CompactionCandidate,
+        draft: &CompactionDraft,
         summary_source: CompactionSummarySource,
         framing: CompactionFraming,
         request: &CompactionRequest,
@@ -556,7 +564,11 @@ impl Agent {
         let repack = candidate
             .summary_repacked
             .then(|| self.repack_telemetry(&candidate, event_seq, request.mode, tool_schema));
-        self.install_compaction_candidate(candidate);
+        let archive = self.restore_archive(&candidate.restore, draft)?;
+        if request.cancellation_token.is_cancelled() {
+            return Err(CompactionCancelled.into());
+        }
+        self.install_compaction_candidate(candidate, archive);
         self.compaction_events.push(compaction_event(
             event_seq,
             before_tokens,
@@ -750,13 +762,17 @@ impl Agent {
 
     /// Replace the live context with a compaction candidate and drop every
     /// cached estimate of the old one.
-    fn install_compaction_candidate(&mut self, candidate: CompactionCandidate) {
+    fn install_compaction_candidate(
+        &mut self,
+        candidate: CompactionCandidate,
+        archive: RestoreArchive,
+    ) {
         self.messages = candidate.messages;
         self.message_ids = candidate.message_ids;
         self.context_controls = candidate.controls;
-        self.summary_sources = candidate.summary_sources;
-        self.summary_source_stable_ids = candidate.summary_source_stable_ids;
-        self.native_source_response_bindings = candidate.native_source_response_bindings;
+        self.summary_sources = archive.sources;
+        self.summary_source_stable_ids = archive.stable_ids;
+        self.native_source_response_bindings = archive.bindings;
         self.prune_native_response_bindings();
         self.caches.last_prompt_estimate = None;
         self.caches.last_sent_prompt_estimate = None;

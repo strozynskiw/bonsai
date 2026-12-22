@@ -2159,6 +2159,7 @@ mod work_counts {
     use std::cell::Cell;
     thread_local! {
         static READS: Cell<[usize; 3]> = const { Cell::new([0;3]) };
+        static COMPACTION: Cell<[usize; 3]> = const { Cell::new([0;3]) };
     }
     pub(super) fn read(intervals: usize, coverage: usize, copies: usize) {
         let [a, b, c] = READS.get();
@@ -2166,5 +2167,12 @@ mod work_counts {
     }
     pub(super) fn take_reads() -> [usize; 3] {
         READS.take()
+    }
+    pub(super) fn candidate(scores: usize, sets: usize, archives: usize) {
+        let [a, b, c] = COMPACTION.get();
+        COMPACTION.set([a + scores, b + sets, c + archives]);
+    }
+    pub(super) fn take_candidates() -> [usize; 3] {
+        COMPACTION.take()
     }
 }
