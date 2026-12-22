@@ -18,6 +18,7 @@ mod attention;
 #[path = "../../src/server/desktop_trust.rs"]
 mod desktop_trust;
 mod engine;
+mod json_file;
 mod preferences;
 mod projects;
 mod recent;
@@ -413,7 +414,9 @@ fn remember_open(app: &AppHandle) {
             .collect::<Vec<_>>()
     };
     paths.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
-    Recent::save_open(&dir, paths.into_iter().map(|(_, p)| p).collect());
+    if let Err(error) = Recent::save_open(&dir, paths.into_iter().map(|(_, p)| p).collect()) {
+        eprintln!("bonsai-desktop: could not remember open projects: {error:#}");
+    }
 }
 
 fn activate(app: &AppHandle, label: &str) -> bool {

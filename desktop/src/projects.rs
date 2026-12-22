@@ -339,8 +339,12 @@ pub(crate) async fn projects(
             let path = own.path.clone();
             drop(open);
             let dir = app.path().app_config_dir().map_err(|_| CLOSED)?;
-            app.run_on_main_thread(move || Recent::remember_chat(&dir, path, id))
-                .map_err(|_| CLOSED)?;
+            app.run_on_main_thread(move || {
+                if let Err(error) = Recent::remember_chat(&dir, path, id) {
+                    eprintln!("bonsai-desktop: could not remember selected chat: {error:#}");
+                }
+            })
+            .map_err(|_| CLOSED)?;
         }
         Event::List { revision } => {
             let current = shell.revision.load(Ordering::Relaxed);
