@@ -57,6 +57,7 @@ mod agent_run;
 mod command_task;
 
 struct TuiExecution {
+    retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
     agent: Arc<tokio::sync::Mutex<Agent>>,
     sink: SharedSink,
     persona: crate::agent::ActivePersona,
@@ -381,6 +382,7 @@ impl TaskController {
     fn spawn_agent_task<F, Fut>(
         &mut self,
         agent_persona: crate::agent::ActivePersona,
+        retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
         queued_messages: Vec<QueuedUserMessage>,
         task_run_intent: TaskRunIntent,
         completion: Option<CompletionRunContext>,
@@ -422,6 +424,7 @@ impl TaskController {
             budget: self.session_runtime_budget.clone(),
             persona_model_deps: self.persona_model_deps.clone(),
             persona: agent_persona.clone(),
+            retry_model,
             intent: task_run_intent,
             completion,
             task_run_id: active_task_run_id.clone(),
@@ -446,6 +449,7 @@ impl TaskController {
 
     fn spawn_execution(&mut self, execution: TuiExecution) -> Result<(), UiError> {
         let TuiExecution {
+            retry_model,
             agent,
             sink,
             persona,
@@ -460,6 +464,7 @@ impl TaskController {
         };
         self.spawn_agent_task(
             persona,
+            retry_model,
             queued_messages,
             intent,
             Some(completion),
@@ -497,6 +502,7 @@ impl TaskController {
     ) -> Result<(), UiError> {
         let task_goal = prompt.clone();
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -518,6 +524,7 @@ impl TaskController {
     ) -> Result<(), UiError> {
         let task_goal = workflow.prompt.clone();
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -535,9 +542,11 @@ impl TaskController {
         agent: Arc<tokio::sync::Mutex<Agent>>,
         sink: SharedSink,
         persona: crate::agent::ActivePersona,
+        retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
     ) -> Result<(), UiError> {
         let request = ExecutionRequest::new(ExecutionInput::Retry).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -572,6 +581,7 @@ impl TaskController {
     ) -> Result<(), UiError> {
         let request = ExecutionRequest::new(ExecutionInput::Continue).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -603,6 +613,7 @@ impl TaskController {
         let request =
             ExecutionRequest::new(ExecutionInput::Prompt(input)).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -650,6 +661,7 @@ impl TaskController {
             format!("Implement plan: {}", plan.title)
         };
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -735,6 +747,7 @@ impl TaskController {
             .map_err(|err| UiError::new("Review setup failed", format!("{err:#}")))?;
 
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Quiet,
             agent,
             sink,
@@ -758,6 +771,7 @@ impl TaskController {
         let persona = crate::agent::ActivePersona::Builtin(mode);
         let request = ExecutionRequest::new(ExecutionInput::Continue).with_persona(persona.clone());
         self.spawn_execution(TuiExecution {
+            retry_model: None,
             context_update: ContextUpdate::Emit,
             agent,
             sink,
@@ -1769,6 +1783,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Implement issue 138".to_string()),
                 None,
@@ -1874,6 +1889,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Keep one deterministic shutdown writer".to_string()),
                 None,
@@ -1927,6 +1943,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Call provider".to_string()),
                 None,
@@ -1968,6 +1985,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 None,
@@ -2017,6 +2035,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
@@ -2070,6 +2089,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
@@ -2122,6 +2142,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
@@ -2156,6 +2177,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
@@ -2205,6 +2227,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::ContinueActive,
                 Some(completion),
@@ -2283,6 +2306,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Budget-limited task".to_string()),
                 None,
@@ -2351,6 +2375,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Crashing task".to_string()),
                 Some(completion),
@@ -2425,6 +2450,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Failing task".to_string()),
                 Some(completion),
@@ -2501,6 +2527,7 @@ mod tests {
         tasks
             .spawn_agent_task(
                 crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
                 Vec::new(),
                 TaskRunIntent::Start("Compute-limited task".to_string()),
                 None,

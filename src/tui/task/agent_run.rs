@@ -56,6 +56,7 @@ pub(super) struct AgentRunJob<F> {
     pub(super) budget: Option<SessionRuntimeBudget>,
     pub(super) persona_model_deps: Option<PersonaModelDeps>,
     pub(super) persona: crate::agent::ActivePersona,
+    pub(super) retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
     pub(super) intent: TaskRunIntent,
     pub(super) completion: Option<CompletionRunContext>,
     /// Published as soon as the task row exists, so the controller can report
@@ -93,6 +94,7 @@ where
             budget,
             persona_model_deps,
             persona,
+            retry_model,
             intent,
             completion,
             task_run_id,
@@ -107,8 +109,12 @@ where
             completion,
         };
         context
-            .select_model(persona_model_deps.as_ref(), &persona)
-            .await;
+            .select_model(
+                persona_model_deps.as_ref(),
+                &persona,
+                retry_model.as_deref(),
+            )
+            .await?;
         let mut admitted = context
             .admit(intent, cancellation.clone(), &task_run_id)
             .await?;

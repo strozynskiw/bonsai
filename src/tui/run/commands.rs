@@ -1510,21 +1510,19 @@ pub(in crate::tui) async fn run_build_profile(
     .await
 }
 
-pub(in crate::tui::run) struct RetryCommandDeps<'a> {
+pub(in crate::tui::run) struct RetryCommandDeps {
     pub(in crate::tui::run) agent: Arc<Mutex<Agent>>,
     pub(in crate::tui::run) sink: SharedSink,
     pub(in crate::tui::run) session_store: Arc<Mutex<SessionStore>>,
     pub(in crate::tui::run) registry: Arc<ProviderRegistry>,
     pub(in crate::tui::run) model_catalog: Arc<ModelCatalog>,
-    pub(in crate::tui::run) storage: &'a Storage,
-    pub(in crate::tui::run) session_id: SessionId,
 }
 
 pub(in crate::tui::run) async fn retry_last_turn(
     input: &str,
     app: &mut AppState,
     tasks: &mut TaskController,
-    deps: RetryCommandDeps<'_>,
+    deps: RetryCommandDeps,
 ) -> bool {
     let request = match crate::commands::retry::parse_retry_command(input) {
         Ok(request) => request,
@@ -1545,29 +1543,29 @@ pub(in crate::tui::run) async fn retry_last_turn(
         return false;
     }
 
-    if let Some(shortcut) = request.model_shortcut {
-        let switched = switch_retry_model(shortcut, &deps).await;
-        let selection = match switched {
-            Ok(selection) => selection,
-            Err(message) => {
-                push_command_message(app, CommandOutputKind::Error, &message);
-                return false;
-            }
+    let retry_model = if let Some(key) = request.model_shortcut {
+        let session = deps.session_store.lock().await;
+        let Some(selection) = crate::model_role::resolve_model_shortcut(
+            &deps.registry,
+            &session,
+            Some(&deps.model_catalog),
+            key,
+        ) else {
+            push_command_message(
+                app,
+                CommandOutputKind::Error,
+                &format!(
+                    "No model shortcut is assigned to {}. Open /model, focus the Reasoning pane, and press {} on a model to assign it.",
+                    key.as_command(),
+                    key.as_char()
+                ),
+            );
+            return false;
         };
-        app.provider = selection.provider.clone();
-        app.model = selection.model.clone();
-        app.reasoning = selection.reasoning;
-        app.refresh_agent_mirrors(&*deps.agent.lock().await);
-        push_transient_notice(
-            app,
-            &format!(
-                "Retry model set to {} ({}, reasoning: {}).",
-                selection.model,
-                shortcut.as_command(),
-                selection.reasoning
-            ),
-        );
-    }
+        Some(Box::new(selection))
+    } else {
+        None
+    };
 
     app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
     app.reduce(AppAction::Core(CoreAction::SetTaskState(
@@ -1579,7 +1577,7 @@ pub(in crate::tui::run) async fn retry_last_turn(
     ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &deps.agent).await;
     let persona = app.persona.active_persona.clone();
-    if let Err(err) = tasks.start_agent_retry(deps.agent, deps.sink, persona) {
+    if let Err(err) = tasks.start_agent_retry(deps.agent, deps.sink, persona, retry_model) {
         app.reduce(AppAction::Core(CoreAction::Runtime(
             RuntimeEvent::TaskPanicked(err),
         )));
@@ -1588,105 +1586,6 @@ pub(in crate::tui::run) async fn retry_last_turn(
     true
 }
 
-async fn switch_retry_model(
-    shortcut: crate::model_role::ModelShortcutKey,
-    deps: &RetryCommandDeps<'_>,
-) -> Result<ProviderRunSelection, String> {
-    let (selection, prepared) = {
-        let mut session = deps.session_store.lock().await;
-        let original_session = session.clone();
-        let Some(shortcut_selection) = crate::model_role::resolve_model_shortcut(
-            &deps.registry,
-            &session,
-            Some(&deps.model_catalog),
-            shortcut,
-        ) else {
-            return Err(format!(
-                "No model shortcut is assigned to {}. Open /model, focus the Reasoning pane, and press {} on a model to assign it.",
-                shortcut.as_command(),
-                shortcut.as_char()
-            ));
-        };
-        let resolved = crate::model_resolution::ResolvedModelSelection::from(&shortcut_selection);
-        let factory = deps
-            .registry
-            .lookup(&resolved.provider_id)
-            .ok_or("Unknown provider")?;
-        let reasoning = resolved.bind(
-            &mut session,
-            Some(&deps.model_catalog),
-            factory.metadata(),
-            shortcut_selection.reasoning,
-        );
-        let selection = ProviderRunSelection {
-            provider: session.provider_label().to_string(),
-            model: session.current_session().model.clone(),
-            reasoning,
-        };
-        if let Err(err) = session.save_async().await {
-            *session = original_session;
-            return Err(format!("Failed to save retry model: {err:#}"));
-        }
-
-        (
-            selection,
-            PreparedModel::new(&session, &deps.registry, &deps.model_catalog),
-        )
-    };
-    prepared.install(&mut *deps.agent.lock().await, &deps.registry);
-    if let Err(err) = deps
-        .storage
-        .set_session_run_selection(
-            deps.session_id,
-            &selection.provider,
-            &selection.model,
-            selection.reasoning,
-        )
-        .await
-    {
-        tracing::warn!(
-            error = %format!("{err:#}"),
-            "failed to persist retry model on active session"
-        );
-    }
-    Ok(selection)
-}
-struct PreparedModel {
-    session: SessionStore,
-    provider: Box<dyn crate::provider::Provider>,
-    window: usize,
-    estimator: crate::provider::PromptEstimator,
-}
-impl PreparedModel {
-    fn new(session: &SessionStore, registry: &ProviderRegistry, catalog: &ModelCatalog) -> Self {
-        Self {
-            session: session.clone(),
-            provider: build_provider(registry, session, Some(catalog)),
-            window: context_window_for_current_model_with_catalog(registry, session, Some(catalog))
-                as usize,
-            estimator: prompt_estimator_for_current_model_with_catalog(
-                registry,
-                session,
-                Some(catalog),
-            ),
-        }
-    }
-    fn install(self, agent: &mut Agent, registry: &ProviderRegistry) {
-        agent.set_provider(
-            self.provider,
-            self.window,
-            self.estimator,
-            crate::model_resolution::active_model_identity(&self.session),
-        );
-        agent.set_project_info_provider(crate::model_resolution::project_info_provider_state(
-            registry,
-            &self.session,
-        ));
-    }
-}
-
-/// Starts a focused coding-agent workflow that creates or reuses a pull request
-/// for the current branch through the existing `bash`/`gh` path.
 pub(in crate::tui) async fn create_pull_request(
     app: &mut AppState,
     tasks: &mut TaskController,

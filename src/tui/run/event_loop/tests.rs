@@ -7952,6 +7952,98 @@ async fn resume_without_argument_restores_latest_prior_project_session() {
 }
 
 #[tokio::test]
+async fn explicit_retry_reaches_the_chosen_provider_once_and_plain_retry_restores_coding() {
+    let root = tempfile::tempdir().unwrap();
+    let storage = Storage::open_at(root.path().join("retry.db"))
+        .await
+        .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(ProviderRegistry::new(vec![
+        Arc::new(RecordingProviderFactory::new("opencode", requests.clone())),
+        Arc::new(RecordingProviderFactory::new("codex", requests.clone())),
+    ]));
+    let model_catalog = test_model_catalog();
+    let mut store = SessionStore::load_with_storage_and_catalog(&storage, Some(&model_catalog))
+        .await
+        .unwrap();
+    let coding_model = registry
+        .lookup("opencode")
+        .unwrap()
+        .metadata()
+        .default_model
+        .to_string();
+    store.set_active_model_target("opencode", None, None, &coding_model);
+    store.record_mode_model("coding", None);
+    assert!(
+        crate::model_resolution::resolve_model_selection(
+            &registry,
+            &store,
+            Some(&model_catalog),
+            store.mode_model("coding").unwrap(),
+        )
+        .is_some()
+    );
+    store.set_model_shortcut_binding(
+        "f".parse().unwrap(),
+        crate::model_role::ModelShortcutBinding {
+            provider_id: "codex".parse().unwrap(),
+            connection_id: Some("codex".parse().unwrap()),
+            model_id: Some("openai/gpt-5.5".parse().unwrap()),
+            model: "gpt-5.5".into(),
+            reasoning: ReasoningSelection::High,
+        },
+    );
+    let agent = test_agent(Box::new(CompleteProvider));
+    Box::pin(agent.lock().await.run(
+        "recorded retry request",
+        tokio_util::sync::CancellationToken::new(),
+        Arc::new(NullSink),
+    ))
+    .await
+    .unwrap();
+    let session_store = Arc::new(Mutex::new(store));
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(sender);
+    tasks.set_persona_model_deps(crate::tui::task::PersonaModelDeps {
+        agent: agent.clone(),
+        session_store: session_store.clone(),
+        registry: registry.clone(),
+        model_catalog: model_catalog.clone(),
+        custom_agents: crate::resource::agent::shared_registry(
+            crate::resource::agent::AgentRegistry::empty(),
+        ),
+    });
+    let mut app = app();
+    let deps = || RetryCommandDeps {
+        agent: agent.clone(),
+        sink: Arc::new(NullSink),
+        session_store: session_store.clone(),
+        registry: registry.clone(),
+        model_catalog: model_catalog.clone(),
+    };
+    assert!(!retry_last_turn("/retry z", &mut app, &mut tasks, deps()).await);
+    assert!(!tasks.is_busy());
+    for (input, expected) in [("/retry f", "codex"), ("/retry", "opencode")] {
+        assert!(retry_last_turn(input, &mut app, &mut tasks, deps()).await);
+        drain_tasks(&mut tasks).await;
+        while let Ok(event) = events.try_recv() {
+            app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+        }
+        assert_eq!(app.provider, expected);
+    }
+    let recorded = requests.lock().await;
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].provider_id, "codex");
+    assert_eq!(recorded[0].reasoning, ReasoningSelection::High);
+    assert_eq!(recorded[1].provider_id, "opencode");
+    assert!(
+        recorded
+            .iter()
+            .all(|request| request.original_prompt_count == 1)
+    );
+}
+
+#[tokio::test]
 async fn resume_uses_pinned_provider_for_first_coding_request() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))

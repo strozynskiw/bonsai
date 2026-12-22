@@ -159,7 +159,6 @@ fn retry<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
             app,
             tasks,
             deps,
-            persistence,
             ..
         } = context;
 
@@ -173,8 +172,6 @@ fn retry<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
                 session_store: deps.session_store.clone(),
                 registry: deps.registry.clone(),
                 model_catalog: deps.model_catalog.clone(),
-                storage: &deps.storage,
-                session_id: *persistence.current_session_id,
             },
         )
         .await;
