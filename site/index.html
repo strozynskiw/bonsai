@@ -1680,15 +1680,19 @@ Updated the greeting in main.rs and listed the files.
             <li data-suffix="x86_64-unknown-linux-gnu.deb"><span>Debian / Ubuntu · x86_64 · DEB</span></li>
             <li data-suffix="aarch64-unknown-linux-gnu.deb"><span>Debian / Ubuntu · arm64 · DEB</span></li>
           </ul>
-          <p class="mac-notice">On macOS, Gatekeeper may block this ad hoc signed app because it lacks Apple notarization.</p>
+          <div class="install-options">
+            <strong>Homebrew · macOS 13+</strong>
+            <div class="install-option"><code>brew install --cask strozynskiw/bonsai/bonsai-desktop</code><button class="copy" type="button" aria-label="Copy Desktop Homebrew command" data-copy="brew install --cask strozynskiw/bonsai/bonsai-desktop">copy</button></div>
+            <p class="mac-notice">The cask and DMG install the same app. Gatekeeper may block it because it lacks Apple notarization.</p>
+          </div>
           <p id="desktop-status">Check <a href="https://github.com/strozynskiw/bonsai/releases">GitHub Releases</a> for available installers.</p>
           <p class="install-guide"><a href="https://docs.bonsaicode.ai/desktop.html#install">Desktop guide</a> · <a href="https://github.com/strozynskiw/bonsai#install-bonsai-desktop">README</a></p>
         </section>
         <section id="cli" aria-labelledby="cli-title">
           <h3 id="cli-title">Bonsai CLI</h3>
-          <p>Work in a terminal, open the browser UI with <code>bonsai web</code> or connect an editor. The installer verifies the release and puts <code>bonsai</code> in <code>~/.local/bin</code>.</p>
+          <p>Work in a terminal, open the browser UI with <code>bonsai web</code> or connect an editor. The standalone installer verifies the release and puts <code>bonsai</code> in <code>~/.local/bin</code>.</p>
           <div class="install-options">
-            <strong>Install the prebuilt CLI</strong>
+            <strong>Standalone installer</strong>
             <div class="install-option"><code>curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh</code><button class="copy" type="button" aria-label="Copy CLI installer command" data-copy="curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh">copy</button></div>
             <ul class="install-targets" aria-label="CLI platforms">
               <li>macOS · Apple Silicon</li>
@@ -1696,6 +1700,8 @@ Updated the greeting in main.rs and listed the files.
               <li>Linux · x86_64 (glibc)</li>
               <li>Linux · arm64 (glibc)</li>
             </ul>
+            <strong>Homebrew · macOS and Linux</strong>
+            <div class="install-option"><code>brew install strozynskiw/bonsai/bonsai</code><button class="copy" type="button" aria-label="Copy CLI Homebrew command" data-copy="brew install strozynskiw/bonsai/bonsai">copy</button></div>
             <strong>Build from source with Rust</strong>
             <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.1 --locked</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.9.1 --locked">copy</button></div>
           </div>

@@ -18,9 +18,34 @@ once. Choose `sudo apt install bonsai-cli` for the terminal or
 without a terminal, open the [downloaded DEB](desktop.md#install) in your
 software installer.
 
+### Homebrew
+
+Choose either command or run both. Each package includes its own agent.
+
+**Desktop on macOS 13 or later**
+
+```sh
+brew install --cask strozynskiw/bonsai/bonsai-desktop
+```
+
+Open **Bonsai** from Applications. The cask installs the same app as the
+[direct download](desktop.md#install). Gatekeeper may block v0.9.1 because
+the app lacks Apple notarization.
+
+**CLI on macOS or Linux**
+
+```sh
+brew install strozynskiw/bonsai/bonsai
+```
+
+After installation, run the [quick checks](#quick-checks) or start
+`bonsai` in your project.
+
 ### Install the CLI
 
-**From binaries (recommended)** — no Rust toolchain required. The installer
+Choose [Homebrew](#homebrew), [APT](apt.md) or one of the methods below.
+
+**Standalone installer** — no Rust toolchain required. The installer
 selects the newest published CLI release, including prereleases, detects your
 platform, and verifies the download against the release's Ed25519-signed
 manifest. It installs to `~/.local/bin` by default.
@@ -67,6 +92,9 @@ bonsai completions bash > bonsai.bash   # also: zsh, fish
 ### Staying up to date
 
 For Desktop, [update the app and its bundled agent](desktop.md#update).
+For Homebrew installs, use `brew upgrade --cask bonsai-desktop` for Desktop
+or `brew upgrade bonsai` for the CLI.
+
 Use [APT](apt.md#update) for either Debian package. The packaged CLI
 skips background updates and `bonsai update` shows the APT command.
 For the standalone signed CLI, a background task at TUI startup checks

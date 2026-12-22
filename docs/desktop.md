@@ -6,8 +6,21 @@ or serve the same interface in a browser with `bonsai web`.
 
 ## Install
 
-For updates through your system package manager, [add the Bonsai APT
-repository](apt.md#add-the-repository) and install `bonsai-desktop`.
+On **macOS 13 or later**, install Desktop with Homebrew or download the
+disk image below. The cask includes the agent, so you can skip the
+[CLI formula](getting-started.md#homebrew).
+
+```sh
+brew install --cask strozynskiw/bonsai/bonsai-desktop
+```
+
+**Both macOS options install the same app.** The v0.9.1 app is ad hoc
+signed without Apple Developer ID signing or notarization. If Gatekeeper
+blocks it, [build locally](#build-from-source) or use
+[the CLI](getting-started.md#install-the-cli).
+
+On **Debian or Ubuntu**, [add the Bonsai APT repository](apt.md#add-the-repository)
+and install `bonsai-desktop`.
 You can also install Desktop entirely through your graphical software
 installer. The downloaded DEB leaves APT sources unchanged.
 
@@ -19,10 +32,7 @@ using `shasum -a 256` on macOS or `sha256sum` on Linux.
 
 - **macOS 13+** — Choose `aarch64-apple-darwin.dmg` for Apple Silicon or
   `x86_64-apple-darwin.dmg` for Intel. Open the image, drag **Bonsai** into
-  Applications and eject the image. **The v0.9.1 DMGs contain an ad hoc
-  signed app without Apple Developer ID signing or notarization.** If
-  Gatekeeper blocks it, [build locally](#build-from-source) or use
-  [the CLI](getting-started.md#install-the-cli).
+  Applications and eject the image.
 - **Debian and Ubuntu** — Choose `x86_64-unknown-linux-gnu.deb` for amd64
   or `aarch64-unknown-linux-gnu.deb` for arm64. Open it with the software
   installer, or run `sudo apt install ./filename.deb` from Downloads with
@@ -326,7 +336,8 @@ agent is missing or incompatible. No service is installed at login.
 
 ## Update
 
-Finish active work and quit Desktop. With the [APT repository](apt.md#update),
+Finish active work and quit Desktop. If you installed the Homebrew cask,
+run `brew upgrade --cask bonsai-desktop`. With the [APT repository](apt.md#update),
 use your system's software updater or run `sudo apt update` followed by
 `sudo apt install --only-upgrade bonsai-desktop`. For direct downloads,
 install the newer disk image or DEB over the previous version.
@@ -345,7 +356,8 @@ before switching to an older version.
 
 ## Uninstall
 
-Quit Desktop. On macOS move **Bonsai.app** to the Trash. For the Debian
+Quit Desktop. For Homebrew, run `brew uninstall --cask bonsai-desktop`.
+For a direct macOS download, move **Bonsai.app** to the Trash. For the Debian
 package use your software manager or run `sudo apt remove bonsai-desktop`.
 The private agent goes with the app. A manually downloaded DEB does not
 enroll your machine in a package repository.

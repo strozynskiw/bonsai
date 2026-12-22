@@ -13,8 +13,9 @@ agent. Install either one first and add or remove the other later.
 
 The [Bonsai website](https://bonsaicode.ai/#install) lists the available
 installers from [GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
-Once enabled, the existing docs site serves the [APT repository](apt.md)
-under `/apt/`.
+[Homebrew](getting-started.md#homebrew) offers the Desktop cask on macOS
+and the CLI formula on macOS and Linux. The docs site serves the
+[APT repository](apt.md) for Debian and Ubuntu under `/apt/`.
 
 ## Keep the agent internal
 

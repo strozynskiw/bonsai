@@ -9,8 +9,9 @@ project, plan a change, edit files, run tests and help you review the result.
   Use it in your terminal, a browser with `bonsai web`, an editor or CI.
 
 Both interfaces share your history and settings. Install either one or both
-from the [Bonsai website](https://bonsaicode.ai/#install). On Debian and
-Ubuntu, [APT](apt.md) handles updates for each package independently.
+from the [Bonsai website](https://bonsaicode.ai/#install). [Homebrew](getting-started.md#homebrew)
+offers Desktop on macOS and the CLI on macOS and Linux. Debian and Ubuntu
+users can also install and update either package with [APT](apt.md).
 
 ## Choose a provider
 

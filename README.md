@@ -54,8 +54,8 @@ connections and workspace trust settings.
 | [Bonsai Desktop](#install-bonsai-desktop) | Open **Bonsai** and choose a folder | `bonsai-desktop` |
 | [Bonsai CLI](#install-the-cli-only) | Run `bonsai` in a terminal or `bonsai web` to open a browser | `bonsai-cli` |
 
-For updates through your system package manager, [add the Bonsai APT
-repository](docs/apt.md) once and select either package or both.
+For managed updates, use [Homebrew](docs/getting-started.md#homebrew)
+or [add the Bonsai APT repository](docs/apt.md) on Debian and Ubuntu.
 
 ### Install Bonsai Desktop
 
@@ -64,11 +64,18 @@ folder, [review workspace trust](docs/desktop.md#workspace-trust) and
 connect a provider. The agent runs in the background for that
 project and stops when you quit. No terminal setup or separate CLI required.
 
-Choose your installer on the [Desktop download page](https://bonsaicode.ai/#desktop)
-or look for `bonsai-desktop-` under **Assets** in
+**Homebrew on macOS 13 or later**
+
+```sh
+brew install --cask strozynskiw/bonsai/bonsai-desktop
+```
+
+For a graphical install, choose your platform on the
+[Desktop download page](https://bonsaicode.ai/#desktop) or look for
+`bonsai-desktop-` under **Assets** in
 [GitHub Releases](https://github.com/strozynskiw/bonsai/releases).
-Desktop installers start with v0.9.1. On macOS, the v0.9.1 app is ad hoc
-signed without Apple notarization. Gatekeeper may block it.
+The Homebrew cask and DMG contain the same v0.9.1 app. It is ad hoc
+signed without Apple notarization, so Gatekeeper may block it.
 You can also [build Desktop from source](#build-desktop-from-source).
 
 | Platform | Installer suffix | Install |
@@ -85,9 +92,16 @@ browser, editors or automation, install the CLI separately.
 ### Install the CLI only
 
 The single `bonsai` executable runs the agent directly. It needs no Desktop
-app, GUI dependencies or background service. The installer verifies the
-latest published CLI release, including prereleases, and installs `bonsai`
-in `~/.local/bin` by default.
+app, GUI dependencies or background service.
+
+**Homebrew on macOS or Linux**
+
+```sh
+brew install strozynskiw/bonsai/bonsai
+```
+
+**Standalone installer** — verifies the latest published CLI release,
+including prereleases, and installs `bonsai` in `~/.local/bin` by default.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh

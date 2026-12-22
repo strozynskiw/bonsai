@@ -360,12 +360,26 @@ fn desktop_install_guides_and_agent_version_match_the_package() {
         assert!(guide.contains("scripts/desktop.sh install"));
         assert!(guide.contains(".dmg") && guide.contains(".deb"));
     }
-    // Publishing a tag or opening a tap PR does not make either Homebrew
-    // package available. Revisit after a clean install from the merged tap.
     for guide in [README, desktop, GETTING_STARTED, SITE] {
         assert!(!guide.to_ascii_lowercase().contains("desktop preview"));
-        assert!(!guide.contains("brew install strozynskiw/bonsai/"));
-        assert!(!guide.contains("brew install --cask strozynskiw/bonsai/"));
+    }
+}
+
+#[test]
+fn homebrew_install_commands_match_the_tap_and_copy_buttons() {
+    let cask = "brew install --cask strozynskiw/bonsai/bonsai-desktop";
+    let formula = "brew install strozynskiw/bonsai/bonsai";
+    let desktop = include_str!("../../docs/desktop.md");
+    assert!(desktop.lines().any(|line| line == cask));
+    for command in [cask, formula] {
+        for (name, guide) in [("README", README), ("Getting started", GETTING_STARTED)] {
+            assert!(
+                guide.lines().any(|line| line == command),
+                "{name} omits {command}"
+            );
+        }
+        assert!(SITE.contains(&format!("<code>{command}</code>")));
+        assert!(SITE.contains(&format!("data-copy=\"{command}\"")));
     }
 }
 
