@@ -4,7 +4,10 @@ use super::ctrl_c::{
     CtrlCAction, CtrlCExitPrompt, CtrlCExitPromptKind, clear_ctrl_c_prompt,
     clear_expired_ctrl_c_prompt, clears_ctrl_c_prompt, next_ctrl_c_action, set_ctrl_c_prompt,
 };
-use crate::tui::event::{CommandEvent, PeerEvent, RunEvent, UpdateEvent, WorkspaceEvent};
+use crate::tui::event::{
+    CommandEvent, PeerEvent, ResolvedSubmission, RunEvent, SubmissionRoute, SubmissionSource,
+    UpdateEvent, WorkspaceEvent,
+};
 use crate::tui::event::{
     ContextAction, CoreAction, InputAction, ModalAction, PickerAction, ScrollAction,
     TranscriptAction,
@@ -837,9 +840,7 @@ async fn handle_ctrl_c(
 /// command started and the frame should fall through to `poll_finished`.
 /// Extracted from `run`'s Submit handling via the `RuntimeActionDeps` bundle.
 async fn submit_and_start_run(
-    source: crate::tui::event::SubmissionSource,
-    mut submission: crate::tui::app::ComposerSubmission,
-    input: &str,
+    resolved: ResolvedSubmission,
     app: &mut AppState,
     tasks: &mut TaskController,
     deps: Arc<RuntimeActionDeps>,
@@ -862,8 +863,19 @@ async fn submit_and_start_run(
     {
         tracing::warn!(%err, "failed to cancel background-work wait before a new turn");
     }
-    let from_composer = source == crate::tui::event::SubmissionSource::Composer;
-    if from_composer && take_safe_plan_start_confirmation(app, input) {
+    let ResolvedSubmission {
+        route,
+        content: mut submission,
+    } = resolved;
+    let (source, input) = match &route {
+        SubmissionRoute::Composer(input) => (SubmissionSource::Composer, input.as_str()),
+        SubmissionRoute::Queue(input) => (SubmissionSource::Queue, input.as_str()),
+        SubmissionRoute::CustomPrompt => {
+            (SubmissionSource::Composer, submission.display_text.trim())
+        }
+    };
+    let typed = matches!(route, SubmissionRoute::Composer(_));
+    if typed && take_safe_plan_start_confirmation(app, input) {
         let plan_exists = !deps.plan_store.lock().await.is_empty() || !app.plan.is_empty();
         if plan_exists {
             let _ = implement_plan_with_context(
@@ -879,7 +891,7 @@ async fn submit_and_start_run(
             return false;
         }
     }
-    if from_composer && input.starts_with('/') {
+    if typed && input.starts_with('/') {
         app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
         app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
             input.to_string(),
@@ -1037,46 +1049,43 @@ async fn open_budget_warning_if_reached(
     app: &mut AppState,
     tasks: &TaskController,
     agent: &Arc<tokio::sync::Mutex<crate::agent::Agent>>,
-    submission: crate::tui::app::ComposerSubmission,
-    source: crate::tui::event::SubmissionSource,
-) -> bool {
+    submission: ResolvedSubmission,
+) -> Option<ResolvedSubmission> {
     let usage = session_budget_usage_for_alert(agent, tasks).await;
     if !usage.has_reached_alert() {
-        return false;
+        return Some(submission);
     }
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
-            source,
             submission: Box::new(submission),
             usage,
             cursor: 0,
         },
     ))));
-    true
+    None
 }
 
-fn take_budget_warning_submission(
-    app: &mut AppState,
-) -> Option<(
-    crate::tui::event::SubmissionSource,
-    crate::tui::app::ComposerSubmission,
-)> {
-    let submission = match app.modal.as_ref() {
+fn take_budget_warning_submission(app: &mut AppState) -> Option<ResolvedSubmission> {
+    if !matches!(
+        app.modal,
+        Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::BudgetWarning { .. }
+        ))
+    ) {
+        return None;
+    }
+    let pending = app.modal.take();
+    app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    match pending {
         Some(ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
-            source,
             submission,
             cursor: 1,
             ..
-        })) => Some((*source, (**submission).clone())),
+        })) => Some(*submission),
         _ => None,
-    };
-    app.reduce(AppAction::Modal(ModalAction::CloseModal));
-    submission
+    }
 }
 
-/// Consume the one-shot, plan-scoped natural confirmation. Exact matching is
-/// intentional: broader affirmative parsing would risk turning an answer to a
-/// permission or external-action prompt into authority for unrelated work.
 fn take_safe_plan_start_confirmation(app: &mut AppState, input: &str) -> bool {
     let armed = std::mem::take(&mut app.plan_run.pending_safe_plan_start_confirmation);
     armed
@@ -3521,10 +3530,13 @@ async fn start_pending_queued_run_if_idle(
             app,
             tasks,
             &agent,
-            submission,
-            crate::tui::event::SubmissionSource::Queue,
+            ResolvedSubmission {
+                route: SubmissionRoute::Queue(super::goal::command_input(&submission)),
+                content: submission,
+            },
         )
         .await
+        .is_none()
     {
         app.reduce(AppAction::Input(InputAction::Queue(
             crate::tui::event::QueueAction::CancelQueuedInput { id },

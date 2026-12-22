@@ -34,6 +34,21 @@ pub enum SubmissionSource {
     Queue,
 }
 
+/// Routing is fixed before a budget confirmation. The slash-command
+/// label can differ from both the resolved prompt and its summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSubmission {
+    pub route: SubmissionRoute,
+    pub content: crate::tui::app::ComposerSubmission,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmissionRoute {
+    Composer(String),
+    CustomPrompt,
+    Queue(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerModal {
     AuthorizeProviderPicker {
@@ -69,8 +84,7 @@ pub enum PickerModal {
         cursor: usize,
     },
     BudgetWarning {
-        source: SubmissionSource,
-        submission: Box<crate::tui::app::ComposerSubmission>,
+        submission: Box<ResolvedSubmission>,
         usage: crate::run_budget::SessionBudgetUsage,
         cursor: usize,
     },

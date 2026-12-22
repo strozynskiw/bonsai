@@ -176,14 +176,15 @@ async fn queued_follow_up_warns_before_starting_after_current_run() {
             app.modal,
             Some(ModalKind::Picker(
                 crate::tui::event::PickerModal::BudgetWarning { ref submission, .. }
-            )) if submission.display_text == "queued follow-up"
+            )) if submission.content.display_text == "queued follow-up"
         ));
     }
     app.reduce(AppAction::Picker(
         crate::tui::event::PickerAction::BudgetWarningMove(1),
     ));
-    let (source, submission) = take_budget_warning_submission(&mut app).expect("first warning");
-    app.record_submission(source, submission.transcript_text);
+    let submission = take_budget_warning_submission(&mut app).expect("first warning");
+    assert!(matches!(submission.route, SubmissionRoute::Queue(_)));
+    app.record_submission(SubmissionSource::Queue, submission.content.transcript_text);
     assert_eq!(app.input(), "draft");
     assert_eq!(app.composer.history_contents().len(), 2);
     assert_eq!(app.queue.queued_inputs[0].text, "second");
@@ -197,13 +198,63 @@ fn smol_off() -> crate::smol::SmolProfile {
 }
 
 #[test]
+fn budget_warning_keeps_custom_expansion_even_if_the_file_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".bonsai/commands");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("my-note.md");
+    std::fs::write(&path, "Summarize $ARGUMENTS").unwrap();
+    let mut app = app();
+    app.resources.custom_commands =
+        crate::resource::command::SharedCommandRegistry::load(root.path(), true);
+    app.composer.set_text("/my-note docs".into());
+    let resolved = resolve_composer_submit(&mut app).unwrap();
+    assert_eq!(resolved.route, SubmissionRoute::CustomPrompt);
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        crate::tui::event::PickerModal::BudgetWarning {
+            submission: Box::new(resolved),
+            usage: crate::run_budget::SessionBudgetUsage::default(),
+            cursor: 1,
+        },
+    ))));
+    std::fs::write(path, "Changed $ARGUMENTS").unwrap();
+    let confirmed = take_budget_warning_submission(&mut app).unwrap();
+    assert_eq!(confirmed.route, SubmissionRoute::CustomPrompt);
+    assert_eq!(confirmed.content.transcript_text, "/my-note docs");
+    assert_eq!(confirmed.content.input.text, "Summarize docs");
+    assert!(take_budget_warning_submission(&mut app).is_none());
+    std::fs::write(dir.join("late-note.md"), "A new command").unwrap();
+    app.composer.set_text("/help".into());
+    assert_eq!(
+        resolve_composer_submit(&mut app).unwrap().route,
+        SubmissionRoute::Composer("/help".into())
+    );
+    assert!(
+        app.resources
+            .custom_commands
+            .snapshot()
+            .get("late-note")
+            .is_some()
+    );
+
+    app.composer.set_text("/my-note ".into());
+    assert!(
+        app.composer
+            .insert_text_chip("private payload\nsecond line")
+    );
+    let resolved = resolve_composer_submit(&mut app).unwrap();
+    assert!(resolved.content.input.text.contains("private payload"));
+    assert!(!resolved.content.display_text.contains("private payload"));
+    assert!(resolved.content.display_text.starts_with("/my-note "));
+}
+
+#[test]
 fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_once() {
     let mut app = app();
     app.composer.set_text("keep this prompt".to_string());
-    let submission = app.composer.submission();
+    let submission = resolve_composer_submit(&mut app).unwrap();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
-            source: crate::tui::event::SubmissionSource::Composer,
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
                 turns: 5,
@@ -215,12 +266,11 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
     ))));
 
     assert_eq!(take_budget_warning_submission(&mut app), None);
-    assert_eq!(app.composer.submission(), submission);
+    assert_eq!(app.composer.submission(), submission.content);
     assert!(app.transcript.is_empty());
 
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
-            source: crate::tui::event::SubmissionSource::Composer,
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
                 turns: 5,
@@ -230,10 +280,7 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
             cursor: 1,
         },
     ))));
-    assert_eq!(
-        take_budget_warning_submission(&mut app),
-        Some((crate::tui::event::SubmissionSource::Composer, submission))
-    );
+    assert_eq!(take_budget_warning_submission(&mut app), Some(submission));
     assert!(take_budget_warning_submission(&mut app).is_none());
 }
 
