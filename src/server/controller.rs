@@ -437,6 +437,12 @@ impl Drop for AbortTask {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseMode {
+    IdleOnly,
+    Cancel,
+}
+
 struct State {
     loaded: Option<Loaded>,
     closed: bool,
@@ -1577,45 +1583,48 @@ impl Controller {
         self.storage.goal_elapsed_ms(id, goal_id, live).await
     }
 
-    /// True while the loaded session or any of its children still runs, or
-    /// a prompt waits on it, or it requires recovery.
+    /// True while a worker or child is active, or recovery is required.
     pub(crate) async fn is_busy(&self) -> bool {
-        self.ensure_idle().await.is_err()
+        let state = self.state.lock().await;
+        Self::ensure_idle(&state).await.is_err()
     }
 
-    async fn ensure_idle(&self) -> Result<()> {
-        {
-            let state = self.state.lock().await;
-            if let Some(loaded) = &state.loaded {
-                anyhow::ensure!(
-                    loaded.control.lock().await.failure.is_none(),
-                    "Session requires recovery before it can be unloaded"
-                );
-                anyhow::ensure!(
-                    loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
-                    "Session is busy"
-                );
-                let core = loaded.core.lock().await;
-                anyhow::ensure!(
-                    !core.agent.has_active_subagent_runs()
-                        && !core.background_tasks.has_running().await
-                        && core
-                            .terminals
-                            .list()
-                            .await
-                            .iter()
-                            .all(|t| t.status.is_finished()),
-                    "Children are busy"
-                );
-            }
+    async fn ensure_idle(state: &State) -> Result<()> {
+        if let Some(loaded) = &state.loaded {
+            anyhow::ensure!(
+                loaded.control.lock().await.failure.is_none(),
+                "Session requires recovery before it can be unloaded"
+            );
+            anyhow::ensure!(
+                loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
+                "Session is busy"
+            );
+            let core = loaded.core.lock().await;
+            anyhow::ensure!(
+                !core.agent.has_active_subagent_runs()
+                    && !core.background_tasks.has_running().await
+                    && core
+                        .terminals
+                        .list()
+                        .await
+                        .iter()
+                        .all(|t| t.status.is_finished()),
+                "Children are busy"
+            );
         }
         Ok(())
     }
 
-    /// Release only an actually idle runtime; never cancel another token's work.
+    /// Check idle and drain under the same admission lock. A new prompt must
+    /// either claim the slot first or observe that it has been released.
     pub(crate) async fn release_idle(&self) -> Result<()> {
-        self.ensure_idle().await?;
-        self.release(Duration::from_secs(5)).await
+        self.release_with(ReleaseMode::IdleOnly, Duration::from_secs(5))
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn hold_admission_for_test(&self) -> impl Drop + '_ {
+        self.state.lock().await
     }
 
     pub(crate) async fn interrupt(&self, id: SessionId) -> Result<()> {
@@ -1768,14 +1777,21 @@ impl Controller {
 
     /// Explicitly relinquish an idle or cancelled session before switching.
     pub(crate) async fn release(&self, timeout: Duration) -> Result<()> {
-        tokio::time::timeout(timeout, self.drain())
+        self.release_with(ReleaseMode::Cancel, timeout).await
+    }
+
+    async fn release_with(&self, mode: ReleaseMode, timeout: Duration) -> Result<()> {
+        tokio::time::timeout(timeout, self.drain(mode))
             .await
             .context("Session drain timed out; ownership retained")?
     }
 
-    async fn drain(&self) -> Result<()> {
+    async fn drain(&self, mode: ReleaseMode) -> Result<()> {
         let timeout = Duration::from_secs(5);
         let mut state = self.state.lock().await;
+        if mode == ReleaseMode::IdleOnly {
+            Self::ensure_idle(&state).await?;
+        }
         let Some(loaded) = state.loaded.as_mut() else {
             return Ok(());
         };

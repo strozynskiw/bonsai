@@ -776,6 +776,41 @@ async fn goal_followup_not_delivered_before_interrupt_is_interrupted() {
 }
 
 #[tokio::test]
+async fn idle_release_and_prompt_admission_have_one_winner() {
+    // Model switching and eviction both use release_idle. Poll both calls
+    // against a held FIFO mutex to force each ordering without a timer race.
+    for release_first in [true, false] {
+        let f = Fixture::new().await;
+        f.resume().await;
+        let guard = f.controller.hold_admission_for_test().await;
+        let mut release = std::pin::pin!(f.controller.release_idle());
+        let mut prompt = std::pin::pin!(f.controller.message(f.id, "one", "Hello"));
+        if release_first {
+            assert!(futures::poll!(&mut release).is_pending());
+            assert!(futures::poll!(&mut prompt).is_pending());
+        } else {
+            assert!(futures::poll!(&mut prompt).is_pending());
+            assert!(futures::poll!(&mut release).is_pending());
+        }
+        drop(guard);
+        let (released, admitted) = tokio::join!(release, prompt);
+        if release_first {
+            released.unwrap();
+            assert!(admitted.is_err());
+            assert_eq!(f.mock.calls.load(Ordering::SeqCst), 0);
+        } else {
+            admitted.unwrap();
+            assert!(released.is_err());
+            f.wait_calls(1).await;
+            f.mock.release.notify_one();
+            f.wait_idle().await;
+            assert_eq!(f.mock.cancelled.load(Ordering::SeqCst), 0);
+        }
+        f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn concurrent_messages_deduplicate_and_conflict_without_queue() {
     let f = Fixture::new().await;
     f.resume().await;
@@ -870,6 +905,7 @@ async fn slot_retained_for_background_children_and_switch_requires_drain() {
         .await
         .unwrap();
     assert!(f.controller.resume(second, &f.selection).await.is_err());
+    assert!(f.controller.release_idle().await.is_err());
     assert_eq!(f.mock.calls.load(Ordering::SeqCst), 0);
     f.controller.release(DRAIN_BUDGET).await.unwrap();
     assert!(
@@ -1179,6 +1215,7 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
             );
         }
         assert!(f.controller.message(f.id, "two", "Again").await.is_err());
+        assert!(f.controller.release_idle().await.is_err());
         f.controller.release(DRAIN_BUDGET).await.unwrap();
         let after =
             f.db.storage
