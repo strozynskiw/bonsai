@@ -22,7 +22,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   };
 
   let current, revision, published, selected, listing = false, first = true, scope = 'all';
-  let projects = [], mode = '';
+  let projects = [], own = [], mode = '';
   const switcher = document.querySelector('#project-switch');
   const expanded = new Map(), scopedExpanded = new Map(), older = new Set();
   // Older CLI builds don't expose the workspace palette.
@@ -60,14 +60,22 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   (switcher ? panel.querySelector('.side-head') : panel.querySelector('.sidebar-head')).after(status);
   localGroup.parentElement.append(tree);
 
+  const stale = 'Could not refresh projects.';
+  /** Problems take a line of their own; good news is only read aloud. */
+  function report(text, problem = true) {
+    status.className = problem ? 'meta' : 'visually-hidden';
+    status.textContent = text;
+  }
+
   async function act(event) {
-    status.textContent = '';
+    report('', false);
     try {
       await request(event);
-      if (event.type === 'pin') await refresh();
+      if (event.type === 'pin' || event.type === 'order') await refresh();
     }
     catch {
-      status.textContent = event.type === 'pin' ? 'Could not save the pin. Try again.' : 'Could not open project. Try again.';
+      report(event.type === 'pin' ? 'Could not save the pin. Try again.'
+        : event.type === 'order' ? 'Could not save the order. Try again.' : 'Could not open project. Try again.');
       revision = undefined;
       if (event.type !== 'pin') refresh();
     }
@@ -97,7 +105,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   function commands(includeAgents = false) {
     const items = projects.filter(p => !p.current && !p.loading).sort(pinnedFirst).map(p => ({
       id: 'project-' + p.label, group: 'Project', label: p.name,
-      detail: p.saved ? 'Saved' : 'Open', keywords: 'switch folder ' + (p.saved ? 'saved' : 'open'),
+      detail: p.path || (p.saved ? 'Saved' : 'Open'), keywords: 'switch folder ' + (p.saved ? 'saved' : 'open'),
       run: () => switchTo(p, shell.classList.contains('home') ? 'board' : 'resume'),
     }));
     if (includeAgents) for (const project of projects) {
@@ -167,11 +175,90 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     return Number(!!b.pinned) - Number(!!a.pinned);
   }
 
+  /** What a project is doing, in the words of the sidebar. */
+  function activity(p) {
+    if (p.loading) return ['Opening…', ''];
+    const agents = p.saved ? [] : (p.current ? own : p.agents) ?? [];
+    const waiting = agents.filter(a => a.pending_interactions).length;
+    const running = agents.filter(a => a.working && !a.pending_interactions).length;
+    return waiting ? [waiting + ' waiting', ' attention'] : running ? [running + ' running', ' running'] : ['', ''];
+  }
+
+  /** Put a pinned project before another one, or last. */
+  async function place(p, before) {
+    await act({type:'order', label:p.label, before:before?.label ?? null});
+    const pins = projects.filter(p => p.pinned);
+    if (!status.textContent) report(p.name + ' is ' + (pins.findIndex(x => x.label === p.label) + 1) + ' of ' + pins.length, false);
+  }
+
+  // Follow the pointer here: the window takes native drags before a page sees them.
+  let dragged;
+  function sortable(row, select, p) {
+    row.dataset.sortable = p.label;
+    select.title += ' · Drag or press Alt+↑ or Alt+↓ to move';
+    select.addEventListener('keydown', e => {
+      if (!e.altKey || e.repeat || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      e.preventDefault();
+      const pins = projects.filter(p => p.pinned);
+      const at = pins.findIndex(x => x.label === p.label);
+      if (e.key === 'ArrowUp' ? at > 0 : at < pins.length - 1) place(p, pins[at + (e.key === 'ArrowUp' ? -1 : 2)]);
+    });
+    select.addEventListener('pointerdown', down => {
+      if (down.button || down.pointerType === 'touch') return;
+      // A held row keeps its place until it is let go.
+      dragged = p;
+      const others = [...row.parentElement.children].filter(x => x !== row && x.dataset.sortable);
+      const ends = new AbortController();
+      const listen = (type, handle, capture = true) => window.addEventListener(type, handle, { capture, signal: ends.signal });
+      const unmark = () => others.forEach(other => { delete other.dataset.drop; });
+      let moving = false, spot;
+      const move = e => {
+        moving ||= Math.abs(e.clientY - down.clientY) > 4;
+        if (!moving) return;
+        row.dataset.dragging = '';
+        unmark();
+        spot = undefined;
+        for (const other of others) {
+          const { top, bottom } = other.getBoundingClientRect();
+          if (e.clientY < top || e.clientY > bottom) continue;
+          spot = { label: other.dataset.sortable, after: e.clientY > (top + bottom) / 2 };
+          other.dataset.drop = spot.after ? 'after' : 'before';
+        }
+      };
+      const stop = drop => {
+        ends.abort();
+        unmark();
+        delete row.dataset.dragging;
+        dragged = undefined;
+        if (moving) {
+          // Letting go is not a click on the project.
+          const swallow = e => { e.preventDefault(); e.stopPropagation(); };
+          window.addEventListener('click', swallow, true);
+          setTimeout(() => window.removeEventListener('click', swallow, true));
+        }
+        // Redraw after the click, which still needs its row.
+        if (!drop || !spot) return void setTimeout(draw);
+        const pins = projects.filter(x => x.pinned && x.label !== p.label);
+        place(p, pins[pins.findIndex(x => x.label === spot.label) + (spot.after ? 1 : 0)]);
+      };
+      listen('pointermove', move);
+      listen('pointerup', () => stop(true));
+      listen('pointercancel', () => stop(false));
+      listen('blur', () => stop(false), false);
+      listen('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        stop(false);
+      });
+    });
+  }
+
   function projectChoices(query) {
     const groups = [];
     let heading;
-    for (const p of projects.filter(p => p.name.toLowerCase().includes(query)).sort(pinnedFirst)) {
-      const section = p.pinned ? 'Pinned' : 'Projects';
+    for (const p of projects.filter(p => (p.name + ' ' + (p.path ?? '')).toLowerCase().includes(query)).sort(pinnedFirst)) {
+      const section = p.pinned ? 'Pinned' : 'Recent';
       if (heading !== section) {
         heading = section;
         groups.push(node('div', 'side-label', section));
@@ -181,14 +268,19 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
         if (p.current) document.querySelector('#sidebar-back').click();
         else switchTo(p, 'resume');
       });
-      select.append(node('span', 'title', p.name));
-      select.title = p.name + ' · ' + (p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open');
+      const [state, tone] = activity(p);
+      const name = node('span', 'title', p.name);
+      if (p.path) name.append(node('span', 'where', p.path));
+      select.append(name);
+      select.title = [p.name, p.path, p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open'].filter(Boolean).join(' · ');
+      select.setAttribute('aria-label', ['Open ' + p.name, state].filter(Boolean).join(', '));
       select.setAttribute('aria-description', select.title);
-      if (p.loading) select.append(node('span', 'meta', 'Opening…'));
       select.dataset.key = p.label;
       select.disabled = !!p.loading;
       select.setAttribute('aria-current', String(p.current));
       row.append(select);
+      if (state) row.append(node('span', 'stat' + tone, state));
+      if (p.pinned && !p.loading && !query) sortable(row, select, p);
       const control = (key, title, icon, click) => {
         const action = button('icon-button', icon, click);
         action.dataset.key = p.label + ':' + key;
@@ -224,6 +316,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   }
 
   function draw() {
+    if (dragged) return;
     const query = filter.value.trim().toLowerCase();
     const focused = document.activeElement?.dataset?.key;
     const groups = mode === 'projects' ? projectChoices(query) : [];
@@ -319,7 +412,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       const update = await request({type: 'list', revision});
       if (!update) return;
       const [version, next] = update;
-      const names = items => JSON.stringify(items.map(({label, name, loading, saved, current}) => [label, name, loading, saved, current]));
+      const names = items => JSON.stringify(items.map(({label, name, path, loading, saved, current}) => [label, name, path, loading, saved, current]));
       const changed = names(next) !== names(projects);
       current = next.find(p => p.current);
       projects = next;
@@ -327,8 +420,8 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       if (changed || switcher) renamed();
       draw();
       revision = version;
-      status.textContent = '';
-    } catch { status.textContent = 'Could not refresh projects.'; }
+      if (status.textContent === stale) report('', false);
+    } catch { report(stale); }
     finally { listing = false; }
   }
   filter.addEventListener('input', () => {
@@ -357,7 +450,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     else match.focus();
   });
   tree.addEventListener('keydown', e => {
-    if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       const header = e.target.closest('.project')?.querySelector('.project-name');
       if (!header) return;
@@ -446,6 +539,8 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       const key = JSON.stringify(agents);
       if (published === key) return;
       published = key;
+      own = agents ?? [];
+      if (mode === 'projects') draw();
       request({type: 'publish', agents}).catch(() => { published = undefined; });
     },
   };

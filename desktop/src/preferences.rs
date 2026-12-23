@@ -68,7 +68,15 @@ impl Change {
             "model" => {
                 reset
                     || self.value.as_object().is_some_and(|obj| {
-                        obj.len() == 2
+                        let effort = obj.get("reasoning");
+                        obj.len() == 2 + usize::from(effort.is_some())
+                            && effort.is_none_or(|level| {
+                                level.as_str().is_some_and(|s| {
+                                    !s.is_empty()
+                                        && s.len() <= 16
+                                        && s.bytes().all(|b| b.is_ascii_lowercase())
+                                })
+                            })
                             && ["provider_id", "model"].iter().all(|k| {
                                 obj.get(*k)
                                     .and_then(Value::as_str)
@@ -189,6 +197,12 @@ mod tests {
         assert!(set(true, "autonomy", json!("yolo")).is_err());
         assert!(set(true, "theme", json!("dark")).is_err());
         assert!(set(false, "model", json!({"api_key":"bad"})).is_err());
+        let model = json!({"provider_id":"p","model":"m","reasoning":"high"});
+        assert_eq!(set(false, "model", model.clone())?.app["model"], model);
+        for effort in [json!("Not a level"), json!(""), json!(3)] {
+            let model = json!({"provider_id":"p","model":"m","reasoning":effort});
+            assert!(set(false, "model", model).is_err());
+        }
         assert_eq!(access(&dir, first, None)?.project["mode"], "code");
         assert!(set(true, "mode", Value::Null)?.project.is_empty());
         std::fs::remove_dir_all(dir)?;
