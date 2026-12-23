@@ -148,6 +148,15 @@ each change, or compact the chat. `/context` and `/compact` do the same from
 the message box. The model picker shows each model's context size and
 marks models that are too small for the current chat.
 
+### Export chats and plans
+
+In the command palette, choose **Export transcript as Markdown** or
+**Export transcript as JSON**. **Export** on a plan or in **Saved plans**
+writes that plan as Markdown. The desktop app saves to your Downloads
+folder and shows the full path at the top of the window. If the name is
+taken, it adds a number and keeps the existing file. If the file can't be
+saved, the same place says so. In a browser, exports are ordinary downloads.
+
 ### Mission Control
 
 Choose **Mission Control** in the sidebar or press **G then M**. The

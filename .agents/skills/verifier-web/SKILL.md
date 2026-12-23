@@ -156,9 +156,14 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
 - UI logic is the same as in the browser, so verify most things in the
   browser pane and keep the desktop pass for native behaviour: windows, the
   folder dialog, notifications, the updater prompt.
+- Drag files from Finder only in the app: the shell decides whether the page
+  sees a native drag. An image on the composer attaches. A file dropped
+  anywhere else does nothing.
 - Only one server can own the scratch checkout. `web.sh desktop` stops the
   browser server and connects `web.sh api` to the app's server. Use
   `web.sh restart` to return to the browser. Switching stops active runs.
+- Exports land in `home/Downloads` inside the run, which the app creates on
+  the first export. Make that folder read-only to see a failed export.
 - The app's log is `desktop.log` in the run. `web.sh stop` closes the app.
 - Outside the skill, `scripts/desktop.sh dev` (= `cargo run -- ui`) is the
   developer loop, and `scripts/desktop.sh install [--from-ci]` installs the

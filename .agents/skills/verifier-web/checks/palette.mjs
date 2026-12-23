@@ -118,10 +118,14 @@ console.log('palette checks passed');
   idle.find((c) => c.id === 'export-json').run();
   assert.deepEqual(calls.at(-1), ['exportSession', 'json']);
   assert.deepEqual(ids(filterCommands(idle, 'download md')), ['export-markdown']);
-  const { downloadName } = await import(`${dir}/api.js`);
+  const { downloadName, downloadText } = await import(`${dir}/api.js`);
   assert.equal(downloadName('attachment; filename="bonsai-session-7.md"', 'x.md'), 'bonsai-session-7.md');
   assert.equal(downloadName('attachment; filename="../etc/passwd"', 'x.md'), 'x.md');
   assert.equal(downloadName(null, 'x.json'), 'x.json');
+  // The desktop app reports each download; WebKitGTK omits the path of a failed one.
+  assert.equal(downloadText('/me/Downloads/a (1).md', true), 'Saved to /me/Downloads/a (1).md');
+  assert.match(downloadText('/me/Downloads/a.md', false), /^Could not save \/me\/Downloads\/a\.md\. /);
+  assert.match(downloadText(null, false), /^Could not save the file\. /);
   console.log('export ok');
 }
 

@@ -1,5 +1,7 @@
 // Review, planning and saved plans share the selected session and its edit guards.
+import { downloadText } from './api.js';
 import { sessionSelection } from './models.js';
+import { desktop } from './notify.js';
 import { ReviewView, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
 import { PlanLibraryView } from './plans.js';
@@ -209,6 +211,14 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+
+  // A browser lists its own downloads. The desktop webview shows nothing, so
+  // its shell reports each result. The top bar stays visible over every view.
+  if (desktop) desktop.downloaded = (path, saved) => {
+    const text = downloadText(path, saved);
+    setConn(text);
+    if (saved) setTimeout(() => { if (dom.conn.textContent === text) setConn(''); }, 8000);
+  };
 
   function closeReview() {
     state.reviewing = false;

@@ -17,6 +17,7 @@
 mod attention;
 #[path = "../../src/server/desktop_trust.rs"]
 mod desktop_trust;
+mod downloads;
 mod engine;
 mod json_file;
 mod preferences;
@@ -339,6 +340,12 @@ fn launch(
     });
 }
 
+/// Keeps a project view on its own server, so nothing replaces the chat.
+fn stays_on(origin: &str) -> Result<impl Fn(&tauri::Url) -> bool + Send + 'static> {
+    let home = origin.parse::<tauri::Url>()?.origin();
+    Ok(move |url: &tauri::Url| url.origin() == home)
+}
+
 /// The UI's background, so windows never flash white while loading.
 const BACKGROUND: Color = Color(25, 27, 26, 255);
 
@@ -382,6 +389,12 @@ fn build_view(
     let url = format!("{origin}{route}").parse()?;
     let view = WebviewBuilder::new(label, WebviewUrl::External(url))
         .auto_resize()
+        // Tauri's own handler consumes every drag, so the page would never see
+        // an image dropped on the composer. Without it, the webview opens a
+        // dropped file or link that the page leaves alone.
+        .disable_drag_drop_handler()
+        .on_navigation(stays_on(origin)?)
+        .on_download(downloads::handler(origin)?)
         // Hidden projects still need to publish changes and native alerts.
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .background_color(BACKGROUND)
@@ -623,6 +636,18 @@ mod tests {
             initialization_script("http://127.0.0.1:1", "a\"b</script>", true, None).unwrap();
         assert!(script.starts_with("if (window.location.origin === \"http://127.0.0.1:1\")"));
         assert!(script.contains(r#""a\"b</script>""#));
+    }
+
+    #[test]
+    fn project_views_stay_on_their_server() {
+        let allowed = stays_on("http://127.0.0.1:4100").unwrap();
+        let allows = |url: &str| allowed(&url.parse().unwrap());
+        assert!(allows("http://127.0.0.1:4100/s/1"));
+        // Transcript exports use a blob link, which keeps the page's origin.
+        assert!(allows("blob:http://127.0.0.1:4100/2f0c"));
+        assert!(!allows("file:///Users/me/shot.png"));
+        assert!(!allows("https://example.com/"));
+        assert!(!allows("http://127.0.0.1:4101/s/1"));
     }
 
     #[test]
