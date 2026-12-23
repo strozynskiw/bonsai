@@ -1,5 +1,5 @@
 use super::records::Row;
-use super::{Document, Inspection, Kind, View};
+use super::{Document, Inspection, Kind, MatchCells, View, match_cells};
 use crate::diff::DiffLineKind;
 use crate::tui::{
     app::AppState,
@@ -9,6 +9,7 @@ use crate::tui::{
         text::{path_suffix, wrap_text},
     },
 };
+use ratatui::style::{Modifier, Style};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -140,6 +141,65 @@ fn marker(active: bool) -> Span<'static> {
     )
 }
 
+/// Split an already expanded, clipped line at cell boundaries. Underlining
+/// preserves the diff background and remains visible without color.
+fn marked(text: String, style: Style, skip: usize, cells: MatchCells) -> Vec<Span<'static>> {
+    let mut col = skip;
+    let mut first = None;
+    let mut end = 0;
+    for (i, glyph) in text.grapheme_indices(true) {
+        if col >= cells.end {
+            break;
+        }
+        col += glyph.width();
+        if col > cells.start {
+            first.get_or_insert(i);
+            end = i + glyph.len();
+        }
+    }
+    let Some(start) = first else {
+        return vec![Span::styled(text, style)];
+    };
+    let emphasis = style
+        .fg(theme::palette().todo)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    vec![
+        Span::styled(text[..start].to_owned(), style),
+        Span::styled(text[start..end].to_owned(), emphasis),
+        Span::styled(text[end..].to_owned(), style),
+    ]
+}
+
+// Keep the prefix when the match already fits. Otherwise spend the
+// available cells on the match before adding leading context.
+fn match_offset(cells: MatchCells, room: usize) -> usize {
+    if cells.end < room {
+        return 0;
+    }
+    let spare = room.saturating_sub(cells.end - cells.start + 2);
+    cells.start.saturating_sub(spare.min(room / 3).min(12))
+}
+
+pub(super) fn reader_column(state: &Inspection, width: usize) -> usize {
+    // Keep all patch rows aligned, including both halves of a split diff.
+    // The marker, line numbers and sign occupy up to 14 cells in a patch.
+    state.page.auto_pan.map_or(state.page.column, |cells| {
+        let gutter = if state.patch() { 14 } else { 9 };
+        match_offset(cells, width.saturating_sub(gutter))
+    })
+}
+
+fn snippet(text: &str, cells: MatchCells, room: usize, style: Style) -> Vec<Span<'static>> {
+    let skip = match_offset(cells, room);
+    let mut spans = Vec::new();
+    if skip > 0 && room > 0 {
+        spans.push(Span::styled("…", style));
+    }
+    let visible = excerpt(text, skip, room.saturating_sub(spans.len()));
+    spans.extend(marked(visible, style, skip, cells));
+    spans
+}
+
 fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
     let Some(hit) = state.target(index) else {
         return Line::default();
@@ -181,35 +241,42 @@ fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
         excerpt(&summary, 0, width.saturating_sub(22))
     };
     let budget = width.saturating_sub(10 + summary.width());
-    let name = if let Some(column) = hit.column {
-        let skip = column.saturating_sub((budget / 3).min(12));
-        let text = excerpt(&doc.rows[hit.line].text, skip, budget);
-        let prefix = if skip == 0 { "" } else { "…" };
-        excerpt(
-            &format!("{prefix}{} · {}", text.trim(), doc.title),
-            0,
-            budget,
-        )
-    } else if doc.kind == Kind::Patch {
-        path_suffix(&doc.title, budget)
+    let style = theme::body(if doc.kind == Kind::Patch {
+        p.path
     } else {
-        excerpt(&doc.title, 0, budget)
-    };
-    let gap = budget.saturating_sub(name.width());
-    Line::from(vec![
+        p.text
+    });
+    let mut spans = vec![
         marker(index == state.page.cursor),
         Span::styled(format!("{label:<7}"), theme::label(color)),
-        Span::styled(
-            name,
-            if doc.kind == Kind::Patch {
-                theme::body(p.path)
-            } else {
-                theme::body(p.text)
-            },
-        ),
-        Span::raw(" ".repeat(gap + 1)),
-        Span::styled(summary, theme::body(color)),
-    ])
+    ];
+    if let Some(cells) = hit.content {
+        spans.extend(snippet(&doc.rows[hit.line].text, cells, budget, style));
+        let used = spans[2..].iter().map(Span::width).sum::<usize>();
+        if budget > used + 5 {
+            spans.push(Span::styled(
+                format!(" · {}", excerpt(&doc.title, 0, budget - used - 3)),
+                theme::muted(),
+            ));
+        }
+    } else if state.page.filtering()
+        && let Some(cells) = match_cells(&doc.title, &state.page.query.to_lowercase())
+    {
+        spans.extend(snippet(&doc.title, cells, budget, style));
+    } else {
+        let name = if doc.kind == Kind::Patch {
+            path_suffix(&doc.title, budget)
+        } else {
+            excerpt(&doc.title, 0, budget)
+        };
+        spans.push(Span::styled(name, style));
+    }
+    let used = spans.iter().map(Span::width).sum::<usize>();
+    spans.push(Span::raw(
+        " ".repeat(width.saturating_sub(used + summary.width())),
+    ));
+    spans.push(Span::styled(summary, theme::body(color)));
+    Line::from(spans)
 }
 
 fn code_row(
@@ -219,6 +286,7 @@ fn code_row(
     width: usize,
     skip: usize,
     side: Option<bool>,
+    cells: Option<MatchCells>,
 ) -> Line<'static> {
     use DiffLineKind::{Added, Context, Removed};
     let p = theme::palette();
@@ -249,7 +317,17 @@ fn code_row(
     }
     let used = spans.iter().map(Span::width).sum::<usize>();
     let text = excerpt(&row.text, skip, width.saturating_sub(used + 2));
-    spans.push(Span::styled(format!("{sign} {text}"), style));
+    let lead = if skip > 0 && !row.text.is_empty() {
+        "…"
+    } else {
+        " "
+    };
+    if let Some(cells) = cells {
+        spans.push(Span::styled(format!("{sign}{lead}"), style));
+        spans.extend(marked(text, style, skip, cells));
+    } else {
+        spans.push(Span::styled(format!("{sign}{lead}{text}"), style));
+    }
     Line::from(spans)
 }
 
@@ -408,8 +486,12 @@ fn source_line(
         line,
         active,
         width,
-        state.page.column,
+        reader_column(state, width),
         side,
+        state.search_parent().and_then(|list| {
+            let hit = list.matches[list.cursor];
+            hit.content.filter(|_| hit.line == line)
+        }),
     );
     if doc.kind == Kind::Check
         && line == super::checks::CURRENT_INPUTS
@@ -438,7 +520,25 @@ fn main_panel(f: &mut Frame, state: &Inspection, area: Rect, side: Option<bool>,
     let width = inner.width as usize;
     let visible = viewport(state, area, side.is_some());
     let meta = metadata(state, width);
-    let notice = if updated {
+    let notice = if side == Some(true) {
+        Line::default()
+    } else if let Some(list) = state.search_parent() {
+        let label = if list.matches[list.cursor].content.is_some() {
+            "Hit"
+        } else {
+            "Title"
+        };
+        let suffix = if updated { " · updated" } else { "" };
+        Line::styled(
+            format!(
+                "{label} {}/{}{}  n next  N prev{suffix}",
+                list.cursor + 1,
+                list.matches.len(),
+                if list.more { "+" } else { "" }
+            ),
+            theme::label(theme::palette().todo),
+        )
+    } else if updated {
         let message = if state.refreshable() {
             "Session updated · F5 refresh"
         } else if state
@@ -522,16 +622,40 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
             let at = state.target(state.page.cursor).map_or(0, |h| h.line);
             ("Selected source", doc, at)
         };
-        let mut lines = vec![
-            Line::styled(doc.title.clone(), theme::label(p.path)),
-            Line::styled(doc.summary.clone(), theme::muted()),
-            Line::default(),
-        ];
+        // Keep the selected match in the preview even when preceding lines wrap.
+        let find = state.page.view == View::Find;
+        let width = area.width.saturating_sub(4) as usize;
+        let mut lines = if find {
+            let style = theme::label(p.path);
+            let title =
+                if let Some(cells) = match_cells(&doc.title, &state.page.query.to_lowercase()) {
+                    Line::from(snippet(&doc.title, cells, width, style))
+                } else {
+                    Line::styled(path_suffix(&doc.title, width), style)
+                };
+            vec![
+                title,
+                Line::styled(excerpt(&doc.summary, 0, width), theme::muted()),
+                Line::default(),
+            ]
+        } else {
+            vec![
+                Line::styled(doc.title.clone(), theme::label(p.path)),
+                Line::styled(doc.summary.clone(), theme::muted()),
+                Line::default(),
+            ]
+        };
+        let row_width = if find { width.saturating_sub(2) } else { 128 };
+        let before = if find {
+            area.height.saturating_sub(6).min(2) as usize
+        } else {
+            2
+        };
         for (i, row) in doc
             .rows
             .iter()
             .enumerate()
-            .skip(at.saturating_sub(2))
+            .skip(at.saturating_sub(before))
             .take(area.height as usize)
         {
             let style = match row.kind {
@@ -545,10 +669,19 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
                 Some(DiffLineKind::Removed) => "- ",
                 _ => "  ",
             };
-            lines.push(Line::styled(
-                format!("{sign}{}", excerpt(&row.text, 0, 128)),
-                style,
-            ));
+            if find
+                && i == at
+                && let Some(cells) = state.target(state.page.cursor).and_then(|hit| hit.content)
+            {
+                let mut spans = vec![Span::styled(sign, style)];
+                spans.extend(snippet(&row.text, cells, row_width, style));
+                lines.push(Line::from(spans));
+            } else {
+                lines.push(Line::styled(
+                    format!("{sign}{}", excerpt(&row.text, 0, row_width)),
+                    style,
+                ));
+            }
         }
         (label, lines)
     };

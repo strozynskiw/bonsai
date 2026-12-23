@@ -45,6 +45,7 @@ pub(crate) enum Action {
     Clear,
     Files,
     NextSection(bool),
+    NextHit(bool),
     Output,
     Workspace,
     Compare,
@@ -77,28 +78,44 @@ enum View {
 struct Hit {
     doc: usize,
     line: usize,
-    // None marks a title-only match or a row in an unfiltered list.
-    column: Option<usize>,
+    // A title-only match opens the document at its first line.
+    content: Option<MatchCells>,
 }
 
-/// Lowercasing can expand a single scalar (e.g. İ). Translate the byte
-/// offset in the folded text back to the start of the source grapheme.
-fn match_column(text: &str, needle: &str) -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MatchCells {
+    start: usize,
+    end: usize,
+}
+
+/// Translate a match in the lowercased string to complete source graphemes.
+/// A glyph can expand when lowercased or occupy multiple terminal cells.
+fn match_cells(text: &str, needle: &str) -> Option<MatchCells> {
+    if needle.is_empty() {
+        return None;
+    }
     let offset = text.to_lowercase().find(needle)?;
     let mut folded = 0;
     let mut column = 0;
+    let mut start = None;
     for glyph in text.graphemes(true) {
         folded += glyph
             .chars()
             .flat_map(char::to_lowercase)
             .map(char::len_utf8)
             .sum::<usize>();
-        if folded > offset {
-            break;
+        if folded > offset && start.is_none() {
+            start = Some(column);
         }
         column += render::glyph_width(glyph, column);
+        if folded >= offset + needle.len() {
+            return Some(MatchCells {
+                start: start?,
+                end: column,
+            });
+        }
     }
-    Some(column)
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +123,7 @@ struct Page {
     view: View,
     cursor: usize,
     column: usize,
+    auto_pan: Option<MatchCells>,
     query: String,
     matches: Vec<Hit>,
     more: bool,
@@ -118,6 +136,7 @@ impl Page {
             view,
             cursor: 0,
             column: 0,
+            auto_pan: None,
             query: String::new(),
             matches: Vec::new(),
             more: false,
@@ -151,7 +170,7 @@ impl Page {
                         self.matches.push(Hit {
                             doc,
                             line: 0,
-                            column: None,
+                            content: None,
                         });
                     }
                 }
@@ -159,15 +178,15 @@ impl Page {
         } else if !needle.is_empty() {
             for (doc, entry) in data.docs.iter().enumerate() {
                 for (line, row) in entry.rows.iter().enumerate() {
-                    let column = match_column(&row.text, &needle);
-                    if column.is_some()
+                    let content = match_cells(&row.text, &needle);
+                    if content.is_some()
                         || (line == 0 && entry.title.to_lowercase().contains(&needle))
                     {
                         if self.matches.len() == 500 {
                             self.more = true;
                             return;
                         }
-                        self.matches.push(Hit { doc, line, column });
+                        self.matches.push(Hit { doc, line, content });
                     }
                 }
             }
@@ -276,13 +295,13 @@ impl Inspection {
             View::Work => self.data.work.get(index).map(|&doc| Hit {
                 doc,
                 line: 0,
-                column: None,
+                content: None,
             }),
             View::Files | View::Find => self.page.matches.get(index).copied(),
             View::Read(doc) | View::Why(doc) | View::Ask(doc) => Some(Hit {
                 doc,
                 line: index,
-                column: None,
+                content: None,
             }),
         }
     }
@@ -390,6 +409,35 @@ impl Inspection {
         next
     }
 
+    fn search_parent(&self) -> Option<&Page> {
+        let list = self.parents.last()?;
+        let hit = list.matches.get(list.cursor)?;
+        (list.view == View::Find && self.page.view == View::Read(hit.doc)).then_some(list)
+    }
+
+    fn result_page(hit: Hit) -> Page {
+        let mut page = Page::new(View::Read(hit.doc));
+        page.cursor = hit.line;
+        page.auto_pan = hit.content;
+        page
+    }
+
+    fn step_hit(&mut self, backwards: bool) {
+        if self.search_parent().is_none() {
+            return;
+        }
+        if let Some(list) = self.parents.last_mut() {
+            let count = list.matches.len();
+            list.cursor = if backwards {
+                (list.cursor + count - 1) % count
+            } else {
+                (list.cursor + 1) % count
+            };
+            let hit = list.matches[list.cursor];
+            self.page = Self::result_page(hit);
+        }
+    }
+
     fn step_section(&mut self, backwards: bool) {
         let sections = &self.data.sections;
         if sections.is_empty() {
@@ -410,6 +458,7 @@ impl Inspection {
         use Action::*;
         match action {
             NextSection(backwards) if self.page.view == View::Work => self.step_section(backwards),
+            NextHit(backwards) => self.step_hit(backwards),
             Compare => {
                 if let View::Read(doc) = self.page.view
                     && self.data.comparisons.contains_key(&doc)
@@ -440,6 +489,7 @@ impl Inspection {
                     .min(self.len().saturating_sub(1))
             }
             Pan(n) => {
+                self.page.auto_pan = None;
                 let display_width = |text: &str| {
                     text.graphemes(true)
                         .fold(0, |col, g| col + render::glyph_width(g, col))
@@ -507,10 +557,8 @@ impl Inspection {
                         self.page.column = position.column;
                         return;
                     }
-                    self.push(View::Read(hit.doc), hit.line);
-                    if let Some(column) = hit.column.filter(|&col| col > 20) {
-                        self.page.column = column.saturating_sub(8);
-                    }
+                    self.parents
+                        .push(std::mem::replace(&mut self.page, Self::result_page(hit)));
                 }
             }
             Files if self.patch() || self.page.view == View::Work => {
@@ -600,6 +648,7 @@ impl Inspection {
                         .saturating_sub(1);
                     if let Some(&next) = doc.hunks.get(i.saturating_add_signed(n)) {
                         self.page.cursor = next;
+                        self.page.auto_pan = None;
                         self.page.column = 0;
                     }
                 }
@@ -639,6 +688,13 @@ impl Inspection {
                     && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
             {
                 A::Type(ch)
+            }
+            Char(ch @ ('n' | 'N'))
+                if press
+                    && (key.modifiers - KeyModifiers::SHIFT).is_empty()
+                    && self.search_parent().is_some() =>
+            {
+                A::NextHit(ch == 'N' || key.modifiers.contains(KeyModifiers::SHIFT))
             }
             Char(ch) if plain && press => match ch {
                 'f' => A::Files,
@@ -716,6 +772,13 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
     let Some(ModalKind::Detail(DetailModal::Inspect(state))) = app.modal.as_mut() else {
         return;
     };
+    // Resolve the visible column before manual panning, saving a bookmark,
+    // or preparing a question. Drawing alone must not lock in a window size.
+    if state.page.auto_pan.is_some()
+        && let Some(body) = app.modal_ui.modal_body_rect.get()
+    {
+        state.page.column = render::reader_column(state, body.width as usize);
+    }
     match action {
         Action::Back => {
             if let Some(bookmark) = state.remember() {

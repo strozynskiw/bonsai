@@ -118,6 +118,24 @@ tui_keys Escape
 expect_input "find preserved the draft" "Draft stays here"
 tui_keys "right "
 expect_input "exact cursor restored" "Draft stays right here"
+tui_keys F7 "trim_matches"
+expect "find in patch" "trim_matches"
+tui_keys End Enter
+expect "open last match in edit output" "Source · edit"
+expect "navigation hint" "n next  N prev"
+tui_keys N
+expect "move from output to patch" "Code first"
+expect "jump to the added line" "Line 4/5"
+tui_keys N
+expect "previous match is the removed line" "Line 3/5"
+tui_keys n
+expect "next match is the added line" "Line 4/5"
+tui_keys N
+expect "jump back without reopening Find" "Line 3/5"
+tui_keys Escape
+expect "return to selected result" "2/4   Filter  trim_matches"
+tui_keys Escape
+expect_input "navigation preserved the draft" "Draft stays right here"
 tui_keys End C-u
 tui_keys "/work" Enter
 expect "work command is local" "Work · This session"

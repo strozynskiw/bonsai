@@ -80,8 +80,10 @@ show up to two changed lines in the transcript.
   input fingerprint, `b` compares those inputs with the current workspace
   and timestamps the result. It never reruns a check.
 - `F7` or `/find` searches retained messages, tool output and patches in
-  this session. Type a case-insensitive filter and press Enter to read the
-  matching line. The list shows up to 500 matches. `Ctrl+U` clears the filter.
+  this session. Type a case-insensitive filter. Find underlines the first
+  match on each line and shows up to 500 results. `Ctrl+U` clears the filter.
+  Press Enter to read the match, then `n` for the next result or `N` for
+  the previous one. Both wrap around. `Esc` returns to the selected result.
 - `/changes` reopens **Code first** at the last inspected line in this
   session, or the latest recorded edit on the first visit. Switching files
   preserves each position during the visit. With no patch it opens Work.

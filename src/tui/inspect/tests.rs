@@ -224,7 +224,10 @@ fn paste_filters_one_line_without_opening_a_result_or_mutating_the_draft() {
 
 #[test]
 fn find_reveals_the_source_column_after_case_expansion_tabs_and_wide_glyphs() {
-    assert_eq!(match_column("İ\t界Error", "error"), Some(6));
+    assert_eq!(
+        match_cells("İ\t界Error", "error"),
+        Some(MatchCells { start: 6, end: 11 })
+    );
     let mut app = session();
     app.transcript.push(TranscriptItem::UserMessage {
         text: format!("{}FAILED parser_tab", "界".repeat(75)),
@@ -233,7 +236,7 @@ fn find_reveals_the_source_column_after_case_expansion_tabs_and_wide_glyphs() {
     state.paste("parser_tab");
     state.update(Action::Enter);
     let doc = state.current().unwrap();
-    let text = render::excerpt(&doc.rows[0].text, state.page.column, 24);
+    let text = render::excerpt(&doc.rows[0].text, render::reader_column(&state, 33), 24);
     assert!(text.contains("parser_tab"), "{text}");
     assert!(doc.rows[0].text.starts_with("界界"));
 }
@@ -629,4 +632,106 @@ fn question_excerpt_includes_the_reviewed_line_and_column_of_a_long_hunk() {
     assert!(question.contains("earlier lines omitted") && question.contains("later lines omitted"));
     assert_eq!(question.lines().filter(|l| l.starts_with("+ ")).count(), 12);
     assert!(app.input().is_empty());
+}
+
+#[test]
+fn find_reveals_and_marks_a_distant_match_even_in_a_short_preview() {
+    assert_eq!(
+        match_cells("e\u{301}xx", "e"),
+        Some(MatchCells { start: 0, end: 1 })
+    );
+    let mut app = session();
+    let prefix = "界".repeat(75);
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: format!("{prefix}\n{prefix}\n{prefix}İ\t界Needle first"),
+    });
+    app.reduce(Action::Open(Start::Find).into());
+    for c in "needle".chars() {
+        app.reduce(Action::Type(c).into());
+    }
+    for height in [10, 26] {
+        let text = screen(&app, 104, height);
+        assert_eq!(text.matches("Needle").count(), 2, "{text}");
+    }
+    app.reduce(Action::Enter.into());
+    let text = screen(&app, 40, 10);
+    assert!(
+        text.contains("Needle") && text.contains("Hit 1/1"),
+        "{text}"
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::view::draw(frame, &app))
+        .unwrap();
+    let marked: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(marked.contains("Needle"), "{marked}");
+    // Widening restores the full prefix. A manual pan takes over at the
+    // current visible column and survives another resize.
+    assert!(screen(&app, 200, 16).contains(&prefix));
+    app.reduce(Action::Pan(8).into());
+    assert_eq!(inspection(&app).page.column, 8);
+    assert!(!screen(&app, 200, 16).contains(&prefix));
+    screen(&app, 40, 10);
+    app.reduce(Action::Pan(-8).into());
+    assert_eq!(inspection(&app).page.column, 0);
+}
+
+#[test]
+fn find_keys_wrap_across_sources_and_return_to_the_last_selected_result() {
+    fn press(app: &mut AppState, ch: char, modifiers: KeyModifiers) {
+        let key = KeyEvent::new(KeyCode::Char(ch), modifiers);
+        let KeyIntent::Action(action) = crate::tui::keymap::map_key(key, app) else {
+            panic!("expected Find key")
+        };
+        app.reduce(action);
+    }
+    let mut app = session();
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: "NEW response".into(),
+    });
+    app.composer.insert_text("Do not send");
+    app.reduce(Action::Open(Start::Find).into());
+    for ch in "new".chars() {
+        press(&mut app, ch, KeyModifiers::NONE);
+    }
+    assert_eq!(inspection(&app).len(), 2);
+    app.reduce(Action::Enter.into());
+    assert!(inspection(&app).patch());
+    press(&mut app, 'n', KeyModifiers::NONE);
+    assert!(screen(&app, 64, 16).contains("NEW response"));
+    press(&mut app, 'n', KeyModifiers::NONE);
+    assert!(inspection(&app).patch());
+    press(&mut app, 'N', KeyModifiers::SHIFT);
+    assert!(screen(&app, 64, 16).contains("Hit 2/2"));
+    assert_eq!(inspection(&app).parents.len(), 1);
+    app.reduce(Action::Back.into());
+    assert_eq!(inspection(&app).page.cursor, 1);
+    app.reduce(Action::Refresh.into());
+    assert_eq!(inspection(&app).page.cursor, 1);
+    app.reduce(Action::Back.into());
+    assert_eq!(app.input(), "Do not send");
+}
+
+#[test]
+fn find_reveals_title_only_matches_without_panning_the_source() {
+    let mut app = session();
+    let path = format!("{}selector.rs", "modules/".repeat(12));
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("long", &path)));
+    app.reduce(Action::Open(Start::Find).into());
+    for ch in "selector".chars() {
+        app.reduce(Action::Type(ch).into());
+    }
+    let text = screen(&app, 104, 10);
+    assert_eq!(text.matches("selector.rs").count(), 2, "{text}");
+    app.reduce(Action::Enter.into());
+    assert_eq!(inspection(&app).page.column, 0);
+    assert!(screen(&app, 64, 16).contains("Title 1/1"));
 }
