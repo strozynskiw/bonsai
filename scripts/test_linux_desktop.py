@@ -82,6 +82,13 @@ def command(visible, name):
     xdo("key", "Return")
 
 
+def wait_for_file_approval(visible, *, focused=False):
+    visible("Allow these file changes?", focused=focused)
+    # ApprovalDeck ignores clicks for 400 ms after a card appears, even
+    # when AT-SPI already reports the buttons as enabled. Answer only once.
+    time.sleep(0.5)
+
+
 def review_chat(visible, click, project):
     import pyatspi
 
@@ -92,8 +99,8 @@ def review_chat(visible, click, project):
     visible("What should the agent work on?", focused=True)
     xdo("type", "split showcase")
     xdo("key", "ctrl+Return")
-    visible("Allow these file changes?")
-    click("Allow once")
+    wait_for_file_approval(visible)
+    click("Allow once", enabled=True)
     visible("Open the calc.py diff to compare the changes.")
     edited = source.read_text()
     if "return result" not in edited:
@@ -125,8 +132,8 @@ def review_chat(visible, click, project):
     visible("Comment", focused=True)
     xdo("type", "simplify return")
     click("Send now", enabled=True)
-    visible("Allow these file changes?")
-    click("Allow once")
+    wait_for_file_approval(visible)
+    click("Allow once", enabled=True)
     visible("Updated calc.py to return the sum directly. Please review the second edit.")
     if source.read_text() != original:
         raise RuntimeError("The approved fix did not restore the direct return")
@@ -147,7 +154,7 @@ def wayland_alert(visible, mock, project, mako):
     def open_request():
         visible("Allow once")
         visible("Deny")
-        visible("Allow these file changes?", focused=True)
+        wait_for_file_approval(visible, focused=True)
         if (project / "notes.txt").exists():
             raise RuntimeError("Opening the request approved the write")
 
