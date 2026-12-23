@@ -2,7 +2,7 @@
 import { testConnection } from './providers.js';
 import { replyQueue } from './replies.js';
 import { button } from './dom.js';
-import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
+import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
 import { chatFind } from './find.js';
 import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { ApiError, requestId } from './api.js';
@@ -1123,21 +1123,7 @@ export function createConsole({
         .map(item => item.getAsFile()).filter(Boolean);
       if (files.length) { event.preventDefault(); void addImages(files); }
     });
-    dom.composer.addEventListener('dragover', event => {
-      if (event.dataTransfer?.types.includes('Files') && state.session && !state.readOnly) {
-        event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
-        dom.composer.classList.add('image-drop');
-      }
-    });
-    dom.composer.addEventListener('dragleave', event => {
-      if (!dom.composer.contains(event.relatedTarget)) dom.composer.classList.remove('image-drop');
-    });
-    dom.composer.addEventListener('drop', event => {
-      dom.composer.classList.remove('image-drop');
-      if (event.dataTransfer?.files.length) {
-        event.preventDefault(); void addImages([...event.dataTransfer.files]);
-      }
-    });
+    wireFileDrops(document, dom.composer, () => state.session && !state.readOnly, files => void addImages(files));
   }
 
   return {

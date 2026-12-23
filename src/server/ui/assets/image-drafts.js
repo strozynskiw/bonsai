@@ -71,3 +71,29 @@ export class ImageDrafts {
     this.changed();
   }
 }
+
+/**
+ * The composer takes dropped images. Anywhere else a dropped file would
+ * replace the chat with its contents or paste its path into a field, so the
+ * page refuses it. Text drags keep the browser's behavior.
+ */
+export function wireFileDrops(page, composer, ready, add) {
+  const hasFiles = event => !!event.dataTransfer?.types.includes('Files');
+  composer.addEventListener('dragover', event => {
+    if (!hasFiles(event) || !ready()) return;
+    event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+    composer.classList.add('image-drop');
+  });
+  composer.addEventListener('dragleave', event => {
+    if (!composer.contains(event.relatedTarget)) composer.classList.remove('image-drop');
+  });
+  composer.addEventListener('drop', event => {
+    composer.classList.remove('image-drop');
+    if (event.dataTransfer?.files.length) { event.preventDefault(); add([...event.dataTransfer.files]); }
+  });
+  // These run after the composer's own listeners, as the event bubbles.
+  for (const type of ['dragover', 'drop']) page.addEventListener(type, event => {
+    if (event.defaultPrevented || !hasFiles(event)) return;
+    event.preventDefault(); event.dataTransfer.dropEffect = 'none';
+  });
+}
