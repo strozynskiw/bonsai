@@ -96,6 +96,16 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     let facts_height = facts.len() as u16;
     let task_rows = inner.height.saturating_sub(facts_height);
     let facts_top = if tasks.is_empty() {
+        // Keep links at fixed addresses. The tree only occupies unused rows
+        // below them and never schedules welcome-screen animation frames.
+        if !app.modes.screen_reader_mode && facts_height > 0 {
+            let tree = Rect {
+                y: inner.y + facts_height,
+                height: task_rows,
+                ..inner
+            };
+            app.sidebar_bonsai.render(tree, f.buffer_mut(), 1.0);
+        }
         inner.y
     } else {
         inner.y + task_rows
@@ -396,7 +406,8 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
             Start::Section(Section::Files),
         ));
         let cwd = &app.workspace.project_root;
-        for (i, (path, (added, removed))) in changed.iter().take(5).enumerate() {
+        const PREVIEW_FILES: usize = 3;
+        for (i, (path, (added, removed))) in changed.iter().take(PREVIEW_FILES).enumerate() {
             let shown = super::text::project_path(path, cwd);
             let stats = format!(" +{added} -{removed}");
             let room = width.saturating_sub(stats.len() + 1);
@@ -416,9 +427,9 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
                 Start::File(i),
             ));
         }
-        if changed.len() > 5 {
+        if changed.len() > PREVIEW_FILES {
             lines.push((
-                body(format!("+{} more", changed.len() - 5)),
+                body(format!("+{} more", changed.len() - PREVIEW_FILES)),
                 Start::Section(Section::Files),
             ));
         }
@@ -436,9 +447,8 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
         ));
     }
     if let Some(summary) = check {
-        lines.push((heading("Last run"), Start::Section(Section::Checks)));
         lines.extend(
-            wrap_text(summary, width)
+            wrap_text(&format!("Last run · {summary}"), width)
                 .into_iter()
                 .map(|text| (body(text), Start::Section(Section::Checks))),
         );
@@ -449,9 +459,10 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
             Start::Section(Section::Tasks),
         ));
     }
-    lines.push((heading("F9 · Work"), Start::Work));
+    let shortcut = |text| Line::from(Span::styled(text, theme::muted()));
+    lines.push((shortcut("F9 · Work"), Start::Work));
     if !changed.is_empty() {
-        lines.push((heading("/changes · Code first"), Start::Changes));
+        lines.push((shortcut("/changes · Code first"), Start::Changes));
     }
     lines
 }
@@ -558,6 +569,30 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let palette = theme::palette();
         assert_eq!(buffer[(area.x, area.y)].fg, palette.border_active);
+    }
+
+    #[test]
+    fn session_tree_uses_spare_space_without_moving_work_links() {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        app.activity.reported_check =
+            Some((app.session.id, app.transcript.revision(), "Checks passed"));
+        for (height, reader, tree) in [(24, false, true), (12, false, false), (24, true, false)] {
+            app.modes.screen_reader_mode = reader;
+            let area = Rect::new(0, 0, 40, height);
+            let mut term = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            term.draw(|frame| render(frame, area, &app)).unwrap();
+            let text = term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>();
+            assert!(text.contains("This session") && text.contains("Checks passed"));
+            assert_eq!(text.contains(['▀', '▄']), tree);
+            assert_eq!(work_hit(&app, area, 2), Some(Start::Work));
+            assert_eq!(work_hit(&app, area, 5), None);
+        }
     }
 
     #[test]
