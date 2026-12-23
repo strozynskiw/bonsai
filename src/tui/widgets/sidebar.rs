@@ -172,21 +172,12 @@ pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
 /// Pin session facts below the scrolling checklist. Keep at least
 /// half the viewport for tasks, and prefer counts to paths on short screens.
 fn checklist_facts(app: &AppState, area: Rect) -> Vec<(Line<'static>, Start)> {
-    let mut facts = session_fact_lines(app, area.width.saturating_sub(4) as usize);
     let limit = if viewed_todo_items(app).is_empty() {
         todo_viewport_height(area)
     } else {
         todo_viewport_height(area) / 2
     };
-    // A second shortcut must not displace a file that previously fit.
-    if facts.len() > limit && matches!(facts.last(), Some((_, Start::Changes))) {
-        facts.pop();
-    }
-    if facts.len() > limit {
-        facts.retain(|(line, _)| line.spans.len() == 1 && line.width() > 0);
-        facts.truncate(limit);
-    }
-    facts
+    session_fact_lines(app, area.width.saturating_sub(4) as usize, limit)
 }
 
 fn todo_viewport_height(area: Rect) -> usize {
@@ -365,7 +356,7 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 /// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
-fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start)> {
+fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'static>, Start)> {
     let changed = app.transcript.changed_files();
     let running = app
         .background_tasks
@@ -394,46 +385,6 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
         ))
     };
     let mut lines = Vec::new();
-    if !changed.is_empty() {
-        let (added, removed) = changed.values().fold((0usize, 0usize), |(a, r), (da, dr)| {
-            (a.saturating_add(*da), r.saturating_add(*dr))
-        });
-        lines.push((
-            heading(&format!(
-                "Changed · {}    +{added} -{removed}",
-                changed.len()
-            )),
-            Start::Section(Section::Files),
-        ));
-        let cwd = &app.workspace.project_root;
-        const PREVIEW_FILES: usize = 3;
-        for (i, (path, (added, removed))) in changed.iter().take(PREVIEW_FILES).enumerate() {
-            let shown = super::text::project_path(path, cwd);
-            let stats = format!(" +{added} -{removed}");
-            let room = width.saturating_sub(stats.len() + 1);
-            let name = path_suffix(shown, room);
-            lines.push((
-                Line::from(vec![
-                    Span::styled(
-                        format!("{}{}", name, " ".repeat(room.saturating_sub(name.width()))),
-                        theme::body(theme::palette().path),
-                    ),
-                    Span::styled(format!(" +{added}"), theme::body(theme::palette().added)),
-                    Span::styled(
-                        format!(" -{removed}"),
-                        theme::body(theme::palette().removed),
-                    ),
-                ]),
-                Start::File(i),
-            ));
-        }
-        if changed.len() > PREVIEW_FILES {
-            lines.push((
-                body(format!("+{} more", changed.len() - PREVIEW_FILES)),
-                Start::Section(Section::Files),
-            ));
-        }
-    }
     if running > 0 {
         lines.push((
             heading(&format!("Background · {running}")),
@@ -459,12 +410,96 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
             Start::Section(Section::Tasks),
         ));
     }
-    let shortcut = |text| Line::from(Span::styled(text, theme::muted()));
-    lines.push((shortcut("F9 · Work"), Start::Work));
+    let shortcut = |key: &'static str, action: &'static str| {
+        Line::from(vec![
+            Span::styled(key, theme::body(theme::palette().command)),
+            Span::styled(action, theme::muted()),
+        ])
+    };
+    lines.push((shortcut("F9", " · Work"), Start::Work));
     if !changed.is_empty() {
-        lines.push((shortcut("/changes · Code first"), Start::Changes));
+        // Budget the file list after the live status and Work link. A short
+        // panel may drop Code first if that fits the entire file list.
+        const PREVIEW_FILES: usize = 3;
+        let room = limit.saturating_sub(lines.len() + 1);
+        let fits_exactly = room == changed.len() && room <= PREVIEW_FILES;
+        let show_changes = room > 0 && !fits_exactly;
+        let slots = room.saturating_sub(usize::from(show_changes));
+        let visible = changed.len().min(PREVIEW_FILES).min(slots);
+        let (added, removed) = changed.values().fold((0usize, 0usize), |(a, r), (da, dr)| {
+            (a.saturating_add(*da), r.saturating_add(*dr))
+        });
+        let mut files = vec![(
+            change_row(
+                &format!("Changed · {}", changed.len()),
+                added,
+                removed,
+                width,
+                true,
+            ),
+            Start::Section(Section::Files),
+        )];
+        for (i, (path, (added, removed))) in changed.iter().take(visible).enumerate() {
+            let shown = super::text::project_path(path, &app.workspace.project_root);
+            files.push((
+                change_row(shown, *added, *removed, width, false),
+                Start::File(i),
+            ));
+        }
+        let hidden = changed.len() - visible;
+        if hidden > 0 && slots > visible {
+            let noun = if hidden == 1 { "file" } else { "files" };
+            files.push((
+                Line::styled(format!("{hidden} more {noun}"), theme::muted()),
+                Start::Section(Section::Files),
+            ));
+        }
+        files.append(&mut lines);
+        if show_changes {
+            files.push((shortcut("/changes", " · Code first"), Start::Changes));
+        }
+        lines = files;
     }
+    lines.truncate(limit);
     lines
+}
+
+fn change_row(
+    name: &str,
+    added: usize,
+    removed: usize,
+    width: usize,
+    heading: bool,
+) -> Line<'static> {
+    let palette = theme::palette();
+    let plus = format!(" +{added}");
+    let minus = format!(" -{removed}");
+    let room = width.saturating_sub(plus.len() + minus.len());
+    let style = if heading {
+        theme::label(palette.tool)
+    } else {
+        theme::body(palette.path)
+    };
+    // Never truncate the count or leave a misleading partial line total.
+    let min_label = if heading { name.width() } else { 6 };
+    if room < min_label {
+        return Line::styled(
+            if heading {
+                name.to_owned()
+            } else {
+                path_suffix(name, width)
+            },
+            style,
+        );
+    }
+    let label = path_suffix(name, room);
+    let padding = " ".repeat(room.saturating_sub(label.width()));
+    Line::from(vec![
+        Span::styled(label, style),
+        Span::raw(padding),
+        Span::styled(plus, theme::body(palette.added)),
+        Span::styled(minus, theme::body(palette.removed)),
+    ])
 }
 
 fn todo_status_style(status: TodoStatus) -> (&'static str, Color, Style) {
@@ -569,6 +604,57 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let palette = theme::palette();
         assert_eq!(buffer[(area.x, area.y)].fg, palette.border_active);
+    }
+
+    #[test]
+    fn short_session_panel_keeps_review_links_and_counts_visible_previews() {
+        use crate::tui::app::{ToolActivity, ToolStatus, TranscriptItem};
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        for id in 0..6 {
+            let mut edit = ToolActivity::new(
+                id.to_string(),
+                "edit".into(),
+                "{}".into(),
+                std::time::Instant::now(),
+            );
+            edit.status = ToolStatus::Succeeded;
+            edit.diff = Some(Box::new(crate::diff::build_file_diff(
+                format!("src/界-{id}.rs"),
+                Some("old\n"),
+                "new\n",
+            )));
+            app.transcript.push(TranscriptItem::ToolActivity(edit));
+        }
+        let area = Rect::new(0, 0, 40, 6);
+        let rows = checklist_facts(&app, area);
+        assert!(rows[0].0.to_string().contains("Changed · 6"));
+        assert!(rows[1].0.to_string().contains("界-0.rs"));
+        assert_eq!(rows[0].0.width(), rows[1].0.width());
+        assert_eq!(work_hit(&app, area, 2), Some(Start::File(0)));
+        assert_eq!(work_hit(&app, area, 3), Some(Start::Work));
+        assert_eq!(work_hit(&app, area, 4), Some(Start::Changes));
+        let tall = Rect { height: 24, ..area };
+        let rows = checklist_facts(&app, tall);
+        assert_eq!(rows[4].0.to_string(), "3 more files");
+        assert_eq!(
+            work_hit(&app, tall, 5),
+            Some(Start::Section(Section::Files))
+        );
+        for height in 3..24 {
+            let rows = checklist_facts(&app, Rect { height, ..area });
+            assert!(rows.len() <= usize::from(height - 2));
+            if rows
+                .iter()
+                .any(|(line, _)| line.to_string().contains("more files"))
+            {
+                assert_eq!(
+                    rows.iter()
+                        .filter(|(_, target)| matches!(target, Start::File(_)))
+                        .count(),
+                    3
+                );
+            }
+        }
     }
 
     #[test]
