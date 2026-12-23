@@ -40,7 +40,7 @@ function contrast(a, b) {
   return (values[1] + .05) / (values[0] + .05);
 }
 for (const [scheme, colors] of [['dark', dark], ['light', light]]) {
-  for (const foreground of ['text','text-2','muted','meta','accent','attention','link','error']) {
+  for (const foreground of ['text','text-2','muted','meta','accent','attention','link','terminal','error']) {
     for (const background of ['bg','surface','surface-active']) {
       const ratio = contrast(colors[foreground], colors[background]);
       assert.ok(ratio >= 4.5, `${scheme}: ${foreground} on ${background}: ${ratio.toFixed(2)}`);

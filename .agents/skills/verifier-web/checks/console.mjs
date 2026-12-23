@@ -317,7 +317,15 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
   ]) assert.equal(review(...history).all('button').length, 0, 'only link unambiguous output from the same run');
 }
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
-assert.deepEqual(labels(command.all('span')), ['Terminal', '$', 'cargo test', 'Done']);
+assert.deepEqual(labels(command.all('span')), ['Terminal', 'cargo test', 'Done']);
+
+const mixed = render({kind:'tool', name:'bash', status:'failed', args:'{"command":"make"}',
+  content:{type:'command',stdout:'building',stderr:'<script>inert</script>',exit_code:2}});
+assert.deepEqual(labels(mixed.all('pre')), ['$ make','building','<script>inert</script>']);
+assert.ok(labels(mixed.all('div')).includes('Standard error'));
+const streaming = render({kind:'tool',name:'bash',status:'running',output:'begin\n1\n2\n3\n4\n'});
+assert.ok(labels(streaming.all('span')).includes('1\n2\n3\n4'));
+assert.deepEqual(labels(streaming.all('pre')), ['begin\n1\n2\n3\n4']);
 
 // A local batch decorates only the exact, unambiguous user message. The full
 // prompt remains available. A private note can never turn into a chat link.

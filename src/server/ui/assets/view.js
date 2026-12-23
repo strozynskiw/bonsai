@@ -387,15 +387,29 @@ export function summarizeReads(tools) {
 
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
-  const files = new Set(tools.flatMap(t => editFiles(t.diff).map(file => file.path)));
-  const label = tools.every(isRead) ? summarizeReads(tools)
-    : plural(tools.length, 'tool call') + (files.size ? ' · ' + plural(files.size, 'file') + ' edited' : '');
+  const edits = tools.flatMap(t => editFiles(t.diff));
+  const files = new Set(edits.map(file => file.path));
+  const commands = tools.filter(t => t.name === 'bash' || t.content?.type === 'command').length;
+  const reads = tools.filter(isRead);
+  const other = tools.filter(t => !t.diff && !isRead(t) && t.name !== 'bash' && t.content?.type !== 'command').length;
+  const label = [
+    reads.length && summarizeReads(reads),
+    commands && 'Ran ' + plural(commands, 'command'),
+    files.size && 'Edited ' + plural(files.size, 'file'),
+    other && plural(other, 'tool call'),
+  ].filter(Boolean).join(' · ');
+  summary.dataset.kind = files.size ? 'edit' : commands ? 'command' : 'read';
   // Parallel calls overlap. Use the recorded wall-clock span, never a sum.
   const elapsed = tools.length > 1 && !tools.every(isRead) && commandDuration({
     started_at_ms: Math.min(...tools.map(t => t.timing?.started_at_ms ?? NaN)),
     finished_at_ms: Math.max(...tools.map(t => t.timing?.finished_at_ms ?? NaN)),
   });
-  summary.replaceChildren(el('span', '', elapsed ? label + ' · ' + elapsed : label));
+  summary.replaceChildren(el('span', 'group-action', label));
+  if (files.size) {
+    summary.append(diffCounts(edits.reduce((n, file) => n + (file.added_lines ?? 0), 0),
+      edits.reduce((n, file) => n + (file.removed_lines ?? 0), 0)));
+  }
+  if (elapsed) summary.append(el('span', 'group-duration', elapsed));
   if (tools.some(tool => activityDetails(tool)?.untrusted)) summary.append(el('span', 'tool-state', 'Untrusted'));
 }
 
@@ -548,24 +562,32 @@ export function renderTool(item, inspect, expanded = false) {
   const summary = el('summary');
   const subject = el('span', 'subject', summarizeArgs(item));
   subject.title = subject.textContent;
-  const duration = command ? commandDuration(item.timing) : null;
-  const name = el('span', 'name', command && subject.textContent ? '$' : command ? 'Terminal' : item.name);
-  if (name.textContent === '$') {
-    name.setAttribute('aria-hidden', 'true');
-    summary.append(el('span', 'visually-hidden', 'Terminal'));
-  }
-  summary.append(name, subject,
-    el('span', 'tool-state', `${TOOL_STATUS[item.status] ?? item.status}${duration ? ` · ${duration}` : ''}`));
+  const duration = commandDuration(item.timing);
+  const name = el('span', 'name', command ? 'Terminal' : item.name);
+  const state = el('span', 'tool-state', TOOL_STATUS[item.status] ?? item.status);
+  if (duration) state.append(el('span', 'tool-duration', duration));
+  summary.append(name, subject, state);
   details.append(summary);
   const text = item.output || item.preview;
-  if (item.content?.type === 'command') {
-    const { command, output, meta } = commandDetails(item);
-    if (command) details.append(el('pre', 'command-line', `$ ${command}`));
-    if (output) appendCommandOutput(details, output);
-    details.append(el('div', 'command-meta', meta));
+  if (command) {
+    const recorded = item.content?.type === 'command';
+    const { command: script, meta } = commandDetails(item, false);
+    const live = item.status === 'running';
+    if (live && text?.trim()) {
+      // Keep the latest output visible without auto-opening a disclosure.
+      const tail = text.trimEnd().split('\n').slice(-4).map(line => line.slice(0, 320)).join('\n');
+      summary.append(el('span', 'command-tail', tail));
+    }
+    if (script) details.append(el('pre', 'command-line', '$ ' + script));
+    if (recorded) {
+      const {stdout, stderr} = item.content;
+      appendCommandOutput(details, stdout, stderr);
+      if (!stdout && !stderr) details.append(el('div', 'command-empty', 'No output'));
+      details.append(el('div', 'command-meta', meta));
+    } else if (text) appendCommandOutput(details, text);
+    else if (live) details.append(el('div', 'command-empty', 'Waiting for output…'));
   } else if (text) {
-    if (command) appendCommandOutput(details, text);
-    else details.append(el('pre', '', text));
+    details.append(el('pre', 'tool-output', text));
   }
   return details;
 }
@@ -704,11 +726,28 @@ function lazyDetails(style, label, render, expanded = label) {
   return details;
 }
 
-function appendCommandOutput(container, output) {
-  const { preview, remaining, lines } = commandOutputPreview(output);
-  container.append(el('pre', 'command-output', preview));
-  if (lines > 20) container.append(lazyDetails('command-overflow', `Show all ${lines} lines`,
-    () => el('pre', 'command-output', remaining), 'Show fewer lines'));
+function appendCommandOutput(container, stdout, stderr) {
+  // One disclosure per command, even when both streams are long.
+  const streams = [];
+  if (stdout) streams.push(['Output', stdout]);
+  if (stderr) streams.push(['Standard error', stderr]);
+  const limit = streams.length === 2 ? 10 : 20;
+  const parts = streams.map(([label, text]) => ({
+    label, ...commandOutputPreview(text, limit),
+  }));
+  function appendPart(parent, part, value) {
+    parent.append(el('div', 'command-channel', part.label),
+      el('pre', 'command-output', value));
+  }
+  for (const part of parts) appendPart(container, part, part.preview);
+  if (parts.some(part => part.lines > limit)) {
+    const lines = parts.reduce((n, part) => n + part.lines, 0);
+    container.append(lazyDetails('command-overflow', 'Show all ' + lines + ' lines', () => {
+      const rest = el('div', 'command-rest');
+      for (const part of parts) if (part.lines > limit) appendPart(rest, part, part.remaining);
+      return rest;
+    }, 'Show fewer lines'));
+  }
 }
 
 // Materialize retained text for search without expanding unrelated cards
@@ -728,16 +767,17 @@ function toolArgs(item) {
 }
 
 /** `rendered` is model-visible output, never the command that was executed. */
-export function commandDetails(item) {
+export function commandDetails(item, includeDuration = true) {
   const { command } = toolArgs(item);
   const content = item.content ?? {};
-  const notes = [commandDuration(item.timing) ?? 'duration unavailable'];
+  const notes = [`exit ${content.exit_code ?? '?'}`];
+  if (includeDuration) notes.push(commandDuration(item.timing) ?? 'duration unavailable');
   if (content.timed_out) notes.push('timed out');
   if (content.truncation) notes.push('output truncated');
   return {
     command: typeof command === 'string' ? command : '',
     output: [content.stdout, content.stderr].filter(Boolean).join('\n'),
-    meta: `exit ${content.exit_code ?? '?'} · ${notes.join(' · ')}`,
+    meta: notes.join(' · '),
   };
 }
 
