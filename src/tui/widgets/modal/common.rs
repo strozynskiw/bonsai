@@ -139,7 +139,7 @@ pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
         ModalKind::Detail(item) => detail_area(item, area),
         ModalKind::Wizard(item) => wizard_area(item, area),
         ModalKind::Picker(item) => picker_area(item, area),
-        ModalKind::Confirm(item) => confirm_area(item, area),
+        ModalKind::Confirm(item) => Confirmation::new(item).area(area),
         ModalKind::Manager(item) => manager_area(item, area),
     }
 }
@@ -225,6 +225,7 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows = model_picker_rows(area, entries);
             ModalFootprint::Wide.area(area, Some(rows))
         }
+        PickerModal::History(state) if state.confirming => Confirmation::history(state).area(area),
         PickerModal::History(_) | PickerModal::SessionPicker(_) => {
             ModalFootprint::Form.area(area, None)
         }
@@ -262,31 +263,6 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows_height = (rows.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Picker.area(area, Some(rows_height))
         }
-    }
-}
-
-fn confirm_area(item: &ConfirmModal, area: Rect) -> Rect {
-    match item {
-        ConfirmModal::Unauthorize { display_name, .. } => {
-            ModalFootprint::Prompt.area(area, Some(unauthorize_confirm_rows(area, display_name)))
-        }
-        ConfirmModal::PlanDelete { plan } => {
-            ModalFootprint::Prompt.area(area, Some(plan_delete_confirm_rows(area, plan)))
-        }
-        ConfirmModal::SessionDelete { session } => {
-            ModalFootprint::Prompt.area(area, Some(session_delete_confirm_rows(area, session)))
-        }
-        ConfirmModal::PlanDiscard {
-            saved_plan_id,
-            title,
-        } => ModalFootprint::Prompt.area(
-            area,
-            Some(plan_discard_confirm_rows(area, *saved_plan_id, title)),
-        ),
-        ConfirmModal::AgentDelete { name, path } => {
-            ModalFootprint::Prompt.area(area, Some(agent_delete_confirm_rows(area, name, path)))
-        }
-        ConfirmModal::ProviderRemove { .. } => ModalFootprint::Prompt.area(area, None),
     }
 }
 
@@ -374,7 +350,7 @@ pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
         ModalKind::Manager(item) => max_manager_scroll(item, app, modal),
         ModalKind::Wizard(item) => max_wizard_scroll(item, modal),
         ModalKind::Picker(item) => max_picker_scroll(item, modal),
-        ModalKind::Confirm(_) => None,
+        ModalKind::Confirm(item) => Some(Confirmation::new(item).scroll_limit(modal)),
     }
 }
 
@@ -534,6 +510,9 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
         // body never scrolls; an explicit zero keeps a stale offset from the
         // modal that preceded it out of the mouse hit-test.
         PickerModal::ModelPicker { .. } => Some(0),
+        PickerModal::History(state) if state.confirming => {
+            Some(Confirmation::history(state).scroll_limit(modal))
+        }
         PickerModal::AuthorizeProviderPicker { .. }
         | PickerModal::UnauthorizeProviderPicker { .. }
         | PickerModal::History(_)

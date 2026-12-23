@@ -12,6 +12,8 @@ use crate::tui::event::{DetailModal, ManagerModal, PickerModal};
 /// Yes/no popups: the confirm pair every one of them draws.
 pub(super) const YES_NO: &[(&str, &str)] = &[("Enter/Y", "confirm"), ("Esc/N", "cancel")];
 
+pub(super) const CONFIRM_SCROLL: &[(&str, &str)] = &[("↑↓", "scroll"), ("PgUp/PgDn", "page")];
+
 /// The MCP manager's keys, shared by the renderer and the height it measures.
 pub(super) const MCP_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "servers"),

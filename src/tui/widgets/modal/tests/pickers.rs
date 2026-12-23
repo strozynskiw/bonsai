@@ -1452,3 +1452,144 @@ fn subtask_override_block_is_reachable_at_max_scroll() {
         "wrapped override should be reachable at max scroll:\n{text}"
     );
 }
+
+#[test]
+fn confirmation_pages_keep_the_consequence_and_keys_visible() {
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    let area = Rect::new(0, 0, 40, 10);
+    let long = format!("{}LAST-TARGET", "wide 界 release ".repeat(48));
+    for (item, impact) in [
+        (
+            ConfirmModal::SessionDelete {
+                session: session_summary(21, &long, "codex", "m", "completed", 2),
+            },
+            "Permanently deletes",
+        ),
+        (
+            ConfirmModal::PlanDelete {
+                plan: saved_plan(22, &long, None, "draft"),
+            },
+            "transcripts stay",
+        ),
+        (
+            ConfirmModal::ProviderRemove {
+                connection_id: "custom".into(),
+                display_name: long.clone(),
+                disable_builtin: false,
+            },
+            "Deletes catalog files",
+        ),
+        (
+            ConfirmModal::AgentDelete {
+                name: "test".into(),
+                path: long.clone().into(),
+            },
+            "deletes the agent file",
+        ),
+        (
+            ConfirmModal::Unauthorize {
+                provider_id: "custom".into(),
+                display_name: long.clone(),
+            },
+            "Removes stored credentials",
+        ),
+    ] {
+        app.modal = Some(ModalKind::Confirm(item));
+        app.modal_ui.modal_scroll = 0;
+        let first = buffer_text(&render_app_to_buffer(area, &app));
+        let body = app.modal_ui.modal_body_rect.get().unwrap();
+        let limit = max_modal_scroll(&app, area).unwrap();
+        assert!(
+            limit > body.height && !first.contains("LAST-TARGET"),
+            "{first}"
+        );
+        for (code, expected) in [
+            (KeyCode::PageDown, body.height - 1),
+            (KeyCode::End, limit),
+            (KeyCode::Home, 0),
+        ] {
+            let KeyIntent::Action(action) = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app)
+            else {
+                panic!("missing {code:?}")
+            };
+            app.reduce(action);
+            app.modal_ui.modal_scroll = app.modal_ui.modal_scroll.min(limit);
+            assert_eq!(app.modal_ui.modal_scroll, expected);
+            let text = buffer_text(&render_app_to_buffer(area, &app));
+            assert_eq!(text.contains("LAST-TARGET"), code == KeyCode::End, "{text}");
+            for label in [impact, "Enter/Y confirm", "Esc/N cancel", "scroll"] {
+                assert!(text.contains(label), "missing {label}: {text}");
+            }
+        }
+        assert_eq!(max_modal_scroll(&app, Rect::new(0, 0, 180, 55)), Some(0));
+    }
+}
+
+#[test]
+fn project_history_cannot_be_deleted_under_a_resize_message() {
+    use crate::tui::event::{AppAction, HistoryAction, HistoryPicker, PickerAction};
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    let entry = crate::storage::HistoryEntry {
+        project: 1,
+        path: format!("/work/{}/grove", "very-long-directory/".repeat(12)),
+        agent: crate::storage::HistoryAgent {
+            id: 12,
+            title: "Test session".into(),
+            model: "model".into(),
+            working: false,
+            completion_status: None,
+            task_ended_at_ms: None,
+            checks_failed: false,
+            updated_at_ms: 0,
+        },
+    };
+    for project in [None, Some(0)] {
+        app.modal = Some(ModalKind::Picker(PickerModal::History(HistoryPicker {
+            projects: vec![vec![entry.clone()]],
+            project,
+            confirming: true,
+            ..Default::default()
+        })));
+        let tiny = Rect::new(0, 0, 24, 4);
+        app.modal_ui.decision_obscured = decision_obscured(&app, tiny);
+        let text = buffer_text(&render_app_to_buffer(tiny, &app));
+        assert!(text.contains("Esc cancel"), "{text}");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(matches!(
+            map_key(press(KeyCode::Char('y')), &app),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_key(press(KeyCode::Esc), &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::History(
+                HistoryAction::Back
+            )))
+        ));
+        let area = Rect::new(0, 0, 40, 10);
+        app.modal_ui.decision_obscured = decision_obscured(&app, area);
+        let text = buffer_text(&render_app_to_buffer(area, &app));
+        assert!(
+            text.contains(if project.is_some() {
+                "session #12"
+            } else {
+                "the only session"
+            }),
+            "{text}"
+        );
+        assert!(
+            text.contains("Project files stay") && text.contains("delete permanently"),
+            "{text}"
+        );
+        assert!(max_modal_scroll(&app, area).unwrap() > 0);
+        assert!(matches!(
+            map_key(press(KeyCode::Char('y')), &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::History(
+                HistoryAction::Confirm
+            )))
+        ));
+    }
+}

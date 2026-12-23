@@ -164,6 +164,24 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 /// matched exhaustively so a new variant must choose its bindings; detail and
 /// wizard modals without dedicated keys use [`map_generic_modal_key`].
 fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
+    if modal.is_confirmation()
+        && let Some(body) = app.modal_ui.modal_body_rect.get()
+    {
+        // Keep one line of context when paging through a long deletion target.
+        let page = i16::try_from(body.height.saturating_sub(1).max(1)).unwrap_or(i16::MAX);
+        let delta = match key.code {
+            KeyCode::Up => Some(-1),
+            KeyCode::Down => Some(1),
+            KeyCode::PageUp => Some(-page),
+            KeyCode::PageDown => Some(page),
+            KeyCode::Home => Some(i16::MIN),
+            KeyCode::End => Some(i16::MAX),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(delta)));
+        }
+    }
     if let ModalKind::Wizard(wizard) = modal
         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
     {

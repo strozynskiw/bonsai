@@ -380,130 +380,6 @@ fn format_session_alert(alert: crate::run_budget::SessionBudgetAlertState, clock
     }
 }
 
-/// The delete-plan confirm's header, body and footer.
-fn plan_delete_layout(
-    plan: &crate::storage::SavedPlanSummary,
-) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
-    let body = vec![
-        Line::from(Span::styled(
-            format!(
-                "Delete \"{}\" from the saved plan library? (#{})",
-                plan.title, plan.id
-            ),
-            theme::body(theme::palette().text),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "The source and execution session transcripts stay on disk.",
-            theme::dim(),
-        )),
-    ];
-    (Vec::new(), body, vec![confirm_footer_hint()])
-}
-
-pub(super) fn plan_delete_confirm_rows(area: Rect, plan: &crate::storage::SavedPlanSummary) -> u16 {
-    let (header, body, footer) = plan_delete_layout(plan);
-    decision_rows(&header, &body, &footer, decision_inner_width(area))
-}
-
-pub(super) fn render_plan_delete_confirm(
-    f: &mut Frame,
-    area: Rect,
-    app: &AppState,
-    plan: &crate::storage::SavedPlanSummary,
-) {
-    render_decision_popup(f, area, app, "Delete Plan", plan_delete_layout(plan));
-}
-
-/// The delete-session confirm's header, body and footer.
-fn session_delete_layout(
-    session: &crate::storage::SessionSummary,
-) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
-    let body = vec![
-        Line::from(Span::styled(
-            format!(
-                "Delete session #{} \"{}\"?",
-                session.id,
-                session_title(session)
-            ),
-            theme::body(theme::palette().text),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "The session transcript and all its data are permanently deleted.",
-            theme::dim(),
-        )),
-    ];
-    (Vec::new(), body, vec![confirm_footer_hint()])
-}
-
-pub(super) fn session_delete_confirm_rows(
-    area: Rect,
-    session: &crate::storage::SessionSummary,
-) -> u16 {
-    let (header, body, footer) = session_delete_layout(session);
-    decision_rows(&header, &body, &footer, decision_inner_width(area))
-}
-
-pub(super) fn render_session_delete_confirm(
-    f: &mut Frame,
-    area: Rect,
-    app: &AppState,
-    session: &crate::storage::SessionSummary,
-) {
-    render_decision_popup(
-        f,
-        area,
-        app,
-        "Delete Session",
-        session_delete_layout(session),
-    );
-}
-
-/// The discard-plan confirm's header, body and footer.
-fn plan_discard_layout(
-    saved_plan_id: crate::storage::SavedPlanId,
-    title: &str,
-) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
-    let body = vec![
-        Line::from(Span::styled(
-            format!("Discard \"{title}\" and clear the canvas?"),
-            theme::body(theme::palette().text),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            format!("This also deletes saved plan #{saved_plan_id} from the library."),
-            theme::dim(),
-        )),
-    ];
-    (Vec::new(), body, vec![confirm_footer_hint()])
-}
-
-pub(super) fn plan_discard_confirm_rows(
-    area: Rect,
-    saved_plan_id: crate::storage::SavedPlanId,
-    title: &str,
-) -> u16 {
-    let (header, body, footer) = plan_discard_layout(saved_plan_id, title);
-    decision_rows(&header, &body, &footer, decision_inner_width(area))
-}
-
-pub(super) fn render_plan_discard_confirm(
-    f: &mut Frame,
-    area: Rect,
-    app: &AppState,
-    saved_plan_id: crate::storage::SavedPlanId,
-    title: &str,
-) {
-    render_decision_popup(
-        f,
-        area,
-        app,
-        "Discard Plan",
-        plan_discard_layout(saved_plan_id, title),
-    );
-}
-
 fn session_columns() -> Vec<TableColumn<crate::storage::SessionSummary>> {
     vec![
         TableColumn {
@@ -630,8 +506,12 @@ pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::even
     let targets = state.targets();
     let mut footer = Vec::new();
     if let Some(entry) = targets.first() {
-        footer.push(modal_subtitle(entry.path.clone()));
-        if sessions.is_some() && !state.confirming {
+        let width = area.width.saturating_sub(MODAL_FRAME_COLUMNS) as usize;
+        footer.push(modal_subtitle(crate::tui::widgets::text::path_suffix(
+            &entry.path,
+            width,
+        )));
+        if sessions.is_some() {
             let agent = &entry.agent;
             let completion = agent
                 .completion_status
@@ -646,16 +526,6 @@ pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::even
                 } else {
                     ""
                 }
-            )));
-        }
-        if state.confirming {
-            let target = if sessions.is_some() {
-                format!("session #{}", entry.agent.id)
-            } else {
-                format!("project history ({} total)", targets.len())
-            };
-            footer.push(Line::from(format!(
-                "Permanently delete {target}? Project files stay."
             )));
         }
     }

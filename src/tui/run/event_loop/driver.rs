@@ -866,6 +866,23 @@ impl TuiLoop {
     /// Maps one key press to an intent and dispatches it: actions, submits,
     /// command input and plain character insertion.
     async fn on_key_event(&mut self, key: crossterm::event::KeyEvent) -> Result<Option<Flow>> {
+        use crossterm::event::KeyCode;
+        // A resize or the key opening a confirmation may still be waiting for
+        // its first redraw. Never accept a destructive answer in that gap.
+        if matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Y'))
+            && self
+                .app
+                .modal
+                .as_ref()
+                .is_some_and(ModalKind::is_confirmation)
+            && (self.app.modal_ui.modal_body_rect.get().is_none()
+                || crate::tui::widgets::modal::decision_obscured(
+                    &self.app,
+                    self.terminal.terminal_mut().size()?.into(),
+                ))
+        {
+            return Ok(None);
+        }
         let intent = map_key(key, &self.app);
         if matches!(
             intent,

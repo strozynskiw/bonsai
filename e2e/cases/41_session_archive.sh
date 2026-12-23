@@ -22,6 +22,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     project, reasoning = db.execute("SELECT project_id, reasoning_json FROM sessions").fetchone()
     for i in range(1, 31):
         title = "APQ release" if i == 30 else f"Work item {i}"
+        if i == 2:
+            title = "Release notes " * 35 + "END-102"
         db.execute(
             "INSERT INTO sessions(id,project_id,name,provider_id,model,reasoning_json,status,"
             "started_at_ms,updated_at_ms,summary,conversation_cache_key,kind) "
@@ -41,6 +43,36 @@ tui_keys n
 expect_meta "cancel returns to chat" "Coding ·"
 tui_keys "/sessions" Enter
 expect "cancel preserves all sessions" "Recent (30)"
+# Only the target scrolls. Shrinking below the readable size must not let
+# an unseen confirmation delete anything, even with a key already queued.
+resize_terminal() {
+    tx resize-window -t "$E2E_SESSION" -x "$1" -y "$2"
+    tx resize-pane -t "$E2E_SESSION" -x "$1" -y "$2"
+}
+tui_keys "/#102" Enter
+tui_keys DC
+expect "long title selected" "Delete session #102"
+resize_terminal 40 10
+expect "scroll keys on overflow" "PgUp/PgDn page"
+tui_keys End
+expect "last line of the target" "END-102"
+expect "consequence stays visible" "Permanently deletes"
+tui_keys Escape
+resize_terminal 120 32
+tui_keys "/sessions" Enter
+tui_keys p Enter End
+tui_keys d
+expect "selected history item" "Delete session #101"
+resize_terminal 24 4
+expect "hidden confirmation requests space" "Resize to 40"
+E2E_ASSERT_TRIES=6 tui_keys y
+resize_terminal 120 32
+expect "hidden answer ignored, same target on restore" "Delete session #101"
+tui_keys Escape
+tui_keys Escape
+tui_keys Escape
+tui_keys "/sessions" Enter
+expect "history unchanged" "Recent (30)"
 tui_keys "/#101" Enter
 expect "ID filter reaches the last page" "Work item 1 "
 tui_keys / C-u "aq" Left

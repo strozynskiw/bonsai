@@ -67,6 +67,9 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
                     _ => return,
                 }
                 state.notice.clear();
+                app.modal_ui.modal_scroll = 0;
+                app.modal_ui.modal_selection = None;
+                app.modal_ui.modal_body_rect.set(None);
             }
         }
         PickerAction::SessionBrowse(action) => {

@@ -429,6 +429,17 @@ impl SubtaskListPane {
 }
 
 impl ModalKind {
+    pub(crate) fn is_confirmation(&self) -> bool {
+        matches!(
+            self,
+            Self::Confirm(_)
+                | Self::Picker(PickerModal::History(HistoryPicker {
+                    confirming: true,
+                    ..
+                }))
+        )
+    }
+
     pub(crate) fn perf_report(title: impl Into<String>, text: &str) -> Self {
         let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
         if lines.is_empty() {

@@ -445,6 +445,7 @@ impl AppState {
         self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
         self.modal_ui.modal_scroll = 0;
+        self.modal_ui.modal_body_rect.set(None);
         self.modal_ui.modal_selection = None;
         self.modal_ui.usage_offsets.fill(0);
         self.modal_ui.modal_return_focus = match return_to {
