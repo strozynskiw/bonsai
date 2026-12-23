@@ -54,6 +54,10 @@ impl AppState {
         name: impl Into<String>,
         summary: impl Into<String>,
     ) {
+        if self.session.id.is_some_and(|id| id != session_id) {
+            self.activity.checks.clear();
+            self.modal_ui.last_patch = None;
+        }
         self.session.id = Some(session_id);
         self.notices.session_toast = None;
         self.composer.recovery = None;
@@ -84,6 +88,8 @@ impl AppState {
         self.activity.submitted = None;
         self.activity.rejected = None;
         self.queue.cancelled_followups.clear();
+        self.activity.checks.clear();
+        self.modal_ui.last_patch = None;
         self.session.id = None;
         self.session_goal = None;
         self.activity.goal_elapsed = std::time::Duration::ZERO;

@@ -686,7 +686,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         execution: CommandExecution::Handler {
             handler: common::system::tasks,
-            busy: BusyPolicy::Dynamic(super::busy::tasks),
+            busy: BusyPolicy::Dynamic(super::busy::read_only_without_args),
         },
     },
     CommandSpec {
@@ -1436,6 +1436,63 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/changes",
+        description: "Code first · review recorded edits locally",
+        usage_hint: None,
+        surface: tui_only_no_args("Use /changes in the bonsai TUI."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            action: SubmitAction::Changes,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Dynamic(super::busy::read_only_without_args),
+        },
+    },
+    CommandSpec {
+        name: "/work",
+        description: "Inspect session tasks, file changes and results",
+        usage_hint: None,
+        surface: tui_only_no_args("Use /work in the bonsai TUI."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            action: SubmitAction::Work,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Dynamic(super::busy::read_only_without_args),
+        },
+    },
+    CommandSpec {
+        name: "/find",
+        description: "Find text in this session",
+        usage_hint: None,
+        surface: tui_only_no_args("Use /find in the bonsai TUI."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            action: SubmitAction::Find,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Dynamic(super::busy::read_only_without_args),
+        },
+    },
+    CommandSpec {
         name: "/bonsai",
         description: "Grow a fresh bonsai tree",
         usage_hint: None,
@@ -1713,7 +1770,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 68);
+        assert_eq!(COMMANDS.len(), 71);
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {
@@ -1739,6 +1796,19 @@ mod tests {
     }
     #[test]
     fn submit_routes_preserve_any_state_argument_and_case_boundaries() {
+        for (command, action) in [
+            ("/work", SubmitAction::Work),
+            ("/changes", SubmitAction::Changes),
+            ("/find", SubmitAction::Find),
+        ] {
+            assert_eq!(submit_action(command), Some(action));
+            let with_args = format!("{command} extra");
+            assert_eq!(submit_action(&with_args), None);
+            assert_eq!(
+                super::super::busy_behavior_for(&with_args),
+                BusyCommandBehavior::Block
+            );
+        }
         assert_eq!(submit_action("/goal status"), Some(SubmitAction::Goal));
         assert_eq!(submit_action("/questions extra"), None);
         for input in [

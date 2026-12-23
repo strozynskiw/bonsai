@@ -274,6 +274,12 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Alt+Enter", "newline (also Shift+Enter)"),
             ("Ctrl+P / Ctrl+N", "input history"),
             ("F2", "preview pasted text and attachment sizes"),
+            ("F7", "find messages, edits and tool output"),
+            ("F9", "inspect session work and recorded changes"),
+            (
+                "F5 in Work or Find",
+                "refresh the list and keep the selection",
+            ),
             ("F3", "restore the last undelivered follow-up"),
             (
                 "F8",

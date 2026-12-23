@@ -209,6 +209,7 @@ pub enum ConfirmModal {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailModal {
+    Inspect(Box<crate::tui::inspect::Inspection>),
     PlainText {
         title: &'static str,
         lines: Vec<String>,
@@ -1503,6 +1504,7 @@ pub enum ScrollAction {
 /// Actions handled by the transcript reducer.
 #[derive(Debug, Clone)]
 pub enum TranscriptAction {
+    Inspect(crate::tui::inspect::Action),
     MoveTranscriptFocus(i16),
     FocusTranscriptFirst,
     FocusTranscriptLast,

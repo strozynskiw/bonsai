@@ -80,8 +80,7 @@ fn diff_tool_activity_renders_comparison_view() {
 
     let rendered = rendered_text(transcript_lines(&app, 80));
 
-    // Tool calls are one-liners: name, primary arg, +added -removed, and
-    // duration on a single line; the diff body lives in the detail modal.
+    // Keep the summary intact above the compact patch excerpt.
     assert!(
         rendered.iter().any(|line| line.contains("✓ write")
             && line.contains("src/main.rs")
@@ -89,12 +88,12 @@ fn diff_tool_activity_renders_comparison_view() {
         "tool one-liner should carry name, path, and diff counts: {rendered:?}"
     );
     assert!(
-        !rendered.iter().any(|line| line.contains("- old")),
-        "diff rows must not render inline: {rendered:?}"
+        rendered.iter().any(|line| line.contains("- old")),
+        "accepted patch should include a short excerpt: {rendered:?}"
     );
     assert!(
-        !rendered.iter().any(|line| line.contains("+ new")),
-        "diff rows must not render inline: {rendered:?}"
+        rendered.iter().any(|line| line.contains("+ new")),
+        "accepted patch should include a short excerpt: {rendered:?}"
     );
 }
 

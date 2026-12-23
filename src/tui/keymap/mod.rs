@@ -186,6 +186,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
     }
     match modal {
         ModalKind::Detail(detail) => match detail {
+            DetailModal::Inspect(state) => state.key(key, app.modal_ui.modal_body_rect.get()),
             DetailModal::CommandHelp => {
                 let action = match key.code {
                     KeyCode::Esc => ModalAction::CloseModal,
@@ -400,6 +401,17 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     }
     if let Some(intent) = map_active_completion(key, app) {
         return intent;
+    }
+    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
+        use crate::tui::inspect::{Action, Start};
+        let start = match key.code {
+            KeyCode::F(7) => Some(Start::Find),
+            KeyCode::F(9) => Some(Start::Work),
+            _ => None,
+        };
+        if let Some(start) = start {
+            return KeyIntent::Action(Action::Open(start).into());
+        }
     }
     if key.code == KeyCode::Esc && app.has_copyable_selection() {
         if app.focus == Focus::Transcript {

@@ -236,7 +236,7 @@ impl TuiLoop {
                 &mut self.app,
                 &mut self.ctrl_c_prompt,
                 &mut self.terminal,
-                &self.agent,
+                &self.action_deps,
                 &self.tasks,
             )
             .await?
@@ -589,6 +589,7 @@ impl TuiLoop {
     /// Ticks animations, syncs todo/plan snapshots, flushes persistence and refreshes derived status.
     async fn refresh_snapshots(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
         self.app.reduce(AppAction::Core(CoreAction::Tick));
+        frame.needs_redraw |= crate::tui::inspect::poll(&mut self.app);
         if let Some(extensions) = &self.app.resources.extensions {
             let loading = extensions.loading_mcp_count();
             frame.needs_redraw |= loading != self.app.resources.mcp_loading || loading > 0;
@@ -951,6 +952,7 @@ impl TuiLoop {
             }
             return Ok(Some(Flow::Continue));
         }
+        prepare_inspection(&action, &mut self.app, &self.action_deps).await;
         // The Alt+S keybind opens `/subagents` from the cached
         // snapshot; refresh it first so the modal opens to
         // current data even though live refresh (above) is
@@ -1097,7 +1099,7 @@ impl TuiLoop {
                 &mut self.app,
                 &mut self.ctrl_c_prompt,
                 &mut self.terminal,
-                &self.agent,
+                &self.action_deps,
                 &self.tasks,
             )
             .await?

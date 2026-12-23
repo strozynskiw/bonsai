@@ -515,7 +515,7 @@ fn composer_chip_meta_spans(app: &AppState) -> Vec<Span<'static>> {
     spans
 }
 
-fn meta_line(app: &AppState, width: usize) -> Line<'static> {
+pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
     if let Some((text, style)) = composer_notice(app) {
         let mut spans = vec![Span::styled("  ".to_string(), theme::composer_meta())];
         spans.extend(view::status_dot_spans(app));
@@ -529,6 +529,20 @@ fn meta_line(app: &AppState, width: usize) -> Line<'static> {
     append_model_meta(&mut left, app);
     append_mode_meta(&mut left, app);
     let mut right = meta_hints(app);
+    if app.modal.is_none()
+        && !app.task_state.is_busy()
+        && app.notices.update.is_none()
+        && !app.active_provider_needs_authorization()
+        && !app.has_copyable_selection()
+        && app.composer.chips.is_empty()
+        && app.activity.rejected.is_none()
+        && spans_width(&left) + spans_width(&right) + 24 <= width
+    {
+        right.insert(
+            0,
+            Span::styled("F7 find   F9 work   ", theme::body(theme::palette().path)),
+        );
+    }
     let right_used = spans_width(&right);
     if right_used >= width {
         truncate_spans(&mut right, width);

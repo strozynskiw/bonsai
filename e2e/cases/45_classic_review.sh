@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# A local review should never submit the preserved draft or start an agent review.
+set -uo pipefail
+# shellcheck source=e2e/lib.sh
+source "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
+e2e_begin "45_classic_review: inspect, resize and return"
+
+mkdir -p "$E2E_HOME/grove/src"
+cd "$E2E_HOME/grove" || exit 1
+git init -q -b fix/parser-tabs
+requests="$E2E_EVIDENCE/requests.jsonl"
+ready="$E2E_HOME/url"
+PYTHONPATH="$E2E_LIB_DIR" python3 - "$ready" "$requests" <<'PY' &
+import json
+import sys
+import time
+from pathlib import Path
+from mock_batching_provider import BatchingServer, SCRIPT, singleton
+
+ready, requests = map(Path, sys.argv[1:])
+path = "src/parser.rs"
+Path(path).write_text("fn clean(s: &str) -> &str {\n    s.trim_matches(' ')\n}\n")
+edit = [{"name": "edit", "arguments": json.dumps({
+    "path":path, "old_string":"s.trim_matches(' ')", "new_string":r"s.trim_matches([' ', '\t'])",
+    "change_note":"Preserve nonbreaking spaces."
+})}]
+SCRIPT.clear()
+SCRIPT.update({
+    1: ("", singleton(path)),
+    2: ("Only ASCII spaces are trimmed.", []),
+    3: ("", edit),
+    4: ("The tab case needs a rerun.", []),
+})
+# Release the edit only once Find owns focus. Keep this deterministic on
+# slower hosts too, without relying on fixed UI delays.
+class ReviewServer(BatchingServer):
+    def record_request(self, payload):
+        request_id = super().record_request(payload)
+        if request_id == 3:
+            for _ in range(300):
+                if ready.with_suffix(".release").exists():
+                    break
+                time.sleep(0.05)
+        return request_id
+
+with ReviewServer(("127.0.0.1", 0), requests) as server:
+    ready.write_text(f"http://127.0.0.1:{server.server_port}/v1")
+    server.serve_forever()
+PY
+E2E_HELPER_PID=$!
+for _ in {1..100}; do
+  [ -s "$ready" ] && break
+  sleep 0.05
+done
+[ -s "$ready" ] || { _fail "provider startup"; e2e_done; }
+E2E_PROVIDER_BASE_URL="$(<"$ready")"
+tui_start 104 26 || e2e_done
+expect "unborn branch" "fix/parser-tabs"
+tui_keys "/model openai-compatible:mock-model" Enter
+expect_meta "mock provider" "Coding · mock-model"
+tui_keys "/autonomy ask" Enter
+tui_keys "Read src/parser.rs" Enter
+expect "read completed" "Only ASCII spaces"
+tui_keys "Trim tabs too." Enter
+tui_keys F7 "ASCII spaces"
+expect "find during run" "Only ASCII spaces"
+touch "$ready.release"
+expect "permission" "workspace-write"
+tui_keys F9
+expect "review cannot replace approval" "workspace-write"
+tui_keys a
+expect "approval returns to Find" "Find · This session"
+expect "search survives approval" "ASCII spaces"
+expect "agent finished while searching" "completed"
+expect "search update visible" "Session updated"
+tui_keys C-u "tab case needs"
+expect "frozen results" "No matches"
+tui_keys F5
+expect "refresh keeps query" "Filter  tab case needs"
+expect "fresh answer" "The tab case needs a rerun."
+tui_keys Escape
+expect "edit applied" "tab case needs"
+expect "inline reason" "Preserve nonbreaking spaces."
+expect "sidebar counts accepted edit" "Changed · 1"
+forbid "tree yields to work" "[ /bonsai ]"
+before="$(wc -l < "$requests")"
+tui_keys "Draft stays here" Left Left Left Left F9
+expect "session work" "Work · This session"
+tui_keys Enter
+expect "local review" "Code first"
+expect "saved edit note" "Preserve nonbreaking spaces."
+tui_keys Down Down
+tui_keys v
+expect "wide comparison" "Before ·"
+tx resize-window -t "$E2E_SESSION" -x 80 -y 24
+tx resize-pane -t "$E2E_SESSION" -x 80 -y 24
+expect "reason below code" "Preserve nonbreaking spaces."
+tx resize-window -t "$E2E_SESSION" -x 64 -y 16
+tx resize-pane -t "$E2E_SESSION" -x 64 -y 16
+expect "narrow unified hunk" "Hunk 1/1"
+tui_keys w
+expect "narrow reason" "Why this change?"
+tui_keys q
+expect "preview" "Question preview"
+tui_keys i
+expect "protect existing draft" "Draft protected"
+tui_keys Escape
+tui_keys s
+expect "retained request" "Trim tabs too."
+for _ in {1..4}; do tui_keys Escape; done
+expect_input "four levels back to the draft" "Draft stays here"
+tui_keys F7 "ASCII spaces"
+expect "find in retained transcript" "Only ASCII spaces"
+tui_keys Enter
+expect "inspect result" "Source · Bonsai"
+tui_keys Escape
+tui_keys Escape
+expect_input "find preserved the draft" "Draft stays here"
+tui_keys "right "
+expect_input "exact cursor restored" "Draft stays right here"
+tui_keys End C-u
+tui_keys "/work" Enter
+expect "work command is local" "Work · This session"
+tui_keys Escape
+tui_keys "/find" Enter
+expect "find command is local" "Find · This session"
+tx set-buffer "ASCII spaces"
+tx paste-buffer -p -t "$E2E_SESSION"
+expect "paste filters the foreground list" "Only ASCII spaces"
+tui_keys Escape
+forbid_input "filter paste stays out of the composer" "ASCII spaces"
+tui_keys "/changes" Enter
+expect "changes is local" "Code first"
+expect "reopen same line" "Line 3/5"
+tui_keys w q
+expect "prepare a question with an empty composer" "i insert draft"
+tx resize-window -t "$E2E_SESSION" -x 40 -y 10
+tx resize-pane -t "$E2E_SESSION" -x 40 -y 10
+expect "insert visible" "i insert draft"
+tx resize-window -t "$E2E_SESSION" -x 32 -y 9
+tx resize-pane -t "$E2E_SESSION" -x 32 -y 9
+expect "obscured" "Resize to 40"
+tui_keys i
+tx resize-window -t "$E2E_SESSION" -x 80 -y 24
+tx resize-pane -t "$E2E_SESSION" -x 80 -y 24
+expect "not inserted offscreen" "Question preview"
+tui_keys i
+forbid "explicit insert closes" "Question preview"
+tui_keys C-Home
+expect "unsent draft" "Explain this recorded change"
+tui_keys Escape
+if [ "$before" = "$(wc -l < "$requests")" ]; then
+  _pass "inspection issued no provider requests"
+else
+  _fail "unexpected provider request"
+fi
+tui_quit
+e2e_done

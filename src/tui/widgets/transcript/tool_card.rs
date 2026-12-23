@@ -237,6 +237,43 @@ fn execution_group_summary_style() -> (Color, Color) {
     (theme::palette().tool, theme::palette().tool_block)
 }
 
+/// Short in-place preview. Retain the original ordering and show how to open
+/// the recorded patch if there are additional files or lines.
+fn edit_excerpt(lines: &mut Vec<Line<'static>>, activity: &ToolActivity, width: usize) {
+    if !activity.accepted_edit() || width < 26 {
+        return;
+    }
+    let Some(diff) = activity.diff.as_deref() else {
+        return;
+    };
+    let mut changed = diff
+        .hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .filter(|l| l.kind != crate::diff::DiffLineKind::Context);
+    for row in changed.by_ref().take(2) {
+        let mut line = super::diff_card::diff_line(row);
+        if let Some(content) = line.spans.last_mut() {
+            let raw = crate::redact::redact(content.content.as_ref());
+            content.content =
+                crate::tui::widgets::modal::truncate_ascii(&raw, width.saturating_sub(5)).into();
+        }
+        lines.push(line);
+    }
+    if changed.next().is_some() || diff.truncated || diff.file_count() > 1 {
+        lines.push(Line::styled("      /changes · full patch", theme::muted()));
+    }
+    if let Some(note) = crate::tui::inspect::change_note(activity) {
+        lines.push(Line::from(vec![
+            Span::styled("  Why  ", theme::label(theme::palette().assistant)),
+            Span::raw(crate::tui::widgets::modal::truncate_ascii(
+                &note,
+                width.saturating_sub(7),
+            )),
+        ]));
+    }
+}
+
 /// Tool calls render as a single compact line — glyph, name, primary
 /// argument, `+added -removed` for edits, and the per-call execution time.
 /// Full arguments, results, failure details, and diffs live in the detail modal
@@ -277,6 +314,7 @@ pub(super) fn render_tool_activity(
             focused,
         ));
     }
+    edit_excerpt(&mut lines, activity, width);
     lines
 }
 
@@ -324,6 +362,7 @@ pub(super) fn render_nested_tool_activity(
             focused,
         ));
     }
+    edit_excerpt(&mut lines, activity, width);
     lines
 }
 

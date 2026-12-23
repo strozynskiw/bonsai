@@ -125,6 +125,9 @@ pub(crate) fn decision_obscured(app: &AppState, area: Rect) -> bool {
     let Some(kind) = &app.modal else {
         return false;
     };
+    if matches!(kind, ModalKind::Detail(DetailModal::Inspect(_))) {
+        return area.width < 40 || area.height < 10;
+    }
     let decision = crate::tui::event::PromptFamily::of_modal(kind).is_some()
         || matches!(
             kind,
@@ -297,6 +300,7 @@ fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState)
         DetailModal::PlanFindingDetail { index } => {
             render_plan_finding_detail(f, modal, app, *index)
         }
+        DetailModal::Inspect(state) => crate::tui::inspect::render(f, modal, app, state),
         DetailModal::DiffPreview { tool_id } => render_diff_preview(f, modal, app, tool_id),
         DetailModal::BusyCommand {
             input,

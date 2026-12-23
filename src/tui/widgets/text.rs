@@ -4,7 +4,27 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+/// Keep the filename visible when different edits share a long prefix.
+pub(crate) fn path_suffix(path: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if path.width() <= width {
+        return path.to_owned();
+    }
+    let mut budget = width.saturating_sub(1);
+    let mut start = path.len();
+    for (i, g) in path.grapheme_indices(true).rev() {
+        let Some(left) = budget.checked_sub(g.width()) else {
+            break;
+        };
+        start = i;
+        budget = left;
+    }
+    format!("…{}", &path[start..])
+}
+
+pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let words = text.split_whitespace().collect::<Vec<_>>();
     if words.is_empty() {

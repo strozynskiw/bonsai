@@ -6,4 +6,4 @@ pub mod sidebar;
 pub mod syntax;
 pub mod transcript;
 
-mod text;
+pub(crate) mod text;

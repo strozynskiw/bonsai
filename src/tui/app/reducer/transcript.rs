@@ -8,6 +8,7 @@ use super::super::{
 
 pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
     match action {
+        TranscriptAction::Inspect(action) => crate::tui::inspect::handle(app, action),
         TranscriptAction::TranscriptClick {
             position,
             kind,
@@ -405,9 +406,24 @@ fn open_tool_detail(app: &mut AppState, tool_id: String) {
 }
 
 fn open_diff_preview(app: &mut AppState, tool_id: String) {
+    if let Some(selected) = app
+        .tool_activity(&tool_id)
+        .filter(|tool| tool.accepted_edit())
+    {
+        let state = crate::tui::inspect::Inspection::new(
+            app,
+            crate::tui::inspect::Start::Changes,
+            Some(selected),
+        );
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::Inspect(Box::new(state))),
+            ModalReturn::Caller,
+        );
+        return;
+    }
     if app
         .tool_activity(&tool_id)
-        .and_then(|activity| activity.diff.clone())
+        .and_then(|activity| activity.diff.as_ref())
         .is_some()
     {
         let return_to = if app.inline_selection_matches_tool(&tool_id) {

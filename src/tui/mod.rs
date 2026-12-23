@@ -5,6 +5,7 @@ pub(crate) mod attention;
 pub mod completion;
 pub mod event;
 pub(crate) mod image_paste;
+pub(crate) mod inspect;
 pub mod keymap;
 pub mod layout;
 pub(crate) mod local_model_wizard;

@@ -462,7 +462,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        object(
+        crate::tool::schema::with_change_note(object(
             [
                 (
                     "path",
@@ -505,7 +505,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
                 ),
             ],
             &["path"],
-        )
+        ))
     }
 
     async fn execute(&self, mut args: serde_json::Value) -> Result<ToolOutput> {

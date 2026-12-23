@@ -127,7 +127,10 @@ fn agent_welcome() -> Vec<Line<'static>> {
         &[
             ("/mode", "set approval level (ask … yolo)"),
             ("/sandbox", "toggle OS-level command confinement"),
-            ("/review", "review pending changes"),
+            ("/work", "F9 · tasks, edits and results"),
+            ("/find", "F7 · search this session"),
+            ("/changes", "inspect a recorded patch locally"),
+            ("/review", "ask the agent to review pending changes"),
         ],
     );
     welcome_section(

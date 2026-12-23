@@ -42,7 +42,7 @@ pub(super) fn goal(input: &str) -> BusyCommandBehavior {
     }
 }
 
-pub(super) fn tasks(input: &str) -> BusyCommandBehavior {
+pub(super) fn read_only_without_args(input: &str) -> BusyCommandBehavior {
     if args(input).is_empty() {
         BusyCommandBehavior::ReadOnlyNow
     } else {

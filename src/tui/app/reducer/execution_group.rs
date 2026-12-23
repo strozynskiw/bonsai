@@ -65,6 +65,21 @@ fn open_selected_execution_group_tool(app: &mut AppState) {
 }
 
 fn open_selected_execution_group_diff(app: &mut AppState) {
+    if let Some(selected) = app
+        .selected_execution_group_tool()
+        .filter(|tool| tool.accepted_edit())
+    {
+        let state = crate::tui::inspect::Inspection::new(
+            app,
+            crate::tui::inspect::Start::Changes,
+            Some(selected),
+        );
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::Inspect(Box::new(state))),
+            ModalReturn::Pane(Focus::Transcript),
+        );
+        return;
+    }
     if let Some(tool_id) = app
         .selected_execution_group_tool()
         .filter(|activity| activity.diff.is_some())

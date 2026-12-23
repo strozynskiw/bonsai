@@ -1,0 +1,632 @@
+use super::*;
+use crate::diff::build_file_diff;
+use crate::protocol::{ToolExecutionStatus, ToolResult};
+use crate::tui::app::{ToolStatus, TranscriptItem};
+
+fn edit(id: &str, path: &str) -> ToolActivity {
+    let mut tool = ToolActivity::new(
+        id.into(),
+        "edit".into(),
+        r#"{"change_note":"Keep tabs."}"#.into(),
+        std::time::Instant::now(),
+    );
+    tool.status = ToolStatus::Succeeded;
+    tool.diff = Some(Box::new(build_file_diff(
+        path.into(),
+        Some("old\n"),
+        "new\n",
+    )));
+    tool
+}
+
+fn session() -> AppState {
+    let mut app = AppState::new(
+        "codex",
+        "model".into(),
+        "grove".into(),
+        Some("fix/parser-tabs".into()),
+    );
+    app.transcript.push(TranscriptItem::UserMessage {
+        text: "Trim tabs.".into(),
+    });
+    app.transcript.push(TranscriptItem::ToolActivity(edit(
+        "edit-1",
+        "src/parser.rs",
+    )));
+    app
+}
+
+fn inspection(app: &AppState) -> &Inspection {
+    let Some(ModalKind::Detail(DetailModal::Inspect(state))) = &app.modal else {
+        panic!("expected a local view")
+    };
+    state
+}
+
+#[test]
+fn work_counts_accepted_operations_only_and_lists_each_file_once() {
+    let mut app = session();
+    let mut denied = edit("preview", "denied.rs");
+    let mut result = ToolResult::legacy("denied".into(), ToolExecutionStatus::Succeeded);
+    result.denied_request_id = Some(1);
+    denied.tool_result = Some(Box::new(result));
+    assert!(change_note(&denied).is_none());
+    app.transcript.push(TranscriptItem::ToolActivity(denied));
+    let mut failed = edit("failed", "failed.rs");
+    failed.status = ToolStatus::Failed;
+    app.transcript.push(TranscriptItem::ToolActivity(failed));
+    let mut last = edit("edit-2", "src/parser.rs");
+    last.diff = Some(Box::new(
+        build_file_diff("src/parser.rs".into(), Some("new\n"), "newer\n")
+            .with_additional_files(vec![build_file_diff("test.rs".into(), None, "test\n")]),
+    ));
+    app.transcript
+        .push(TranscriptItem::ToolActivity(last.clone()));
+    app.transcript.push(TranscriptItem::ToolActivity(last));
+    let mut state = Inspection::new(&app, Start::Changes, None);
+    assert_eq!(state.data.files.len(), 2);
+    assert_eq!(state.data.files["src/parser.rs"].len(), 2);
+    assert_eq!(state.data.work.len(), 3);
+    assert_eq!(state.current().unwrap().title, "src/parser.rs");
+    state.update(Action::Files);
+    assert_eq!(state.len(), 3);
+    state.update(Action::Type('T'));
+    assert_eq!(state.len(), 1);
+    state.update(Action::Enter);
+    assert_eq!(state.current().unwrap().title, "test.rs");
+    assert!(state.parents.is_empty());
+}
+
+#[test]
+fn sidebar_failure_opens_the_same_invocation_after_a_reused_id() {
+    let mut app = session();
+    for (id, command, status) in [
+        ("other", "correct", ToolStatus::Interrupted),
+        ("reused", "obsolete", ToolStatus::Interrupted),
+        ("reused", "latest", ToolStatus::Succeeded),
+    ] {
+        let mut tool = ToolActivity::new(
+            id.into(),
+            "bash".into(),
+            format!(r#"{{"command":"{command}"}}"#),
+            std::time::Instant::now(),
+        );
+        tool.status = status;
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    assert_eq!(app.transcript.recent_failures()[0].0, "correct");
+    let state = Inspection::new(&app, Start::Failure(0), None);
+    assert_eq!(state.current().unwrap().title, "$ correct");
+}
+
+#[test]
+fn permission_preempts_search_and_resumes_at_the_original_line() {
+    let mut app = session();
+    let mut bash = ToolActivity::new(
+        "check".into(),
+        "bash".into(),
+        r#"{"command":"cargo test"}"#.into(),
+        std::time::Instant::now(),
+    );
+    bash.status = ToolStatus::Failed;
+    bash.result = Some("test\nÉchec · parser.rs\nend".into());
+    app.transcript.push(TranscriptItem::ToolActivity(bash));
+    app.composer.insert_text("Do not send");
+    app.reduce(Action::Open(Start::Find).into());
+    for c in "échec".chars() {
+        app.reduce(Action::Type(c).into());
+    }
+    app.reduce(Action::Enter.into());
+    assert_eq!(inspection(&app).page.cursor, 1);
+    app.open_modal(
+        ModalKind::Detail(DetailModal::PermissionPrompt {
+            scope: crate::interaction::ApprovalScope::ExactCommand,
+            request_id: 1,
+            command: "cargo test".into(),
+            origin: None,
+        }),
+        ModalReturn::Caller,
+    );
+    app.reduce(Action::Open(Start::Work).into());
+    assert!(matches!(
+        app.modal,
+        Some(ModalKind::Detail(DetailModal::PermissionPrompt { .. }))
+    ));
+    app.dismiss_modal();
+    assert_eq!(inspection(&app).page.cursor, 1);
+    app.reduce(Action::Back.into());
+    assert_eq!(inspection(&app).page.query, "échec");
+    app.reduce(Action::Back.into());
+    assert!(app.modal.is_none());
+    assert_eq!(app.input(), "Do not send");
+}
+
+#[test]
+fn question_is_a_preview_until_explicit_insertion_into_an_empty_visible_draft() {
+    let mut app = session();
+    for action in [Action::Open(Start::Changes), Action::Why, Action::Ask] {
+        app.reduce(action.into());
+    }
+    assert!(app.input().is_empty());
+    assert!(inspection(&app).page.question.contains("+ new"));
+    app.scroll.composer_hidden = true;
+    app.reduce(Action::InsertDraft.into());
+    assert!(app.input().is_empty());
+    app.scroll.composer_hidden = false;
+    app.reduce(Action::InsertDraft.into());
+    assert!(app.modal.is_none());
+    assert!(
+        app.input()
+            .contains("Explain this recorded change in src/parser.rs")
+    );
+    assert_eq!(app.transcript.as_slice().len(), 2);
+}
+
+#[test]
+fn a_new_turn_invalidates_the_draft_action_without_retargeting_review() {
+    let mut app = session();
+    for action in [Action::Open(Start::Changes), Action::Why, Action::Ask] {
+        app.reduce(action.into());
+    }
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("other", "other.rs")));
+    app.reduce(Action::InsertDraft.into());
+    assert_eq!(inspection(&app).current().unwrap().title, "src/parser.rs");
+    assert!(app.input().is_empty());
+}
+
+#[test]
+fn missing_note_is_never_inferred_and_overlong_annotations_are_ignored() {
+    let mut tool = edit("one", "file");
+    tool.arguments = r#"{"old_string":"change_note"}"#.into();
+    assert!(change_note(&tool).is_none());
+    tool.arguments = serde_json::json!({"change_note":"a".repeat(601)}).to_string();
+    assert!(change_note(&tool).is_none());
+    tool.arguments = r#"{"change_note":"Keep\ntabs."}"#.into();
+    assert_eq!(change_note(&tool).as_deref(), Some("Keep tabs."));
+}
+
+#[test]
+fn panning_across_tabs_or_wide_characters_stays_inside_the_cell_budget() {
+    assert_eq!(render::excerpt("\t界a", 2, 5), "  界a");
+    assert_eq!(render::excerpt("\t界a", 5, 2), " a");
+    assert_eq!(render::excerpt("e\u{301}界a", 0, 2), "e\u{301}…");
+}
+
+#[test]
+fn split_aligns_a_replacement_and_each_panel_targets_its_own_line() {
+    let app = session();
+    let mut state = Inspection::new(&app, Start::Changes, None);
+    state.update(Action::Split);
+    let wide = Rect::new(0, 0, 104, 26);
+    // Top bar, frame, metadata, gap, hunk header, then the replacement pair.
+    assert_eq!(render::hit(&state, wide, &app, 12, 5), Some(1));
+    assert_eq!(render::hit(&state, wide, &app, 72, 5), Some(2));
+    state.update(Action::Select(2));
+    let narrow = Rect::new(0, 0, 64, 16);
+    assert_eq!(render::hit(&state, narrow, &app, 12, 6), Some(2));
+    assert_eq!(state.current().unwrap().rows[state.page.cursor].text, "new");
+}
+
+#[test]
+fn paste_filters_one_line_without_opening_a_result_or_mutating_the_draft() {
+    let app = session();
+    let mut state = Inspection::new(&app, Start::Find, None);
+    state.paste("trim\n/exit");
+    assert_eq!(state.page.query, "trim");
+    assert_eq!(state.len(), 1);
+    state.update(Action::Enter);
+    state.paste("new");
+    assert!(state.page.query.is_empty());
+    assert_eq!(state.current().unwrap().title, "You");
+    assert!(app.input().is_empty());
+}
+
+#[test]
+fn find_reveals_the_source_column_after_case_expansion_tabs_and_wide_glyphs() {
+    assert_eq!(match_column("İ\t界Error", "error"), Some(6));
+    let mut app = session();
+    app.transcript.push(TranscriptItem::UserMessage {
+        text: format!("{}FAILED parser_tab", "界".repeat(75)),
+    });
+    let mut state = Inspection::new(&app, Start::Find, None);
+    state.paste("parser_tab");
+    state.update(Action::Enter);
+    let doc = state.current().unwrap();
+    let text = render::excerpt(&doc.rows[0].text, state.page.column, 24);
+    assert!(text.contains("parser_tab"), "{text}");
+    assert!(doc.rows[0].text.starts_with("界界"));
+}
+
+#[test]
+fn returning_to_a_file_restores_the_original_line_and_column() {
+    let mut app = session();
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("second", "test.rs")));
+    for action in [
+        Action::Open(Start::File(0)),
+        Action::Move(2),
+        Action::Pan(1),
+        Action::Files,
+        Action::Move(1),
+        Action::Enter,
+    ] {
+        app.reduce(action.into());
+    }
+    assert_eq!(inspection(&app).current().unwrap().title, "test.rs");
+    assert_eq!(inspection(&app).page.cursor, 0);
+    for action in [Action::Files, Action::Move(-1), Action::Enter] {
+        app.reduce(action.into());
+    }
+    assert_eq!(inspection(&app).current().unwrap().title, "src/parser.rs");
+    assert_eq!(inspection(&app).page.cursor, 2);
+    assert_eq!(inspection(&app).page.column, 1);
+    app.reduce(Action::Back.into());
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: "Later".into(),
+    });
+    app.reduce(Action::Open(Start::Changes).into());
+    assert_eq!(inspection(&app).current().unwrap().title, "src/parser.rs");
+    assert_eq!(inspection(&app).page.cursor, 2);
+    app.reduce(Action::Back.into());
+    app.invalidate_pending_commands();
+    app.reduce(Action::Open(Start::Changes).into());
+    assert_eq!(inspection(&app).current().unwrap().title, "test.rs");
+}
+
+#[test]
+fn repeated_call_ids_in_different_turns_are_distinct_operations() {
+    let mut app = session();
+    app.transcript.push(TranscriptItem::UserMessage {
+        text: "Follow up".into(),
+    });
+    app.transcript.push(TranscriptItem::ToolActivity(edit(
+        "edit-1",
+        "src/parser.rs",
+    )));
+    let data = Catalog::from_session(&app, None, false);
+    assert_eq!(data.files["src/parser.rs"].len(), 2);
+    assert_eq!(data.work.len(), 1);
+    assert_eq!(data.totals[&data.work[0]], "2 edits · +2 -2");
+}
+
+#[test]
+fn work_only_cycles_populated_sections_without_consuming_the_queue() {
+    use crate::tui::app::{FollowUpDelivery, QueuedInput};
+    let mut app = session();
+    app.queue.queued_inputs.push(QueuedInput {
+        id: 5,
+        text: "Add a regression test".into(),
+        content: Default::default(),
+        mode: crate::agent::AgentMode::Coding,
+        delivery: FollowUpDelivery::Queue,
+    });
+    app.reduce(Action::Open(Start::Work).into());
+    assert_eq!(inspection(&app).current().unwrap().kind, Kind::Patch);
+    app.reduce(Action::NextSection(false).into());
+    assert_eq!(inspection(&app).current().unwrap().kind, Kind::Queue);
+    app.reduce(Action::Enter.into());
+    assert_eq!(
+        inspection(&app).current().unwrap().rows[0].text,
+        "Add a regression test"
+    );
+    app.reduce(Action::Back.into());
+    app.reduce(Action::NextSection(true).into());
+    assert_eq!(inspection(&app).current().unwrap().kind, Kind::Patch);
+    assert_eq!(app.queue.queued_inputs.len(), 1);
+}
+
+#[test]
+fn check_requires_unique_matching_command_and_separates_historical_pass() {
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+    };
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[VerificationCheck {
+            name: "Parser".into(),
+            command: "cargo test".into(),
+        }],
+    );
+    run.checks[0].status = VerificationCheckStatus::Passed;
+    run.checks[0].tool_call_id = Some("check1".into());
+    let mut data = Catalog::default();
+    data.docs.push(Document::text(
+        Kind::Result,
+        "$ cargo test",
+        "done",
+        "exit 0",
+    ));
+    for (command, matches) in [
+        (None, false),
+        (Some("other"), false),
+        (Some("cargo test"), true),
+    ] {
+        let map =
+            std::collections::BTreeMap::from([("check1", command.map(|s| (0, s.to_string())))]);
+        let id = data.add_checks(checks::project(&run), &map)[0];
+        assert_eq!(data.check_outputs.contains_key(&id), matches);
+        assert!(
+            data.docs[id]
+                .rows
+                .iter()
+                .any(|row| row.text == "Current workspace unverified")
+        );
+        assert_eq!(data.docs[id].summary, "passed");
+    }
+}
+
+#[test]
+fn restricted_workspace_never_starts_an_inspection() {
+    let mut app = session();
+    app.reduce(Action::Open(Start::Work).into());
+    app.reduce(Action::Workspace.into());
+    assert!(poll(&mut app));
+    assert!(app.modal_ui.workspace_scan.is_none());
+    assert!(
+        inspection(&app).current().unwrap().rows[0]
+            .text
+            .contains("Restricted")
+    );
+    app.reduce(Action::Back.into());
+    assert_eq!(inspection(&app).page.view, View::Work);
+}
+
+#[test]
+fn clicking_a_file_uses_its_sidebar_address() {
+    let mut app = session();
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("second", "test.rs")));
+    let rect = Rect::new(64, 1, 40, 20);
+    assert_eq!(
+        crate::tui::widgets::sidebar::work_hit(&app, rect, 2),
+        Some(Start::Section(Section::Files))
+    );
+    let target = crate::tui::widgets::sidebar::work_hit(&app, rect, 4).unwrap();
+    app.reduce(Action::Open(target).into());
+    assert_eq!(inspection(&app).current().unwrap().title, "test.rs");
+}
+
+#[tokio::test]
+async fn compare_checks_inputs_without_replaying_commands_and_preserves_delivery() {
+    use crate::verification::{
+        VerificationBinding, VerificationCheck, VerificationCheckStatus, VerificationKind,
+        VerificationRunRecord,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::write(root.join("main.rs"), "before").unwrap();
+    let command = "cargo test && touch must-not-run";
+    let identity = crate::agent::capture_verification_workspace_identity(&root, &root, command)
+        .await
+        .unwrap();
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[VerificationCheck {
+            name: "Parser".into(),
+            command: command.into(),
+        }],
+    );
+    let check = &mut run.checks[0];
+    check.status = VerificationCheckStatus::Passed;
+    check.binding = Some(VerificationBinding::Bound {
+        digest: identity.digest().unwrap(),
+        identity: Box::new(identity),
+    });
+    check.delivered_binding = check.binding.clone();
+    let mut app = session();
+    app.activity.checks = checks::project(&run).collect();
+    app.workspace.project_root = root.clone();
+    app.workspace.trusted = true;
+    app.reduce(Action::Open(Start::Section(Section::Checks)).into());
+    app.reduce(Action::Enter.into());
+    for expected in ["Inputs matched at ", "Inputs differed at "] {
+        app.reduce(Action::Compare.into());
+        assert!(!poll(&mut app));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !poll(&mut app) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let doc = inspection(&app).current().unwrap();
+        assert_eq!(doc.rows[1].text, "Inputs matched at delivery");
+        assert!(
+            doc.rows[2].text.starts_with(expected),
+            "{}",
+            doc.rows[2].text
+        );
+        assert!(!root.join("must-not-run").exists());
+        std::fs::write(root.join("main.rs"), "after").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn obsolete_workspace_scan_cannot_replace_the_new_session() {
+    let mut app = session();
+    app.workspace.trusted = true;
+    app.reduce(Action::Open(Start::Work).into());
+    app.reduce(Action::Workspace.into());
+    assert!(!poll(&mut app));
+    assert!(app.modal_ui.workspace_scan.is_some());
+    app.invalidate_pending_commands();
+    assert!(poll(&mut app));
+    assert!(app.modal.is_none());
+    assert!(app.modal_ui.workspace_scan.is_none());
+}
+
+fn screen(app: &AppState, width: u16, height: u16) -> String {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| crate::tui::view::draw(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            // The trailing cell of a wide glyph is not an extra space.
+            let mut line = String::new();
+            let mut x = 0;
+            while x < width {
+                let symbol = buffer[(x, y)].symbol();
+                line.push_str(symbol);
+                x += unicode_width::UnicodeWidthStr::width(symbol).max(1) as u16;
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn refresh_keeps_the_find_query_and_does_not_replace_a_source_in_the_reader() {
+    let mut app = session();
+    app.composer.insert_text("Do not send");
+    app.reduce(Action::Open(Start::Find).into());
+    for c in "needs a rerun".chars() {
+        app.reduce(Action::Type(c).into());
+    }
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: "The tab case needs a rerun.".into(),
+    });
+    let stale = screen(&app, 80, 24);
+    assert!(stale.contains("Session updated · F5 refresh"));
+    assert!(stale.contains("No matches"));
+    assert!(stale.contains("Coding"));
+    app.reduce(Action::Refresh.into());
+    assert_eq!(inspection(&app).page.query, "needs a rerun");
+    assert_eq!(inspection(&app).len(), 1);
+    app.reduce(Action::Enter.into());
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: "The second test needs a rerun.".into(),
+    });
+    app.reduce(Action::Refresh.into());
+    assert_eq!(
+        inspection(&app).current().unwrap().rows[0].text,
+        "The tab case needs a rerun."
+    );
+    app.reduce(Action::Back.into());
+    app.reduce(Action::Refresh.into());
+    assert_eq!(inspection(&app).len(), 2);
+    assert_eq!(inspection(&app).page.cursor, 0);
+    app.reduce(Action::Back.into());
+    assert_eq!(app.input(), "Do not send");
+}
+
+#[test]
+fn work_reanchors_edits_by_identity_after_new_tasks_and_files_arrive() {
+    let mut app = session();
+    for action in [
+        Action::Open(Start::Work),
+        Action::Enter,
+        Action::Move(2),
+        Action::Back,
+    ] {
+        app.reduce(action.into());
+    }
+    app.todo.push(crate::todo::TodoItem {
+        content: "Check parser behavior".into(),
+        status: crate::todo::TodoStatus::InProgress,
+    });
+    app.activity.work_changed();
+    assert!(screen(&app, 80, 24).contains("F5 refresh"));
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("second", "a.rs")));
+    app.reduce(Action::Refresh.into());
+    assert_eq!(inspection(&app).page.cursor, 2);
+    app.reduce(Action::Enter.into());
+    assert_eq!(inspection(&app).current().unwrap().title, "src/parser.rs");
+    assert_eq!(inspection(&app).page.cursor, 2);
+    app.reduce(Action::Back.into());
+    app.reduce(Action::Move(-1).into());
+    app.reduce(Action::Enter.into());
+    assert_eq!(inspection(&app).page.cursor, 0);
+}
+
+#[test]
+fn successive_permission_prompts_return_to_the_review_and_original_pane() {
+    use crate::tui::event::Focus;
+    let mut app = session();
+    app.focus = Focus::Transcript;
+    app.reduce(Action::Open(Start::Changes).into());
+    app.reduce(Action::Move(2).into());
+    for request_id in [1, 2] {
+        app.open_modal(
+            ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
+                request_id,
+                command: "cargo test".into(),
+                origin: None,
+            }),
+            ModalReturn::Input,
+        );
+        app.reduce(Action::Refresh.into());
+        assert!(matches!(
+            app.modal,
+            Some(ModalKind::Detail(DetailModal::PermissionPrompt { .. }))
+        ));
+    }
+    app.dismiss_modal();
+    assert_eq!(inspection(&app).page.cursor, 2);
+    app.reduce(Action::Back.into());
+    assert_eq!(app.focus, Focus::Transcript);
+}
+
+#[test]
+fn compact_reader_keeps_the_filename_counts_and_contiguous_pages() {
+    let mut app = session();
+    let path = "src/very/long/path/shared/by/multiple/components/解析.rs";
+    let mut tool = edit("long", path);
+    let body = (0..36).map(|n| format!("row {n}\n")).collect::<String>();
+    tool.diff = Some(Box::new(build_file_diff(path.into(), None, &body)));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::Changes).into());
+    for width in [40, 45, 64, 80, 103, 104, 130] {
+        let text = screen(&app, width, 10);
+        assert!(text.contains("解析.rs"), "{text}");
+        assert!(text.contains("+36 -0"), "{text}");
+        assert!(text.contains("Hunk 1/1"), "{text}");
+        let key = KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE);
+        let KeyIntent::Action(action) = crate::tui::keymap::map_key(key, &app) else {
+            panic!("expected page motion")
+        };
+        app.reduce(action);
+        assert_eq!(inspection(&app).page.cursor, 2);
+        app.reduce(Action::Move(isize::MIN).into());
+    }
+    app.reduce(Action::Files.into());
+    let text = screen(&app, 40, 10);
+    assert!(
+        text.contains("解析.rs") && text.contains("+36 -0"),
+        "{text}"
+    );
+}
+
+#[test]
+fn question_excerpt_includes_the_reviewed_line_and_column_of_a_long_hunk() {
+    let mut app = session();
+    let mut tool = edit("long", "wide.rs");
+    let body = format!(
+        "{}{}needle\n{}",
+        "before\n".repeat(25),
+        "界".repeat(100),
+        "after\n".repeat(20)
+    );
+    tool.diff = Some(Box::new(build_file_diff("wide.rs".into(), None, &body)));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    for action in [
+        Action::Open(Start::Changes),
+        Action::Move(26),
+        Action::Pan(184),
+        Action::Why,
+        Action::Ask,
+    ] {
+        app.reduce(action.into());
+    }
+    let question = &inspection(&app).page.question;
+    assert!(question.contains("needle"), "{question}");
+    assert!(question.contains("earlier lines omitted") && question.contains("later lines omitted"));
+    assert_eq!(question.lines().filter(|l| l.starts_with("+ ")).count(), 12);
+    assert!(app.input().is_empty());
+}

@@ -114,6 +114,9 @@ pub(crate) struct ModalUiState {
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) hidden_question: Option<u64>,
     pub(crate) modal_return_focus: Option<Focus>,
+    pub(crate) last_patch: Option<crate::tui::inspect::Bookmark>,
+    pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
+    pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,
     pub(crate) modal_scroll: u16,
     pub(crate) usage_offsets: [u16; crate::tui::event::UsageTab::ALL.len()],
     /// Active text selection inside the modal body. `None` when no selection
@@ -158,6 +161,12 @@ pub(crate) struct ModeFlags {
     pub(crate) approval_level: crate::tool::ApprovalLevel,
 }
 
+impl RunActivity {
+    pub(crate) fn work_changed(&mut self) {
+        self.work_revision = self.work_revision.wrapping_add(1);
+    }
+}
+
 /// Timing and progress of the current (or last finished) agent run.
 #[derive(Default)]
 pub(crate) struct RunActivity {
@@ -166,6 +175,9 @@ pub(crate) struct RunActivity {
     pub(crate) rejected: Option<super::ComposerContent>,
     pub(super) submitted_recovery: Option<super::composer::RecoveryId>,
     pub(super) rejected_recovery: Option<super::composer::RecoveryId>,
+    /// Snapshot invalidation for jobs, checks and tasks outside the transcript.
+    pub(crate) work_revision: u64,
+    pub(crate) checks: Vec<crate::tui::inspect::Check>,
     pub(crate) reported_check: Option<(Option<SessionId>, u64, &'static str)>,
     pub(crate) check_summary: Option<(crate::verification::VerificationRunStatus, &'static str)>,
     pub(crate) started_at: Option<Instant>,
@@ -298,6 +310,7 @@ pub(crate) struct WorkspaceInfo {
     /// display tool paths under it as root-relative (`src/foo.rs`) instead of the
     /// full absolute path. Empty until set (e.g. in tests) — paths show as-is.
     pub(crate) project_root: std::path::PathBuf,
+    pub(crate) trusted: bool,
     pub(crate) branch: Option<String>,
 }
 

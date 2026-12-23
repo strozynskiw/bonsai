@@ -274,12 +274,17 @@ fn open_task_list(app: &mut AppState) {
 }
 
 fn refresh_task_list(app: &mut AppState, tasks: Vec<crate::background::BackgroundTaskSnapshot>) {
-    app.background_tasks = tasks.clone();
+    app.background_tasks = tasks;
     if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::TaskList {
         tasks: current_tasks,
         cursor,
     })) = &mut app.modal
-        && replace_keeping_selection(current_tasks, cursor, tasks, |task| &task.id)
+        && replace_keeping_selection(
+            current_tasks,
+            cursor,
+            app.background_tasks.clone(),
+            |task| &task.id,
+        )
     {
         app.modal_ui.modal_scroll = 0;
     }

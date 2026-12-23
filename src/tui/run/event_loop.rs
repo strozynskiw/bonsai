@@ -504,6 +504,7 @@ fn sync_todo_snapshot(app: &mut AppState, todo_store: &SharedTodoStore) -> bool 
         return false;
     }
     app.todo = guard.todos().to_vec();
+    app.activity.work_changed();
     // The model rewrote the list: stop browsing, follow the active phase again,
     // and bring its in-progress item into view at clamp time (resolved once the
     // sidebar size is known).
@@ -560,6 +561,18 @@ fn mirror_run_status(
     false
 }
 
+/// Jobs normally refresh only while /tasks is open. Capture the registries
+/// once when building a review, even if the user has never opened /tasks.
+async fn prepare_inspection(action: &AppAction, app: &mut AppState, deps: &RuntimeActionDeps) {
+    use crate::tui::{event::TranscriptAction, inspect::Action};
+    if matches!(
+        action,
+        AppAction::Transcript(TranscriptAction::Inspect(Action::Open(_) | Action::Refresh))
+    ) {
+        refresh_background_task_list(app, &deps.background_tasks, &deps.terminals).await;
+    }
+}
+
 /// Handle a terminal mouse event for the frame: clear any pending Ctrl+C prompt,
 /// map the event to an action against the current layout, and apply it (opening
 /// the context modal with a live preview when that's the mapped action). One of
@@ -569,7 +582,7 @@ async fn handle_mouse_event(
     app: &mut AppState,
     ctrl_c_prompt: &mut Option<CtrlCExitPrompt>,
     terminal: &mut TerminalSession,
-    agent: &Arc<Mutex<Agent>>,
+    deps: &RuntimeActionDeps,
     tasks: &TaskController,
 ) -> Result<Option<crossterm::event::MouseEvent>> {
     clear_ctrl_c_prompt(app, ctrl_c_prompt);
@@ -580,8 +593,9 @@ async fn handle_mouse_event(
     let selection_scroll_before = selection_auto_scroll_surface(&action)
         .map(|surface| (surface, selection_surface_scroll(app, surface)));
     if matches!(action, AppAction::Context(ContextAction::OpenContextModal)) {
-        open_context_modal_with_preview(app, agent.clone(), tasks.is_busy(), true).await;
+        open_context_modal_with_preview(app, deps.agent.clone(), tasks.is_busy(), true).await;
     } else {
+        prepare_inspection(&action, app, deps).await;
         apply_action_with_task_side_effects(action, app, tasks);
     }
     let progressed = selection_scroll_before
@@ -701,6 +715,12 @@ fn handle_paste_event(
         app.reduce(AppAction::Picker(PickerAction::AgentComposer(
             crate::tui::event::AgentComposerAction::Paste(text),
         )));
+    } else if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state))) =
+        &mut app.modal
+    {
+        if !app.modal_ui.decision_obscured {
+            state.paste(&text);
+        }
     } else if app.modal.is_none() && !app.scroll.composer_hidden {
         // Only a visible composer may receive an unclaimed paste.
         if matches!(app.focus, Focus::Input) && text.trim().is_empty() {

@@ -156,7 +156,7 @@ impl AppState {
         }
     }
 
-    fn copy_text_to_clipboard(&mut self, text: &str, success: &str) {
+    pub(crate) fn copy_text_to_clipboard(&mut self, text: &str, success: &str) {
         match crate::copy::copy_text_to(&self.clipboard, text) {
             Ok(()) => self.set_copy_notice(success, CopyNoticeKind::Status),
             Err(err) => {

@@ -50,7 +50,7 @@ impl Tool for WriteTool {
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        object(
+        crate::tool::schema::with_change_note(object(
             [
                 (
                     "path",
@@ -62,7 +62,7 @@ impl Tool for WriteTool {
                 ),
             ],
             &["path", "content"],
-        )
+        ))
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {

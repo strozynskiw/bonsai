@@ -1,0 +1,684 @@
+use super::records::Row;
+use super::{Document, Inspection, Kind, View};
+use crate::diff::DiffLineKind;
+use crate::tui::{
+    app::AppState,
+    theme, view,
+    widgets::{
+        input,
+        text::{path_suffix, wrap_text},
+    },
+};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy)]
+struct Geometry {
+    body: Rect,
+    side: Option<Rect>,
+    draft: Option<Rect>,
+    reason: Option<Rect>,
+    split: bool,
+}
+
+fn geometry(state: &Inspection, area: Rect, app: &AppState) -> Geometry {
+    let patch = state.patch();
+    let preview = patch && area.height >= 20 && !app.input().is_empty();
+    let side = area.width >= 104
+        && !app.modes.screen_reader_mode
+        && state.current().is_some()
+        && match state.page.view {
+            View::Read(id) => {
+                patch
+                    || state.data.workspace == Some(id)
+                    || state.data.check_outputs.contains_key(&id)
+            }
+            View::Why(_) | View::Ask(_) => false,
+            _ => true,
+        };
+    let split = patch && side && state.split;
+    let width = if split {
+        area.width / 2
+    } else if side {
+        area.width - 40
+    } else {
+        area.width
+    };
+    let reason = patch && (80..104).contains(&area.width) && area.height >= 18;
+    let body = Rect::new(
+        area.x,
+        area.y + 1,
+        width,
+        area.height
+            .saturating_sub(if preview { 6 } else { 3 })
+            .saturating_sub(u16::from(reason)),
+    );
+    Geometry {
+        body,
+        side: side.then(|| Rect::new(body.right(), body.y, area.width - width, body.height)),
+        reason: reason.then(|| Rect::new(area.x, body.bottom(), area.width, 1)),
+        draft: preview.then(|| Rect::new(area.x, body.bottom() + u16::from(reason), area.width, 3)),
+        split,
+    }
+}
+
+fn viewport(state: &Inspection, body: Rect, split: bool) -> std::ops::Range<usize> {
+    let capacity = body.height.saturating_sub(4) as usize;
+    let (cursor, len) = if split && let Some(doc) = state.current() {
+        (doc.pair_for_line[state.page.cursor], doc.pairs.len())
+    } else {
+        (state.page.cursor, state.len())
+    };
+    let start = cursor
+        .saturating_sub(capacity / 2)
+        .min(len.saturating_sub(capacity));
+    start..len.min(start + capacity)
+}
+
+pub(super) fn hit(state: &Inspection, area: Rect, app: &AppState, x: u16, y: u16) -> Option<usize> {
+    let geo = geometry(state, area, app);
+    let b = geo.body;
+    if y < b.y + 3
+        || y >= b.bottom().saturating_sub(1)
+        || !(b.contains((x, y).into())
+            || geo.split && geo.side.is_some_and(|s| s.contains((x, y).into())))
+    {
+        return None;
+    }
+    let index = viewport(state, b, geo.split).nth((y - b.y - 3) as usize)?;
+    if geo.split {
+        return state.current()?.pairs[index][usize::from(x >= b.right())];
+    }
+    Some(index)
+}
+
+pub(super) fn glyph_width(g: &str, column: usize) -> usize {
+    if g == "\t" { 4 - column % 4 } else { g.width() }
+}
+
+/// Cut at a grapheme boundary without ever splitting a wide glyph.
+pub(super) fn excerpt(s: &str, skip: usize, room: usize) -> String {
+    let mut out = String::new();
+    let mut column = 0;
+    for g in s.graphemes(true) {
+        let w = glyph_width(g, column);
+        column += w;
+        if column <= skip {
+            continue;
+        }
+        if column > skip.saturating_add(room) {
+            if room > 0 {
+                while out.width() >= room {
+                    let Some((pos, _)) = out.grapheme_indices(true).next_back() else {
+                        break;
+                    };
+                    out.truncate(pos);
+                }
+                out.push('…');
+            }
+            break;
+        }
+        if g == "\t" || column - w < skip {
+            out.push_str(&" ".repeat(w.min(column - skip)))
+        } else {
+            out.push_str(g)
+        }
+    }
+    out
+}
+
+fn marker(active: bool) -> Span<'static> {
+    Span::styled(
+        if active { "> " } else { "  " },
+        theme::label(theme::palette().todo),
+    )
+}
+
+fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
+    let Some(hit) = state.target(index) else {
+        return Line::default();
+    };
+    let doc = &state.data.docs[hit.doc];
+    let p = theme::palette();
+    let (label, color) = match doc.kind {
+        Kind::Task => ("Task", p.todo),
+        Kind::Job => ("Job", p.tool),
+        Kind::Queue => ("Queued", p.user),
+        Kind::Check => ("Check", p.todo),
+        Kind::Workspace => ("Git", p.path),
+        Kind::Patch => ("Edit", p.path),
+        Kind::Report => ("Report", p.assistant),
+        Kind::Failure => ("Tool", p.error),
+        Kind::Result => ("Tool", p.tool),
+        Kind::Message => ("Chat", p.user),
+    };
+    let find = state.page.view == View::Find;
+    let summary = if find {
+        format!("L{}", hit.line + 1)
+    } else if state.page.view == View::Work && doc.kind == Kind::Check {
+        format!("Recorded · {}", doc.summary)
+    } else if state.page.view == View::Work {
+        state
+            .data
+            .totals
+            .get(&hit.doc)
+            .unwrap_or(&doc.summary)
+            .clone()
+    } else if doc.summary.width() + doc.title.width() + 10 > width {
+        doc.compact.as_ref().unwrap_or(&doc.summary).clone()
+    } else {
+        doc.summary.clone()
+    };
+    let summary = if width < 50 && doc.kind == Kind::Check && !find {
+        excerpt(&doc.summary, 0, width.saturating_sub(22))
+    } else {
+        excerpt(&summary, 0, width.saturating_sub(22))
+    };
+    let budget = width.saturating_sub(10 + summary.width());
+    let name = if let Some(column) = hit.column {
+        let skip = column.saturating_sub((budget / 3).min(12));
+        let text = excerpt(&doc.rows[hit.line].text, skip, budget);
+        let prefix = if skip == 0 { "" } else { "…" };
+        excerpt(
+            &format!("{prefix}{} · {}", text.trim(), doc.title),
+            0,
+            budget,
+        )
+    } else if doc.kind == Kind::Patch {
+        path_suffix(&doc.title, budget)
+    } else {
+        excerpt(&doc.title, 0, budget)
+    };
+    let gap = budget.saturating_sub(name.width());
+    Line::from(vec![
+        marker(index == state.page.cursor),
+        Span::styled(format!("{label:<7}"), theme::label(color)),
+        Span::styled(
+            name,
+            if doc.kind == Kind::Patch {
+                theme::body(p.path)
+            } else {
+                theme::body(p.text)
+            },
+        ),
+        Span::raw(" ".repeat(gap + 1)),
+        Span::styled(summary, theme::body(color)),
+    ])
+}
+
+fn code_row(
+    row: &Row,
+    index: usize,
+    active: bool,
+    width: usize,
+    skip: usize,
+    side: Option<bool>,
+) -> Line<'static> {
+    use DiffLineKind::{Added, Context, Removed};
+    let p = theme::palette();
+    let (sign, style) = match row.kind {
+        Some(Added) => ("+", theme::block(p.added, p.added_bg)),
+        Some(Removed) => ("-", theme::block(p.removed, p.removed_bg)),
+        Some(Context) => (" ", theme::body(p.text)),
+        None if row.text.starts_with("@@") => (" ", theme::label(p.path)),
+        None => (" ", theme::body(p.text)),
+    };
+    let mut spans = vec![marker(active)];
+    if row.kind.is_some() {
+        let number = |n: Option<u32>| n.map_or_else(|| "·".to_owned(), |v| v.to_string());
+        if side != Some(true) {
+            spans.push(Span::styled(
+                format!("{:>4} ", number(row.old)),
+                theme::muted(),
+            ));
+        }
+        if side != Some(false) {
+            spans.push(Span::styled(
+                format!("{:>4} ", number(row.new)),
+                theme::muted(),
+            ));
+        }
+    } else if !row.text.starts_with("@@") {
+        spans.push(Span::styled(format!("{:>4} ", index + 1), theme::muted()));
+    }
+    let used = spans.iter().map(Span::width).sum::<usize>();
+    let text = excerpt(&row.text, skip, width.saturating_sub(used + 2));
+    spans.push(Span::styled(format!("{sign} {text}"), style));
+    Line::from(spans)
+}
+
+pub(super) fn explanation(state: &Inspection) -> Vec<Line<'static>> {
+    let Some(doc) = state.current() else {
+        return Vec::new();
+    };
+    let p = theme::palette();
+    let mut lines = vec![Line::styled(
+        if doc.note.is_some() {
+            "Saved with this edit"
+        } else {
+            "No saved explanation"
+        },
+        theme::label(if doc.note.is_some() {
+            p.success
+        } else {
+            p.todo
+        }),
+    )];
+    let note = doc.note.as_deref().unwrap_or(
+        "This edit has no recorded reason. Inspect the patch and the request separately.",
+    );
+    lines.extend(wrap_text(note, 32).into_iter().map(Line::from));
+    if doc.note.is_some() {
+        lines.push(Line::styled("Scope · whole operation", theme::muted()));
+    }
+    if let Some(request) = doc.request {
+        lines.push(Line::default());
+        lines.push(Line::styled("Earlier request", theme::label(p.user)));
+        let source = &state.data.docs[request];
+        lines.extend(
+            wrap_text(&excerpt(&source.rows[0].text, 0, 96), 32)
+                .into_iter()
+                .map(Line::from),
+        );
+        lines.push(Line::styled("s  Read request", theme::body(p.path)));
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("Evidence", theme::label(p.assistant)));
+    lines.push(Line::from("Recorded patch only."));
+    lines.push(Line::from("Current files unverified."));
+    lines
+}
+
+fn title(state: &Inspection, width: usize) -> String {
+    match state.page.view {
+        View::Work => "Work · This session".to_owned(),
+        View::Find => "Find · This session".to_owned(),
+        View::Files => "Code first · Recorded edits".to_owned(),
+        View::Ask(_) => "Question preview · Nothing sent".to_owned(),
+        View::Why(_) => "Code first · Why this change?".to_owned(),
+        View::Read(i) => {
+            let doc = &state.data.docs[i];
+            match doc.kind {
+                Kind::Patch => format!(
+                    "Code first · {}",
+                    path_suffix(&doc.title, width.saturating_sub(13))
+                ),
+                Kind::Workspace => format!("Git · {}", doc.title),
+                Kind::Check => format!("Check · {}", doc.title),
+                Kind::Job => format!("Job snapshot · {}", doc.title),
+                Kind::Queue => format!("Queue snapshot · {}", doc.title),
+                _ => format!("Source · {}", doc.title),
+            }
+        }
+    }
+}
+
+fn metadata(state: &Inspection, width: usize) -> String {
+    let page = &state.page;
+    let len = state.len();
+    let pos = if len == 0 { 0 } else { page.cursor + 1 };
+    match page.view {
+        View::Work => {
+            let mut labels = Vec::new();
+            for (i, (section, start)) in state.data.sections.iter().enumerate() {
+                let end = state
+                    .data
+                    .sections
+                    .get(i + 1)
+                    .map_or(len, |(_, start)| *start);
+                let label = format!("{} {}", section.label(), end - start);
+                if (*start..end).contains(&page.cursor) {
+                    labels.push(format!("[{label}]"));
+                } else {
+                    labels.push(label);
+                }
+            }
+            let all = labels.join("  ");
+            if all.width() <= width {
+                all
+            } else {
+                let section = state.current().map_or("", |doc| doc.kind.section().label());
+                format!("{section}   {pos}/{len}   Tab sections")
+            }
+        }
+        View::Files | View::Find => {
+            let n = format!("{pos}/{len}{}", if page.more { "+" } else { "" });
+            let max = width.saturating_sub(n.len() + 12);
+            let query = excerpt(&page.query, page.query.width().saturating_sub(max), max);
+            format!("{n}   Filter  {query}▏")
+        }
+        View::Read(id) => {
+            let doc = &state.data.docs[id];
+            if state.pending.is_some_and(|(_, target)| target == id) && doc.kind == Kind::Check {
+                return "Comparing recorded inputs…".into();
+            }
+            if doc.kind == Kind::Check {
+                return format!("Recorded {}   Line {pos}/{len}", doc.summary);
+            }
+            if doc.kind == Kind::Patch {
+                let hunk = doc.hunks.partition_point(|start| *start <= page.cursor);
+                let location = if doc.hunks.is_empty() {
+                    "No text hunk".to_string()
+                } else {
+                    format!("Hunk {hunk}/{}", doc.hunks.len())
+                };
+                let meta = format!("{location}   {}   Line {pos}/{len}", doc.summary);
+                if meta.width() <= width {
+                    meta
+                } else {
+                    let stats = doc.compact.as_ref().unwrap_or(&doc.summary);
+                    format!("{location}  {pos}/{len}  {stats}")
+                }
+            } else {
+                format!("Line {pos}/{len}   {}", doc.summary)
+            }
+        }
+        View::Ask(_) => "A new turn may cost money.".into(),
+        View::Why(id) => state.data.docs[id].title.clone(),
+    }
+}
+
+fn source_line(
+    state: &Inspection,
+    doc: &Document,
+    i: usize,
+    width: usize,
+    side: Option<bool>,
+) -> Line<'static> {
+    let (line, active) = if let Some(after) = side {
+        let pair = doc.pairs[i];
+        let Some(line) = pair[usize::from(after)] else {
+            return Line::default();
+        };
+        (
+            line,
+            state.page.cursor == line && (!after || pair[0] != pair[1]),
+        )
+    } else {
+        (i, state.page.cursor == i)
+    };
+    let mut rendered = code_row(
+        &doc.rows[line],
+        line,
+        active,
+        width,
+        state.page.column,
+        side,
+    );
+    if doc.kind == Kind::Check
+        && line == super::checks::CURRENT_INPUTS
+        && let Some(message) = rendered.spans.last_mut()
+    {
+        let p = theme::palette();
+        message.style = theme::label(if doc.rows[line].text.starts_with("Inputs matched at ") {
+            p.success
+        } else {
+            p.todo
+        });
+    }
+    rendered
+}
+
+fn main_panel(f: &mut Frame, state: &Inspection, area: Rect, side: Option<bool>, updated: bool) {
+    let room = area.width.saturating_sub(4) as usize;
+    let name = match side {
+        Some(false) => format!("Before · {}", title(state, room.saturating_sub(9))),
+        Some(true) => "After".to_owned(),
+        None => title(state, room),
+    };
+    let frame = theme::frame(name, true);
+    let inner = frame.inner(area);
+    f.render_widget(frame, area);
+    let width = inner.width as usize;
+    let visible = viewport(state, area, side.is_some());
+    let meta = metadata(state, width);
+    let notice = if updated {
+        let message = if state.refreshable() {
+            "Session updated · F5 refresh"
+        } else if state
+            .parents
+            .iter()
+            .any(|page| matches!(page.view, View::Work | View::Find))
+        {
+            "Session updated · Esc back to list"
+        } else {
+            "Session updated · Reopen to refresh"
+        };
+        Line::styled(message, theme::label(theme::palette().todo))
+    } else {
+        Line::default()
+    };
+    let mut lines = vec![
+        Line::styled(
+            excerpt(&meta, 0, width),
+            theme::label(theme::palette().path),
+        ),
+        notice,
+    ];
+    if state.len() == 0 {
+        let hint = match state.page.view {
+            View::Work => "No tasks, edits or results recorded yet.",
+            View::Find if state.page.query.is_empty() => {
+                "Type to search messages, patches and tool output."
+            }
+            View::Files if state.data.files.is_empty() => "No recorded edits in this session.",
+            _ if state.page.column > 0 => "Use ← to return to the start.",
+            _ => "No matches. Ctrl+U clears the filter.",
+        };
+        lines.extend(wrap_text(hint, width).into_iter().map(Line::from));
+    } else if matches!(state.page.view, View::Why(_)) {
+        lines.extend(explanation(state).into_iter().skip(visible.start));
+    } else {
+        for i in visible {
+            lines.push(match state.page.view {
+                View::Ask(_) => Line::from(vec![
+                    marker(i == state.page.cursor),
+                    Span::raw(excerpt(
+                        state.page.question.lines().nth(i).unwrap_or_default(),
+                        state.page.column,
+                        width.saturating_sub(2),
+                    )),
+                ]),
+                View::Read(id) => source_line(state, &state.data.docs[id], i, width, side),
+                _ => list_row(state, i, width),
+            });
+        }
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn details(f: &mut Frame, state: &Inspection, area: Rect) {
+    let Some(doc) = state.current() else { return };
+    let p = theme::palette();
+    let (label, mut lines) = if doc.kind == Kind::Workspace {
+        (
+            "Git snapshot",
+            vec![
+                Line::styled("Index and worktree", theme::label(p.path)),
+                Line::from("Two columns show Git status."),
+                Line::from("First  · staged in the index"),
+                Line::from("Second · unstaged on disk"),
+                Line::default(),
+                Line::from("Git does not identify the author."),
+                Line::from("Esc returns to recorded work."),
+            ],
+        )
+    } else if state.patch() {
+        ("Why this change?", explanation(state))
+    } else {
+        let (label, doc, at) = if let View::Read(id) = state.page.view
+            && let Some(&output) = state.data.check_outputs.get(&id)
+        {
+            ("Recorded output", &state.data.docs[output], 0)
+        } else if state.page.view == View::Work && doc.kind == Kind::Job {
+            ("Job snapshot", doc, doc.rows.len().saturating_sub(1))
+        } else {
+            let at = state.target(state.page.cursor).map_or(0, |h| h.line);
+            ("Selected source", doc, at)
+        };
+        let mut lines = vec![
+            Line::styled(doc.title.clone(), theme::label(p.path)),
+            Line::styled(doc.summary.clone(), theme::muted()),
+            Line::default(),
+        ];
+        for (i, row) in doc
+            .rows
+            .iter()
+            .enumerate()
+            .skip(at.saturating_sub(2))
+            .take(area.height as usize)
+        {
+            let style = match row.kind {
+                Some(DiffLineKind::Added) => theme::body(p.added),
+                Some(DiffLineKind::Removed) => theme::body(p.removed),
+                _ if i == at => theme::label(p.text),
+                _ => theme::muted(),
+            };
+            let sign = match row.kind {
+                Some(DiffLineKind::Added) => "+ ",
+                Some(DiffLineKind::Removed) => "- ",
+                _ => "  ",
+            };
+            lines.push(Line::styled(
+                format!("{sign}{}", excerpt(&row.text, 0, 128)),
+                style,
+            ));
+        }
+        (label, lines)
+    };
+    let frame = theme::frame(label, false);
+    let inner = frame.inner(area);
+    f.render_widget(frame, area);
+    if state.patch() && lines.len() > inner.height as usize {
+        lines.truncate(inner.height.saturating_sub(1) as usize);
+        lines.push(Line::styled("w  Read full note", theme::body(p.path)));
+    }
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
+    if let View::Read(doc) = state.page.view {
+        if state.data.docs[doc].kind == Kind::Job {
+            return "Esc back  Home details  End latest";
+        }
+        if state.data.workspace == Some(doc) {
+            return "Esc work  g refresh  ↑↓ move  ←→ pan";
+        }
+        if state.data.comparisons.contains_key(&doc) {
+            return if state.data.check_outputs.contains_key(&doc) {
+                "Esc back  b compare inputs  o output"
+            } else {
+                "Esc back  b compare inputs  ←→ pan"
+            };
+        }
+        if state.data.check_outputs.contains_key(&doc) {
+            return "Esc back  o output  ↑↓ move  ←→ pan";
+        }
+    }
+    if width < 68 {
+        return match state.page.view {
+            View::Find => "Esc  Enter open  F5 refresh  ^U clear",
+            View::Files => "Esc back  Enter open  Ctrl+U clear",
+            View::Work => "Esc  Tab  Enter  f files  g Git  F5 ↻",
+            View::Ask(_) if super::can_insert(app) => "Esc back  i insert draft  c copy",
+            View::Ask(_) => "Esc back  c copy  Draft protected",
+            View::Why(_) if state.current().is_some_and(|doc| doc.hunks.is_empty()) => {
+                "Esc patch  ↑↓ scroll"
+            }
+            View::Why(_) => "Esc patch  q question  s request",
+            View::Read(_) if state.patch() && width < 56 => "Esc back  [] hunk  f files  w why",
+            View::Read(_) if state.patch() => "Esc back  [] hunk  f files  w why  ←→ pan  c copy",
+            View::Read(_) => "Esc back  ↑↓ line  ←→ pan  c copy",
+        };
+    }
+    match state.page.view {
+        View::Find => "Esc back   ↑↓ select   Enter open   Ctrl+U clear   F5 refresh",
+        View::Files => "Esc back   ↑↓ select   Enter open   Ctrl+U clear",
+        View::Work => "Esc chat  Tab section  Enter open  f files  g Git  F5 refresh",
+        View::Ask(_) if super::can_insert(app) => "Esc back   i insert draft   c copy   ←→ pan",
+        View::Ask(_) => "Esc back   c copy   ←→ pan   Draft protected",
+        View::Why(_) if state.current().is_some_and(|doc| doc.hunks.is_empty()) => {
+            "Esc patch   ↑↓ scroll"
+        }
+        View::Why(_) => "Esc patch   q prepare question   s request   ↑↓ scroll",
+        View::Read(_) if state.patch() && width >= 104 && !app.modes.screen_reader_mode => {
+            "Esc back   [ ] hunk   f files   v split   w why   ↑↓ line   ←→ pan   c copy"
+        }
+        View::Read(_) if state.patch() => {
+            "Esc back   [ ] hunk   f files   w why   ↑↓ line   ←→ pan   c copy"
+        }
+        View::Read(_) => "Esc back   ↑↓ line   ←→ pan   c copy",
+    }
+}
+
+pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspection) {
+    f.render_widget(Paragraph::new("").style(theme::base()), area);
+    let geo = geometry(state, area, app);
+    let body = geo.body;
+    app.modal_ui.modal_body_rect.set(Some(Rect::new(
+        body.x + 2,
+        body.y + 3,
+        body.width.saturating_sub(4),
+        body.height.saturating_sub(4),
+    )));
+    let row = |y| Rect::new(area.x, y, area.width, 1);
+    view::draw_header(f, row(area.y), app, true);
+    main_panel(
+        f,
+        state,
+        geo.body,
+        geo.split.then_some(false),
+        state.revision != app.transcript.revision()
+            || state.work_revision != app.activity.work_revision,
+    );
+    if let Some(side) = geo.side {
+        if geo.split {
+            main_panel(f, state, side, Some(true), false)
+        } else {
+            details(f, state, side)
+        }
+    }
+    if let Some(reason) = geo.reason
+        && let Some(doc) = state.current()
+    {
+        let note = doc.note.as_deref().unwrap_or("No saved explanation");
+        let p = theme::palette();
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" w  Why   ", theme::label(p.assistant)),
+                Span::styled(
+                    excerpt(note, 0, reason.width.saturating_sub(10) as usize),
+                    theme::body(p.text),
+                ),
+            ])),
+            reason,
+        );
+    }
+    if let Some(draft) = geo.draft {
+        let frame = theme::frame("Draft · preserved", false);
+        let inner = frame.inner(draft);
+        f.render_widget(frame, draft);
+        let display = app.composer.display();
+        let text = display.text.lines().next().unwrap_or_default();
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("> ", theme::label(theme::palette().success)),
+                Span::raw(text),
+            ])),
+            inner,
+        );
+    }
+    let hints = Line::styled(
+        format!(" {}", hints(state, area.width, app)),
+        theme::body(theme::palette().path),
+    );
+    f.render_widget(Paragraph::new(hints), row(area.bottom() - 2));
+    let status = input::meta_line(app, area.width as usize);
+    f.render_widget(Paragraph::new(status), row(area.bottom() - 1));
+}

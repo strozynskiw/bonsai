@@ -361,6 +361,17 @@ pub struct ToolActivity {
 }
 
 impl ToolActivity {
+    /// A preview is not evidence that a write succeeded. Legacy sessions
+    /// without a structured result retain their terminal activity status.
+    pub(crate) fn accepted_edit(&self) -> bool {
+        self.status == ToolStatus::Succeeded
+            && self.diff.is_some()
+            && self
+                .tool_result
+                .as_deref()
+                .is_none_or(|r| r.status.is_success() && r.denied_request_id.is_none())
+    }
+
     /// Trust the structured tool result, never a line of command output.
     pub(crate) fn failure_label(&self) -> Option<String> {
         use crate::protocol::{ToolExecutionStatus as Status, ToolResultContent};
@@ -607,37 +618,41 @@ impl TranscriptModel {
     /// that a particular revision passed or failed verification.
     pub(crate) fn recent_failures(&self) -> &[(String, String)] {
         self.recent_failures.get_or_init(|| {
-            let mut seen = std::collections::HashSet::new();
-            self.items
-                .iter()
-                .rev()
-                .flat_map(|item| {
-                    match item {
-                        TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
-                        TranscriptItem::ExecutionGroup(group) => group.tools.as_slice(),
-                        _ => &[],
-                    }
-                    .iter()
-                    .rev()
-                })
-                .filter_map(|tool| {
-                    if tool.name != "bash" || !seen.insert(tool.id.as_str()) {
-                        return None;
-                    }
-                    let failure = tool.failure_label()?;
-                    let command =
-                        serde_json::from_str::<serde_json::Value>(&tool.arguments).ok()?;
-                    let command = command
-                        .get("command")?
-                        .as_str()?
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    Some((command, failure))
-                })
-                .take(2)
+            self.failure_tools()
+                .map(|(_, command, label)| (command, label))
                 .collect()
         })
+    }
+
+    pub(crate) fn failure_tools(&self) -> impl Iterator<Item = (&ToolActivity, String, String)> {
+        let mut seen = std::collections::HashSet::new();
+        self.items
+            .iter()
+            .rev()
+            .flat_map(|item| {
+                match item {
+                    TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
+                    TranscriptItem::ExecutionGroup(group) => group.tools.as_slice(),
+                    _ => &[],
+                }
+                .iter()
+                .rev()
+            })
+            .filter_map(move |tool| {
+                if tool.name != "bash" || !seen.insert(tool.id.as_str()) {
+                    return None;
+                }
+                let failure = tool.failure_label()?;
+                let command = serde_json::from_str::<serde_json::Value>(&tool.arguments).ok()?;
+                let command = command
+                    .get("command")?
+                    .as_str()?
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Some((tool, command, failure))
+            })
+            .take(2)
     }
 
     /// Aggregate recorded diffs once per revision, shared by sidebar layout
@@ -647,6 +662,10 @@ impl TranscriptModel {
             let mut changed = std::collections::BTreeMap::new();
             let mut seen = std::collections::HashSet::new();
             for item in &self.items {
+                if matches!(item, TranscriptItem::UserMessage { .. } | TranscriptItem::UserImageMessage {..} | TranscriptItem::ReviewMessage {..})
+                    || matches!(item, TranscriptItem::FollowUpMessage(m) if m.state == crate::protocol::FollowUpState::Delivered) {
+                    seen.clear();
+                }
                 let tools = match item {
                     TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
                     TranscriptItem::ExecutionGroup(group) => group.tools.as_slice(),
@@ -655,8 +674,7 @@ impl TranscriptModel {
                 for diff in tools
                     .iter()
                     .filter(|tool| {
-                        tool.status == ToolStatus::Succeeded
-                            && tool.diff.is_some()
+                        tool.accepted_edit()
                             && (tool.id.is_empty() || seen.insert(tool.id.as_str()))
                     })
                     .filter_map(|tool| tool.diff.as_deref())

@@ -6,6 +6,9 @@
 pub(crate) enum SubmitAction {
     Agents,
     Bonsai,
+    Changes,
+    Find,
+    Work,
     Copy,
     Goal,
     Peers,

@@ -30,6 +30,9 @@ fn modal_scrim_dismiss(kind: &ModalKind) -> AppAction {
 }
 
 pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAction> {
+    if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state))) = &app.modal {
+        return state.mouse(mouse, area, app);
+    }
     if let Some(kind) = app.modal.as_ref() {
         return match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -214,8 +217,9 @@ fn down_action(
     if let Some(sidebar) = regions.sidebar
         && sidebar.contains((column, row).into())
     {
-        // The sidebar is the todo card in full; clicking anywhere in it focuses
-        // the todo list. (The context readout moved to the header chip above.)
+        if let Some(target) = sidebar::work_hit(app, sidebar, row) {
+            return Some(crate::tui::inspect::Action::Open(target).into());
+        }
         return Some(AppAction::Core(CoreAction::SetFocus(Focus::Todo)));
     }
     if regions.main.contains((column, row).into()) {

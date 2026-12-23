@@ -167,6 +167,7 @@ fn detail_area_prompt(item: &DetailModal, area: Rect) -> Rect {
 
 fn detail_area(item: &DetailModal, area: Rect) -> Rect {
     match item {
+        DetailModal::Inspect(_) => area,
         DetailModal::ToolDetail { .. }
         | DetailModal::BlockDetail { .. }
         | DetailModal::PlanFindingDetail { .. }
@@ -406,6 +407,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::Context(_) => {
             context_modal_metrics(app, area).map(|metrics| metrics.max_scroll)
         }
+        DetailModal::Inspect(_) => None,
         DetailModal::Episodes { rows, cursor } => {
             Some(max_episode_detail_scroll(modal, rows, *cursor))
         }

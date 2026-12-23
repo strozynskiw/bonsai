@@ -578,6 +578,7 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
                 SCROLL_COPY
             }
         }
+        DetailModal::Inspect(_) => &[("Esc", "back")],
         DetailModal::BlockDetail { .. } | DetailModal::DiffPreview { .. } => SCROLL_COPY,
         DetailModal::PlanFindingDetail { .. } => {
             &[("←/→", "finding"), ("Up/Down", "scroll"), ("Esc", "close")]

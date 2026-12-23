@@ -1,5 +1,6 @@
-use super::text::wrap_text;
+use super::text::{path_suffix, wrap_text};
 use std::borrow::Cow;
+use unicode_width::UnicodeWidthStr;
 
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
@@ -10,6 +11,7 @@ use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState};
 use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
 use crate::tui::event::Focus;
+use crate::tui::inspect::{Section, Start};
 use crate::tui::theme;
 
 // Hide even a historical report after the next turn or transcript change.
@@ -27,7 +29,9 @@ fn has_facts(app: &AppState) -> bool {
 }
 
 pub(crate) fn has_content(app: &AppState) -> bool {
-    app.transcript.is_empty()
+    (!app.modes.screen_reader_mode
+        && app.transcript.is_empty()
+        && app.modal_ui.hidden_question.is_none())
         || !app.todo.is_empty()
         || !app.plan.phases.is_empty()
         || has_facts(app)
@@ -43,8 +47,6 @@ pub(crate) fn next_task(app: &AppState) -> Option<String> {
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
-    // The sidebar is now todo-only — the context readout lives in the header
-    // chip (see `view::header_line`), so the todo card owns the whole column.
     render_todo(f, area, app);
 }
 
@@ -74,7 +76,16 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
         return;
     }
     let focused = matches!(app.focus, Focus::Todo);
-    let frame = theme::frame(todo_panel_title(app), focused);
+    let mut title = todo_panel_title(app);
+    let tasks = viewed_todo_items(app);
+    if !tasks.is_empty() && app.plan.phases.len() <= 1 {
+        let done = tasks
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        title = format!("Tasks · {done}/{}", tasks.len());
+    }
+    let frame = theme::frame(title, focused);
     let inner = frame.inner(area);
     let style = if focused {
         theme::input()
@@ -84,16 +95,22 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     f.render_widget(frame.style(style), area);
     let facts = checklist_facts(app, area);
     let facts_height = facts.len() as u16;
+    let task_rows = inner.height.saturating_sub(facts_height);
+    let facts_top = if tasks.is_empty() {
+        inner.y
+    } else {
+        inner.y + task_rows
+    };
     f.render_widget(
-        Paragraph::new(facts),
+        Paragraph::new(facts.into_iter().map(|(line, _)| line).collect::<Vec<_>>()),
         Rect {
+            y: facts_top,
             height: facts_height,
             ..inner
         },
     );
     let content = Rect {
-        y: inner.y + facts_height,
-        height: inner.height.saturating_sub(facts_height),
+        height: if tasks.is_empty() { 0 } else { task_rows },
         ..inner
     };
     let lines = todo_lines(app, content.width as usize);
@@ -120,6 +137,21 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     }
 }
 
+pub(crate) fn work_hit(app: &AppState, area: Rect, y: u16) -> Option<Start> {
+    if sidebar_bonsai_active(app) || y <= area.y || y >= area.bottom().saturating_sub(1) {
+        return None;
+    }
+    let facts = checklist_facts(app, area);
+    let top = if viewed_todo_items(app).is_empty() {
+        area.y + 1
+    } else {
+        area.bottom().saturating_sub(1 + facts.len() as u16)
+    };
+    facts
+        .get(y.checked_sub(top)? as usize)
+        .map(|(_, target)| *target)
+}
+
 pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
     let content_width = area.width.saturating_sub(4) as usize;
     let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
@@ -128,9 +160,9 @@ pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
         .saturating_sub(viewport) as u16
 }
 
-/// Pin the existing session facts above a scrolling checklist. Keep at least
+/// Pin session facts below the scrolling checklist. Keep at least
 /// half the viewport for tasks, and prefer counts to paths on short screens.
-fn checklist_facts(app: &AppState, area: Rect) -> Vec<Line<'static>> {
+fn checklist_facts(app: &AppState, area: Rect) -> Vec<(Line<'static>, Start)> {
     let mut facts = session_fact_lines(app, area.width.saturating_sub(4) as usize);
     let limit = if viewed_todo_items(app).is_empty() {
         todo_viewport_height(area)
@@ -138,7 +170,7 @@ fn checklist_facts(app: &AppState, area: Rect) -> Vec<Line<'static>> {
         todo_viewport_height(area) / 2
     };
     if facts.len() > limit {
-        facts.retain(|line| line.spans.len() == 1 && line.width() > 0);
+        facts.retain(|(line, _)| line.spans.len() == 1 && line.width() > 0);
         facts.truncate(limit);
     }
     facts
@@ -177,7 +209,7 @@ fn todo_panel_title(app: &AppState) -> String {
 /// Todo items the card should show: the live `app.todo` for the active phase (or
 /// a flat plan), else the viewed phase's checklist derived from the plan canvas.
 /// The common path stays a borrow — only browsing a non-active phase clones.
-fn viewed_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
+pub(crate) fn viewed_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
     match app.resolved_todo_phase() {
         Some(phase) if Some(phase) != app.plan_run.plan_execution.map(|e| e.phase_index) => {
             Cow::Owned(app.plan.phase_todo_items(phase))
@@ -261,20 +293,23 @@ fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
 /// viewed list is empty and there is no work to show.
 /// Screen readers always get the textual card — colored half-blocks are noise
 /// to them.
-fn sidebar_bonsai_active(app: &AppState) -> bool {
+pub(crate) fn sidebar_bonsai_active(app: &AppState) -> bool {
     if app.modes.screen_reader_mode {
         return false;
     }
-    viewed_todo_items(app).is_empty() && !has_facts(app)
+    app.transcript.is_empty()
+        && app.modal.is_none()
+        && app.modal_ui.hidden_question.is_none()
+        && app.plan.phases.is_empty()
+        && app.todo.is_empty()
+        && !has_facts(app)
 }
 
-/// The bonsai in the todo card: the procedurally grown tree centered in the
-/// panel, with the site hero's "[ grow again ]" affordance as a dim hint once
-/// growth completes.
+/// The original procedural tree and replant hint on the empty welcome screen.
 fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
     let focused = matches!(app.focus, Focus::Todo);
     let paragraph = Paragraph::new("")
-        .block(theme::frame(todo_panel_title(app), focused))
+        .block(theme::frame("Bonsai", focused))
         .style(if focused {
             theme::input()
         } else {
@@ -289,23 +324,9 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
     if inner.height < 2 {
         return;
     }
-    // Session facts (changed files, background work, queue) take the top of the
-    // card when there is anything to report; the tree keeps the rest.
-    let facts = session_fact_lines(app, inner.width as usize);
-    let facts_height = (facts.len() as u16).min(inner.height.saturating_sub(12));
-    if facts_height > 0 {
-        f.render_widget(
-            Paragraph::new(facts[..facts_height as usize].to_vec()),
-            Rect {
-                height: facts_height,
-                ..inner
-            },
-        );
-    }
-    // Bottom row is reserved for the hint; the tree gets the rest.
+    // The original growth animation only owns an empty welcome panel.
     let tree_area = Rect {
-        y: inner.y + facts_height,
-        height: inner.height - 1 - facts_height,
+        height: inner.height - 1,
         ..inner
     };
     let progress = app.bonsai_progress(&app.sidebar_bonsai);
@@ -331,25 +352,7 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 /// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
-fn path_suffix(path: &str, width: usize) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
-    use unicode_width::UnicodeWidthStr;
-    if path.width() <= width {
-        return path.to_owned();
-    }
-    let mut budget = width.saturating_sub(1);
-    let mut start = path.len();
-    for (i, g) in path.grapheme_indices(true).rev() {
-        let Some(left) = budget.checked_sub(g.width()) else {
-            break;
-        };
-        start = i;
-        budget = left;
-    }
-    format!("…{}", &path[start..])
-}
-
-fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
+fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start)> {
     let changed = app.transcript.changed_files();
     let running = app
         .background_tasks
@@ -386,50 +389,88 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     };
     let mut lines = Vec::new();
     if !changed.is_empty() {
-        lines.push(heading(&format!("Changed · {}", changed.len())));
-        let cwd = std::env::current_dir().ok();
-        for (path, (added, removed)) in changed.iter().take(5) {
-            let shown = cwd
-                .as_deref()
-                .and_then(|cwd| std::path::Path::new(path).strip_prefix(cwd).ok())
+        let (added, removed) = changed.values().fold((0usize, 0usize), |(a, r), (da, dr)| {
+            (a.saturating_add(*da), r.saturating_add(*dr))
+        });
+        lines.push((
+            heading(&format!(
+                "Changed · {}    +{added} -{removed}",
+                changed.len()
+            )),
+            Start::Section(Section::Files),
+        ));
+        let cwd = &app.workspace.project_root;
+        for (i, (path, (added, removed))) in changed.iter().take(5).enumerate() {
+            let shown = std::path::Path::new(path)
+                .strip_prefix(cwd)
+                .ok()
                 .map_or_else(|| path.clone(), |p| p.display().to_string());
             let stats = format!(" +{added} -{removed}");
             let room = width.saturating_sub(stats.len() + 1);
             let name = path_suffix(&shown, room);
-            lines.push(Line::from(vec![
-                Span::styled(name, Style::default().fg(theme::palette().text)),
-                Span::styled(stats, Style::default().fg(theme::palette().dim)),
-            ]));
+            lines.push((
+                Line::from(vec![
+                    Span::styled(
+                        format!("{}{}", name, " ".repeat(room.saturating_sub(name.width()))),
+                        theme::body(theme::palette().path),
+                    ),
+                    Span::styled(format!(" +{added}"), theme::body(theme::palette().added)),
+                    Span::styled(
+                        format!(" -{removed}"),
+                        theme::body(theme::palette().removed),
+                    ),
+                ]),
+                Start::File(i),
+            ));
         }
         if changed.len() > 5 {
-            lines.push(body(format!("+{} more", changed.len() - 5)));
+            lines.push((
+                body(format!("+{} more", changed.len() - 5)),
+                Start::Section(Section::Files),
+            ));
         }
     }
     if running > 0 {
-        lines.push(heading(&format!("Background · {running}")));
+        lines.push((
+            heading(&format!("Background · {running}")),
+            Start::Section(Section::Background),
+        ));
     }
     if queued > 0 {
-        lines.push(heading(&format!("Queued · {queued}")));
+        lines.push((
+            heading(&format!("Queued · {queued}")),
+            Start::Section(Section::Queue),
+        ));
     }
     if !failures.is_empty() {
-        lines.push(heading("Recent failures"));
-        for (command, label) in failures {
+        lines.push((heading("Recent failures"), Start::Section(Section::Results)));
+        for (i, (command, label)) in failures.iter().enumerate() {
             let room = width.saturating_sub(label.len() + 2);
             let name = super::modal::truncate_ascii(command, room);
-            lines.push(Line::from(vec![
-                Span::styled(format!("{label}  "), theme::label(theme::palette().error)),
-                Span::raw(name),
-            ]));
+            lines.push((
+                Line::from(vec![
+                    Span::styled(format!("{label}  "), theme::label(theme::palette().error)),
+                    Span::raw(name),
+                ]),
+                Start::Failure(i),
+            ));
         }
     }
     if let Some(summary) = check {
-        lines.push(heading("Last run"));
-        lines.extend(wrap_text(summary, width).into_iter().map(body));
+        lines.push((heading("Last run"), Start::Section(Section::Checks)));
+        lines.extend(
+            wrap_text(summary, width)
+                .into_iter()
+                .map(|text| (body(text), Start::Section(Section::Checks))),
+        );
     }
     if offer_draft {
-        lines.push(heading("F8 · Draft next step"));
+        lines.push((
+            heading("F8 · Draft next step"),
+            Start::Section(Section::Tasks),
+        ));
     }
-    lines.push(Line::from(""));
+    lines.push((heading("F9 · Work     /changes"), Start::Work));
     lines
 }
 

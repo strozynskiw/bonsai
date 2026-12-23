@@ -54,6 +54,65 @@ new persona — and its [per-mode model](models.md#per-mode-models) — applies
 when the run finishes or is interrupted, and the next message you send runs
 under it.
 
+## Classic Bonsai and Code first
+
+Classic Bonsai is the default conversation layout. The branch takes priority
+on narrow screens. Wider headers include token counts beside the context
+meter. The original growing tree appears on the empty welcome screen and
+gives its space to tasks and activity when work starts. Successful edits
+show up to two changed lines in the transcript.
+
+- `F9` or `/work` opens tasks, recorded files, verification checks, results,
+  background jobs and queued messages. `Tab` and `Shift+Tab` move between
+  populated sections. Select a row with the arrow keys and press Enter to
+  inspect it. Clicking a sidebar file or failed command opens that record.
+  `f` filters recorded edits by path, newest first within each file. Work
+  counts each path once and totals its recorded changes across operations.
+- In Work, press `g` for a separate, read-only Git snapshot. Press `g` again
+  to refresh. The two status columns show staged and unstaged changes.
+  `??` marks untracked files. This is Git's view of the project, excluding
+  submodules. It cannot establish authorship. A file can have several
+  recorded edits and no net change in Git.
+- A check shows its recorded outcome, attempts and input comparison at
+  delivery. Wide screens preview the recorded command output. `o` opens it
+  at full width when the invocation and command match uniquely. A shell exit
+  status alone cannot establish what was verified. For checks with a recorded
+  input fingerprint, `b` compares those inputs with the current workspace
+  and timestamps the result. It never reruns a check.
+- `F7` or `/find` searches retained messages, tool output and patches in
+  this session. Type a case-insensitive filter and press Enter to read the
+  matching line. The list shows up to 500 matches. `Ctrl+U` clears the filter.
+- `/changes` reopens **Code first** at the last inspected line in this
+  session, or the latest recorded edit on the first visit. Switching files
+  preserves each position during the visit. With no patch it opens Work.
+  Use `d` on a selected edit to read that specific patch. Use `[` and `]` to
+  move between hunks, `←` and `→` to pan, and `c` to copy the selected source
+  line. At 104 columns or more, `v` switches between unified and split views.
+- `w` opens **Why this change?**. If available, `s` opens the earlier request.
+  With a retained hunk, `q` previews a question with up to 12 lines around
+  the selected line. Copy it with `c` or press `i` to insert it into an empty,
+  visible, idle composer.
+  Sending the draft is a separate action and may incur model charges.
+
+`Esc` goes back one level. Work and Find take snapshots so fresh output
+cannot move the line you are reading. Press `F5` in either list to refresh.
+Find keeps the query. Work keeps the selected record when it is still
+available. Jobs open at the end of their captured output. Use `Home` for
+details and `End` for the last line. `F5` is local to these lists and does
+not retry a request, run Git or repeat an input comparison.
+
+Browsing recorded work is local. Only explicit Git inspection and input
+comparisons read the workspace. Both require a trusted project and skip
+repositories with external clean or process filters.
+Input comparison also skips configured filesystem monitors. Neither action
+sends a model request. `/review` still starts the separate agent review workflow.
+
+Start Bonsai with `BONSAI_CHANGE_NOTES=1` to let the model include a short,
+public `change_note` with `edit` and `write` calls. The optional note belongs
+to the whole operation and is stored with its arguments. It provides no
+verification of the current code. An edit without a note shows “No saved
+explanation”.
+
 ## Transcript
 
 Use `/goal <objective>` for work with a persistent objective. `/goal status`
@@ -192,6 +251,8 @@ Keybindings are fixed (no user keymap file). The essentials:
 | `Ctrl+G` (or `/select`) | copy mode: release mouse capture for native terminal text selection (toggle; a `⊙ select` marker shows while it's on) |
 | `Ctrl+T` | cycle focus pane |
 | `Ctrl+End` | jump transcript to latest |
+| `F7` | find text in the current session |
+| `F9` | inspect session work |
 | `F8` while idle | draft the active or next pending task. With an existing draft or attachment, preview the suggestion separately. Nothing is sent. |
 | `Esc` while running | if a message is queued, steer it by stopping only the foreground turn; never submits the live draft |
 | `Esc` otherwise | progressive: dismiss popup → clear selection → clear draft → close modal |
