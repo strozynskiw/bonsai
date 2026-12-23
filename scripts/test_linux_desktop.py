@@ -324,6 +324,15 @@ def smoke():
                 review_trust("trusted", "Restrict and reopen")
                 print("Verified cancellation, restricted startup, provider setup, trust and revocation")
                 window = xdo("getactivewindow")
+                geometry = dict(line.split("=", 1) for line in xdo(
+                    "getwindowgeometry", "--shell", window).splitlines())
+                display_width, display_height = map(int, xdo("getdisplaygeometry").split())
+                x, y = int(geometry["X"]), int(geometry["Y"])
+                width, height = int(geometry["WIDTH"]), int(geometry["HEIGHT"])
+                if x < 0 or y < 0 or x + width > display_width or y + height > display_height:
+                    raise RuntimeError(
+                        f"Bonsai window {width}x{height}+{x}+{y} does not fit "
+                        f"{display_width}x{display_height}")
 
                 def active():
                     return root_property("_NET_ACTIVE_WINDOW").endswith(" " + hex(int(window)))
@@ -365,8 +374,11 @@ def main():
             env.update(GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland", WLR_BACKENDS="x11",
                        WLR_RENDERER="pixman")
         # Keep Xvfb alive between the first xprop probe and Openbox connecting.
+        # Match the Sway output on Wayland; X11 uses a smaller screen that the
+        # default window would overflow without the work-area clamp.
+        screen = "1536x960" if args.wayland else "1366x768"
         subprocess.run([
-            "xvfb-run", "-a", "-s", "-noreset -screen 0 1536x960x24", "dbus-run-session", "--",
+            "xvfb-run", "-a", "-s", f"-noreset -screen 0 {screen}x24", "dbus-run-session", "--",
             sys.executable, "-B", "-c", "from test_linux_desktop import smoke; smoke()", app,
         ], cwd=ROOT / "scripts", env=env, check=True, timeout=120)
 

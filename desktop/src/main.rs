@@ -349,20 +349,64 @@ fn stays_on(origin: &str) -> Result<impl Fn(&tauri::Url) -> bool + Send + 'stati
 /// The UI's background, so windows never flash white while loading.
 const BACKGROUND: Color = Color(25, 27, 26, 255);
 
+/// The area a child webview may fill inside the window.
+///
+/// On Linux the menu bar shares the window's vertical box with the webviews
+/// and takes its height out of `inner_size`. Tauri scales child webview
+/// bounds against that remaining space, so giving it the full inner size
+/// makes the page taller than the room below the menu and clips the top and
+/// bottom of the UI.
+fn webview_size(window: &tauri::Window) -> Result<tauri::Size> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+
+        let vbox = window.default_vbox()?;
+        for child in vbox.children() {
+            if let Ok(fixed) = child.downcast::<gtk::Fixed>() {
+                let allocation = fixed.allocation();
+                if allocation.width() > 1 && allocation.height() > 1 {
+                    return Ok(tauri::LogicalSize::new(
+                        allocation.width() as f64,
+                        allocation.height() as f64,
+                    )
+                    .into());
+                }
+            }
+        }
+        let inner = window
+            .inner_size()?
+            .to_logical::<f64>(window.scale_factor()?);
+        let chrome: i32 = vbox
+            .children()
+            .iter()
+            .filter(|child| !child.is::<gtk::Fixed>())
+            .map(|child| child.preferred_height().0)
+            .sum();
+        Ok(tauri::LogicalSize::new(inner.width, (inner.height - chrome as f64).max(1.)).into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(window.inner_size()?.into())
+    }
+}
+
 fn build_window(app: &AppHandle) -> Result<()> {
     let builder = WindowBuilder::new(app, MAIN)
         .theme(Some(Theme::Dark))
         .background_color(BACKGROUND)
         .title("bonsai")
         .inner_size(1360., 860.)
-        .min_inner_size(720., 480.);
+        .min_inner_size(720., 480.)
+        .prevent_overflow_with_margin(tauri::LogicalSize::new(32., 64.))
+        .center();
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
     let window = builder.build()?;
     window.add_child(
         WebviewBuilder::new("loading", WebviewUrl::App("index.html".into())).auto_resize(),
         tauri::LogicalPosition::new(0., 0.),
-        window.inner_size()?,
+        webview_size(&window)?,
     )?;
     Ok(())
 }
@@ -407,7 +451,7 @@ fn build_view(
     window.add_child(
         view,
         tauri::LogicalPosition::new(0., 0.),
-        window.inner_size()?,
+        webview_size(&window)?,
     )?;
     if let Some(loading) = app.get_webview("loading") {
         let _ = loading.close();
