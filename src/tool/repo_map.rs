@@ -10,7 +10,10 @@
 //! re-sorted by path for output — `walkdir` yields filesystem order, which is
 //! not deterministic across machines.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use ignore::gitignore::Gitignore;
 
@@ -30,7 +33,63 @@ const PER_FILE_SYMBOL_CAP: usize = 12;
 /// cannot stall startup. When hit, the footer says so (no silent cap).
 const MAX_FILES_SCANNED: usize = 5_000;
 
+/// Parsing is CPU-bound, so spread a cold scan over a few cores without taking
+/// the whole machine from the agents already working.
+const MAX_PARSE_THREADS: usize = 8;
+
+/// Projects whose parsed outlines stay in memory. A server process reopens the
+/// same few roots (the workspace and its agents' worktrees) over and over.
+const MAX_CACHED_ROOTS: usize = 8;
+
 const HEADING: &str = "## Repository map";
+
+/// Parsed symbols per project root, so building the map again re-reads only
+/// the files that changed since the last build in this process.
+static OUTLINES: LazyLock<Mutex<OutlineCache>> = LazyLock::new(Mutex::default);
+
+type FileSymbols = Arc<[Symbol]>;
+type RootOutlines = HashMap<PathBuf, (FileStamp, FileSymbols)>;
+
+/// What tells a file apart from the version parsed earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    bytes: u64,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            bytes: metadata.len(),
+        })
+    }
+}
+
+/// Least recently used root first.
+#[derive(Debug, Default)]
+struct OutlineCache {
+    roots: Vec<(PathBuf, Arc<RootOutlines>)>,
+}
+
+impl OutlineCache {
+    fn get(&self, root: &Path) -> Arc<RootOutlines> {
+        self.roots
+            .iter()
+            .find(|(path, _)| path == root)
+            .map(|(_, outlines)| outlines.clone())
+            .unwrap_or_default()
+    }
+
+    fn store(&mut self, root: &Path, outlines: RootOutlines) {
+        self.roots.retain(|(path, _)| path != root);
+        if self.roots.len() >= MAX_CACHED_ROOTS {
+            self.roots.remove(0);
+        }
+        self.roots.push((root.to_path_buf(), Arc::new(outlines)));
+    }
+}
 
 /// Build the repository map for `root`, or an empty string when the project has
 /// no extractable Rust, TypeScript/JavaScript, Python, or Go symbols. Callers omit
@@ -44,7 +103,7 @@ pub(crate) fn build_repo_map(root: &Path) -> String {
 struct FileOutline {
     relative: String,
     score: i64,
-    symbols: Vec<Symbol>,
+    symbols: FileSymbols,
 }
 
 fn build_with_budget(root: &Path, char_budget: usize) -> String {
@@ -94,30 +153,74 @@ fn collect_outlines(root: &Path) -> (Vec<FileOutline>, bool) {
     let hit_scan_cap = files.len() > MAX_FILES_SCANNED;
     files.truncate(MAX_FILES_SCANNED);
 
-    let mut outlines: Vec<FileOutline> = Vec::new();
-    for file in files {
-        let Some(extractor) = extractor_for_path(&file.absolute) else {
-            continue;
-        };
-        let Ok(source) = std::fs::read_to_string(&file.absolute) else {
-            continue;
-        };
-        let Ok(symbols) = extractor.extract(&file.absolute, &source) else {
-            continue;
-        };
-        let symbols = select_significant(symbols);
-        if symbols.is_empty() {
-            continue;
+    let known = OUTLINES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(root);
+    let parsed = in_parallel(&files, |file| {
+        // Stamp before reading: a write in between is parsed again next time.
+        let stamp = FileStamp::read(&file.absolute);
+        if let Some((seen, symbols)) = known.get(&file.relative)
+            && Some(*seen) == stamp
+        {
+            return (stamp, symbols.clone());
         }
-        let relative = file.relative.to_string_lossy().replace('\\', "/");
-        let score = file_score(&relative, &symbols);
-        outlines.push(FileOutline {
-            relative,
-            score,
-            symbols,
-        });
+        (stamp, file_symbols(&file.absolute))
+    });
+
+    let mut outlines: Vec<FileOutline> = Vec::new();
+    let mut seen = RootOutlines::with_capacity(files.len());
+    for (file, (stamp, symbols)) in files.into_iter().zip(parsed) {
+        if !symbols.is_empty() {
+            let relative = file.relative.to_string_lossy().replace('\\', "/");
+            outlines.push(FileOutline {
+                score: file_score(&relative, &symbols),
+                relative,
+                symbols: symbols.clone(),
+            });
+        }
+        if let Some(stamp) = stamp {
+            seen.insert(file.relative, (stamp, symbols));
+        }
     }
+    OUTLINES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .store(root, seen);
     (outlines, hit_scan_cap)
+}
+
+/// The significant symbols of one file; none when it cannot be read or parsed.
+fn file_symbols(path: &Path) -> FileSymbols {
+    let symbols = extractor_for_path(path).and_then(|extractor| {
+        let source = std::fs::read_to_string(path).ok()?;
+        extractor.extract(path, &source).ok()
+    });
+    select_significant(symbols.unwrap_or_default()).into()
+}
+
+/// Maps `items` over a few threads, keeping their order.
+fn in_parallel<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(MAX_PARSE_THREADS);
+    let chunk = items.len().div_ceil(threads).max(1);
+    if threads == 1 || items.len() <= threads {
+        return items.iter().map(map).collect();
+    }
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| scope.spawn(|| part.iter().map(&map).collect::<Vec<R>>()))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| match worker.join() {
+                Ok(part) => part,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
 }
 
 /// Greedily takes the highest-ranked files until the budget is spent; every
@@ -245,7 +348,7 @@ mod tests {
         FileOutline {
             relative: relative.to_string(),
             score: 0,
-            symbols: Vec::new(),
+            symbols: Vec::new().into(),
         }
     }
 
@@ -319,6 +422,62 @@ mod tests {
             ("src/c.rs", "pub struct C;\n"),
         ]);
         assert_eq!(build_repo_map(dir.path()), build_repo_map(dir.path()));
+    }
+
+    #[test]
+    fn rebuilding_follows_edits_additions_and_removals() {
+        let dir = project(&[
+            ("src/a.rs", "pub fn before() {}\n"),
+            ("src/b.rs", "pub fn stays() {}\n"),
+            ("src/c.rs", "pub fn leaves() {}\n"),
+        ]);
+        let first = build_repo_map(dir.path());
+        assert!(first.contains("fn before") && first.contains("fn leaves"));
+
+        std::fs::write(dir.path().join("src/a.rs"), "pub fn after_edit() {}\n").unwrap();
+        std::fs::write(dir.path().join("src/d.rs"), "pub fn arrives() {}\n").unwrap();
+        std::fs::remove_file(dir.path().join("src/c.rs")).unwrap();
+        let second = build_repo_map(dir.path());
+        assert!(second.contains("fn after_edit"), "{second}");
+        assert!(second.contains("fn arrives"), "{second}");
+        assert!(second.contains("fn stays"), "{second}");
+        assert!(!second.contains("fn before"), "{second}");
+        assert!(!second.contains("fn leaves"), "{second}");
+    }
+
+    #[test]
+    fn unchanged_files_are_not_parsed_again() {
+        let dir = project(&[("src/a.rs", "pub fn a() {}\n")]);
+        let relative = Path::new("src/a.rs");
+        let cached = || {
+            let outlines = OUTLINES.lock().unwrap().get(dir.path());
+            outlines.get(relative).unwrap().1.clone()
+        };
+        build_repo_map(dir.path());
+        let first = cached();
+        build_repo_map(dir.path());
+        assert!(Arc::ptr_eq(&first, &cached()));
+    }
+
+    #[test]
+    fn cache_keeps_only_the_latest_roots() {
+        let mut cache = OutlineCache::default();
+        for index in 0..=MAX_CACHED_ROOTS {
+            cache.store(Path::new(&format!("/root-{index}")), RootOutlines::new());
+        }
+        assert_eq!(cache.roots.len(), MAX_CACHED_ROOTS);
+        assert!(
+            !cache
+                .roots
+                .iter()
+                .any(|(path, _)| path == Path::new("/root-0"))
+        );
+    }
+
+    #[test]
+    fn parallel_map_keeps_the_order() {
+        let items: Vec<usize> = (0..1_003).collect();
+        assert_eq!(in_parallel(&items, |item| *item), items);
     }
 
     #[test]
