@@ -2048,6 +2048,8 @@ impl<'a> RuntimeEventDrainDeps<'a> {
 
 /// Mutable loop state bundled for [`drain_runtime_events_for_frame`].
 struct RuntimeDrainState<'a> {
+    ui_receiver: &'a mut mpsc::UnboundedReceiver<UiEvent>,
+    deferred_ui_event: &'a mut Option<UiEvent>,
     current_session_id: &'a mut SessionId,
     persisted_signatures: &'a mut PersistedSnapshotSignatures,
     model_catalog: &'a mut Arc<crate::model_catalog::ModelCatalog>,
@@ -2109,6 +2111,10 @@ async fn drain_runtime_events_for_frame(
             continue;
         }
         if let RuntimeEvent::Run(RunEvent::Finished(result)) = &event {
+            // Completion travels on a separate channel. Never reconcile running
+            // tools or close the group ahead of their already queued results.
+            let files = flush_finished_run_output(app, state.ui_receiver, state.deferred_ui_event);
+            record_changed_files(deps.storage, *state.current_session_id, files);
             if let Some(title) = app.activity.pending_title.take()
                 && (result.is_ok()
                     || matches!(result, Err(error) if error.title == UiError::AFTER_TOOLS))
@@ -2918,6 +2924,43 @@ async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, title: 
         tracing::warn!(session_id = %session_id, error = %err, "failed to seed session title");
     }
     app.session.summary = title;
+}
+
+fn record_changed_files(storage: &Storage, session_id: SessionId, changed_files: Vec<String>) {
+    if !changed_files.is_empty() {
+        // Record off the frame path; the upsert is tiny and low-frequency
+        // (one batch per finished edit/write tool).
+        let storage = storage.clone();
+        tokio::spawn(async move {
+            if let Err(panic) = std::panic::AssertUnwindSafe(async {
+                if let Err(err) = storage
+                    .record_session_file_changes(session_id, &changed_files)
+                    .await
+                {
+                    tracing::debug!(%err, "file-change ledger write failed");
+                }
+            })
+            .catch_unwind()
+            .await
+            {
+                tracing::error!(?panic, "file-change ledger write panicked");
+            }
+        });
+    }
+}
+
+fn flush_finished_run_output(
+    app: &mut AppState,
+    receiver: &mut mpsc::UnboundedReceiver<UiEvent>,
+    deferred: &mut Option<UiEvent>,
+) -> Vec<String> {
+    let mut files = Vec::new();
+    loop {
+        apply_ui_events_for_frame(app, receiver, deferred, &mut files);
+        if deferred.is_none() {
+            return files;
+        }
+    }
 }
 
 fn apply_ui_events_for_frame(

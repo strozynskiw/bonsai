@@ -9487,6 +9487,46 @@ fn web_domain_request_opens_prompt_and_waits_behind_an_open_modal() {
 }
 
 #[test]
+fn finishing_a_fast_run_applies_deferred_results_before_closing_the_group() {
+    let mut app = app();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let now = Instant::now();
+    for n in 0..4 {
+        tx.send(UiEvent::ToolStarted {
+            id: n.to_string(),
+            name: "edit".into(),
+            arguments: "{}".into(),
+            started_at: now,
+            started_at_ms: 10,
+        })
+        .unwrap();
+        tx.send(UiEvent::ToolResult {
+            id: n.to_string(),
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".into(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: now,
+            observed_at_ms: 11,
+        })
+        .unwrap();
+    }
+    let mut deferred = None;
+    apply_ui_events_for_frame(&mut app, &mut rx, &mut deferred, &mut Vec::new());
+    assert!(deferred.is_some());
+    flush_finished_run_output(&mut app, &mut rx, &mut deferred);
+    assert!(deferred.is_none() && rx.is_empty());
+    let group = app.execution_group(1).unwrap();
+    assert_eq!(group.tools.len(), 4);
+    assert!(
+        group
+            .tools
+            .iter()
+            .all(|tool| tool.status == crate::tui::app::ToolStatus::Succeeded)
+    );
+}
+
+#[test]
 fn ui_event_drain_renders_started_tools_before_queued_finishes() {
     let mut app = app();
     let (tx, mut rx) = mpsc::unbounded_channel();

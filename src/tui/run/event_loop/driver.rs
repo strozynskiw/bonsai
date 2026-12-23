@@ -277,27 +277,7 @@ impl TuiLoop {
             &mut self.deferred_ui_event,
             &mut changed_files,
         );
-        if !changed_files.is_empty() {
-            // Record off the frame path; the upsert is tiny and low-frequency
-            // (one batch per finished edit/write tool).
-            let storage = self.storage.clone();
-            let session_id = self.current_session_id;
-            tokio::spawn(async move {
-                if let Err(panic) = std::panic::AssertUnwindSafe(async {
-                    if let Err(err) = storage
-                        .record_session_file_changes(session_id, &changed_files)
-                        .await
-                    {
-                        tracing::debug!(%err, "file-change ledger write failed");
-                    }
-                })
-                .catch_unwind()
-                .await
-                {
-                    tracing::error!(?panic, "file-change ledger write panicked");
-                }
-            });
-        }
+        record_changed_files(&self.storage, self.current_session_id, changed_files);
         // Outgoing peer messages echo into this session's own chat as blue
         // `you → #N` messages at the send site.
         let peer_echoes = self.peer_bus.drain_echoes();
@@ -361,6 +341,8 @@ impl TuiLoop {
             &mut self.app,
             &self.tasks,
             RuntimeDrainState {
+                ui_receiver: &mut self.ui_receiver,
+                deferred_ui_event: &mut self.deferred_ui_event,
                 current_session_id: &mut self.current_session_id,
                 persisted_signatures: &mut self.persisted_signatures,
                 model_catalog: &mut self.model_catalog,
