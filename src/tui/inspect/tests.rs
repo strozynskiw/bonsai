@@ -394,6 +394,10 @@ fn clicking_a_file_uses_its_sidebar_address() {
 
 #[tokio::test]
 async fn compare_checks_inputs_without_replaying_commands_and_preserves_delivery() {
+    crate::util::test_env::with_git_config("", compare_check_inputs()).await;
+}
+
+async fn compare_check_inputs() {
     use crate::verification::{
         VerificationBinding, VerificationCheck, VerificationCheckStatus, VerificationKind,
         VerificationRunRecord,

@@ -253,6 +253,8 @@ fn path_label(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::test_env::with_git_config;
+
     #[test]
     fn parses_status_columns_without_executing_or_splitting_names() {
         let doc=parse(b"M  x\0 M y\0MM z\0?? new file\0UU conflict\0R  destination\0original\0?? two\nlines\0").unwrap();
@@ -272,6 +274,10 @@ mod tests {
 
     #[tokio::test]
     async fn git_snapshot_distinguishes_unavailable_clean_and_dirty_without_refreshing_index() {
+        with_git_config("", check_git_snapshot()).await;
+    }
+
+    async fn check_git_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert!(read(root).await.is_err());
@@ -311,27 +317,52 @@ mod tests {
         assert_eq!(before, std::fs::read(root.join(".git/index")).unwrap());
     }
 
+    #[tokio::test]
+    async fn global_process_filter_still_blocks_status_and_comparison() {
+        with_git_config(
+            "[filter \"lfs\"]\nprocess = git-lfs filter-process\n",
+            async {
+                let dir = tempfile::tempdir().unwrap();
+                for comparing in [false, true] {
+                    assert!(
+                        preflight(dir.path(), comparing)
+                            .await
+                            .unwrap_err()
+                            .contains("filters")
+                    );
+                }
+            },
+        )
+        .await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn comparison_blocks_configured_monitors_while_status_disables_them() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::util::git::setup_test_fsmonitor(dir.path());
-        assert!(
-            preflight(dir.path(), true)
-                .await
-                .unwrap_err()
-                .contains("helpers")
-        );
-        read(dir.path()).await.unwrap();
-        assert!(!dir.path().join("fsmonitor-ran").exists());
+        with_git_config("", async {
+            let dir = tempfile::tempdir().unwrap();
+            crate::util::git::setup_test_fsmonitor(dir.path());
+            assert!(
+                preflight(dir.path(), true)
+                    .await
+                    .unwrap_err()
+                    .contains("helpers")
+            );
+            read(dir.path()).await.unwrap();
+            assert!(!dir.path().join("fsmonitor-ran").exists());
+        })
+        .await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn configured_clean_filter_is_never_run() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::util::git::setup_test_clean_filter(dir.path());
-        assert!(read(dir.path()).await.unwrap_err().contains("filters"));
-        assert!(!dir.path().join("clean-filter-ran").exists());
+        with_git_config("", async {
+            let dir = tempfile::tempdir().unwrap();
+            crate::util::git::setup_test_clean_filter(dir.path());
+            assert!(read(dir.path()).await.unwrap_err().contains("filters"));
+            assert!(!dir.path().join("clean-filter-ran").exists());
+        })
+        .await;
     }
 }
