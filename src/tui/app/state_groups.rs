@@ -114,6 +114,9 @@ pub(crate) struct ModalUiState {
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) hidden_question: Option<u64>,
     pub(crate) modal_return_focus: Option<Focus>,
+    /// Only the rendered split view navigates aligned rows. Narrow windows
+    /// and screen readers show the unified patch even when split is preferred.
+    pub(crate) split_patch_visible: std::cell::Cell<bool>,
     pub(crate) last_patch: Option<crate::tui::inspect::Bookmark>,
     pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
     pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,

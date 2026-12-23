@@ -82,7 +82,13 @@ fn viewport(state: &Inspection, body: Rect, split: bool) -> std::ops::Range<usiz
     start..len.min(start + capacity)
 }
 
-pub(super) fn hit(state: &Inspection, area: Rect, app: &AppState, x: u16, y: u16) -> Option<usize> {
+pub(super) fn hit(
+    state: &Inspection,
+    area: Rect,
+    app: &AppState,
+    x: u16,
+    y: u16,
+) -> Option<(usize, bool)> {
     let geo = geometry(state, area, app);
     let b = geo.body;
     if y < b.y + 3
@@ -94,9 +100,10 @@ pub(super) fn hit(state: &Inspection, area: Rect, app: &AppState, x: u16, y: u16
     }
     let index = viewport(state, b, geo.split).nth((y - b.y - 3) as usize)?;
     if geo.split {
-        return state.current()?.pairs[index][usize::from(x >= b.right())];
+        let after = x >= b.right();
+        return Some((state.current()?.pairs[index][usize::from(after)]?, after));
     }
-    Some(index)
+    Some((index, false))
 }
 
 pub(super) use crate::tui::widgets::text::{excerpt, glyph_width};
@@ -372,7 +379,7 @@ fn title(state: &Inspection, width: usize) -> String {
     }
 }
 
-fn metadata(state: &Inspection, width: usize) -> String {
+fn metadata(state: &Inspection, width: usize, split: bool) -> String {
     let page = &state.page;
     let len = state.len();
     let pos = if len == 0 { 0 } else { page.cursor + 1 };
@@ -424,7 +431,12 @@ fn metadata(state: &Inspection, width: usize) -> String {
                 } else {
                     format!("Hunk {hunk}/{}", doc.hunks.len())
                 };
-                let meta = format!("{location}   {}   Line {pos}/{len}", doc.summary);
+                let (unit, pos, len) = if split {
+                    ("Row", doc.pair_for_line[page.cursor] + 1, doc.pairs.len())
+                } else {
+                    ("Line", pos, len)
+                };
+                let meta = format!("{location}   {}   {unit} {pos}/{len}", doc.summary);
                 if meta.width() <= width {
                     meta
                 } else {
@@ -454,7 +466,7 @@ fn source_line(
         };
         (
             line,
-            state.page.cursor == line && (!after || pair[0] != pair[1]),
+            state.page.cursor == line && (pair[0] != pair[1] || after == state.page.after),
         )
     } else {
         (i, state.page.cursor == i)
@@ -497,7 +509,7 @@ fn main_panel(f: &mut Frame, state: &Inspection, area: Rect, side: Option<bool>,
     f.render_widget(frame, area);
     let width = inner.width as usize;
     let visible = viewport(state, area, side.is_some());
-    let meta = metadata(state, width);
+    let meta = metadata(state, width, side.is_some());
     let notice = if side == Some(true) {
         Line::default()
     } else if let Some(list) = state.search_parent() {
@@ -721,7 +733,11 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
         }
         View::Why(_) => "Esc patch   q prepare question   s request   ↑↓ scroll",
         View::Read(_) if state.patch() && width >= 104 && !app.modes.screen_reader_mode => {
-            "Esc back   [ ] hunk   f files   v split   w why   ↑↓ line   ←→ pan   c copy"
+            if state.split {
+                "Esc back  [ ] hunk  f files  v unified  Tab side  w why  ↑↓ row  ←→ pan  c copy"
+            } else {
+                "Esc back   [ ] hunk   f files   v split   w why   ↑↓ line   ←→ pan   c copy"
+            }
         }
         View::Read(_) if state.patch() => {
             "Esc back   [ ] hunk   f files   w why   ↑↓ line   ←→ pan   c copy"
@@ -734,6 +750,7 @@ pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspecti
     f.render_widget(Paragraph::new("").style(theme::base()), area);
     let geo = geometry(state, area, app);
     let body = geo.body;
+    app.modal_ui.split_patch_visible.set(geo.split);
     app.modal_ui.modal_body_rect.set(Some(Rect::new(
         body.x + 2,
         body.y + 3,

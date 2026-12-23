@@ -87,9 +87,13 @@ show up to two changed lines in the transcript.
 - `/changes` reopens **Code first** at the last inspected line in this
   session, or the latest recorded edit on the first visit. Switching files
   preserves each position during the visit. With no patch it opens Work.
-  Use `d` on a selected edit to read that specific patch. Use `[` and `]` to
-  move between hunks, `←` and `→` to pan, and `c` to copy the selected source
-  line. At 104 columns or more, `v` switches between unified and split views.
+  Click `/changes · Code first` in the sidebar or press `d` on a selected
+  transcript edit to open a patch. Use `[` and `]` to move between hunks,
+  `←` and `→` to pan, and `c` to copy the selected source line.
+- At 104 columns or more, `v` switches between unified and split views.
+  In split view, `↑`, `↓`, `Page Up` and `Page Down` follow the aligned rows.
+  Use `Tab` or `Shift+Tab` to switch between Before and After. Narrowing
+  the terminal keeps the selected source line in the unified patch.
 - `w` opens **Why this change?**. If available, `s` opens the earlier request.
   With a retained hunk, `q` previews a question with up to 12 lines around
   the selected line. Copy it with `c` or press `i` to insert it into an empty,

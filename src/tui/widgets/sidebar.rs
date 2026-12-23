@@ -169,6 +169,10 @@ fn checklist_facts(app: &AppState, area: Rect) -> Vec<(Line<'static>, Start)> {
     } else {
         todo_viewport_height(area) / 2
     };
+    // A second shortcut must not displace a file that previously fit.
+    if facts.len() > limit && matches!(facts.last(), Some((_, Start::Changes))) {
+        facts.pop();
+    }
     if facts.len() > limit {
         facts.retain(|(line, _)| line.spans.len() == 1 && line.width() > 0);
         facts.truncate(limit);
@@ -470,7 +474,10 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
             Start::Section(Section::Tasks),
         ));
     }
-    lines.push((heading("F9 · Work     /changes"), Start::Work));
+    lines.push((heading("F9 · Work"), Start::Work));
+    if !changed.is_empty() {
+        lines.push((heading("/changes · Code first"), Start::Changes));
+    }
     lines
 }
 

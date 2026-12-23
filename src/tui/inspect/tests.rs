@@ -198,12 +198,74 @@ fn split_aligns_a_replacement_and_each_panel_targets_its_own_line() {
     state.update(Action::Split);
     let wide = Rect::new(0, 0, 104, 26);
     // Top bar, frame, metadata, gap, hunk header, then the replacement pair.
-    assert_eq!(render::hit(&state, wide, &app, 12, 5), Some(1));
-    assert_eq!(render::hit(&state, wide, &app, 72, 5), Some(2));
-    state.update(Action::Select(2));
+    assert_eq!(render::hit(&state, wide, &app, 12, 5), Some((1, false)));
+    assert_eq!(render::hit(&state, wide, &app, 72, 5), Some((2, true)));
+    state.update(Action::Select {
+        line: 2,
+        after: true,
+    });
     let narrow = Rect::new(0, 0, 64, 16);
-    assert_eq!(render::hit(&state, narrow, &app, 12, 6), Some(2));
+    assert_eq!(render::hit(&state, narrow, &app, 12, 6), Some((2, false)));
     assert_eq!(state.current().unwrap().rows[state.page.cursor].text, "new");
+}
+
+#[test]
+fn split_motion_follows_visible_rows_and_preserves_the_pane_across_gaps() {
+    let mut app = session();
+    let mut tool = edit("multi", "multi.rs");
+    tool.diff = Some(Box::new(build_file_diff(
+        "multi.rs".into(),
+        Some("old1\nold2\nextra\nsame\nold3\n"),
+        "new1\nnew2\nsame\nnew3\n",
+    )));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Char('v'));
+    let text = screen(&app, 180, 55);
+    assert!(
+        text.contains("Tab side") && text.contains("Row 1/6"),
+        "{text}"
+    );
+    let selected = |app: &AppState| {
+        let state = inspection(app);
+        state.current().unwrap().rows[state.page.cursor]
+            .text
+            .clone()
+    };
+    for (code, expected) in [
+        (KeyCode::Down, "old1"),
+        (KeyCode::Down, "old2"),
+        (KeyCode::Tab, "new2"),
+        (KeyCode::Down, "extra"),
+        (KeyCode::Down, "same"),
+        (KeyCode::Down, "new3"),
+        (KeyCode::BackTab, "old3"),
+    ] {
+        key(&mut app, code);
+        assert_eq!(selected(&app), expected);
+    }
+    // A three-row page overlaps the preceding page by exactly one row.
+    screen(&app, 104, 10);
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(selected(&app), "extra");
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(selected(&app), "old1");
+    key(&mut app, KeyCode::PageDown);
+    assert_eq!(selected(&app), "extra");
+
+    for (width, reader) in [(103, false), (180, true)] {
+        app.modes.screen_reader_mode = reader;
+        let text = screen(&app, width, 24);
+        assert!(!text.contains("Tab side"), "{text}");
+        key(&mut app, KeyCode::Down);
+        assert_eq!(selected(&app), "new1");
+        key(&mut app, KeyCode::Up);
+        assert_eq!(selected(&app), "extra");
+    }
+    app.modes.screen_reader_mode = false;
+    screen(&app, 180, 55);
+    key(&mut app, KeyCode::Down);
+    assert_eq!(selected(&app), "same");
 }
 
 #[test]
@@ -387,7 +449,12 @@ fn clicking_a_file_uses_its_sidebar_address() {
         crate::tui::widgets::sidebar::work_hit(&app, rect, 2),
         Some(Start::Section(Section::Files))
     );
-    let target = crate::tui::widgets::sidebar::work_hit(&app, rect, 4).unwrap();
+    let hit = crate::tui::widgets::sidebar::work_hit;
+    assert_eq!(hit(&app, rect, 5), Some(Start::Work));
+    assert_eq!(hit(&app, rect, 6), Some(Start::Changes));
+    let short = Rect { height: 6, ..rect };
+    assert_eq!(hit(&app, short, 4), Some(Start::File(1)));
+    let target = hit(&app, rect, 4).unwrap();
     app.reduce(Action::Open(target).into());
     assert_eq!(inspection(&app).current().unwrap().title, "test.rs");
 }

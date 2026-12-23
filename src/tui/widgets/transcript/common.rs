@@ -129,7 +129,7 @@ fn agent_welcome() -> Vec<Line<'static>> {
             ("/sandbox", "toggle OS-level command confinement"),
             ("/work", "F9 · tasks, edits and results"),
             ("/find", "F7 · search this session"),
-            ("/changes", "inspect a recorded patch locally"),
+            ("/changes", "Code first · review recorded edits"),
             ("/review", "ask the agent to review pending changes"),
         ],
     );

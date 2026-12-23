@@ -39,7 +39,8 @@ pub(crate) enum Action {
     Back,
     Move(isize),
     Pan(isize),
-    Select(usize),
+    Select { line: usize, after: bool },
+    SwitchSide,
     Enter,
     Filter(filter::Edit),
     Files,
@@ -122,6 +123,7 @@ struct Page {
     view: View,
     cursor: usize,
     column: usize,
+    after: bool,
     auto_pan: Option<MatchCells>,
     filter: filter::Filter,
     matches: Vec<Hit>,
@@ -135,6 +137,7 @@ impl Page {
             view,
             cursor: 0,
             column: 0,
+            after: false,
             auto_pan: None,
             filter: filter::Filter::default(),
             matches: Vec::new(),
@@ -427,6 +430,30 @@ impl Inspection {
         }
     }
 
+    // A replacement occupies one screen row but two lines in the unified
+    // patch. Keep the actual source line for copy, questions and bookmarks.
+    fn move_split(&mut self, delta: isize, switch: bool) {
+        let Some(doc) = self.current() else { return };
+        let row = doc.pair_for_line[self.page.cursor];
+        let [before, after] = doc.pairs[row];
+        let prefer_after = match (before, after) {
+            (Some(old), Some(new)) if old != new => new == self.page.cursor,
+            _ => self.page.after,
+        };
+        let target = row.saturating_add_signed(delta).min(doc.pairs.len() - 1);
+        let side = prefer_after ^ switch;
+        let pair = doc.pairs[target];
+        // An insertion or deletion has only one source. Crossing it should
+        // not change which pane we return to at the next replacement.
+        if switch && (before.is_none() || after.is_none()) {
+            return;
+        }
+        if let Some(line) = pair[usize::from(side)].or(pair[usize::from(!side)]) {
+            self.page.cursor = line;
+            self.page.after = side;
+        }
+    }
+
     fn step_section(&mut self, backwards: bool) {
         let sections = &self.data.sections;
         if sections.is_empty() {
@@ -502,7 +529,10 @@ impl Inspection {
                     .saturating_add_signed(n)
                     .min(width.saturating_sub(1));
             }
-            Select(i) if i < self.len() => self.page.cursor = i,
+            Select { line, after } if line < self.len() => {
+                self.page.cursor = line;
+                self.page.after = after;
+            }
             Filter(edit) if self.page.filtering() => {
                 if self.page.filter.edit(edit) {
                     self.page.refresh(&self.data);
@@ -653,6 +683,8 @@ impl Inspection {
         let action = match key.code {
             Esc if plain && press => A::Back,
             F(5) if plain && press && self.refreshable() => A::Refresh,
+            Tab if plain && press && self.patch() => A::SwitchSide,
+            BackTab if press && self.patch() => A::SwitchSide,
             Tab if plain && press => A::NextSection(false),
             BackTab if press => A::NextSection(true),
             Up if plain => A::Move(-1),
@@ -700,8 +732,8 @@ impl Inspection {
             MouseEventKind::ScrollUp => Some(Action::Move(-3).into()),
             MouseEventKind::ScrollDown => Some(Action::Move(3).into()),
             MouseEventKind::Down(MouseButton::Left) => {
-                let index = render::hit(self, area, app, mouse.column, mouse.row)?;
-                Some(Action::Select(index).into())
+                let (line, after) = render::hit(self, area, app, mouse.column, mouse.row)?;
+                Some(Action::Select { line, after }.into())
             }
             _ => None,
         }
@@ -754,7 +786,10 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
     {
         state.page.column = render::reader_column(state, body.width as usize, state.page.cursor);
     }
+    let split = state.split && state.patch() && app.modal_ui.split_patch_visible.get();
     match action {
+        Action::Move(delta) if split => state.move_split(delta, false),
+        Action::SwitchSide if split => state.move_split(0, true),
         Action::Back => {
             if let Some(bookmark) = state.remember() {
                 app.modal_ui.last_patch = Some(bookmark);

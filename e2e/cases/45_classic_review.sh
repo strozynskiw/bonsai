@@ -82,6 +82,7 @@ tui_keys Escape
 expect "edit applied" "tab case needs"
 expect "inline reason" "Preserve nonbreaking spaces."
 expect "sidebar counts accepted edit" "Changed · 1"
+expect "sidebar names the review command" "/changes · Code first"
 forbid "tree yields to work" "[ /bonsai ]"
 before="$(wc -l < "$requests")"
 tui_keys "Draft stays here" Left Left Left Left F9
@@ -100,9 +101,17 @@ expect "saved edit note" "Preserve nonbreaking spaces."
 tui_keys Down Down
 tui_keys v
 expect "wide comparison" "Before ·"
+expect "aligned patch counts screen rows" "Row 3/4"
+tui_keys Down
+expect "down skips the other half of the same row" "Row 4/4"
+tui_keys Up Tab
+expect "switch sides on the same row" "Row 3/4"
 tx resize-window -t "$E2E_SESSION" -x 80 -y 24
 tx resize-pane -t "$E2E_SESSION" -x 80 -y 24
 expect "reason below code" "Preserve nonbreaking spaces."
+expect "right pane maps to the addition" "Line 4/5"
+tui_keys Up
+expect "unified view includes the removal again" "Line 3/5"
 tx resize-window -t "$E2E_SESSION" -x 64 -y 16
 tx resize-pane -t "$E2E_SESSION" -x 64 -y 16
 expect "narrow unified hunk" "Hunk 1/1"
