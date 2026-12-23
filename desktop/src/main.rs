@@ -514,6 +514,18 @@ fn show_project(app: &AppHandle, label: &str) -> bool {
     let _ = window.set_title(&format!("bonsai — {name}"));
     #[cfg(target_os = "macos")]
     let _ = app.show();
+    // Showing a GTK toplevel with `show_all` would reveal every hidden
+    // sibling webview, leaving an invisible project on top of the active
+    // one and swallowing its clicks. Showing just the toplevel preserves
+    // each child's own visibility.
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        if let Ok(gtk_window) = window.gtk_window() {
+            gtk_window.show();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
