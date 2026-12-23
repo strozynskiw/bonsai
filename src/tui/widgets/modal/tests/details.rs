@@ -1435,7 +1435,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
                 frame,
                 area,
                 QuestionPromptView {
-                    prompt: "Project-owned configuration is disabled until trusted.",
+                    prompt: "Project: /tmp/grove\n\nProject-owned configuration is disabled until trusted.",
                     header: Some("Workspace trust"),
                     origin: None,
                     options: &options,
@@ -1459,6 +1459,10 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
         .expect("second option should render");
 
     assert!(buffer_text(&buffer).contains("Workspace trust"));
+    let project = (0..area.height)
+        .find(|&row| row_text(&buffer, row).contains("Project: /tmp/grove"))
+        .expect("project path");
+    assert!(row_text(&buffer, project + 2).contains("Project-owned configuration"));
     assert_eq!(
         first_row.find("Enable"),
         second_row.find("Leave"),
