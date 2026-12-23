@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, renderEditPreview, reportTools, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 
@@ -1127,6 +1127,19 @@ export class ReviewView {
         if (hunkIndex > 0) block.append(el('div', 'hunk-gap', '⋯'));
         const lines = hunk.lines ?? [];
         const prefix = edit.anchor + ':' + hunkIndex + ':';
+        const target = reviewTarget(lines);
+        if (target >= 0) {
+          const actions = reviewActions(lines[target], (label, intent) => {
+            const button = textButton(label, () => {
+              this.startComment(file.path, prefix + target, lines.slice(target), intent);
+              this.actions.rerender();
+            });
+            button.dataset.reviewFocus = intent + ':' + prefix + target;
+            return button;
+          });
+          actions.append(el('span', 'meta', 'Select any line to comment'));
+          block.append(actions);
+        }
         const { selected, after } = anchorComments(lines, prefix, pending, this.current.drafts);
         const counterparts = new Map();
         for (const pair of diffRows(lines, true)) if (pair.length === 2) {
@@ -1183,11 +1196,11 @@ export class ReviewView {
     this.key = '';
   }
 
-  startComment(path, anchor, lines) {
+  startComment(path, anchor, lines, intent = 'fix') {
     const line = lines[0];
     const existing = [...this.current.drafts].find(d => d.anchor === anchor && d.path === path && matchingRange(d, lines));
     this.#focusDraft(existing ?? { anchor, path, line: line.new_line ?? line.old_line ?? null,
-      removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
+      removed: line.kind === 'removed', code: line.content, text: '', intent });
   }
 
   #lineRow(path, prefix, lines, index, split, other) {

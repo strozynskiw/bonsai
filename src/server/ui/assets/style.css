@@ -648,6 +648,14 @@ option { background: var(--surface); color: var(--text); }
 .diff .removed { color: var(--removed); background: var(--removed-bg); }
 .diff .more { font-family: var(--sans); }
 .edit-preview { max-height: 60dvh; }
+.review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; padding: 2px 12px; font: var(--type-small)/1.4 var(--sans); background: var(--surface); }
+.review-actions .link-button { min-height: 34px; font-size: inherit; color: var(--link); }
+.review-actions .meta:last-child { margin-left: auto; }
+@media (max-width: 640px) {
+  .review-actions { column-gap: 10px; }
+  .review-actions .link-button { min-height: 44px; }
+  .review-actions .meta:last-child { display: none; }
+}
 .edit-preview-row:has(.comment-line) { display: flex; align-items: baseline; padding-left: 0; text-indent: -2ch; }
 .comment-line {
   flex: none; min-height: 26px; min-width: 7ch; padding: 0 8px;

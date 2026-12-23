@@ -108,7 +108,8 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
     const source = previewComment(origin, state.session.items);
     review.open(state.session.id, path, origin?.dataset?.reviewTarget, completionLinks.get(origin));
-    if (source) review.startComment(source.path, source.anchor, source.lines);
+    if (source) review.startComment(source.path, source.anchor, source.lines,
+      origin?.dataset?.reviewIntent === 'ask' ? 'ask' : 'fix');
     state.reviewing = true;
     state.planning = false;
     schedule();

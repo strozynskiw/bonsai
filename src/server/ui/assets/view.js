@@ -854,11 +854,35 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
   }
 }
 
+// Only target a line the user can see in this exact revision. Prefer the
+// new side of a replacement. For a deletion keep the original line number.
+export function reviewTarget(lines) {
+  const added = lines.findIndex(line => line.kind === 'added' && line.new_line != null);
+  return added >= 0 ? added : lines.findIndex(line => line.kind === 'removed' && line.old_line != null);
+}
+
+export function reviewActions(line, makeButton) {
+  const actions = el('div', 'review-actions');
+  const label = (line.kind === 'removed' ? 'Old line ' : 'Line ') + (line.new_line ?? line.old_line);
+  actions.append(el('span', 'meta', label), makeButton('Ask Bonsai', 'ask'), makeButton('Request fix', 'fix'));
+  return actions;
+}
+
 export function renderEditPreview(file, itemKey, fileIndex, onComment) {
   const preview = el('div', 'diff edit-preview');
   const { lines, hidden } = editPreview(file);
   appendEditLines(preview, { file, itemKey, fileIndex }, 0, lines, lineNavigation(), onComment);
   if (!lines.length) preview.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
+  const index = reviewTarget(lines);
+  if (itemKey != null && !onComment && index >= 0) {
+    const line = lines[index];
+    preview.append(reviewActions(line, (label, intent) => {
+      const button = reviewLink(file.path, 'line:' + itemKey + ':' + fileIndex + ':0:' + index, label, label + ' · ' + file.path);
+      button.dataset.reviewIntent = intent;
+      previewLines.set(button, { itemKey, fileIndex, hunkIndex: 0, index, line });
+      return button;
+    }));
+  }
   if (hidden) preview.append(el('div', 'more', `${hidden} more lines in Review`));
   if (file.truncated) preview.append(el('div', 'more', 'Diff truncated by the server'));
   return preview;
