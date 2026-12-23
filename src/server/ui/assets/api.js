@@ -31,6 +31,16 @@ export function downloadName(header, fallback) {
   return name && /^[\w.-]+$/.test(name) ? name : fallback;
 }
 
+/**
+ * What to say once the desktop app has handled a download.
+ * @param {string|null} path where the file belongs, when the webview says
+ * @param {boolean} saved
+ */
+export function downloadText(path, saved) {
+  if (saved) return path ? `Saved to ${path}` : 'Saved to your Downloads folder';
+  return `Could not save ${path ?? 'the file'}. Check that Bonsai can write to your Downloads folder.`;
+}
+
 export class Api {
   #token;
   #planRequests = new Map();

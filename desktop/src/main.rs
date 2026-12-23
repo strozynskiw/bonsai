@@ -17,6 +17,7 @@
 mod attention;
 #[path = "../../src/server/desktop_trust.rs"]
 mod desktop_trust;
+mod downloads;
 mod engine;
 mod json_file;
 mod preferences;
@@ -393,6 +394,7 @@ fn build_view(
         // dropped file or link that the page leaves alone.
         .disable_drag_drop_handler()
         .on_navigation(stays_on(origin)?)
+        .on_download(downloads::handler(origin)?)
         // Hidden projects still need to publish changes and native alerts.
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .background_color(BACKGROUND)
