@@ -86,6 +86,14 @@ forbid "tree yields to work" "[ /bonsai ]"
 before="$(wc -l < "$requests")"
 tui_keys "Draft stays here" Left Left Left Left F9
 expect "session work" "Work · This session"
+tui_keys f "pars.rs" Left Left Left
+expect "file filter caret" "pars▏.rs"
+tx set-buffer "er"
+tx paste-buffer -p -t "$E2E_SESSION"
+expect "paste before the extension" "parser▏.rs"
+expect "file result" "src/parser.rs"
+tui_keys Escape
+expect "files return to work" "Work · This session"
 tui_keys Enter
 expect "local review" "Code first"
 expect "saved edit note" "Preserve nonbreaking spaces."
@@ -118,9 +126,13 @@ tui_keys Escape
 expect_input "find preserved the draft" "Draft stays here"
 tui_keys "right "
 expect_input "exact cursor restored" "Draft stays right here"
-tui_keys F7 "trim_matches"
-expect "find in patch" "trim_matches"
-tui_keys End Enter
+tui_keys F7 "trim_matchs" Left
+expect "caret moves with no matches" "trim_match▏s"
+tui_keys "e" Right
+expect "find in patch" "trim_matches▏"
+tui_keys End Left F5
+expect "refresh keeps selection and caret" "4/4   Filter  trim_matche▏s"
+tui_keys Right Enter
 expect "open last match in edit output" "Source · edit"
 expect "navigation hint" "n next  N prev"
 tui_keys N

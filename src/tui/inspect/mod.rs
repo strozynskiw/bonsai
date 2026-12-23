@@ -2,6 +2,7 @@
 //! cursor or scroll. Freeze the evidence while output is arriving.
 mod checks;
 pub(crate) use checks::{Check, project as project_checks};
+mod filter;
 mod records;
 mod workspace;
 pub(crate) use records::Section;
@@ -40,9 +41,7 @@ pub(crate) enum Action {
     Pan(isize),
     Select(usize),
     Enter,
-    Type(char),
-    Erase,
-    Clear,
+    Filter(filter::Edit),
     Files,
     NextSection(bool),
     NextHit(bool),
@@ -124,7 +123,7 @@ struct Page {
     cursor: usize,
     column: usize,
     auto_pan: Option<MatchCells>,
-    query: String,
+    filter: filter::Filter,
     matches: Vec<Hit>,
     more: bool,
     question: String,
@@ -137,7 +136,7 @@ impl Page {
             cursor: 0,
             column: 0,
             auto_pan: None,
-            query: String::new(),
+            filter: filter::Filter::default(),
             matches: Vec::new(),
             more: false,
             question: String::new(),
@@ -148,21 +147,12 @@ impl Page {
         matches!(self.view, View::Files | View::Find)
     }
 
-    fn append_filter(&mut self, text: &str) {
-        for ch in text.chars().take_while(|c| !c.is_control()) {
-            if self.query.len() + ch.len_utf8() > 512 {
-                break;
-            }
-            self.query.push(ch);
-        }
-    }
-
     fn refresh(&mut self, data: &Catalog) {
         self.cursor = 0;
         self.column = 0;
         self.matches.clear();
         self.more = false;
-        let needle = self.query.to_lowercase();
+        let needle = self.filter.text.to_lowercase();
         if self.view == View::Files {
             for ids in data.files.values() {
                 for &doc in ids.iter().rev() {
@@ -339,8 +329,7 @@ impl Inspection {
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
-        if self.page.filtering() {
-            self.page.append_filter(text);
+        if self.page.filtering() && self.page.filter.insert(text) {
             self.page.refresh(&self.data);
         }
     }
@@ -374,7 +363,7 @@ impl Inspection {
         let mut next = Self::new(app, if find { Start::Find } else { Start::Work }, None);
         next.split = self.split;
         if find {
-            next.page.query.clone_from(&self.page.query);
+            next.page.filter.clone_from(&self.page.filter);
             next.page.refresh(&next.data);
         }
         for edit in next.data.edits.values() {
@@ -514,18 +503,10 @@ impl Inspection {
                     .min(width.saturating_sub(1));
             }
             Select(i) if i < self.len() => self.page.cursor = i,
-            Type(_) | Erase | Clear if self.page.filtering() => {
-                match action {
-                    Type(c) => self.page.append_filter(c.encode_utf8(&mut [0; 4])),
-                    Erase => {
-                        if let Some((pos, _)) = self.page.query.grapheme_indices(true).next_back() {
-                            self.page.query.truncate(pos);
-                        }
-                    }
-                    Clear => self.page.query.clear(),
-                    _ => return,
+            Filter(edit) if self.page.filtering() => {
+                if self.page.filter.edit(edit) {
+                    self.page.refresh(&self.data);
                 }
-                self.page.refresh(&self.data);
             }
             Enter if matches!(self.page.view, View::Work | View::Files | View::Find) => {
                 if let Some(hit) = self.target(self.page.cursor) {
@@ -664,6 +645,11 @@ impl Inspection {
         let press = key.kind == KeyEventKind::Press;
         // Retain a line of overlap, even in the three-row compact reader.
         let page = body.map_or(1, |r| r.height.saturating_sub(1).max(1)) as isize;
+        if self.page.filtering()
+            && let Some(edit) = filter::Edit::from_key(key)
+        {
+            return KeyIntent::Action(A::Filter(edit).into());
+        }
         let action = match key.code {
             Esc if plain && press => A::Back,
             F(5) if plain && press && self.refreshable() => A::Refresh,
@@ -678,17 +664,6 @@ impl Inspection {
             Left if plain => A::Pan(-8),
             Right if plain => A::Pan(8),
             Enter if plain && press => A::Enter,
-            Backspace if plain && self.page.filtering() => A::Erase,
-            Char('u') if key.modifiers == KeyModifiers::CONTROL && self.page.filtering() => {
-                A::Clear
-            }
-            Char(ch)
-                if self.page.filtering()
-                    && !ch.is_control()
-                    && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
-            {
-                A::Type(ch)
-            }
             Char(ch @ ('n' | 'N'))
                 if press
                     && (key.modifiers - KeyModifiers::SHIFT).is_empty()
@@ -777,7 +752,7 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
     if state.page.auto_pan.is_some()
         && let Some(body) = app.modal_ui.modal_body_rect.get()
     {
-        state.page.column = render::reader_column(state, body.width as usize);
+        state.page.column = render::reader_column(state, body.width as usize, state.page.cursor);
     }
     match action {
         Action::Back => {

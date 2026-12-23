@@ -180,13 +180,21 @@ fn match_offset(cells: MatchCells, room: usize) -> usize {
     cells.start.saturating_sub(spare.min(room / 3).min(12))
 }
 
-pub(super) fn reader_column(state: &Inspection, width: usize) -> usize {
-    // Keep all patch rows aligned, including both halves of a split diff.
-    // The marker, line numbers and sign occupy up to 14 cells in a patch.
-    state.page.auto_pan.map_or(state.page.column, |cells| {
-        let gutter = if state.patch() { 14 } else { 9 };
-        match_offset(cells, width.saturating_sub(gutter))
-    })
+pub(super) fn reader_column(state: &Inspection, width: usize, line: usize) -> usize {
+    let Some(cells) = state.page.auto_pan else {
+        return state.page.column;
+    };
+    // Only the matching line needs automatic panning. A diff shares its
+    // horizontal position across both halves, so follow its selected row.
+    let patch = state.patch();
+    let focus = if patch { state.page.cursor } else { line };
+    if let Some(list) = state.search_parent()
+        && list.matches[list.cursor].line != focus
+    {
+        return 0;
+    }
+    let gutter = if patch { 14 } else { 9 };
+    match_offset(cells, width.saturating_sub(gutter))
 }
 
 fn snippet(text: &str, cells: MatchCells, room: usize, style: Style) -> Vec<Span<'static>> {
@@ -260,7 +268,7 @@ fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
             ));
         }
     } else if state.page.filtering()
-        && let Some(cells) = match_cells(&doc.title, &state.page.query.to_lowercase())
+        && let Some(cells) = match_cells(&doc.title, &state.page.filter.text.to_lowercase())
     {
         spans.extend(snippet(&doc.title, cells, budget, style));
     } else {
@@ -427,9 +435,14 @@ fn metadata(state: &Inspection, width: usize) -> String {
         }
         View::Files | View::Find => {
             let n = format!("{pos}/{len}{}", if page.more { "+" } else { "" });
-            let max = width.saturating_sub(n.len() + 12);
-            let query = excerpt(&page.query, page.query.width().saturating_sub(max), max);
-            format!("{n}   Filter  {query}▏")
+            let prefix = format!("{n}   Filter  ");
+            let room = width.saturating_sub(prefix.width() + 1);
+            let (left, right) = page.filter.parts();
+            // Always reserve a cell for the caret. Either end can use the
+            // space left over when the other side fits in half the field.
+            let left = path_suffix(left, room - right.width().min(room / 2));
+            let right = excerpt(right, 0, room.saturating_sub(left.width()));
+            format!("{prefix}{left}▏{right}")
         }
         View::Read(id) => {
             let doc = &state.data.docs[id];
@@ -486,7 +499,7 @@ fn source_line(
         line,
         active,
         width,
-        reader_column(state, width),
+        reader_column(state, width, line),
         side,
         state.search_parent().and_then(|list| {
             let hit = list.matches[list.cursor];
@@ -564,12 +577,12 @@ fn main_panel(f: &mut Frame, state: &Inspection, area: Rect, side: Option<bool>,
     if state.len() == 0 {
         let hint = match state.page.view {
             View::Work => "No tasks, edits or results recorded yet.",
-            View::Find if state.page.query.is_empty() => {
+            View::Find if state.page.filter.text.is_empty() => {
                 "Type to search messages, patches and tool output."
             }
             View::Files if state.data.files.is_empty() => "No recorded edits in this session.",
             _ if state.page.column > 0 => "Use ← to return to the start.",
-            _ => "No matches. Ctrl+U clears the filter.",
+            _ => "No matches. Ctrl+U to clear.",
         };
         lines.extend(wrap_text(hint, width).into_iter().map(Line::from));
     } else if matches!(state.page.view, View::Why(_)) {
@@ -627,12 +640,13 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
         let width = area.width.saturating_sub(4) as usize;
         let mut lines = if find {
             let style = theme::label(p.path);
-            let title =
-                if let Some(cells) = match_cells(&doc.title, &state.page.query.to_lowercase()) {
-                    Line::from(snippet(&doc.title, cells, width, style))
-                } else {
-                    Line::styled(path_suffix(&doc.title, width), style)
-                };
+            let title = if let Some(cells) =
+                match_cells(&doc.title, &state.page.filter.text.to_lowercase())
+            {
+                Line::from(snippet(&doc.title, cells, width, style))
+            } else {
+                Line::styled(path_suffix(&doc.title, width), style)
+            };
             vec![
                 title,
                 Line::styled(excerpt(&doc.summary, 0, width), theme::muted()),
@@ -716,8 +730,9 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
     }
     if width < 68 {
         return match state.page.view {
-            View::Find => "Esc  Enter open  F5 refresh  ^U clear",
-            View::Files => "Esc back  Enter open  Ctrl+U clear",
+            View::Find if width >= 48 => "Esc  ←→ edit  Enter open  F5 refresh  ^U clear",
+            View::Find => "Esc  ←→ edit  Enter open  F5 refresh",
+            View::Files => "Esc  ←→ edit  Enter open  ^U clear",
             View::Work => "Esc  Tab  Enter  f files  g Git  F5 ↻",
             View::Ask(_) if super::can_insert(app) => "Esc back  i insert draft  c copy",
             View::Ask(_) => "Esc back  c copy  Draft protected",
@@ -731,8 +746,8 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
         };
     }
     match state.page.view {
-        View::Find => "Esc back   ↑↓ select   Enter open   Ctrl+U clear   F5 refresh",
-        View::Files => "Esc back   ↑↓ select   Enter open   Ctrl+U clear",
+        View::Find => "Esc back  ↑↓ select  ←→ edit  Enter open  Ctrl+U clear  F5 refresh",
+        View::Files => "Esc back  ↑↓ select  ←→ edit  Enter open  Ctrl+U clear",
         View::Work => "Esc chat  Tab section  Enter open  f files  g Git  F5 refresh",
         View::Ask(_) if super::can_insert(app) => "Esc back   i insert draft   c copy   ←→ pan",
         View::Ask(_) => "Esc back   c copy   ←→ pan   Draft protected",

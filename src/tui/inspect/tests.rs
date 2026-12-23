@@ -70,7 +70,7 @@ fn work_counts_accepted_operations_only_and_lists_each_file_once() {
     assert_eq!(state.current().unwrap().title, "src/parser.rs");
     state.update(Action::Files);
     assert_eq!(state.len(), 3);
-    state.update(Action::Type('T'));
+    state.update(Action::Filter(filter::Edit::Insert('T')));
     assert_eq!(state.len(), 1);
     state.update(Action::Enter);
     assert_eq!(state.current().unwrap().title, "test.rs");
@@ -113,9 +113,7 @@ fn permission_preempts_search_and_resumes_at_the_original_line() {
     app.transcript.push(TranscriptItem::ToolActivity(bash));
     app.composer.insert_text("Do not send");
     app.reduce(Action::Open(Start::Find).into());
-    for c in "échec".chars() {
-        app.reduce(Action::Type(c).into());
-    }
+    type_filter(&mut app, "échec");
     app.reduce(Action::Enter.into());
     assert_eq!(inspection(&app).page.cursor, 1);
     app.open_modal(
@@ -135,7 +133,7 @@ fn permission_preempts_search_and_resumes_at_the_original_line() {
     app.dismiss_modal();
     assert_eq!(inspection(&app).page.cursor, 1);
     app.reduce(Action::Back.into());
-    assert_eq!(inspection(&app).page.query, "échec");
+    assert_eq!(inspection(&app).page.filter.text, "échec");
     app.reduce(Action::Back.into());
     assert!(app.modal.is_none());
     assert_eq!(app.input(), "Do not send");
@@ -213,11 +211,11 @@ fn paste_filters_one_line_without_opening_a_result_or_mutating_the_draft() {
     let app = session();
     let mut state = Inspection::new(&app, Start::Find, None);
     state.paste("trim\n/exit");
-    assert_eq!(state.page.query, "trim");
+    assert_eq!(state.page.filter.text, "trim");
     assert_eq!(state.len(), 1);
     state.update(Action::Enter);
     state.paste("new");
-    assert!(state.page.query.is_empty());
+    assert!(state.page.filter.text.is_empty());
     assert_eq!(state.current().unwrap().title, "You");
     assert!(app.input().is_empty());
 }
@@ -236,7 +234,11 @@ fn find_reveals_the_source_column_after_case_expansion_tabs_and_wide_glyphs() {
     state.paste("parser_tab");
     state.update(Action::Enter);
     let doc = state.current().unwrap();
-    let text = render::excerpt(&doc.rows[0].text, render::reader_column(&state, 33), 24);
+    let text = render::excerpt(
+        &doc.rows[0].text,
+        render::reader_column(&state, 33, state.page.cursor),
+        24,
+    );
     assert!(text.contains("parser_tab"), "{text}");
     assert!(doc.rows[0].text.starts_with("界界"));
 }
@@ -487,9 +489,7 @@ fn refresh_keeps_the_find_query_and_does_not_replace_a_source_in_the_reader() {
     let mut app = session();
     app.composer.insert_text("Do not send");
     app.reduce(Action::Open(Start::Find).into());
-    for c in "needs a rerun".chars() {
-        app.reduce(Action::Type(c).into());
-    }
+    type_filter(&mut app, "needs a rerun");
     app.transcript.push(TranscriptItem::AssistantMessage {
         text: "The tab case needs a rerun.".into(),
     });
@@ -498,7 +498,7 @@ fn refresh_keeps_the_find_query_and_does_not_replace_a_source_in_the_reader() {
     assert!(stale.contains("No matches"));
     assert!(stale.contains("Coding"));
     app.reduce(Action::Refresh.into());
-    assert_eq!(inspection(&app).page.query, "needs a rerun");
+    assert_eq!(inspection(&app).page.filter.text, "needs a rerun");
     assert_eq!(inspection(&app).len(), 1);
     app.reduce(Action::Enter.into());
     app.transcript.push(TranscriptItem::AssistantMessage {
@@ -646,9 +646,7 @@ fn find_reveals_and_marks_a_distant_match_even_in_a_short_preview() {
         text: format!("{prefix}\n{prefix}\n{prefix}İ\t界Needle first"),
     });
     app.reduce(Action::Open(Start::Find).into());
-    for c in "needle".chars() {
-        app.reduce(Action::Type(c).into());
-    }
+    type_filter(&mut app, "needle");
     for height in [10, 26] {
         let text = screen(&app, 104, height);
         assert_eq!(text.matches("Needle").count(), 2, "{text}");
@@ -683,32 +681,41 @@ fn find_reveals_and_marks_a_distant_match_even_in_a_short_preview() {
     assert_eq!(inspection(&app).page.column, 0);
 }
 
+fn press(app: &mut AppState, code: KeyCode, modifiers: KeyModifiers) {
+    let key = KeyEvent::new(code, modifiers);
+    let KeyIntent::Action(action) = crate::tui::keymap::map_key(key, app) else {
+        panic!("expected inspection action for {key:?}")
+    };
+    app.reduce(action);
+}
+
+fn key(app: &mut AppState, code: KeyCode) {
+    press(app, code, KeyModifiers::NONE);
+}
+
+fn type_filter(app: &mut AppState, text: &str) {
+    for ch in text.chars() {
+        key(app, KeyCode::Char(ch));
+    }
+}
+
 #[test]
 fn find_keys_wrap_across_sources_and_return_to_the_last_selected_result() {
-    fn press(app: &mut AppState, ch: char, modifiers: KeyModifiers) {
-        let key = KeyEvent::new(KeyCode::Char(ch), modifiers);
-        let KeyIntent::Action(action) = crate::tui::keymap::map_key(key, app) else {
-            panic!("expected Find key")
-        };
-        app.reduce(action);
-    }
     let mut app = session();
     app.transcript.push(TranscriptItem::AssistantMessage {
         text: "NEW response".into(),
     });
     app.composer.insert_text("Do not send");
     app.reduce(Action::Open(Start::Find).into());
-    for ch in "new".chars() {
-        press(&mut app, ch, KeyModifiers::NONE);
-    }
+    type_filter(&mut app, "new");
     assert_eq!(inspection(&app).len(), 2);
     app.reduce(Action::Enter.into());
     assert!(inspection(&app).patch());
-    press(&mut app, 'n', KeyModifiers::NONE);
+    key(&mut app, KeyCode::Char('n'));
     assert!(screen(&app, 64, 16).contains("NEW response"));
-    press(&mut app, 'n', KeyModifiers::NONE);
+    key(&mut app, KeyCode::Char('n'));
     assert!(inspection(&app).patch());
-    press(&mut app, 'N', KeyModifiers::SHIFT);
+    press(&mut app, KeyCode::Char('N'), KeyModifiers::SHIFT);
     assert!(screen(&app, 64, 16).contains("Hit 2/2"));
     assert_eq!(inspection(&app).parents.len(), 1);
     app.reduce(Action::Back.into());
@@ -726,12 +733,152 @@ fn find_reveals_title_only_matches_without_panning_the_source() {
     app.transcript
         .push(TranscriptItem::ToolActivity(edit("long", &path)));
     app.reduce(Action::Open(Start::Find).into());
-    for ch in "selector".chars() {
-        app.reduce(Action::Type(ch).into());
-    }
+    type_filter(&mut app, "selector");
     let text = screen(&app, 104, 10);
     assert_eq!(text.matches("selector.rs").count(), 2, "{text}");
     app.reduce(Action::Enter.into());
     assert_eq!(inspection(&app).page.column, 0);
     assert!(screen(&app, 64, 16).contains("Title 1/1"));
+}
+
+#[test]
+fn find_edits_in_place_and_keeps_caret_and_selection_through_refresh() {
+    use KeyCode::*;
+    let mut app = session();
+    app.composer.insert_text("Keep the draft");
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: "Trim more tabs.".into(),
+    });
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "trm");
+    assert_eq!(inspection(&app).len(), 0);
+    key(&mut app, Left);
+    key(&mut app, Char('i'));
+    assert_eq!(inspection(&app).len(), 2);
+    key(&mut app, Down);
+    key(&mut app, Right);
+    key(&mut app, Delete);
+    key(&mut app, Left);
+    key(&mut app, F(5));
+    assert_eq!(inspection(&app).page.filter.parts(), ("tri", "m"));
+    assert_eq!(inspection(&app).page.cursor, 1);
+    key(&mut app, Enter);
+    key(&mut app, Esc);
+    assert!(screen(&app, 64, 16).contains("2/2   Filter  tri▏m"));
+    key(&mut app, Esc);
+    assert_eq!(app.input(), "Keep the draft");
+}
+
+#[test]
+fn file_filter_inserts_a_single_pasted_line_without_losing_the_suffix() {
+    use KeyCode::*;
+    let mut app = session();
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, Char('f'));
+    type_filter(&mut app, "src/pars.rs");
+    for _ in 0..3 {
+        key(&mut app, Left);
+    }
+    let Some(ModalKind::Detail(DetailModal::Inspect(state))) = &mut app.modal else {
+        panic!("missing file picker");
+    };
+    state.paste("er\n/exit");
+    assert_eq!(state.page.filter.parts(), ("src/parser", ".rs"));
+    assert_eq!(state.len(), 1);
+    press(&mut app, Char('a'), KeyModifiers::CONTROL);
+    press(&mut app, Right, KeyModifiers::CONTROL);
+    assert_eq!(inspection(&app).page.filter.parts(), ("src/", "parser.rs"));
+    press(&mut app, Char('e'), KeyModifiers::CONTROL);
+    press(&mut app, Char('w'), KeyModifiers::CONTROL);
+    assert_eq!(inspection(&app).page.filter.parts(), ("src/parser.", ""));
+    key(&mut app, Enter);
+    assert!(inspection(&app).patch());
+    assert!(app.input().is_empty());
+}
+
+#[test]
+fn compact_filter_keeps_the_caret_between_complete_graphemes() {
+    use KeyCode::*;
+    let mut app = session();
+    app.reduce(Action::Open(Start::Find).into());
+    let prefix = "界".repeat(18);
+    let suffix = "🙂".repeat(16);
+    type_filter(&mut app, &format!("{prefix}e\u{301}👩‍💻{suffix}"));
+    for _ in 0..17 {
+        key(&mut app, Left);
+    }
+    let text = screen(&app, 40, 10);
+    let field = text.lines().find(|line| line.contains("Filter")).unwrap();
+    assert!(field.contains("e\u{301}▏👩‍💻"), "{text}");
+    assert_eq!(field.matches('…').count(), 2, "{text}");
+    key(&mut app, Backspace);
+    key(&mut app, Delete);
+    assert_eq!(
+        inspection(&app).page.filter.parts(),
+        (prefix.as_str(), suffix.as_str())
+    );
+    press(&mut app, Char('u'), KeyModifiers::CONTROL);
+    assert_eq!(inspection(&app).page.filter.parts(), ("", ""));
+}
+
+#[test]
+fn capped_filter_paste_does_not_split_a_grapheme() {
+    let mut state = Inspection::new(&session(), Start::Find, None);
+    state.paste(&format!("{}e\u{301}", "x".repeat(511)));
+    assert_eq!(state.page.filter.text.len(), 511);
+    assert!(!state.page.filter.insert("👩‍💻"));
+    assert!(state.page.filter.insert("x"));
+    assert_eq!(state.page.filter.text.len(), 512);
+}
+
+#[test]
+fn automatic_pan_keeps_short_context_readable_and_manual_pan_starts_on_selected_line() {
+    let mut app = session();
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: format!("context before\n{}needle\ncontext after", "x".repeat(120)),
+    });
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "needle");
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&app, 40, 10);
+    for expected in ["context before", "needle", "context after"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Right);
+    assert_eq!(inspection(&app).page.column, 8);
+    key(&mut app, KeyCode::Left);
+    assert_eq!(inspection(&app).page.column, 0);
+}
+
+#[test]
+fn compact_find_keeps_approval_and_sandbox_status_readable() {
+    use crate::tool::ApprovalLevel;
+    let mut app = session();
+    app.model = "long-model-name".repeat(4);
+    app.modes.approval_level = ApprovalLevel::Ask;
+    let sandbox = crate::sandbox::CommandSandbox::new(
+        crate::sandbox::SandboxBackend::test_seatbelt(),
+        std::path::Path::new("."),
+    );
+    sandbox.set_enabled(true);
+    app.sandbox = Some(sandbox);
+    app.reduce(Action::Open(Start::Find).into());
+    for width in [40, 64, 80, 104] {
+        let text = screen(&app, width, 10);
+        assert!(text.contains("ask · sandbox no-net"), "{text}");
+    }
+
+    app.modes.approval_level = ApprovalLevel::AutoAccept;
+    app.sandbox = Some(crate::sandbox::CommandSandbox::disabled());
+    let text = screen(&app, 40, 10);
+    assert!(
+        text.contains("auto-accept·Bash→balanced · sandbox none"),
+        "{text}"
+    );
+    let wide = screen(&app, 104, 26);
+    assert!(
+        wide.contains("auto-accept · Bash → balanced · sandbox none"),
+        "{wide}"
+    );
 }

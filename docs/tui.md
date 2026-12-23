@@ -81,7 +81,7 @@ show up to two changed lines in the transcript.
   and timestamps the result. It never reruns a check.
 - `F7` or `/find` searches retained messages, tool output and patches in
   this session. Type a case-insensitive filter. Find underlines the first
-  match on each line and shows up to 500 results. `Ctrl+U` clears the filter.
+  match on each line and shows up to 500 results.
   Press Enter to read the match, then `n` for the next result or `N` for
   the previous one. Both wrap around. `Esc` returns to the selected result.
 - `/changes` reopens **Code first** at the last inspected line in this
@@ -96,9 +96,16 @@ show up to two changed lines in the transcript.
   visible, idle composer.
   Sending the draft is a separate action and may incur model charges.
 
+In Find and the recorded file picker, `←` and `→` move the filter cursor.
+Hold `Ctrl` to move by word. `Ctrl+A` and `Ctrl+E` jump to either end of
+the filter. `Backspace` and `Delete` remove text on either side of the cursor,
+`Ctrl+W` removes the previous word, and `Ctrl+U` clears the filter.
+Pasting inserts the first line at the cursor. `↑`, `↓`, `Home` and `End`
+still move through results.
+
 `Esc` goes back one level. Work and Find take snapshots so fresh output
 cannot move the line you are reading. Press `F5` in either list to refresh.
-Find keeps the query. Work keeps the selected record when it is still
+Find keeps the query and cursor. Work keeps the selected record when it is still
 available. Jobs open at the end of their captured output. Use `Home` for
 details and `End` for the last line. `F5` is local to these lists and does
 not retry a request, run Git or repeat an input comparison.

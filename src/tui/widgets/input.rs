@@ -527,7 +527,7 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
 
     let mut left = persona_spans(app);
     append_model_meta(&mut left, app);
-    append_mode_meta(&mut left, app);
+    append_mode_meta(&mut left, app, width);
     let mut right = meta_hints(app);
     if app.modal.is_none()
         && !app.task_state.is_busy()
@@ -549,7 +549,11 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
         return Line::from(right);
     }
 
-    let left_budget = width.saturating_sub(right_used + 2);
+    let left_budget = if right_used == 0 {
+        width
+    } else {
+        width.saturating_sub(right_used + 2)
+    };
     truncate_spans(&mut left, left_budget);
     let left_used = spans_width(&left);
     left.push(Span::styled(
@@ -689,7 +693,7 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
         ));
     }
 }
-fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
+fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState, width: usize) {
     if app.modes.smol_mode {
         push_sep(left, " · ");
         left.push(view::smol_marker_span());
@@ -707,13 +711,25 @@ fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
         push_sep(left, " · ");
         left.push(view::select_mode_marker_span());
     }
-    push_sep(left, " · ");
-    left.push(view::approval_marker_span(app));
-    // The sandbox is an execution boundary, so show its posture even when it is
-    // off or unavailable.
-    if let Some(sandbox) = app.sandbox.as_ref() {
+    let mut approval = view::approval_marker_span(app);
+    let sandbox = app.sandbox.as_ref().map(view::sandbox_marker_span);
+    if app.modal.is_some() {
+        // Review owns the footer. Reserve complete policy labels before
+        // clipping a long model, run phase or pending persona switch.
+        let room = width.saturating_sub(sandbox.as_ref().map_or(0, |span| span.width() + 3));
+        if approval.width() > room {
+            // Keep the Bash fallback visible at the 40-column minimum.
+            approval.content.to_mut().retain(|ch| ch != ' ');
+        }
+        truncate_spans(left, room.saturating_sub(approval.width() + 3));
+    }
+    if !left.is_empty() {
         push_sep(left, " · ");
-        left.push(view::sandbox_marker_span(sandbox));
+    }
+    left.push(approval);
+    if let Some(sandbox) = sandbox {
+        push_sep(left, " · ");
+        left.push(sandbox);
     }
     left.extend(composer_chip_meta_spans(app));
 
