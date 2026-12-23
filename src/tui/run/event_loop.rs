@@ -715,13 +715,28 @@ fn handle_paste_event(
         app.reduce(AppAction::Picker(PickerAction::AgentComposer(
             crate::tui::event::AgentComposerAction::Paste(text),
         )));
-    } else if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state))) =
-        &mut app.modal
-    {
-        if !app.modal_ui.decision_obscured {
-            state.paste(&text);
+    } else if let Some(modal) = &mut app.modal {
+        use crate::tui::event::{DetailModal, PickerModal};
+        use crate::tui::filter::Edit;
+        use crate::tui::session_picker::BrowserAction;
+
+        // A pasted line belongs only to a visible, active filter. Never let
+        // the rest of the paste reach shortcuts or the composer underneath.
+        if app.modal_ui.decision_obscured {
+            return;
         }
-    } else if app.modal.is_none() && !app.scroll.composer_hidden {
+        match modal {
+            ModalKind::Detail(DetailModal::Inspect(state)) => state.paste(&text),
+            ModalKind::Detail(DetailModal::CommandHelp) => {
+                app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
+            }
+            ModalKind::Picker(PickerModal::SessionPicker(picker)) if picker.editing() => {
+                let edit = BrowserAction::Change(Edit::Paste(text));
+                app.reduce(AppAction::Picker(PickerAction::SessionBrowse(edit)));
+            }
+            _ => {}
+        }
+    } else if !app.scroll.composer_hidden {
         // Only a visible composer may receive an unclaimed paste.
         if matches!(app.focus, Focus::Input) && text.trim().is_empty() {
             // Some terminals send an empty bracketed paste for a clipboard image.

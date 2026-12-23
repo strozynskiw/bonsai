@@ -825,13 +825,14 @@ pub(super) fn map_model_picker_key(
 
 pub(super) fn map_session_picker_key(key: KeyEvent, editing: bool) -> KeyIntent {
     use crate::tui::session_picker::BrowserAction::*;
+    let browse = |action| KeyIntent::Action(AppAction::Picker(PickerAction::SessionBrowse(action)));
+    if editing && let Some(edit) = crate::tui::filter::Edit::from_key(key) {
+        return browse(Change(edit));
+    }
     if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
         return KeyIntent::Noop;
     }
-    let browse = |action| KeyIntent::Action(AppAction::Picker(PickerAction::SessionBrowse(action)));
     match key.code {
-        KeyCode::Backspace if editing => browse(Backspace),
-        KeyCode::Char(ch) if editing && !ch.is_control() => browse(Input(ch)),
         KeyCode::Up => browse(Move(-1)),
         KeyCode::Down => browse(Move(1)),
         KeyCode::PageUp => browse(Move(-8)),

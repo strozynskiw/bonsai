@@ -24,8 +24,11 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
         Span::raw("   "),
         tab(format!("Archived ({archived})"), SessionView::Archived),
     ])];
-    if picker.editing() || !picker.query.is_empty() {
-        header.push(modal_search_header(area, &picker.query, picker.editing()));
+    if picker.editing() {
+        let (left, right) = picker.query.parts();
+        header.push(modal_search_line(area, left, Some(right)));
+    } else if !picker.query.text.is_empty() {
+        header.push(modal_search_header(area, &picker.query.text, false));
     }
     if !picker.notice.is_empty() {
         header.push(Line::from(Span::styled(

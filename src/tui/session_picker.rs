@@ -1,5 +1,6 @@
 //! Current-project session browser. Rendering and actions share the same row indices.
 
+use super::filter::{Edit as FilterEdit, Filter};
 use crate::storage::{SessionId, SessionListScope, SessionSummary, Storage};
 use std::path::Path;
 
@@ -10,13 +11,12 @@ pub(crate) enum SessionView {
     Archived,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum BrowserAction {
     Move(i16),
     SwitchView,
     Edit,
-    Input(char),
-    Backspace,
+    Change(FilterEdit),
     Apply,
     Cancel,
 }
@@ -28,8 +28,8 @@ pub(crate) struct SessionPicker {
     archived_count: usize,
     pub view: SessionView,
     pub cursor: usize,
-    pub query: String,
-    before_edit: Option<(String, usize)>,
+    pub query: Filter,
+    before_edit: Option<(Filter, usize)>,
     pub notice: String,
 }
 
@@ -97,6 +97,7 @@ impl SessionPicker {
             }
             Edit => {
                 self.before_edit = Some((self.query.clone(), self.cursor));
+                self.query.edit(FilterEdit::End);
                 return;
             }
             Apply => {
@@ -117,9 +118,10 @@ impl SessionPicker {
                     SessionView::Archived => SessionView::Recent,
                 };
             }
-            Input(ch) => self.query.push(ch),
-            Backspace => {
-                self.query.pop();
+            Change(edit) => {
+                if !self.editing() || !self.query.edit(edit) {
+                    return;
+                }
             }
         }
         self.cursor = 0;
@@ -127,7 +129,7 @@ impl SessionPicker {
     }
 
     fn filter(&mut self) {
-        let query = self.query.trim().to_lowercase();
+        let query = self.query.text.trim().to_lowercase();
         let archived = self.view == SessionView::Archived;
         self.matches.clear();
         self.matches

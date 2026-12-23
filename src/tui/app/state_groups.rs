@@ -109,7 +109,7 @@ pub(crate) struct ModalUiState {
     /// Set from the same terminal dimensions as the rendered decision.
     pub(crate) decision_obscured: bool,
     pub(crate) picker_parent: Option<Box<crate::tui::event::ModalKind>>,
-    pub(crate) help_filter: String,
+    pub(crate) help_filter: crate::tui::filter::Filter,
     pub(crate) help_cursor: Option<usize>,
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) hidden_question: Option<u64>,

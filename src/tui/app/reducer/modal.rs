@@ -30,14 +30,11 @@ fn replace_keeping_selection<T, Id: PartialEq + Clone>(
 
 pub(super) fn handle(app: &mut AppState, action: ModalAction) {
     match action {
-        ModalAction::FilterHelp(input) => {
-            if let Some(ch) = input {
-                app.modal_ui.help_filter.push(ch);
-            } else {
-                app.modal_ui.help_filter.pop();
+        ModalAction::FilterHelp(edit) => {
+            if app.modal_ui.help_filter.edit(edit) {
+                app.modal_ui.help_cursor = Some(0);
+                app.modal_ui.modal_scroll = 0;
             }
-            app.modal_ui.help_cursor = Some(0);
-            app.modal_ui.modal_scroll = 0;
         }
         ModalAction::MoveHelp(delta) => {
             let count = crate::tui::widgets::modal::filtered_help_rows(app).len();

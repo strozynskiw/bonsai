@@ -4,6 +4,7 @@ pub mod app;
 pub(crate) mod attention;
 pub mod completion;
 pub mod event;
+pub(crate) mod filter;
 pub(crate) mod image_paste;
 pub(crate) mod inspect;
 pub mod keymap;

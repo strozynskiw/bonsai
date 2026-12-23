@@ -442,7 +442,7 @@ impl AppState {
         };
         self.modal_ui.confirmation = None;
         self.modal_ui.picker_parent = None;
-        self.modal_ui.help_filter.clear();
+        self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_selection = None;
@@ -471,7 +471,7 @@ impl AppState {
             .filter(|s| s.same_session(self));
         self.modal_ui.confirmation = None;
         self.modal_ui.picker_parent = None;
-        self.modal_ui.help_filter.clear();
+        self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
         self.modal = None;
         self.modal_ui.modal_scroll = 0;

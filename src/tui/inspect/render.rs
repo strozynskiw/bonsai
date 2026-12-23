@@ -99,40 +99,7 @@ pub(super) fn hit(state: &Inspection, area: Rect, app: &AppState, x: u16, y: u16
     Some(index)
 }
 
-pub(super) fn glyph_width(g: &str, column: usize) -> usize {
-    if g == "\t" { 4 - column % 4 } else { g.width() }
-}
-
-/// Cut at a grapheme boundary without ever splitting a wide glyph.
-pub(super) fn excerpt(s: &str, skip: usize, room: usize) -> String {
-    let mut out = String::new();
-    let mut column = 0;
-    for g in s.graphemes(true) {
-        let w = glyph_width(g, column);
-        column += w;
-        if column <= skip {
-            continue;
-        }
-        if column > skip.saturating_add(room) {
-            if room > 0 {
-                while out.width() >= room {
-                    let Some((pos, _)) = out.grapheme_indices(true).next_back() else {
-                        break;
-                    };
-                    out.truncate(pos);
-                }
-                out.push('…');
-            }
-            break;
-        }
-        if g == "\t" || column - w < skip {
-            out.push_str(&" ".repeat(w.min(column - skip)))
-        } else {
-            out.push_str(g)
-        }
-    }
-    out
-}
+pub(super) use crate::tui::widgets::text::{excerpt, glyph_width};
 
 fn marker(active: bool) -> Span<'static> {
     Span::styled(
@@ -436,13 +403,11 @@ fn metadata(state: &Inspection, width: usize) -> String {
         View::Files | View::Find => {
             let n = format!("{pos}/{len}{}", if page.more { "+" } else { "" });
             let prefix = format!("{n}   Filter  ");
-            let room = width.saturating_sub(prefix.width() + 1);
-            let (left, right) = page.filter.parts();
-            // Always reserve a cell for the caret. Either end can use the
-            // space left over when the other side fits in half the field.
-            let left = path_suffix(left, room - right.width().min(room / 2));
-            let right = excerpt(right, 0, room.saturating_sub(left.width()));
-            format!("{prefix}{left}▏{right}")
+            let field = crate::tui::widgets::text::filter_field(
+                page.filter.parts(),
+                width.saturating_sub(prefix.width()),
+            );
+            format!("{prefix}{field}")
         }
         View::Read(id) => {
             let doc = &state.data.docs[id];

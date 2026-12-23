@@ -692,20 +692,22 @@ pub(super) fn modal_heading(text: impl Into<String>) -> Line<'static> {
 /// and a caret while the user is typing. One implementation, so the provider,
 /// permission, saved-plan and authorize lists cannot drift apart.
 pub(super) fn modal_search_header(area: Rect, query: &str, searching: bool) -> Line<'static> {
+    modal_search_line(area, query, searching.then_some(""))
+}
+
+pub(super) fn modal_search_line(area: Rect, left: &str, right: Option<&str>) -> Line<'static> {
+    use crate::tui::widgets::text::{filter_field, path_suffix};
     let prefix = "Search: ";
     let width = area.width.saturating_sub(MODAL_FRAME_COLUMNS) as usize;
-    let room = width.saturating_sub(prefix.len() + usize::from(searching));
-    let mut spans = vec![
+    let room = width.saturating_sub(prefix.len());
+    let field = match right {
+        Some(right) => filter_field((left, right), room),
+        None => path_suffix(left, room),
+    };
+    Line::from(vec![
         Span::styled(prefix, theme::muted()),
-        Span::styled(
-            crate::tui::widgets::text::path_suffix(query, room),
-            theme::body(theme::palette().text),
-        ),
-    ];
-    if searching {
-        spans.push(Span::styled("▏", theme::muted()));
-    }
-    Line::from(spans)
+        Span::styled(field, theme::body(theme::palette().text)),
+    ])
 }
 
 /// The body of an empty list: one dim, actionable sentence instead of a blank

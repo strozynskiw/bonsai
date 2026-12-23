@@ -38,7 +38,11 @@ tui_keys BTab
 expect_meta "Coding still uses the original model" "Coding · mock-model"
 tui_keys "/help" Enter
 expect "command board opens" "Slash commands"
-tui_keys "/models"
+tui_keys "/modls" Left Left
+expect "help caret moves between letters" "/mod▏ls"
+tx set-buffer $'e\n/quit'
+tx paste-buffer -pr -t "$E2E_SESSION"
+expect "help accepts one pasted line at the caret" "/mode▏ls"
 expect "alias selects the canonical command" "> /model "
 tui_keys Enter
 expect_input "Enter inserts without execution" "/model"

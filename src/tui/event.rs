@@ -1585,7 +1585,7 @@ pub enum ContextAction {
 /// Actions handled by the modal reducer.
 #[derive(Debug, Clone)]
 pub enum ModalAction {
-    FilterHelp(Option<char>),
+    FilterHelp(crate::tui::filter::Edit),
     MoveHelp(i16),
     InsertHelpCommand,
     EpisodesMove(i16),

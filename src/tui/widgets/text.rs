@@ -24,6 +24,52 @@ pub(crate) fn path_suffix(path: &str, width: usize) -> String {
     format!("…{}", &path[start..])
 }
 
+pub(crate) fn glyph_width(g: &str, column: usize) -> usize {
+    if g == "\t" { 4 - column % 4 } else { g.width() }
+}
+
+/// Cut at a grapheme boundary without ever splitting a wide glyph.
+pub(crate) fn excerpt(s: &str, skip: usize, room: usize) -> String {
+    let mut out = String::new();
+    let mut column = 0;
+    for g in s.graphemes(true) {
+        let w = glyph_width(g, column);
+        column += w;
+        if column <= skip {
+            continue;
+        }
+        if column > skip.saturating_add(room) {
+            if room > 0 {
+                while out.width() >= room {
+                    let Some((pos, _)) = out.grapheme_indices(true).next_back() else {
+                        break;
+                    };
+                    out.truncate(pos);
+                }
+                out.push('…');
+            }
+            break;
+        }
+        if g == "\t" || column - w < skip {
+            out.push_str(&" ".repeat(w.min(column - skip)))
+        } else {
+            out.push_str(g)
+        }
+    }
+    out
+}
+
+/// Reserve the caret first, then let each side use the space the other leaves.
+pub(crate) fn filter_field((left, right): (&str, &str), width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let room = width - 1;
+    let left = path_suffix(left, room - right.width().min(room / 2));
+    let right = excerpt(right, 0, room.saturating_sub(left.width()));
+    format!("{left}▏{right}")
+}
+
 pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let words = text.split_whitespace().collect::<Vec<_>>();

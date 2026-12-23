@@ -190,7 +190,11 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             DetailModal::CommandHelp => {
                 let action = match key.code {
                     KeyCode::Esc => ModalAction::CloseModal,
-                    KeyCode::Char('q' | 'Q') if app.modal_ui.help_filter.is_empty() => {
+                    KeyCode::Char('q' | 'Q')
+                        if app.modal_ui.help_filter.text.is_empty()
+                            && key.kind == KeyEventKind::Press
+                            && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
+                    {
                         ModalAction::CloseModal
                     }
                     KeyCode::Up => ModalAction::MoveHelp(-1),
@@ -199,15 +203,15 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
                     KeyCode::PageDown => ModalAction::MoveHelp(8),
                     KeyCode::Home => ModalAction::MoveHelp(i16::MIN),
                     KeyCode::End => ModalAction::MoveHelp(i16::MAX),
-                    KeyCode::Backspace => ModalAction::FilterHelp(None),
-                    KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                    KeyCode::Enter
+                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                    {
                         ModalAction::InsertHelpCommand
                     }
-                    _ => {
-                        return typed_char(key).map_or(KeyIntent::Noop, |ch| {
-                            KeyIntent::Action(AppAction::Modal(ModalAction::FilterHelp(Some(ch))))
-                        });
-                    }
+                    _ => match crate::tui::filter::Edit::from_key(key) {
+                        Some(edit) => ModalAction::FilterHelp(edit),
+                        None => return KeyIntent::Noop,
+                    },
                 };
                 KeyIntent::Action(AppAction::Modal(action))
             }
@@ -2763,7 +2767,9 @@ mod tests {
         }
         assert!(matches!(
             map_session_picker_key(ctrl_a, true),
-            KeyIntent::Noop
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionBrowse(
+                crate::tui::session_picker::BrowserAction::Change(crate::tui::filter::Edit::Start)
+            )))
         ));
         assert!(matches!(
             map_session_picker_key(repeat(KeyCode::Char('a')), true),
@@ -2846,7 +2852,7 @@ mod tests {
         for ch in "/apq".chars() {
             press(&mut app, KeyCode::Char(ch));
         }
-        assert_eq!(picker(&app).query, "apq");
+        assert_eq!(picker(&app).query.text, "apq");
         assert_eq!(picker(&app).rows().len(), 19);
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::PageDown);
@@ -2857,12 +2863,12 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 20);
         press(&mut app, KeyCode::Tab);
-        assert_eq!(picker(&app).query, "apq");
+        assert_eq!(picker(&app).query.text, "apq");
         assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 2);
         press(&mut app, KeyCode::Tab);
         for (query, expected) in [("unique", 10), ("#10", 10), ("#1", 1)] {
             press(&mut app, KeyCode::Char('/'));
-            while !picker(&app).query.is_empty() {
+            while !picker(&app).query.text.is_empty() {
                 press(&mut app, KeyCode::Backspace);
             }
             for ch in query.chars() {
@@ -2872,6 +2878,65 @@ mod tests {
             assert_eq!(picker(&app).rows().len(), 1);
             assert_eq!(picker(&app).selected().unwrap().id.as_i64(), expected);
         }
+    }
+
+    #[test]
+    fn session_filter_edits_keep_navigation_and_cancel_independent() {
+        let mut app = app();
+        let sessions = vec![
+            session_summary(1, "Release"),
+            session_summary(2, "Release notes"),
+        ];
+        app.modal = Some(ModalKind::Picker(PickerModal::SessionPicker(
+            crate::tui::session_picker::SessionPicker::new(sessions),
+        )));
+        let mut press = |code| {
+            let KeyIntent::Action(action) = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app)
+            else {
+                panic!("unexpected key {code:?}")
+            };
+            app.reduce(action);
+        };
+        for ch in "/relase".chars() {
+            press(KeyCode::Char(ch));
+        }
+        for _ in 0..3 {
+            press(KeyCode::Left);
+        }
+        press(KeyCode::Char('e'));
+        press(KeyCode::Down);
+        press(KeyCode::Right);
+        press(KeyCode::Enter);
+        press(KeyCode::Char('/'));
+        press(KeyCode::Left);
+        press(KeyCode::Delete);
+        press(KeyCode::Esc);
+        let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = app.modal else {
+            panic!("expected sessions")
+        };
+        assert!(!picker.editing());
+        assert_eq!(picker.query.text, "release");
+        assert_eq!(picker.selected().unwrap().id.as_i64(), 2);
+    }
+
+    #[test]
+    fn command_filter_paste_stops_at_newline_and_caret_motion_keeps_selection() {
+        use crate::tui::filter::Edit;
+        let mut app = app();
+        app.modal = Some(ModalKind::Detail(DetailModal::CommandHelp));
+        let edit = |app: &mut AppState, change| {
+            app.reduce(AppAction::Modal(ModalAction::FilterHelp(change)))
+        };
+        edit(&mut app, Edit::Paste("moels".into()));
+        app.modal_ui.help_cursor = Some(1);
+        for _ in 0..3 {
+            edit(&mut app, Edit::Left);
+        }
+        assert_eq!(app.modal_ui.help_cursor, Some(1));
+        edit(&mut app, Edit::Paste("d\n/quit".into()));
+        assert_eq!(app.modal_ui.help_filter.parts(), ("mod", "els"));
+        assert_eq!(app.modal_ui.help_cursor, Some(0));
+        assert!(app.input().is_empty());
     }
 
     #[test]

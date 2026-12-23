@@ -57,7 +57,7 @@ pub(crate) fn filtered_help_rows(app: &AppState) -> Vec<HelpRow> {
                 .map(|(label, description)| HelpRow { label, description }),
         );
     }
-    let query = app.modal_ui.help_filter.trim_start_matches('/');
+    let query = app.modal_ui.help_filter.text.trim_start_matches('/');
     if query.is_empty() {
         return rows;
     }
@@ -145,24 +145,24 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
     let rows = display_rows(app);
     f.render_widget(theme::frame("Commands", true).style(theme::panel()), area);
     let (title, body, footer) = command_help_regions(area);
-    let query = app.modal_ui.help_filter.trim_start_matches('/');
+    let query = &app.modal_ui.help_filter;
     let count = if rows.len() == 1 {
         "1 result".to_owned()
     } else {
         format!("{} results", rows.len())
     };
-    let label = if query.is_empty() {
+    let label = if query.text.is_empty() {
         "Slash commands"
     } else {
         "Filter"
     };
     let mut heading = Line::from(Span::styled(label, theme::label(theme::palette().tool)));
-    if !query.is_empty() {
+    if !query.text.is_empty() {
         let room = usize::from(title.width)
-            .saturating_sub(label.len() + count.len() + "  /▏ · ".chars().count());
-        let tail = crate::tui::widgets::text::path_suffix(query, room);
+            .saturating_sub(label.len() + count.len() + "   · ".chars().count());
+        let field = crate::tui::widgets::text::filter_field(query.parts(), room);
         heading.push_span(Span::styled(
-            format!("  /{tail}▏"),
+            format!("  {field}"),
             theme::body(theme::palette().text),
         ));
     }
@@ -204,6 +204,9 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
     let mut tip = "Type to filter · Enter inserts into composer · /keys for shortcuts";
     if tip.chars().count() > usize::from(footer.width) {
         tip = "Type to filter · /keys shortcuts";
+    }
+    if !query.text.is_empty() {
+        tip = "←→ edit · Ctrl+U clear";
     }
     f.render_widget(Paragraph::new(vec![keys, modal_subtitle(tip)]), footer);
 }

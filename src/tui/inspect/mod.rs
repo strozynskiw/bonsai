@@ -1,8 +1,8 @@
 //! Local, read-only views. The open view owns its selection, never the chat's
 //! cursor or scroll. Freeze the evidence while output is arriving.
 mod checks;
+use super::filter;
 pub(crate) use checks::{Check, project as project_checks};
-mod filter;
 mod records;
 mod workspace;
 pub(crate) use records::Section;
@@ -32,7 +32,7 @@ pub(crate) enum Start {
     Find,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum Action {
     Open(Start),
     Refresh,

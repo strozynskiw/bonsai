@@ -270,6 +270,8 @@ pub(super) fn session_picker_hints(
     if picker.editing() {
         &[
             ("Type", "title, model or #ID"),
+            ("←→", "edit"),
+            ("Ctrl+U", "clear"),
             ("Enter", "apply"),
             ("Esc", "cancel"),
         ]

@@ -5,9 +5,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_BYTES: usize = 512;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum Edit {
     Insert(char),
+    Paste(String),
     Left,
     Right,
     PreviousWord,
@@ -44,7 +45,7 @@ impl Edit {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct Filter {
+pub(crate) struct Filter {
     pub(super) text: String,
     // Grapheme index, using the same motion and word boundaries as the composer.
     cursor: usize,
@@ -73,6 +74,7 @@ impl Filter {
             End => end,
             PreviousWord => text_bounds::previous_word_start(&self.text, here),
             NextWord => text_bounds::next_word_start(&self.text, here),
+            Paste(text) => return self.insert(&text),
             Insert(c) => return self.insert(c.encode_utf8(&mut [0; 4])),
             Backspace => return self.remove(left, here),
             Delete => return self.remove(here, right),

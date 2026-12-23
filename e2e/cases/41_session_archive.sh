@@ -43,7 +43,13 @@ tui_keys "/sessions" Enter
 expect "cancel preserves all sessions" "Recent (30)"
 tui_keys "/#101" Enter
 expect "ID filter reaches the last page" "Work item 1 "
-tui_keys "/" BSpace BSpace BSpace BSpace "apq" Enter
+tui_keys / C-u "aq" Left
+expect "caret moves inside an empty result" "a▏q"
+tx set-buffer $'p\n/quit'
+tx paste-buffer -pr -t "$E2E_SESSION"
+expect "paste edits only the session query" "ap▏q"
+expect "correcting the query restores its match" "APQ release"
+tui_keys Enter
 expect "shortcut letters enter the filter" "Search: apq"
 tui_keys C-a
 expect "Ctrl+A leaves the selected session in Recent" "APQ release"

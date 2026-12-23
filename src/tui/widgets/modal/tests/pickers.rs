@@ -323,7 +323,9 @@ fn compact_help_keeps_filter_tail_and_complete_key_hints() {
     ] {
         assert!(text.contains(part), "missing {part}: {text}");
     }
-    app.modal_ui.help_filter = format!("{}tail", "界".repeat(40));
+    app.modal_ui
+        .help_filter
+        .insert(&format!("{}tail", "界".repeat(40)));
     let text = buffer_text(&render_app_to_buffer(area, &app));
     for part in ["tail▏", "0 results", "No matches", "Esc close"] {
         assert!(text.contains(part), "missing {part}: {text}");
