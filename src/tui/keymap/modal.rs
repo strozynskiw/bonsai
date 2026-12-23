@@ -13,9 +13,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::tui::app::{AppState, ModelPickerPane};
 use crate::tui::event::{
-    AppAction, BusyCommandModalAction, McpServersAction, ModalControlAction, ModalKind,
-    ModePickerAction, PromptDecision, PromptFamily, SandboxAction, SubtaskListPane,
-    ThemePickerAction, UsageTab,
+    AppAction, BusyCommandModalAction, ConfirmModal, ManagerModal, McpServersAction,
+    ModalControlAction, ModalKind, ModePickerAction, PromptDecision, PromptFamily, SandboxAction,
+    SubtaskListPane, ThemePickerAction, UsageTab,
 };
 use crate::tui::memory_manager::{MemoryWizardField, MemoryWizardStep};
 
@@ -23,6 +23,44 @@ use super::KeyIntent;
 
 fn modal_action(action: impl Into<ModalControlAction>) -> KeyIntent {
     KeyIntent::Action(AppAction::Modal(ModalAction::Controls(action.into())))
+}
+
+/// Accept Shift for printable shortcuts (including `/` on some layouts),
+/// but not for Space, Enter, Delete or arrows that change settings.
+fn action_press(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && (key.modifiers.is_empty()
+            || (matches!(key.code, KeyCode::Char(ch) if !ch.is_whitespace())
+                && key.modifiers == KeyModifiers::SHIFT))
+}
+
+/// Manager lists share shortcut keys with their filters. In particular, `d`
+/// immediately revokes a permission in browse mode but is text while searching.
+pub(super) fn manager_key_allowed(manager: &ManagerModal, key: KeyEvent) -> bool {
+    let searching = matches!(
+        manager,
+        ManagerModal::ProviderManager {
+            searching: true,
+            ..
+        } | ManagerModal::PermissionsManager {
+            searching: true,
+            ..
+        }
+    );
+    match key.code {
+        KeyCode::Char(ch) if searching => {
+            !ch.is_control() && (key.modifiers - KeyModifiers::SHIFT).is_empty()
+        }
+        KeyCode::Char('j' | 'k') if matches!(manager, ManagerModal::ProviderDetail { .. }) => {
+            key.modifiers.is_empty()
+        }
+        KeyCode::Left | KeyCode::Right => match manager {
+            ManagerModal::Settings { .. } | ManagerModal::SandboxStatus { .. } => action_press(key),
+            _ => true,
+        },
+        KeyCode::Char(_) | KeyCode::Enter | KeyCode::Delete | KeyCode::Esc => action_press(key),
+        _ => true,
+    }
 }
 
 /// Per-family key differences for the shared approval-prompt keymap. Only two
@@ -65,11 +103,7 @@ const fn prompt_key_spec(family: PromptFamily) -> PromptKeySpec {
 pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> KeyIntent {
     // Only a deliberate key press may answer a prompt. In particular, Ctrl+P
     // must not persist a rule, nor a held Enter approve the next request.
-    if matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Esc)
-        && (key.kind != KeyEventKind::Press
-            || !(key.modifiers - KeyModifiers::SHIFT).is_empty()
-            || (!matches!(key.code, KeyCode::Char(_)) && !key.modifiers.is_empty()))
-    {
+    if matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Esc) && !action_press(key) {
         return KeyIntent::Noop;
     }
     let spec = prompt_key_spec(family);
@@ -246,20 +280,45 @@ pub(super) fn map_unauthorize_provider_picker_key(key: KeyEvent) -> KeyIntent {
     }
 }
 
-pub(super) fn map_unauthorize_confirm_key(key: KeyEvent) -> KeyIntent {
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        // q mirrors Esc — close the confirm prompt without unauthorizing.
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::UnauthorizeConfirmSubmit))
-        }
-        _ => KeyIntent::Noop,
+/// All destructive confirmations use the same keys. Provider and agent
+/// cancellations also need to restore the previous manager.
+pub(super) fn map_confirm_key(key: KeyEvent, confirm: &ConfirmModal) -> KeyIntent {
+    if !action_press(key) {
+        return KeyIntent::Noop;
     }
+    let action = match key.code {
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => match confirm {
+            ConfirmModal::Unauthorize { .. } => {
+                AppAction::Picker(PickerAction::UnauthorizeConfirmSubmit)
+            }
+            ConfirmModal::ProviderRemove { .. } => {
+                AppAction::Effect(EffectAction::ProviderRemoveConfirmSubmit)
+            }
+            ConfirmModal::AgentDelete { .. } => {
+                AppAction::Effect(EffectAction::AgentDeleteConfirmSubmit)
+            }
+            ConfirmModal::PlanDelete { .. } => {
+                AppAction::Picker(PickerAction::PlanDeleteConfirmSubmit)
+            }
+            ConfirmModal::SessionDelete { .. } => {
+                AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit)
+            }
+            ConfirmModal::PlanDiscard { .. } => {
+                AppAction::Effect(EffectAction::PlanDiscardConfirmSubmit)
+            }
+        },
+        KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q' | 'Q') => match confirm {
+            ConfirmModal::ProviderRemove { .. } => {
+                AppAction::Effect(EffectAction::ProviderRemoveConfirmCancel)
+            }
+            ConfirmModal::AgentDelete { .. } => {
+                AppAction::Effect(EffectAction::AgentDeleteConfirmCancel)
+            }
+            _ => AppAction::Modal(ModalAction::CloseModal),
+        },
+        _ => return KeyIntent::Noop,
+    };
+    KeyIntent::Action(action)
 }
 
 pub(super) fn map_review_scope_picker_key(key: KeyEvent) -> KeyIntent {
@@ -535,23 +594,6 @@ pub(super) fn map_provider_detail_key(key: KeyEvent) -> KeyIntent {
     }
 }
 
-pub(super) fn map_provider_remove_confirm_key(key: KeyEvent) -> KeyIntent {
-    // Same key set as the agent/plan delete confirms: Enter/y/Y confirm,
-    // Esc/n/N/q cancel.
-    match key.code {
-        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::ProviderRemoveConfirmSubmit))
-        }
-        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::ProviderRemoveConfirmCancel))
-        }
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::ProviderRemoveConfirmCancel))
-        }
-        _ => KeyIntent::Noop,
-    }
-}
-
 pub(super) fn map_skill_manager_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
@@ -736,23 +778,6 @@ pub(super) fn map_agent_composer_key(key: KeyEvent, app: &AppState) -> KeyIntent
     }
 }
 
-pub(super) fn map_agent_delete_confirm_key(key: KeyEvent) -> KeyIntent {
-    // Same key set as the plan delete/discard confirms: Enter/y/Y confirm,
-    // Esc/n/N cancel, q/Q mirrors Esc.
-    match key.code {
-        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmSubmit))
-        }
-        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmCancel))
-        }
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmCancel))
-        }
-        _ => KeyIntent::Noop,
-    }
-}
-
 pub(super) fn map_model_picker_key(
     key: KeyEvent,
     picker: &crate::tui::app::ModelPickerState,
@@ -846,7 +871,7 @@ pub(super) fn map_plan_picker_key(key: KeyEvent) -> KeyIntent {
         KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         KeyCode::Enter => dispatch(Action::Submit),
         KeyCode::Backspace => dispatch(Action::InputBackspace),
-        KeyCode::Delete => dispatch(Action::DeleteSelected),
+        KeyCode::Delete if action_press(key) => dispatch(Action::DeleteSelected),
         KeyCode::Up => dispatch(Action::Move(-1)),
         KeyCode::Down => dispatch(Action::Move(1)),
         KeyCode::PageUp => dispatch(Action::Move(-8)),
@@ -915,54 +940,6 @@ pub(super) fn map_budget_warning_key(key: KeyEvent) -> KeyIntent {
         }
         KeyCode::End => {
             KeyIntent::Action(AppAction::Picker(PickerAction::BudgetWarningMove(i16::MAX)))
-        }
-        _ => KeyIntent::Noop,
-    }
-}
-
-pub(super) fn map_plan_delete_confirm_key(key: KeyEvent) -> KeyIntent {
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        // q mirrors Esc — close the confirm prompt without deleting the plan.
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::PlanDeleteConfirmSubmit))
-        }
-        _ => KeyIntent::Noop,
-    }
-}
-
-pub(super) fn map_session_delete_confirm_key(key: KeyEvent) -> KeyIntent {
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        // q mirrors Esc — close the confirm prompt without deleting the session.
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit))
-        }
-        _ => KeyIntent::Noop,
-    }
-}
-
-pub(super) fn map_plan_discard_confirm_key(key: KeyEvent) -> KeyIntent {
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        // q mirrors Esc — close the confirm prompt without discarding the plan.
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
-        }
-        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::Effect(EffectAction::PlanDiscardConfirmSubmit))
         }
         _ => KeyIntent::Noop,
     }
@@ -1291,11 +1268,12 @@ pub(super) fn map_theme_picker_key(key: KeyEvent) -> KeyIntent {
     }
 }
 
-/// Posture picker keymap: Up/Down move between value rows (skipping the
-/// non-selectable axis headers), Left/Right cycle the focused value, and Enter
-/// cycles it forward. Cycling applies live through the shared holder, so there
-/// is no separate "apply" step. Esc/q close.
+/// Changes apply immediately. Holding an arrow may move the cursor, but
+/// cycling a setting takes a fresh press. Enter closes the picker.
 pub(super) fn map_mode_picker_key(key: KeyEvent) -> KeyIntent {
+    if matches!(key.code, KeyCode::Left | KeyCode::Right) && !action_press(key) {
+        return KeyIntent::Noop;
+    }
     match key.code {
         KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the picker without changing any axis.
@@ -1385,6 +1363,7 @@ pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
         KeyCode::Up => AppAction::Effect(EffectAction::RewindMove(-1)),
         KeyCode::Down => AppAction::Effect(EffectAction::RewindMove(1)),
         KeyCode::Esc => AppAction::Modal(ModalAction::CloseModal),
+        _ if !action_press(key) => return KeyIntent::Noop,
         KeyCode::Enter => AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Both)),
         KeyCode::Char('c') if key.modifiers.is_empty() => {
             AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Code))
@@ -1492,9 +1471,9 @@ pub(super) fn map_history_key(
             return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal));
         }
         KeyCode::Esc | KeyCode::Left | KeyCode::Backspace => Back,
-        KeyCode::Char('y') if state.confirming => Confirm,
+        KeyCode::Char('y') if state.confirming && action_press(key) => Confirm,
         _ if state.confirming => return KeyIntent::Noop,
-        KeyCode::Delete | KeyCode::Char('d') => Delete,
+        KeyCode::Delete | KeyCode::Char('d') if action_press(key) => Delete,
         KeyCode::Enter | KeyCode::Right => Enter,
         KeyCode::Up => Move(-1),
         KeyCode::Down => Move(1),

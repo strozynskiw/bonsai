@@ -32,6 +32,15 @@ PY
 
 tui_keys "/sessions" Enter
 expect "all tasks available" "Recent (30)"
+tui_keys "/#130" Enter
+tui_keys DC
+expect "delete asks about the selected session" "Delete session #130"
+E2E_ASSERT_TRIES=6 tui_keys C-y
+expect "Ctrl+Y leaves the delete prompt unanswered" "Delete session #130"
+tui_keys n
+expect_meta "cancel returns to chat" "Coding ·"
+tui_keys "/sessions" Enter
+expect "cancel preserves all sessions" "Recent (30)"
 tui_keys "/#101" Enter
 expect "ID filter reaches the last page" "Work item 1 "
 tui_keys "/" BSpace BSpace BSpace BSpace "apq" Enter

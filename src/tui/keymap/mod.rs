@@ -5,8 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::tui::app::AppState;
 use crate::tui::event::{
-    AppAction, ConfirmModal, DetailModal, Focus, ManagerModal, ModalKind, PickerModal, TaskState,
-    View, WizardModal,
+    AppAction, DetailModal, Focus, ManagerModal, ModalKind, PickerModal, TaskState, View,
+    WizardModal,
 };
 
 /// Modal/picker key mappers, routed to by `map_key`. Glob-re-exported so the
@@ -239,20 +239,14 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::ThemePicker { .. } => map_theme_picker_key(key),
             PickerModal::ModePicker { .. } => map_mode_picker_key(key),
         },
-        ModalKind::Confirm(confirm) => match confirm {
-            ConfirmModal::Unauthorize { .. } => map_unauthorize_confirm_key(key),
-            ConfirmModal::ProviderRemove { .. } => map_provider_remove_confirm_key(key),
-            ConfirmModal::AgentDelete { .. } => map_agent_delete_confirm_key(key),
-            ConfirmModal::PlanDelete { .. } => map_plan_delete_confirm_key(key),
-            ConfirmModal::SessionDelete { .. } => map_session_delete_confirm_key(key),
-            ConfirmModal::PlanDiscard { .. } => map_plan_discard_confirm_key(key),
-        },
+        ModalKind::Confirm(confirm) => map_confirm_key(key, confirm),
         ModalKind::Wizard(wizard) => match wizard {
             WizardModal::LocalModelWizard { .. } => map_local_model_wizard_key(key, app),
             WizardModal::MemoryAddWizard { .. } => map_memory_add_wizard_key(key, app),
             WizardModal::AgentComposer { .. } => map_agent_composer_key(key, app),
             _ => map_generic_modal_key(key, app),
         },
+        ModalKind::Manager(manager) if !manager_key_allowed(manager, key) => KeyIntent::Noop,
         ModalKind::Manager(manager) => match manager {
             ManagerModal::AgentBrowser { .. } => map_agent_browser_key(key),
             ManagerModal::ProviderManager { .. } => map_provider_manager_key(key, app),
@@ -2881,6 +2875,31 @@ mod tests {
     }
 
     #[test]
+    fn destructive_prompts_ignore_chords_and_repeats() {
+        let mut app = app();
+        for modal in [
+            ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete {
+                session: session_summary(1, "Test session"),
+            }),
+            ModalKind::Picker(PickerModal::History(crate::tui::event::HistoryPicker {
+                confirming: true,
+                ..Default::default()
+            })),
+        ] {
+            app.modal = Some(modal);
+            for code in [KeyCode::Char('y'), KeyCode::Enter] {
+                for key in [
+                    KeyEvent::new(code, KeyModifiers::CONTROL),
+                    KeyEvent::new(code, KeyModifiers::ALT),
+                    KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat),
+                ] {
+                    assert!(matches!(map_key(key, &app), KeyIntent::Noop), "{key:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn history_confirmation_requires_y_and_locks_navigation() {
         use crate::tui::event::{HistoryAction, HistoryPicker, PickerModal};
         let mut app = app();
@@ -3488,6 +3507,41 @@ mod tests {
     }
 
     #[test]
+    fn live_settings_require_fresh_presses_but_navigation_repeats() {
+        let mut app = app();
+        for modal in [
+            ModalKind::Manager(ManagerModal::Settings {
+                rows: vec![],
+                cursor: 0,
+            }),
+            ModalKind::Manager(ManagerModal::SandboxStatus { cursor: 0 }),
+            ModalKind::Picker(PickerModal::ModePicker {
+                rows: vec![],
+                cursor: 0,
+            }),
+        ] {
+            app.modal = Some(modal);
+            let held =
+                |code| KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+            assert!(matches!(
+                map_key(held(KeyCode::Down), &app),
+                KeyIntent::Action(_)
+            ));
+            for code in [KeyCode::Left, KeyCode::Right] {
+                assert!(matches!(map_key(held(code), &app), KeyIntent::Noop));
+                assert!(matches!(
+                    map_key(KeyEvent::new(code, KeyModifiers::CONTROL), &app),
+                    KeyIntent::Noop
+                ));
+                assert!(matches!(
+                    map_key(KeyEvent::new(code, KeyModifiers::NONE), &app),
+                    KeyIntent::Action(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn permissions_manager_slash_toggles_search_mode_routing() {
         use crate::tui::permissions_manager::{PermissionRuleRow, RuleLane};
         let manager = |filter: &str, searching: bool| {
@@ -3509,8 +3563,34 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Modal;
 
+        let held_d =
+            KeyEvent::new_with_kind(KeyCode::Char('d'), KeyModifiers::NONE, KeyEventKind::Repeat);
+        let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        app.modal = manager("make", false);
+        for key in [
+            held_d,
+            ctrl_d,
+            KeyEvent::new_with_kind(KeyCode::Delete, KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            assert!(matches!(map_key(key, &app), KeyIntent::Noop));
+        }
+        app.modal = manager("make", true);
+        assert!(matches!(map_key(ctrl_d, &app), KeyIntent::Noop));
+        assert!(matches!(
+            map_key(held_d, &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
+                crate::tui::event::PermissionsManagerAction::SearchChar('d')
+            )))
+        ));
+
         // Idle: `d` deletes the selected rule, `/` begins search.
         app.modal = manager("", false);
+        assert!(matches!(
+            map_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::SHIFT), &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
+                crate::tui::event::PermissionsManagerAction::BeginSearch
+            )))
+        ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app),
             KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(

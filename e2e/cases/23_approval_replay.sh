@@ -38,6 +38,9 @@ tui_keys "/permissions" Enter
 expect "approval has a readable command and directory scope" "exact command in"
 tui_keys / "exact command" Enter
 expect "displayed approval scope is searchable" "exact command in"
+tui_keys C-d /
+expect "Ctrl+D preserves the selected approval" "allow · exact command in"
+tui_keys Escape
 tui_keys d
 expect "session approval can be revoked through the manager" "No editable rules"
 tui_keys Escape
