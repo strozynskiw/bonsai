@@ -1126,7 +1126,7 @@ mod tests {
             }));
         let area = Rect::new(0, 0, 80, 24);
         let regions = crate::tui::layout::split(area, app.surface());
-        let (col, row) = (regions.main.x + 2, regions.main.y + 3);
+        let (col, row) = (regions.main.x + 2, regions.main.y + 2);
 
         let action = map_mouse(
             mouse(MouseEventKind::Down(MouseButton::Left), col, row),

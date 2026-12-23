@@ -1429,6 +1429,30 @@ fn focused_finding_has_resolvable_evidence(app: &AppState) -> bool {
 /// DiffPreview, Confirm). Modals that handle their own keys intercept them in
 /// `map_modal_key` before this is reached.
 pub(super) fn map_generic_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::ToolTab;
+    if matches!(
+        app.modal,
+        Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::ToolDetail { .. }
+        ))
+    ) && !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        let current = app.modal_ui.tool_tab as usize;
+        let count = ToolTab::ALL.len();
+        let index = match key.code {
+            KeyCode::Char(n @ '1'..='4') => Some(n as usize - '1' as usize),
+            KeyCode::Tab => Some((current + 1) % count),
+            KeyCode::BackTab => Some((current + count - 1) % count),
+            _ => None,
+        };
+        if let Some(i) = index {
+            return KeyIntent::Action(AppAction::Transcript(TranscriptAction::SelectToolTab(
+                ToolTab::ALL[i],
+            )));
+        }
+    }
     if matches!(
         app.modal,
         Some(ModalKind::Detail(

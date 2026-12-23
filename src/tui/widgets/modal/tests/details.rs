@@ -473,7 +473,14 @@ fn bash_tool_detail_summarizes_command_arguments() {
         "run_in_background": true
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "bash", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "bash",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("command"));
@@ -501,8 +508,14 @@ fn question_tool_detail_summarizes_options() {
         "multi_select": false
     })
     .to_string();
-    let buffer =
-        render_tool_detail_activity_to_buffer(area, "question", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "question",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("question"));
@@ -532,7 +545,7 @@ fn plan_tool_detail_summarizes_patch_arguments() {
         "plan_patch_section",
         &arguments,
         "done",
-        None,
+        crate::tui::event::ToolTab::Command,
         0,
     );
     let text = buffer_text(&buffer);
@@ -558,7 +571,14 @@ fn write_tool_detail_summarizes_arguments_without_content_json() {
         "content": "secret\npayload\n"
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "write", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "write",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("src/main.rs"));
@@ -582,7 +602,14 @@ fn edit_tool_detail_summarizes_replacement_arguments() {
         "replace_all": true
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "edit", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "edit",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("src/lib.rs"));
@@ -613,7 +640,14 @@ fn edit_tool_detail_summarizes_multi_region_arguments() {
         ]
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "edit", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "edit",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("src/lib.rs"));
@@ -702,7 +736,12 @@ fn tool_detail_caps_rendered_diff_rows() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 80));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        80,
+        std::path::Path::new("/project"),
+    ));
 
     assert!(
         text.contains("more"),
@@ -717,7 +756,7 @@ fn tool_detail_caps_rendered_diff_rows() {
 #[test]
 fn edit_detail_does_not_repeat_the_diff_in_the_result() {
     let now = std::time::Instant::now();
-    let activity = ToolActivity {
+    let mut activity = ToolActivity {
         id: "call-1".to_string(),
         name: "edit".to_string(),
         arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
@@ -725,11 +764,11 @@ fn edit_detail_does_not_repeat_the_diff_in_the_result() {
         tool_result: None,
         status: ToolStatus::Succeeded,
         result: Some(format!(
-            "File edited successfully: src/lib.rs\nLines added: 1, Lines removed: 1\n\n{}\n  2: unique-excerpt-line",
+            "File edited successfully: /project/src/lib.rs\nLines added: 1, Lines removed: 1\n\n{}\n  2: unique-excerpt-line",
             crate::tool::POST_EDIT_EXCERPT_HEADING
         )),
         diff: Some(Box::new(crate::diff::build_file_diff(
-            "src/lib.rs".to_string(),
+            "/project/src/lib.rs".to_string(),
             Some("old\n"),
             "new\n",
         ))),
@@ -738,8 +777,26 @@ fn edit_detail_does_not_repeat_the_diff_in_the_result() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
-    assert!(text.contains("File edited successfully"), "{text}");
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
+    assert!(!text.contains("File edited successfully"), "{text}");
+    assert!(
+        text.contains("modified src/lib.rs") && !text.contains("/project/"),
+        "{text}"
+    );
+    assert_eq!(text.matches("+1 -1").count(), 1);
+    activity.result = Some("File edited successfully: src/lib.rs\nAdditional diagnostic".into());
+    let warning = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
+    assert!(warning.contains("Additional diagnostic"));
     assert!(
         !text.contains("changed regions") && !text.contains("unique-excerpt-line"),
         "the excerpt duplicates the diff: {text}"
@@ -782,7 +839,14 @@ fn ten_char_argument_label_keeps_space_before_value() {
         "run_in_background": true
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "bash", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "bash",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(
@@ -814,8 +878,15 @@ fn tool_detail_extracts_authorization_into_its_own_section() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
 
+    let result = text;
+    let text = rendered_lines_text(&access_lines(&activity));
     assert!(text.contains("authorization"), "{text}");
     assert!(
         text.contains("allow  high risk  · network, code-execution"),
@@ -828,13 +899,9 @@ fn tool_detail_extracts_authorization_into_its_own_section() {
     );
     assert!(text.contains("sandbox none:off,network:allow"), "{text}");
     assert!(text.contains("delegated tools retain"), "{text}");
-    assert!(text.contains("test result: ok"), "{text}");
-    // The marker line must not leak into the result section.
-    assert!(!text.contains("[authorization]"), "{text}");
-    // The authorization section renders above the result section.
-    let auth_at = text.find("high risk").expect("decision row");
-    let result_at = text.find("test result: ok").expect("result body");
-    assert!(auth_at < result_at, "{text}");
+    assert!(result.contains("test result: ok"), "{result}");
+    assert!(!result.contains("authorization") && !result.contains("high risk"));
+    assert!(!text.contains("test result: ok") && !text.contains("[authorization]"));
 }
 
 #[test]
@@ -871,18 +938,11 @@ fn agent_tool_detail_sections_subagent_report() {
         timing: Default::default(),
     };
 
-    let lines = tool_detail_lines(&activity, None, 100);
+    let lines = tool_detail_lines(&activity, None, 100, std::path::Path::new("/project"));
     let text = rendered_lines_text(&lines);
 
     // Every report part lands in its own section, in reading order.
-    let order = [
-        "arguments",
-        "authorization",
-        "subagent run",
-        "prompt",
-        "activity",
-        "subagent response",
-    ];
+    let order = ["subagent run", "prompt", "activity", "subagent response"];
     let mut last = 0;
     for section in order {
         let at = text.find(section).unwrap_or_else(|| {
@@ -945,6 +1005,7 @@ fn agent_tool_detail_shows_adopted_subagent_model_while_running() {
         &activity,
         Some("openrouter:z-ai/glm-4.7"),
         100,
+        std::path::Path::new(""),
     ));
 
     // The row must carry the subagent run's own model — a running call has no
@@ -972,7 +1033,12 @@ fn tool_detail_has_no_model_row_without_a_subagent_run() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
 
     assert!(
         !text.contains("model"),
@@ -997,9 +1063,14 @@ fn agent_tool_detail_shows_placeholder_while_subagent_runs() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
 
-    assert!(text.contains("authorization"), "{text}");
+    assert!(!text.contains("authorization"), "{text}");
     assert!(
         text.contains("subagent still running"),
         "an authorization-only result must still show the running placeholder: {text}"
@@ -1015,7 +1086,7 @@ fn agent_tool_detail_renders_markdown_result() {
         "agent",
         r#"{"prompt":"map"}"#,
         result,
-        None,
+        crate::tui::event::ToolTab::Results,
         0,
     );
     let text = buffer_text(&buffer);

@@ -1,0 +1,141 @@
+//! Presentation only. Never run shell text or derive an approval from output.
+use crate::tui::{app::ToolActivity, theme};
+use ratatui::text::{Line, Span};
+
+pub(crate) fn clean(text: &str) -> String {
+    let plain = crate::util::ansi::strip_terminal_controls(text);
+    crate::redact::redact(&plain).into_owned()
+}
+
+pub(crate) fn command(activity: &ToolActivity) -> Option<String> {
+    let args: serde_json::Value = serde_json::from_str(&activity.arguments).ok()?;
+    Some(clean(args.get("command")?.as_str()?))
+}
+
+/// Remove the model's duplicate diagnostic excerpt only on failed runs.
+/// Raw always keeps the original framing and the full retained transcript.
+pub(crate) fn output(text: &str, failed: bool) -> &str {
+    let end = crate::tool::command_summary_footer_start(text).unwrap_or(text.len());
+    let mut body = text[..end].trim_matches('\n');
+    while body.starts_with("[authorization]") {
+        body = body
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest.trim_start_matches('\n'));
+    }
+    if failed && body.starts_with("[Command failure summary]\ncommand: ") {
+        let (header, rest) = body.split_once("\n\n").unwrap_or((body, ""));
+        if header.contains("\nexit_code: ") && header.contains("\ntimed_out: ") {
+            return rest;
+        }
+    }
+    body
+}
+
+pub(crate) fn action(command: &str) -> &'static str {
+    let mut words = command.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("rg" | "grep" | "ag"), _) | (Some("git"), Some("grep")) => "Search",
+        (Some("cat" | "head" | "tail" | "sed" | "less"), _) => "Read",
+        (Some("ls" | "find" | "fd"), _) => "List",
+        (Some("git"), Some("log" | "show" | "blame")) => "History",
+        (Some("git"), _) => "Git",
+        (Some("cargo" | "npm" | "go" | "yarn"), Some("test")) | (Some("pytest"), _) => "Test",
+        (Some("cargo"), Some("clippy" | "check" | "fmt")) => "Check",
+        (Some("cargo" | "go"), Some("build")) | (Some("make"), _) => "Build",
+        _ => "Run",
+    }
+}
+
+fn location(line: &str) -> Option<(&str, &str, &str)> {
+    let (path, rest) = line.split_once(':')?;
+    let (number, code) = rest.split_once(':')?;
+    (!path.is_empty() && !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+        .then_some((path, number, code))
+}
+
+// Only highlight an unambiguous literal. Never interpret shell input as a regex.
+fn literal(command: &str) -> Option<&str> {
+    let pattern = command
+        .split_whitespace()
+        .skip(1)
+        .find(|s| !s.starts_with('-'))?
+        .trim_matches(['\'', '"']);
+    (!pattern.is_empty() && pattern.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then_some(pattern)
+}
+
+/// Preserve diagnostics and separators alongside consecutive grep/rg matches.
+pub(crate) fn results(command: &str, body: &str, limit: usize) -> Vec<Line<'static>> {
+    let p = theme::palette();
+    let mut lines = Vec::new();
+    let search = action(command) == "Search";
+    let pattern = search.then(|| literal(command)).flatten();
+    let mut previous = None;
+    for line in body.lines().take(limit) {
+        if search && let Some((path, number, code)) = location(line) {
+            if previous != Some(path) {
+                lines.push(Line::styled(path.to_owned(), theme::label(p.path)));
+                previous = Some(path);
+            }
+            let mut spans = vec![Span::styled(format!("{number:>5}  "), theme::muted())];
+            if let Some(word) = pattern
+                && let Some((left, right)) = code.split_once(word)
+            {
+                spans.push(Span::raw(left.to_owned()));
+                spans.push(Span::styled(word.to_owned(), theme::label(p.todo)));
+                spans.push(Span::raw(right.to_owned()));
+            } else {
+                spans.push(Span::raw(code.to_owned()));
+            }
+            lines.push(Line::from(spans));
+        } else {
+            previous = None;
+            lines.push(Line::from(line.to_string()));
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_groups_consecutive_locations_without_losing_code_or_diagnostics() {
+        let body =
+            "a.rs:1:fn keymap() {}\na.rs:24:    mod x::y;\nwarning: file changed\nb.rs:2:keymap()";
+        let lines = results("grep -n keymap src/*.rs", body, 10);
+        let rows: Vec<_> = lines.iter().map(Line::to_string).collect();
+        assert_eq!(
+            rows,
+            [
+                "a.rs",
+                "    1  fn keymap() {}",
+                "   24      mod x::y;",
+                "warning: file changed",
+                "b.rs",
+                "    2  keymap()"
+            ]
+        );
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .any(|s| s.content == "keymap" && s.style.fg.is_some())
+        );
+        assert_eq!(
+            results("cat log", body, 1)[0].to_string(),
+            "a.rs:1:fn keymap() {}"
+        );
+    }
+
+    #[test]
+    fn diagnostic_frame_is_removed_only_for_failed_commands() {
+        let frame = "[Command failure summary]\ncommand: sh check.sh\nexit_code: 2\ntimed_out: false\ndiagnostic_excerpt:\nmissing config";
+        let full = format!("{frame}\n\nmissing config");
+        assert_eq!(output(&full, true), "missing config");
+        assert_eq!(output(&full, false), full);
+        assert!(output(frame, true).is_empty());
+        assert_eq!(clean("\x1b[31mfailed\x1b[0m\nnext"), "failed\nnext");
+    }
+}

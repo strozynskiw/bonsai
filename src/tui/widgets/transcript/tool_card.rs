@@ -1,5 +1,6 @@
 use super::common::*;
 use super::*;
+use crate::tui::widgets::{command, text::excerpt};
 
 #[path = "group_semantics.rs"]
 mod group_semantics;
@@ -39,9 +40,6 @@ pub(super) fn render_execution_group(
         options.serenity_mode,
         options.execution_group_expanded,
     ) {
-        let Some(activity) = group.tools.get(index) else {
-            continue;
-        };
         let row_selected = selected_tool == Some(index);
         let row_selection = if row_selected {
             ItemSelection::Whole
@@ -54,7 +52,8 @@ pub(super) fn render_execution_group(
             options.focused
         };
         lines.extend(render_nested_tool_activity(
-            activity,
+            (&group.tools, index),
+            options.project_root,
             width,
             row_selection,
             row_focused,
@@ -80,6 +79,14 @@ pub(super) fn render_execution_group_summary_row(
     width: usize,
     options: ExecutionGroupSummaryRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
+    if !options.serenity_mode && group.tools.iter().all(ToolActivity::accepted_edit) {
+        // File headings already carry the totals. Avoid a second group banner.
+        return Vec::new();
+    }
+    let compact = !options.serenity_mode && group.tools.iter().all(compact_call);
+    if compact && group.tools.len() == 1 {
+        return Vec::new();
+    }
     let hidden_tools = group.tools.len().saturating_sub(
         visible_tool_indices(
             group,
@@ -88,6 +95,34 @@ pub(super) fn render_execution_group_summary_row(
         )
         .len(),
     );
+    if compact {
+        let accent = theme::palette().tool;
+        let marker = if options.focused {
+            "> "
+        } else if hidden_tools > 0 {
+            "▸ "
+        } else {
+            "  "
+        };
+        let (_, failed, _, _) = group.tool_counts();
+        let label = if hidden_tools > 0 || failed > 0 {
+            summarize_group(group).summary(hidden_tools)
+        } else {
+            format!("{} calls", group.tools.len())
+        };
+        let mut line = Line::from(vec![
+            Span::styled(marker, theme::label(accent)),
+            execution_group_marker(group, &options, accent),
+            Span::styled(
+                excerpt(&label, 0, width.saturating_sub(4)),
+                theme::body(theme::palette().text),
+            ),
+        ]);
+        if !matches!(options.selected, ItemSelection::None) {
+            line = line.style(theme::selection_block(accent));
+        }
+        return vec![line];
+    }
     let (summary, accent, bg) =
         execution_group_render_summary(group, options.permission_command, hidden_tools);
     let mut spans = vec![execution_group_marker(group, &options, accent)];
@@ -159,11 +194,12 @@ fn execution_group_marker(
             "◉ "
         };
         return Span::styled(frame, style);
-    } else if group
-        .tools
-        .iter()
-        .any(|activity| activity.status == ToolStatus::Failed)
-    {
+    } else if group.tools.iter().any(|activity| {
+        matches!(
+            activity.status,
+            ToolStatus::Failed | ToolStatus::Interrupted
+        )
+    }) {
         "✗ "
     } else {
         "✓ "
@@ -226,7 +262,28 @@ pub(super) fn visible_tool_indices(
     serenity_mode: bool,
     execution_group_expanded: bool,
 ) -> Vec<usize> {
-    if serenity_mode && !execution_group_expanded {
+    let fold = !execution_group_expanded
+        && !serenity_mode
+        && group.tools.len() > 1
+        && group.tools.iter().all(|a| {
+            if a.status != ToolStatus::Succeeded || a.diff.is_some() {
+                return false;
+            }
+            match a.name.as_str() {
+                "read" | "glob" | "grep" => true,
+                "bash" => bash_command_from_args(&a.arguments).is_some_and(|cmd| {
+                    let analysis = crate::tool::analyze_bash_command(&cmd);
+                    crate::tool::classify_bash(&analysis) == crate::tool::RiskTier::ReadOnly
+                        && !crate::tool::bash_writes_files(&analysis)
+                        && !a.result.as_deref().is_some_and(|r| {
+                            first_warning_line(r).is_some()
+                                || r.contains("\nshell_error_before_success: ")
+                        })
+                }),
+                _ => false,
+            }
+        });
+    if !execution_group_expanded && (serenity_mode || fold) {
         Vec::new()
     } else {
         group.tool_indices().collect()
@@ -239,106 +296,77 @@ fn execution_group_summary_style() -> (Color, Color) {
 
 /// Short in-place preview. Retain the original ordering and show how to open
 /// the recorded patch if there are additional files or lines.
-fn edit_excerpt(lines: &mut Vec<Line<'static>>, activity: &ToolActivity, width: usize) {
-    if !activity.accepted_edit() || width < 26 {
-        return;
-    }
-    let Some(diff) = activity.diff.as_deref() else {
-        return;
-    };
-    let mut changed = diff
-        .hunks
-        .iter()
-        .flat_map(|h| &h.lines)
-        .filter(|l| l.kind != crate::diff::DiffLineKind::Context);
-    for row in changed.by_ref().take(2) {
-        let mut line = super::diff_card::diff_line(row);
-        if let Some(content) = line.spans.last_mut() {
-            let raw = crate::redact::redact(content.content.as_ref());
-            content.content =
-                crate::tui::widgets::modal::truncate_ascii(&raw, width.saturating_sub(5)).into();
-        }
-        lines.push(line);
-    }
-    if changed.next().is_some() || diff.truncated || diff.file_count() > 1 {
-        lines.push(Line::styled("      /changes · full patch", theme::muted()));
-    }
-    if let Some(note) = crate::tui::inspect::change_note(activity) {
-        lines.push(Line::from(vec![
-            Span::styled("  Why  ", theme::label(theme::palette().assistant)),
-            Span::raw(crate::tui::widgets::modal::truncate_ascii(
-                &note,
-                width.saturating_sub(7),
-            )),
-        ]));
-    }
+pub(crate) fn compact_call(activity: &ToolActivity) -> bool {
+    matches!(
+        activity.name.as_str(),
+        "bash" | "read" | "grep" | "glob" | "git"
+    ) && activity.diff.is_none()
 }
 
-/// Tool calls render as a single compact line — glyph, name, primary
-/// argument, `+added -removed` for edits, and the per-call execution time.
-/// Full arguments, results, failure details, and diffs live in the detail modal
-/// (click the line or press Enter in transcript focus). Running Bash rows may
-/// surface live output because it can require user attention.
 pub(super) fn render_tool_activity(
     activity: &ToolActivity,
     width: usize,
-    selected: ItemSelection,
-    focused: bool,
-    permission_command: Option<&str>,
-    tick: u64,
+    options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
-    let (_, block_bg) = tool_status_style(activity.status);
-    let card_accent = theme::palette().tool;
-    let spans =
-        tool_activity_summary_spans(activity, permission_command, tick, width.saturating_sub(4));
-    let inner_width = width.saturating_sub(4).max(8);
-    let is_selected = !matches!(selected, ItemSelection::None);
-    let (line_style, bg) = if is_selected {
-        (
-            theme::selection_block(card_accent),
-            theme::palette().selection_bg,
-        )
-    } else {
-        (theme::block(card_accent, block_bg), block_bg)
-    };
-
-    let content_line = Line::from(spans);
-    let mut lines = vec![Line::from("")];
-    for wrapped in wrap_card_line(&content_line, inner_width) {
-        lines.push(card_line(
-            &wrapped,
-            inner_width,
-            line_style,
-            bg,
-            card_accent,
-            focused,
-        ));
-    }
-    edit_excerpt(&mut lines, activity, width);
+    let mut lines = vec![Line::default()];
+    lines.extend(render_nested_tool_activity(
+        (std::slice::from_ref(activity), 0),
+        options.project_root,
+        width,
+        options.selected,
+        options.focused,
+        options.permission_command,
+        options.tick,
+    ));
     lines
 }
 
 pub(super) fn render_nested_tool_activity(
-    activity: &ToolActivity,
+    (tools, index): (&[ToolActivity], usize),
+    project_root: &std::path::Path,
     width: usize,
     selected: ItemSelection,
     focused: bool,
     permission_command: Option<&str>,
     tick: u64,
 ) -> Vec<Line<'static>> {
+    let Some(activity) = tools.get(index) else {
+        return Vec::new();
+    };
+    if activity.accepted_edit() {
+        let mut lines = edit_card::rows(tools, index, project_root, width, focused);
+        if !matches!(selected, ItemSelection::None) {
+            for line in &mut lines {
+                line.style = line.style.bg(theme::palette().selection_bg);
+            }
+        }
+        return lines;
+    }
     let (_, block_bg) = tool_status_style(activity.status);
     let card_accent = theme::palette().tool;
-    let mut spans = vec![Span::styled(
-        "  • ".to_string(),
-        Style::default().fg(theme::palette().dim),
-    )];
-    spans.extend(tool_activity_summary_spans(
-        activity,
-        permission_command,
-        tick,
-        width.saturating_sub(8),
-    ));
-
+    if activity.name == "bash" {
+        return shell_rows(activity, width, selected, focused, permission_command, tick);
+    }
+    if compact_call(activity) {
+        let mut spans = vec![Span::styled(
+            if focused { "> " } else { "  " },
+            theme::label(card_accent),
+        )];
+        spans.extend(tool_activity_summary_spans(
+            activity,
+            permission_command,
+            tick,
+            width.saturating_sub(2),
+        ));
+        if !matches!(selected, ItemSelection::None) {
+            for span in &mut spans {
+                span.style = span.style.bg(theme::palette().selection_bg);
+            }
+        }
+        return vec![Line::from(spans)];
+    }
+    let spans =
+        tool_activity_summary_spans(activity, permission_command, tick, width.saturating_sub(4));
     let inner_width = width.saturating_sub(4).max(8);
     let is_selected = !matches!(selected, ItemSelection::None);
     let (line_style, bg) = if is_selected {
@@ -362,7 +390,6 @@ pub(super) fn render_nested_tool_activity(
             focused,
         ));
     }
-    edit_excerpt(&mut lines, activity, width);
     lines
 }
 
@@ -411,9 +438,12 @@ pub(super) fn tool_activity_summary_spans(
     // so a long command is cut with `…` instead of wrapping the duration and
     // result summary onto a second row.
     let tail_width = spans_width(&spans[arg_index..]);
-    let budget = max_width
-        .saturating_sub(head_width + tail_width + 1)
-        .clamp(16, 96);
+    let available = max_width.saturating_sub(head_width + tail_width + 1);
+    let budget = if compact_call(activity) {
+        available.min(96)
+    } else {
+        available.clamp(16, 96)
+    };
     let mut arg_spans: Vec<Span<'static>> = Vec::new();
     if let Some(target) = edit_target_spans(activity, budget) {
         arg_spans.push(Span::raw(" ".to_string()));
@@ -432,10 +462,12 @@ pub(super) fn tool_activity_summary_spans(
         }
     } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
         arg_spans.push(Span::raw(" ".to_string()));
-        arg_spans.extend(primary_arg_spans(
-            &key,
-            &serde_json::Value::String(compact_text(&text, budget)),
-        ));
+        let text = if matches!(key.as_str(), "file_path" | "path") {
+            crate::tui::widgets::text::path_suffix(&text.replace(['\n', '\t'], " "), budget)
+        } else {
+            excerpt(&compact_text(&text, budget.max(2)), 0, budget)
+        };
+        arg_spans.extend(primary_arg_spans(&key, &serde_json::Value::String(text)));
     }
     spans.splice(arg_index..arg_index, arg_spans);
     spans
@@ -483,20 +515,12 @@ fn append_tool_timing(
         ));
         return;
     }
-    let bash_summary = matches!(activity.status, ToolStatus::Running | ToolStatus::Succeeded)
-        .then(|| bash_output_summary(activity))
-        .flatten();
-    let suppress_duration = bash_summary
-        .as_ref()
-        .map(|summary| summary.from_footer)
-        .unwrap_or(false);
-
     if waiting_for_permission {
         spans.push(Span::styled(
             "  · awaiting permission".to_string(),
             Style::default().fg(theme::palette().dim),
         ));
-    } else if !suppress_duration && let Some(duration) = meaningful_duration(activity.duration()) {
+    } else if let Some(duration) = meaningful_duration(activity.duration()) {
         // Sub-100ms local tools (plan edits, todowrite) finish faster than a
         // human notices; their `<1ms` stamp is pure noise, so only slow calls
         // earn a duration. The signal becomes "this one took a moment".
@@ -505,17 +529,140 @@ fn append_tool_timing(
             Style::default().fg(theme::palette().dim),
         ));
     }
+}
 
-    if let Some(summary) = bash_summary {
-        spans.push(Span::styled(
-            "  → ".to_string(),
-            Style::default().fg(theme::palette().dim),
-        ));
-        spans.push(Span::styled(
-            summary.text,
-            Style::default().fg(theme::palette().todo),
+fn shell_rows(
+    activity: &ToolActivity,
+    width: usize,
+    selected: ItemSelection,
+    focused: bool,
+    permission: Option<&str>,
+    tick: u64,
+) -> Vec<Line<'static>> {
+    let p = theme::palette();
+    let pending = tool_waits_for_permission(activity, permission);
+    let status = activity.status;
+    let (accent, _) = tool_status_style(status);
+    let glyph = match status {
+        ToolStatus::Running if pending => "?",
+        ToolStatus::Running => theme::spinner_frame(tick),
+        ToolStatus::Succeeded => "✓",
+        ToolStatus::Failed => "✗",
+        ToolStatus::Interrupted => "■",
+    };
+    let name = tool_activity_display_name(activity);
+    let cmd = command::command(activity)
+        .unwrap_or_else(|| command::clean(&activity.arguments))
+        .replace(['\n', '\t'], " ");
+    let raw = activity.result.as_deref().unwrap_or_default();
+    let footer = (status == ToolStatus::Succeeded)
+        .then(|| command_summary_footer(raw))
+        .flatten();
+    let duration = footer
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("duration: ")))
+        .filter(|s| s.len() <= 12 && s.chars().all(|c| c.is_ascii_digit() || ".ms<".contains(c)))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format_duration(activity.duration()));
+    let detail = if pending {
+        "awaiting permission".to_owned()
+    } else if let Some(reason) = activity.failure_label() {
+        format!("{reason}  {duration}")
+    } else if status == ToolStatus::Running {
+        format!("live  {duration}")
+    } else {
+        duration
+    };
+    let prefix = format!("{}{} {name}  ", if focused { "> " } else { "  " }, glyph);
+    let label = if prefix.width() + detail.width() + 6 <= width {
+        prefix
+    } else {
+        format!("{glyph} ")
+    };
+    let budget = width.saturating_sub(label.width() + 4 + detail.width());
+    let mut spans = vec![Span::styled(label, theme::label(accent))];
+    if budget > 0 {
+        spans.push(Span::styled("$ ", theme::label(p.todo)));
+        spans.push(Span::styled(excerpt(&cmd, 0, budget), theme::body(p.text)));
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(
+        excerpt(&detail, 0, width.saturating_sub(spans_width(&spans))),
+        if status == ToolStatus::Succeeded {
+            theme::muted()
+        } else {
+            theme::label(accent)
+        },
+    ));
+    let mut header = Line::from(spans);
+    if !matches!(selected, ItemSelection::None) {
+        header = header.style(theme::selection_block(accent));
+    }
+    let mut rows = vec![header];
+    if pending {
+        return rows;
+    }
+    if status == ToolStatus::Succeeded {
+        let warning = footer.and_then(|s| {
+            s.lines()
+                .take_while(|line| *line != "last_output:")
+                .find_map(|line| line.strip_prefix("shell_error_before_success: "))
+        });
+        if let Some(warning) = warning.or_else(|| first_warning_line(command::output(raw, false))) {
+            rows.push(Line::styled(
+                excerpt(&format!("    {}", command::clean(warning)), 0, width),
+                theme::body(p.todo),
+            ));
+        }
+        return rows;
+    }
+    let output = if status == ToolStatus::Running {
+        raw
+    } else {
+        command::output(raw, status == ToolStatus::Failed)
+    };
+    let tail = console_tail(output);
+    if tail.is_empty() && status == ToolStatus::Running {
+        rows.push(Line::styled(
+            excerpt("    Waiting for output…", 0, width),
+            theme::muted(),
         ));
     }
+    for line in tail {
+        if status == ToolStatus::Failed && is_warning_line(&line) {
+            continue;
+        }
+        let line = if status == ToolStatus::Failed
+            && line.starts_with("Error: Permission denied by user for command: ")
+        {
+            "Permission denied by user"
+        } else {
+            &line
+        };
+        let text = excerpt(&format!("    {line}"), 0, width);
+        let style = if status == ToolStatus::Running {
+            theme::body(p.text).bg(p.result_block)
+        } else {
+            theme::body(p.error)
+        };
+        rows.push(Line::styled(fill(&text, width), style));
+    }
+    rows
+}
+
+fn console_tail(output: &str) -> Vec<String> {
+    let mut lines: Vec<_> = output
+        .lines()
+        .rev()
+        .filter(|s| {
+            !s.trim().is_empty()
+                && !s.starts_with("[authorization]")
+                && !s.starts_with("[Live output truncated:")
+        })
+        .take(5)
+        .map(|s| command::clean(s.rsplit('\r').find(|s| !s.is_empty()).unwrap_or_default()))
+        .collect();
+    lines.reverse();
+    lines
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -650,14 +797,21 @@ pub(super) fn question_summary_spans(arguments: &str) -> Vec<Span<'static>> {
 pub(super) fn pending_permission_command(app: &AppState) -> Option<&str> {
     match app.modal.as_ref() {
         Some(crate::tui::event::ModalKind::Detail(
+            crate::tui::event::DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::Once,
+                command,
+                ..
+            },
+        )) => Some(
+            command
+                .rsplit_once("\nAlways ask · ")
+                .map_or(command.as_str(), |(cmd, _)| cmd),
+        ),
+        Some(crate::tui::event::ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt { command, .. },
         )) => Some(command.as_str()),
         Some(crate::tui::event::ModalKind::Detail(
-            crate::tui::event::DetailModal::SandboxEscalationPrompt {
-                command,
-                kind: crate::interaction::SandboxEscalationKind::CommandAndSandbox,
-                ..
-            },
+            crate::tui::event::DetailModal::SandboxEscalationPrompt { command, .. },
         )) => Some(command.as_str()),
         // Built-in web-tool domain prompts mark pending cards the same way, keyed
         // on the URL (the tool's `url` argument).
@@ -698,24 +852,6 @@ pub(super) fn tool_waits_for_permission(
         return false;
     };
     map.get(arg_key).and_then(serde_json::Value::as_str) == Some(permission_command)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BashOutputSummary {
-    text: String,
-    from_footer: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedCommandSummary {
-    command: String,
-    exit_code: Option<i32>,
-    signal: Option<i32>,
-    timed_out: bool,
-    duration: String,
-    stdout_bytes: usize,
-    stderr_bytes: usize,
-    saved_output: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -772,118 +908,6 @@ fn json_string_arg(arguments: &str, key: &str) -> Option<String> {
     map.get(key)?.as_str().map(str::to_string)
 }
 
-fn bash_output_summary(activity: &ToolActivity) -> Option<BashOutputSummary> {
-    if activity.name != "bash" {
-        return None;
-    }
-    let result = activity.result.as_ref()?;
-    let body = tool_result_body(result);
-    match activity.status {
-        ToolStatus::Running => last_live_output_line(&body).map(|line| BashOutputSummary {
-            text: compact_text(line, 80),
-            from_footer: false,
-        }),
-        ToolStatus::Succeeded => {
-            if let Some(parsed) = parse_command_summary(&body) {
-                let workflow = bash_workflow_for_completed_activity(activity, &parsed.command);
-                let mut text = parsed.row_summary(workflow);
-                if let Some(warning) = first_warning_line(&body) {
-                    text.push_str(" · ");
-                    text.push_str(&compact_text(warning, 80));
-                }
-                Some(BashOutputSummary {
-                    text,
-                    from_footer: true,
-                })
-            } else {
-                first_warning_line(&body).map(|line| BashOutputSummary {
-                    text: compact_text(line, 80),
-                    from_footer: false,
-                })
-            }
-        }
-        ToolStatus::Failed | ToolStatus::Interrupted => None,
-    }
-}
-
-impl ParsedCommandSummary {
-    fn row_summary(&self, workflow: Option<CommandWorkflow>) -> String {
-        let status = if self.timed_out {
-            "timeout".to_string()
-        } else if let Some(signal) = self.signal {
-            format!("signal {signal}")
-        } else if workflow.is_some() {
-            match self.exit_code {
-                Some(0) => "passed".to_string(),
-                Some(exit_code) => format!("failed exit {exit_code}"),
-                None => "failed exit none".to_string(),
-            }
-        } else if let Some(exit_code) = self.exit_code {
-            format!("exit {exit_code}")
-        } else {
-            "exit none".to_string()
-        };
-        let mut summary = format!(
-            "{status} · {} · out {} err {}",
-            self.duration,
-            format_compact_bytes(self.stdout_bytes),
-            format_compact_bytes(self.stderr_bytes)
-        );
-        if self.saved_output {
-            summary.push_str(" · saved");
-        }
-        summary
-    }
-}
-
-fn parse_command_summary(text: &str) -> Option<ParsedCommandSummary> {
-    let summary = command_summary_footer(text)?;
-    let mut command = None;
-    let mut exit_code = None;
-    let mut signal = None;
-    let mut timed_out = None;
-    let mut duration = None;
-    let mut stdout_bytes = None;
-    let mut stderr_bytes = None;
-    let mut saved_output = false;
-
-    for line in summary.lines().map(str::trim) {
-        if line == "last_output:" {
-            break;
-        }
-        if let Some(value) = line.strip_prefix("command: ") {
-            command = Some(value.to_string());
-        } else if let Some(value) = line.strip_prefix("exit_code: ") {
-            if value != "none" {
-                exit_code = value.parse::<i32>().ok();
-            }
-        } else if let Some(value) = line.strip_prefix("signal: ") {
-            signal = value.parse::<i32>().ok();
-        } else if let Some(value) = line.strip_prefix("timed_out: ") {
-            timed_out = Some(value == "true");
-        } else if let Some(value) = line.strip_prefix("duration: ") {
-            duration = Some(value.to_string());
-        } else if let Some(value) = line.strip_prefix("stdout_bytes: ") {
-            stdout_bytes = value.parse::<usize>().ok();
-        } else if let Some(value) = line.strip_prefix("stderr_bytes: ") {
-            stderr_bytes = value.parse::<usize>().ok();
-        } else if let Some(value) = line.strip_prefix("saved_output: ") {
-            saved_output = !value.is_empty();
-        }
-    }
-
-    Some(ParsedCommandSummary {
-        command: command?,
-        exit_code,
-        signal,
-        timed_out: timed_out?,
-        duration: duration?,
-        stdout_bytes: stdout_bytes?,
-        stderr_bytes: stderr_bytes?,
-        saved_output,
-    })
-}
-
 fn bash_command_from_args(arguments: &str) -> Option<String> {
     let serde_json::Value::Object(map) = serde_json::from_str(arguments).ok()? else {
         return None;
@@ -893,16 +917,6 @@ fn bash_command_from_args(arguments: &str) -> Option<String> {
         .map(str::trim)
         .filter(|command| !command.is_empty())
         .map(ToString::to_string)
-}
-
-fn bash_workflow_for_completed_activity(
-    activity: &ToolActivity,
-    footer_command: &str,
-) -> Option<CommandWorkflow> {
-    match bash_command_from_args(&activity.arguments) {
-        Some(command) => classify_command_workflow(&command),
-        None => classify_command_workflow(footer_command),
-    }
 }
 
 fn classify_command_workflow(command: &str) -> Option<CommandWorkflow> {
@@ -1070,31 +1084,6 @@ fn command_summary_footer(text: &str) -> Option<&str> {
     Some(text[index + crate::tool::COMMAND_SUMMARY_MARKER.len()..].trim_start_matches(['\r', '\n']))
 }
 
-fn format_compact_bytes(bytes: usize) -> String {
-    const KB: usize = 1024;
-    const MB: usize = 1024 * KB;
-    const GB: usize = 1024 * MB;
-
-    if bytes < KB {
-        format!("{bytes}B")
-    } else if bytes < MB {
-        format_scaled_bytes(bytes, KB, "KB")
-    } else if bytes < GB {
-        format_scaled_bytes(bytes, MB, "MB")
-    } else {
-        format_scaled_bytes(bytes, GB, "GB")
-    }
-}
-
-fn format_scaled_bytes(bytes: usize, unit: usize, suffix: &str) -> String {
-    let value = bytes as f64 / unit as f64;
-    if value < 10.0 && !bytes.is_multiple_of(unit) {
-        format!("{value:.1}{suffix}")
-    } else {
-        format!("{value:.0}{suffix}")
-    }
-}
-
 fn first_warning_line(text: &str) -> Option<&str> {
     text.lines()
         .map(str::trim)
@@ -1107,14 +1096,6 @@ fn is_warning_line(line: &str) -> bool {
         return false;
     };
     rest.is_empty() || matches!(rest.chars().next(), Some(':') | Some('[') | Some(' '))
-}
-
-fn last_live_output_line(text: &str) -> Option<&str> {
-    text.lines().map(str::trim).rfind(|line| {
-        !line.is_empty()
-            && !line.starts_with("[Live output truncated:")
-            && !line.starts_with("[authorization]")
-    })
 }
 
 /// The (key, value) pair promoted to the tool one-liner: the first
@@ -1286,7 +1267,7 @@ pub(super) fn tool_status_style(status: ToolStatus) -> (Color, Color) {
     (accent, theme::palette().tool_block)
 }
 
-pub(super) fn format_duration(duration: std::time::Duration) -> String {
+pub(crate) fn format_duration(duration: std::time::Duration) -> String {
     let millis = duration.as_millis();
     if duration > std::time::Duration::ZERO && millis == 0 {
         "<1ms".to_string()
@@ -1442,6 +1423,6 @@ mod edit_row_tests {
     #[test]
     fn live_output_ignores_authorization_markers() {
         let text = "partial output\n[authorization] allow · high · x";
-        assert_eq!(last_live_output_line(text), Some("partial output"));
+        assert_eq!(console_tail(text), ["partial output"]);
     }
 }

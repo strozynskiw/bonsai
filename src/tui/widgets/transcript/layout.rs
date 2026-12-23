@@ -21,11 +21,8 @@
 //! - **Animated items**: items whose output depends on time — running tool
 //!   spinners and live durations, active serenity reasoning — carry the
 //!   current animation tick in their key unless reduced motion is active.
-//!   `permission_command` is deliberately NOT a key input:
-//!   it only alters items hosting a `Running` tool (`tool_waits_for_permission`
-//!   requires `Running`), and those are animated, hence tick-keyed, hence
-//!   refreshed next frame anyway. A test pins that finished tools render
-//!   identically with and without a pending permission.
+//!   Waiting for permission changes both the status and the number of
+//!   console rows, even with reduced motion or within a single tick.
 //!
 //! Global inputs — content width, presentation/accessibility modes, and theme
 //! generation — form a fingerprint; when any changes the whole cache drops
@@ -98,6 +95,7 @@ struct ItemKey {
     selected: ItemSelection,
     focused: bool,
     expanded: bool,
+    waiting: bool,
     reasoning_active: bool,
     /// The inline tool selection resolved against this item's group id, so
     /// moving the selection from group A to group B invalidates exactly A
@@ -586,6 +584,15 @@ fn item_key(
         selected: item_selection_state(app, index, width),
         focused: app.selection.transcript_focus == Some(index),
         expanded: execution_group_expanded_for_item(app, item),
+        waiting: pending_permission_command(app).is_some_and(|command| {
+            let waits =
+                |a: &ToolActivity| super::tool_card::tool_waits_for_permission(a, Some(command));
+            match item {
+                TranscriptItem::ToolActivity(a) => waits(a),
+                TranscriptItem::ExecutionGroup(group) => group.tools.iter().any(waits),
+                _ => false,
+            }
+        }),
         reasoning_active,
         group_tool_selected: group_tool_selection(app, item),
         animated_tick: (!app.modes.reduced_motion && item_is_animated(item, reasoning_active))
@@ -608,6 +615,7 @@ fn render_item(
             item,
             width,
             TranscriptRenderOptions {
+                project_root: &app.workspace.project_root,
                 selected: item_selection_state(app, index, width),
                 focused: app.selection.transcript_focus == Some(index),
                 active_group_tool_selection: app.selection.group_tool.as_ref(),

@@ -1,4 +1,5 @@
 pub mod bonsai;
+pub(crate) mod command;
 pub mod input;
 pub mod modal;
 pub mod plan;

@@ -4,6 +4,16 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Shorten display paths without changing the recorded identity of an edit.
+pub(crate) fn project_path<'a>(path: &'a str, root: &std::path::Path) -> &'a str {
+    std::path::Path::new(path)
+        .strip_prefix(root)
+        .ok()
+        .and_then(std::path::Path::to_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+}
+
 /// Keep the filename visible when different edits share a long prefix.
 pub(crate) fn path_suffix(path: &str, width: usize) -> String {
     if width == 0 {

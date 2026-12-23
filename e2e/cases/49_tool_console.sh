@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Follow a real foreground process through a scripted local provider.
+set -uo pipefail
+# shellcheck source=e2e/lib.sh
+source "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
+e2e_begin "49_tool_console: stream and inspect Bash output"
+
+mkdir -p "$E2E_HOME/grove/src"
+cd "$E2E_HOME/grove" || exit 1
+git init -q -b test/console
+requests="$E2E_EVIDENCE/requests.jsonl"
+ready="$E2E_HOME/url"
+PYTHONPATH="$E2E_LIB_DIR" python3 - "$ready" "$requests" <<'PY' &
+import json
+import sys
+from pathlib import Path
+from mock_batching_provider import BatchingServer, SCRIPT
+
+ready, requests = map(Path, sys.argv[1:])
+def run(cmd):
+    return [{"name":"bash","arguments":json.dumps({"command":cmd})}]
+Path("check.sh").write_text("""i=1
+while [ $i -le 80 ]; do
+  echo "test parser::case_$i ... ok"
+  i=$((i + 1))
+done
+echo 'Checking workspace dependencies'
+echo 'Compiling grove v0.2.1'
+echo 'Running integration tests'
+echo 'test cli::preserves_tabs ... ok'
+echo 'test cli::keeps_comments ... ok'
+sleep 0.4
+echo 'Waiting for smoke tests'
+while [ ! -f more ]; do sleep 0.1; done
+sleep 0.3
+echo 'test cli::smoke ... ok'
+while [ ! -f finish ]; do sleep 0.1; done
+echo 'All checks finished'
+""")
+SCRIPT.clear()
+SCRIPT.update({1:("",run("sh check.sh")),2:("Checks complete.",[])})
+with BatchingServer(("127.0.0.1", 0), requests) as server:
+    ready.write_text(f"http://127.0.0.1:{server.server_port}/v1")
+    server.serve_forever()
+PY
+E2E_HELPER_PID=$!
+for _ in {1..100}; do
+  [ -s "$ready" ] && break
+  sleep 0.05
+done
+[ -s "$ready" ] || { _fail "provider startup"; e2e_done; }
+E2E_PROVIDER_BASE_URL="$(<"$ready")"
+tui_start 120 32 || e2e_done
+tui_keys "/model openai-compatible:mock-model" Enter
+expect_meta "mock provider" "Coding · mock-model"
+tui_keys "/autonomy ask" Enter
+tui_keys "Run project checks" Enter
+expect "approval before execution" "╭Permission"
+tui_keys a
+expect "live output" "Waiting for smoke tests"
+expect "multiple lines" "test cli::preserves_tabs"
+forbid "bounded tail" "case_80"
+tui_keys "My draft"
+
+# Click a streamed row, rather than the header. Coordinates are one-based.
+row="$(tui_text | awk '/Waiting for smoke tests/ {print NR; exit}')"
+if [ -z "$row" ]; then
+  _fail "missing live output row"
+  touch more finish
+  e2e_done
+fi
+tx send-keys -t "$E2E_SESSION" -l $'\033[<0;10;'"$row"$'M\033[<0;10;'"$row"'m'
+expect "opens on output" "1 Results"
+expect "follows latest output" "test parser::case_80"
+forbid "initial rows scrolled off" "case_1 ..."
+tui_keys Home
+expect "follow paused" "paused"
+expect "first line" "case_1 ..."
+touch more
+tui_keys End
+expect "follows new lines" "test cli::smoke ... ok"
+tui_keys 2
+expect "command tab" "sh check.sh"
+tui_keys Tab
+expect "access tab" "authorization"
+tui_keys 4
+expect "retained output" "[authorization]"
+tui_keys 1
+expect "resume on results" "test cli::smoke ... ok"
+tui_keys Escape
+expect_input "draft intact" "My draft"
+touch finish
+expect "completed" "Checks complete."
+forbid "successful command collapses" "Waiting for smoke tests"
+tui_keys F9
+expect "Work preview" "Selected call"
+tui_keys Enter
+expect "open retained results" "1 Results"
+tui_keys Escape
+expect "return to Work" "Work · This session"
+tui_keys Escape
+expect_input "draft survives review" "My draft"
+e2e_done

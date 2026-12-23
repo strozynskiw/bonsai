@@ -51,7 +51,14 @@ pub(super) fn render_tool_detail_to_buffer(
     result: &str,
     scroll: u16,
 ) -> ratatui::buffer::Buffer {
-    render_tool_detail_with_arguments_to_buffer(area, r#"{"path":"src/main.rs"}"#, result, scroll)
+    render_tool_detail_activity_to_buffer(
+        area,
+        "read",
+        r#"{"path":"src/main.rs"}"#,
+        result,
+        crate::tui::event::ToolTab::Results,
+        scroll,
+    )
 }
 
 pub(super) fn render_tool_detail_with_arguments_to_buffer(
@@ -60,7 +67,14 @@ pub(super) fn render_tool_detail_with_arguments_to_buffer(
     result: &str,
     scroll: u16,
 ) -> ratatui::buffer::Buffer {
-    render_tool_detail_activity_to_buffer(area, "read", arguments, result, None, scroll)
+    render_tool_detail_activity_to_buffer(
+        area,
+        "read",
+        arguments,
+        result,
+        crate::tui::event::ToolTab::Command,
+        scroll,
+    )
 }
 
 pub(super) fn render_tool_detail_activity_to_buffer(
@@ -68,7 +82,7 @@ pub(super) fn render_tool_detail_activity_to_buffer(
     name: &str,
     arguments: &str,
     result: &str,
-    diff: Option<crate::diff::FileDiff>,
+    tab: crate::tui::event::ToolTab,
     scroll: u16,
 ) -> ratatui::buffer::Buffer {
     let backend = TestBackend::new(area.width, area.height);
@@ -84,11 +98,12 @@ pub(super) fn render_tool_detail_activity_to_buffer(
             tool_result: None,
             status: ToolStatus::Succeeded,
             result: Some(result.to_string()),
-            diff: diff.map(Box::new),
+            diff: None,
             started_at: now,
             finished_at: Some(now),
             timing: Default::default(),
         }));
+    app.modal_ui.tool_tab = tab;
     app.modal_ui.modal_scroll = scroll;
     terminal
         .draw(|frame| {

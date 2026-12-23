@@ -390,9 +390,9 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::PlainText { lines, .. } => Some(plain_text_max_scroll(modal, lines)),
         DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
         DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),
-        DetailModal::ToolDetail { tool_id } => app.tool_activity(tool_id).map(|activity| {
-            max_tool_detail_scroll(modal, activity, app.subagent_model_for(tool_id))
-        }),
+        DetailModal::ToolDetail { tool_id } => app
+            .tool_activity(tool_id)
+            .map(|activity| max_tool_detail_scroll(modal, activity, app)),
         DetailModal::DiffPreview { tool_id } => app
             .tool_activity(tool_id)
             .and_then(|activity| activity.diff.as_ref())

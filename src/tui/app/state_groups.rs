@@ -120,6 +120,8 @@ pub(crate) struct ModalUiState {
     pub(crate) last_patch: Option<crate::tui::inspect::Bookmark>,
     pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
     pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,
+    pub(crate) tool_tab: crate::tui::event::ToolTab,
+    pub(crate) tool_paused: bool,
     pub(crate) modal_scroll: u16,
     pub(crate) usage_offsets: [u16; crate::tui::event::UsageTab::ALL.len()],
     /// Active text selection inside the modal body. `None` when no selection

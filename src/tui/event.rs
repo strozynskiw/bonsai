@@ -1512,6 +1512,19 @@ pub enum ScrollAction {
     ScrollModal(i16),
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ToolTab {
+    #[default]
+    Results,
+    Command,
+    Access,
+    Raw,
+}
+
+impl ToolTab {
+    pub(crate) const ALL: [Self; 4] = [Self::Results, Self::Command, Self::Access, Self::Raw];
+}
+
 /// Actions handled by the transcript reducer.
 #[derive(Debug, Clone)]
 pub enum TranscriptAction {
@@ -1521,6 +1534,7 @@ pub enum TranscriptAction {
     FocusTranscriptLast,
     OpenFocusedDetail,
     OpenToolDetail(String),
+    SelectToolTab(ToolTab),
     /// Open the findings detail modal at the most-severe finding.
     OpenPlanFindings,
     /// Move between findings within the open findings modal (clamped).

@@ -2,6 +2,7 @@ use super::common::*;
 use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::context::*;
 use super::*;
+use crate::tui::{event::ToolTab, widgets::command};
 
 pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool_id: &str) {
     let Some(activity) = app.tool_activity(tool_id) else {
@@ -16,14 +17,14 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
 
     let title = format!("Tool: {}", activity.name);
     let body_width = area.width.saturating_sub(6) as usize;
-    let body_lines = tool_detail_lines(activity, app.subagent_model_for(tool_id), body_width);
+    let (header, body_lines) = tool_page(app, activity, body_width);
     let footer_lines = vec![tool_detail_footer(activity)];
     render_scrollable_modal(
         f,
         area,
         &title,
         ModalLines {
-            header: &[],
+            header: &header,
             body: &body_lines,
             footer: &footer_lines,
         },
@@ -299,7 +300,7 @@ pub(super) fn diff_lines(diff: &FileDiff) -> Vec<Line<'static>> {
 }
 
 fn single_file_diff_lines(diff: &FileDiff) -> Vec<Line<'static>> {
-    let mut lines = vec![transcript::diff_header_line(diff)];
+    let mut lines = vec![transcript::diff_header_line(diff, &diff.path)];
     if let Some(old_size) = diff.old_size {
         lines.push(kv(
             "size",
@@ -324,66 +325,192 @@ fn single_file_diff_lines(diff: &FileDiff) -> Vec<Line<'static>> {
     lines
 }
 
+fn tool_page(
+    app: &AppState,
+    activity: &ToolActivity,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let tab = app.modal_ui.tool_tab;
+    let labels = if width >= 40 {
+        ["1 Results", "2 Command", "3 Access", "4 Raw"]
+    } else {
+        ["1 Out", "2 Cmd", "3 Auth", "4 Raw"]
+    };
+    let mut tabs = Vec::new();
+    for (index, label) in labels.into_iter().enumerate() {
+        let active = ToolTab::ALL[index] == tab;
+        if index > 0 {
+            tabs.push(Span::raw(if width >= 40 { "   " } else { " " }));
+        }
+        tabs.push(Span::styled(
+            label,
+            if active {
+                theme::label(theme::palette().tool).add_modifier(Modifier::UNDERLINED)
+            } else {
+                theme::muted()
+            },
+        ));
+    }
+    let status = activity
+        .failure_label()
+        .unwrap_or_else(|| activity.status.label().into());
+    let mut info = vec![
+        Span::styled(status, theme::label(tool_status_color(activity.status))),
+        Span::styled(
+            format!("  {}", transcript::format_duration(activity.duration())),
+            theme::muted(),
+        ),
+    ];
+    if activity.name == "bash" && activity.status == ToolStatus::Running && tab == ToolTab::Results
+    {
+        info.push(Span::styled(
+            if app.modal_ui.tool_paused {
+                "  paused · End follow"
+            } else {
+                "  live"
+            },
+            theme::label(theme::palette().todo),
+        ));
+    }
+    if activity.name == "bash"
+        && tab == ToolTab::Results
+        && let Some(cmd) = command::command(activity)
+    {
+        let used: usize = info.iter().map(Span::width).sum();
+        let room = width.saturating_sub(used + 4);
+        if room >= 8 {
+            let cmd = crate::tui::widgets::text::excerpt(&cmd.replace(['\n', '\t'], " "), 0, room);
+            info.push(Span::styled(
+                format!("  $ {cmd}"),
+                theme::body(theme::palette().todo),
+            ));
+        }
+    }
+    let header = vec![Line::from(info), Line::from(tabs)];
+    let body = match tab {
+        ToolTab::Results => tool_detail_lines(
+            activity,
+            app.subagent_model_for(&activity.id),
+            width,
+            &app.workspace.project_root,
+        ),
+        ToolTab::Command => command_lines(activity),
+        ToolTab::Access => access_lines(activity),
+        ToolTab::Raw => {
+            let raw = command::clean(activity.result.as_deref().unwrap_or_default());
+            if raw.is_empty() {
+                vec![Line::from("(empty result)")]
+            } else {
+                raw.split('\n').map(|s| Line::from(s.to_owned())).collect()
+            }
+        }
+    };
+    (header, body)
+}
+
+fn command_lines(activity: &ToolActivity) -> Vec<Line<'static>> {
+    if activity.name == "bash"
+        && let Some(cmd) = command::command(activity)
+    {
+        let mut lines = vec![section_header("command")];
+        lines.extend(
+            cmd.split('\n')
+                .map(|s| Line::styled(s.to_owned(), theme::body(theme::palette().text))),
+        );
+        if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&activity.arguments) {
+            map.remove("command");
+            if !map.is_empty() {
+                lines.extend(generic_tool_argument_lines(&command::clean(
+                    &serde_json::Value::Object(map).to_string(),
+                )));
+            }
+        }
+        return lines;
+    }
+    let mut lines = vec![section_header("arguments")];
+    if activity.name == "apply_patch" {
+        lines.extend(apply_patch_argument_lines(&activity.arguments));
+    } else {
+        lines.extend(tool_argument_lines(activity));
+    }
+    lines
+}
+
+pub(super) fn access_lines(activity: &ToolActivity) -> Vec<Line<'static>> {
+    let raw = command::clean(activity.result.as_deref().unwrap_or_default());
+    let (authorization, _) = split_authorization_result(&raw);
+    let mut lines = vec![section_header("authorization")];
+    if authorization.is_empty() {
+        lines.push(Line::styled("No decision recorded", theme::muted()));
+    } else {
+        lines.extend(authorization_section_lines(&authorization));
+    }
+    lines.push(Line::default());
+    lines.push(kv("call", &activity.id, theme::palette().text));
+    if let Some(crate::protocol::ToolResultContent::Command {
+        exit_code,
+        timed_out,
+        stdout,
+        stderr,
+        ..
+    }) = activity.tool_result.as_ref().map(|r| &r.content)
+    {
+        if let Some(code) = exit_code {
+            lines.push(kv("exit", &code.to_string(), theme::palette().text));
+        }
+        if *timed_out {
+            lines.push(Line::from("Timed out"));
+        }
+        lines.push(Line::styled(
+            format!(
+                "Retained   stdout {} B   stderr {} B",
+                stdout.len(),
+                stderr.len()
+            ),
+            theme::muted(),
+        ));
+    }
+    lines
+}
+
 pub(super) fn tool_detail_lines(
     activity: &ToolActivity,
     subagent_model: Option<&str>,
     body_width: usize,
+    root: &std::path::Path,
 ) -> Vec<Line<'static>> {
-    // Authorization decisions stream into the same result string as tool
-    // output (see merge_authorization_output); pull them out first so approval
-    // context and tool output land in separate sections instead of one blob.
-    let (authorization, result_body) = match activity.result.as_deref() {
-        Some(result) => {
-            let (authorization, body) = split_authorization_result(result);
-            (authorization, Some(body))
-        }
-        None => (Vec::new(), None),
-    };
-
-    let mut lines = vec![Line::from(vec![
-        Span::styled(
-            format!("{} ", activity.status.label()),
-            theme::body(tool_status_color(activity.status)).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("· {}", format_duration(activity.duration())),
-            theme::body(theme::palette().text),
-        ),
-        Span::styled(format!(" · {}", activity.id), theme::dim()),
-    ])];
-
-    // The model of the subagent run an `agent` call launched (its override or
-    // the inherited model) — the parent turn's model would be the same for
-    // every call in the turn and belongs in the usage view, not here.
+    let result_body = activity
+        .result
+        .as_deref()
+        .map(|raw| split_authorization_result(&command::clean(raw)).1);
+    let mut lines = Vec::new();
     if let Some(model) = subagent_model {
         lines.push(kv("model", model, theme::palette().text));
     }
-
-    append_tool_diff(&mut lines, activity);
-
-    // A file mutation's payload is the diff above; repeating it as a quoted,
-    // truncated argument preview only adds noise.
-    let args = if activity.diff.is_some()
-        && matches!(activity.name.as_str(), "write" | "edit" | "apply_patch")
-    {
-        Vec::new()
-    } else if activity.name == "apply_patch" {
-        apply_patch_argument_lines(&activity.arguments)
-    } else {
-        tool_argument_lines(activity)
-    };
-    if !args.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(section_header("arguments"));
-        lines.extend(args);
+    append_tool_diff(&mut lines, activity, root);
+    if activity.name == "bash" {
+        let retained = result_body.as_deref().unwrap_or_default();
+        let body = if activity.status == ToolStatus::Running {
+            retained
+        } else {
+            command::output(retained, activity.status == ToolStatus::Failed)
+        };
+        if !body.trim().is_empty() {
+            return command::results(
+                &command::command(activity).unwrap_or_default(),
+                body,
+                usize::MAX,
+            );
+        }
+        return vec![Line::styled(
+            if activity.status == ToolStatus::Running {
+                "Waiting for output…"
+            } else {
+                "(empty result)"
+            },
+            theme::muted(),
+        )];
     }
-
-    if !authorization.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(section_header("authorization"));
-        lines.extend(authorization_section_lines(&authorization));
-    }
-
     // The post-edit excerpt restates the diff above for the model's benefit;
     // the reader already has the diff.
     let result_body = result_body.map(|body| match activity.diff {
@@ -392,6 +519,30 @@ pub(super) fn tool_detail_lines(
             .map_or(body.clone(), |(head, _)| head.trim_end().to_string()),
         None => body,
     });
+    if activity.accepted_edit() {
+        if let Some(note) = crate::tui::inspect::change_note(activity) {
+            lines.push(Line::from(""));
+            lines.push(kv("Why", &note, theme::palette().text));
+        }
+        // Raw retains the receipt. Only omit the exact two-line edit
+        // confirmation when both the path and counts are already on screen.
+        if activity.name == "edit"
+            && let Some(diff) = activity.diff.as_deref()
+            && let Some(body) = result_body.as_deref()
+            && diff.file_count() == 1
+            && ["edited", "created", "overwritten", "emptied"]
+                .iter()
+                .any(|action| {
+                    body.trim()
+                        == format!(
+                            "File {action} successfully: {}\nLines added: {}, Lines removed: {}",
+                            diff.path, diff.added_lines, diff.removed_lines
+                        )
+                })
+        {
+            return lines;
+        }
+    }
     lines.push(Line::from(""));
     lines.extend(tool_result_section_lines(
         activity,
@@ -401,31 +552,37 @@ pub(super) fn tool_detail_lines(
     lines
 }
 
-fn append_tool_diff(lines: &mut Vec<Line<'static>>, activity: &ToolActivity) {
+fn append_tool_diff(
+    lines: &mut Vec<Line<'static>>,
+    activity: &ToolActivity,
+    root: &std::path::Path,
+) {
     if let Some(diff) = &activity.diff {
-        let stats = diff.stats();
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("▎ ", theme::body(theme::palette().tool)),
-            Span::styled("changes", theme::label(theme::palette().tool)),
-            Span::styled(
-                format!("  {}", plural_count(diff.file_count(), "file")),
-                theme::dim(),
-            ),
-            Span::styled(
-                format!("  +{}", stats.added),
-                theme::body(theme::palette().added),
-            ),
-            Span::styled(
-                format!(" -{}", stats.removed),
-                theme::body(theme::palette().removed),
-            ),
-        ]));
+        if diff.file_count() > 1 {
+            let stats = diff.stats();
+            lines.push(Line::from(vec![
+                Span::styled("▎ ", theme::body(theme::palette().tool)),
+                Span::styled("changes", theme::label(theme::palette().tool)),
+                Span::styled(
+                    format!("  {}", plural_count(diff.file_count(), "file")),
+                    theme::dim(),
+                ),
+                Span::styled(
+                    format!("  +{}", stats.added),
+                    theme::body(theme::palette().added),
+                ),
+                Span::styled(
+                    format!(" -{}", stats.removed),
+                    theme::body(theme::palette().removed),
+                ),
+            ]));
+        }
         for (index, file) in diff.files().enumerate() {
             if index > 0 {
                 lines.push(Line::from(""));
             }
-            lines.push(transcript::diff_header_line(file));
+            let path = crate::tui::widgets::text::project_path(&file.path, root);
+            lines.push(transcript::diff_header_line(file, path));
             lines.extend(transcript::diff_lines(file, TOOL_DETAIL_DIFF_MAX_ROWS));
         }
     }
@@ -529,18 +686,10 @@ fn authorization_entry_lines(entry: &str) -> Vec<Line<'static>> {
     lines
 }
 
-pub(super) fn max_tool_detail_scroll(
-    area: Rect,
-    activity: &ToolActivity,
-    subagent_model: Option<&str>,
-) -> u16 {
-    let body_lines = tool_detail_lines(
-        activity,
-        subagent_model,
-        area.width.saturating_sub(6) as usize,
-    );
+pub(super) fn max_tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppState) -> u16 {
+    let (header, body_lines) = tool_page(app, activity, area.width.saturating_sub(6) as usize);
     let footer_lines = vec![tool_detail_footer(activity)];
-    scrollable_modal_max_scroll(area, &[], &footer_lines, &body_lines)
+    scrollable_modal_max_scroll(area, &header, &footer_lines, &body_lines)
 }
 
 pub(super) fn tool_argument_lines(activity: &ToolActivity) -> Vec<Line<'static>> {
@@ -1203,16 +1352,5 @@ pub(super) fn tool_status_color(status: ToolStatus) -> ratatui::style::Color {
         ToolStatus::Running => theme::palette().todo,
         ToolStatus::Succeeded => theme::palette().success,
         ToolStatus::Failed | ToolStatus::Interrupted => theme::palette().error,
-    }
-}
-
-pub(super) fn format_duration(duration: std::time::Duration) -> String {
-    let millis = duration.as_millis();
-    if duration > std::time::Duration::ZERO && millis == 0 {
-        "<1ms".to_string()
-    } else if millis < 1_000 {
-        format!("{millis}ms")
-    } else {
-        format!("{:.1}s", millis as f64 / 1_000.0)
     }
 }

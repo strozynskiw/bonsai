@@ -5,7 +5,7 @@ use crate::tui::{
     app::AppState,
     theme, view,
     widgets::{
-        input,
+        command, input,
         text::{path_suffix, wrap_text},
     },
 };
@@ -46,6 +46,8 @@ fn geometry(state: &Inspection, area: Rect, app: &AppState) -> Geometry {
     let split = patch && side && state.split;
     let width = if split {
         area.width / 2
+    } else if side && state.page.view == View::Work {
+        area.width - (area.width.saturating_mul(2) / 5).clamp(40, 76)
     } else if side {
         area.width - 40
     } else {
@@ -188,6 +190,12 @@ fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
     };
     let doc = &state.data.docs[hit.doc];
     let p = theme::palette();
+    let shell = if state.page.view == View::Work && matches!(doc.kind, Kind::Result | Kind::Failure)
+    {
+        doc.title.strip_prefix("$ ")
+    } else {
+        None
+    };
     let (label, color) = match doc.kind {
         Kind::Task => ("Task", p.todo),
         Kind::Job => ("Job", p.tool),
@@ -196,8 +204,8 @@ fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
         Kind::Workspace => ("Git", p.path),
         Kind::Patch => ("Edit", p.path),
         Kind::Report => ("Report", p.assistant),
-        Kind::Failure => ("Tool", p.error),
-        Kind::Result => ("Tool", p.tool),
+        Kind::Failure => (shell.map_or("Tool", command::action), p.error),
+        Kind::Result => (shell.map_or("Tool", command::action), p.tool),
         Kind::Message => ("Chat", p.user),
     };
     let find = state.page.view == View::Find;
@@ -249,7 +257,7 @@ fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
         let name = if doc.kind == Kind::Patch {
             path_suffix(&doc.title, budget)
         } else {
-            excerpt(&doc.title, 0, budget)
+            excerpt(shell.unwrap_or(&doc.title), 0, budget)
         };
         spans.push(Span::styled(name, style));
     }
@@ -360,6 +368,10 @@ fn title(state: &Inspection, width: usize) -> String {
         View::Work => "Work · This session".to_owned(),
         View::Find => "Find · This session".to_owned(),
         View::Files => "Code first · Recorded edits".to_owned(),
+        View::Ask(_) if let Some(intent) = state.page.intent => match intent {
+            super::ReviewIntent::Ask => "Ask Bonsai · Nothing sent".to_owned(),
+            super::ReviewIntent::Fix => "Request a fix · Nothing sent".to_owned(),
+        },
         View::Ask(_) => "Question preview · Nothing sent".to_owned(),
         View::Why(_) => "Code first · Why this change?".to_owned(),
         View::Read(i) => {
@@ -446,6 +458,17 @@ fn metadata(state: &Inspection, width: usize, split: bool) -> String {
             } else {
                 format!("Line {pos}/{len}   {}", doc.summary)
             }
+        }
+        View::Ask(_) if let Some(intent) = page.intent => {
+            let prefix = match intent {
+                super::ReviewIntent::Ask => "Ask  ",
+                super::ReviewIntent::Fix => "Fix  ",
+            };
+            let field = crate::tui::widgets::text::filter_field(
+                page.filter.parts(),
+                width.saturating_sub(prefix.len()),
+            );
+            format!("{prefix}{field}")
         }
         View::Ask(_) => "A new turn may cost money.".into(),
         View::Why(id) => state.data.docs[id].title.clone(),
@@ -544,6 +567,22 @@ fn main_panel(f: &mut Frame, state: &Inspection, area: Rect, side: Option<bool>,
     } else {
         Line::default()
     };
+    let notice = if !updated && let Some(intent) = state.page.intent {
+        let prompt = match intent {
+            super::ReviewIntent::Ask => "Type a question about this change",
+            super::ReviewIntent::Fix => "Describe the fix you want",
+        };
+        Line::styled(
+            if state.page.filter.text.is_empty() {
+                prompt
+            } else {
+                "Review the draft in chat before sending"
+            },
+            theme::muted(),
+        )
+    } else {
+        notice
+    };
     let mut lines = vec![
         Line::styled(
             excerpt(&meta, 0, width),
@@ -567,6 +606,22 @@ fn main_panel(f: &mut Frame, state: &Inspection, area: Rect, side: Option<bool>,
     } else {
         for i in visible {
             lines.push(match state.page.view {
+                View::Ask(_) if state.page.intent.is_some() => {
+                    let text = state.page.question.lines().nth(i).unwrap_or_default();
+                    let p = theme::palette();
+                    let style = if text.starts_with("> ") {
+                        theme::label(p.todo)
+                    } else if i == 0 {
+                        theme::label(p.path)
+                    } else if text.starts_with("  + ") {
+                        theme::body(p.added)
+                    } else if text.starts_with("  - ") {
+                        theme::body(p.removed)
+                    } else {
+                        theme::body(p.text)
+                    };
+                    Line::styled(excerpt(text, 0, width), style)
+                }
                 View::Ask(_) => Line::from(vec![
                     marker(i == state.page.cursor),
                     Span::raw(excerpt(
@@ -599,6 +654,40 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
                 Line::from("Esc returns to recorded work."),
             ],
         )
+    } else if state.page.view == View::Work
+        && matches!(doc.kind, Kind::Result | Kind::Failure)
+        && let Some(cmd) = doc.title.strip_prefix("$ ")
+        && let Some(hit) = state.target(state.page.cursor)
+    {
+        let width = area.width.saturating_sub(4) as usize;
+        let info = state.data.totals.get(&hit.doc).unwrap_or(&doc.summary);
+        let mut lines = vec![
+            Line::styled(
+                info.clone(),
+                theme::label(if doc.kind == Kind::Failure {
+                    p.error
+                } else {
+                    p.tool
+                }),
+            ),
+            Line::styled(excerpt(&doc.title, 0, width * 3), theme::body(p.todo)),
+            Line::default(),
+        ];
+        let retained = doc
+            .rows
+            .iter()
+            .take(usize::from(area.height) + 8)
+            .map(|r| r.text.as_str())
+            .filter(|s| !s.starts_with("[authorization]"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = command::output(&retained, doc.kind == Kind::Failure);
+        if body.is_empty() {
+            lines.push(Line::styled("No output retained.", theme::muted()));
+        } else {
+            lines.extend(command::results(cmd, body, area.height as usize));
+        }
+        ("Selected call", lines)
     } else if state.patch() {
         ("Why this change?", explanation(state))
     } else {
@@ -687,6 +776,15 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
 }
 
 fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
+    if state.page.intent.is_some() {
+        return if !super::can_insert(app) {
+            "Esc back  ^Y copy  Draft protected"
+        } else if width < 68 {
+            "Enter draft  Tab Ask/Fix  Esc back"
+        } else {
+            "Enter draft in chat  Tab switch Ask/Fix  Ctrl+Y copy  Esc back"
+        };
+    }
     if let View::Read(doc) = state.page.view {
         if state.data.docs[doc].kind == Kind::Job {
             return "Esc back  Home details  End latest";
@@ -705,6 +803,9 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
             return "Esc back  o output  ↑↓ move  ←→ pan";
         }
     }
+    if state.patch() && !state.can_comment() {
+        return "Esc back  f files  w why";
+    }
     if width < 68 {
         return match state.page.view {
             View::Find if width >= 48 => "Esc  ←→ edit  Enter open  F5 refresh  ^U clear",
@@ -717,8 +818,12 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
                 "Esc patch  ↑↓ scroll"
             }
             View::Why(_) => "Esc patch  q question  s request",
-            View::Read(_) if state.patch() && width < 56 => "Esc back  [] hunk  f files  w why",
-            View::Read(_) if state.patch() => "Esc back  [] hunk  f files  w why  ←→ pan  c copy",
+            View::Read(_) if state.patch() && width < 56 => {
+                "a Ask  r Fix  w why  f files  Esc back"
+            }
+            View::Read(_) if state.patch() => {
+                "a Ask  r Fix  w why  [] hunk  f files  c copy  Esc back"
+            }
             View::Read(_) => "Esc back  ↑↓ line  ←→ pan  c copy",
         };
     }
@@ -734,13 +839,13 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
         View::Why(_) => "Esc patch   q prepare question   s request   ↑↓ scroll",
         View::Read(_) if state.patch() && width >= 104 && !app.modes.screen_reader_mode => {
             if state.split {
-                "Esc back  [ ] hunk  f files  v unified  Tab side  w why  ↑↓ row  ←→ pan  c copy"
+                "a Ask  r Fix  Enter comment  v unified  Tab side  w why  [] hunk  f files  ←→ pan  c copy  Esc back"
             } else {
-                "Esc back   [ ] hunk   f files   v split   w why   ↑↓ line   ←→ pan   c copy"
+                "a Ask  r Fix  Enter comment  v split  w why  [] hunk  f files  ↑↓ line  ←→ pan  c copy  Esc back"
             }
         }
         View::Read(_) if state.patch() => {
-            "Esc back   [ ] hunk   f files   w why   ↑↓ line   ←→ pan   c copy"
+            "a Ask  r Fix  w why  [] hunk  f files  ←→ pan  c copy  Esc back"
         }
         View::Read(_) => "Esc back   ↑↓ line   ←→ pan   c copy",
     }

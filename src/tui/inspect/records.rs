@@ -111,7 +111,13 @@ impl Document {
         }
     }
 
-    fn patch(diff: &FileDiff, request: Option<usize>, tool: &ToolActivity, edit: usize) -> Self {
+    fn patch(
+        diff: &FileDiff,
+        root: &std::path::Path,
+        request: Option<usize>,
+        tool: &ToolActivity,
+        edit: usize,
+    ) -> Self {
         let mut rows = Vec::new();
         let mut hunks = Vec::new();
         for hunk in &diff.hunks {
@@ -148,7 +154,7 @@ impl Document {
             pairs,
             pair_for_line,
             kind: Kind::Patch,
-            title: single_line(&diff.path),
+            title: single_line(crate::tui::widgets::text::project_path(&diff.path, root)),
             compact: Some(format!(
                 "#{edit} +{} -{}{}",
                 diff.added_lines,
@@ -257,7 +263,6 @@ pub(super) struct Catalog {
     pub totals: BTreeMap<usize, String>,
     pub comparisons: BTreeMap<usize, super::checks::Comparison>,
     pub check_outputs: BTreeMap<usize, usize>,
-    pub failures: Vec<usize>,
     pub workspace: Option<usize>,
     pub edits: BTreeMap<usize, super::EditId>,
 }
@@ -284,11 +289,6 @@ impl Catalog {
         let mut results = Vec::new();
         let mut checks = Vec::new();
         let mut commands = BTreeMap::new();
-        let sidebar_failures: Vec<_> = app
-            .transcript
-            .failure_tools()
-            .map(|(tool, _, _)| tool)
-            .collect();
         let mut edit = 0;
         let mut seen = std::collections::HashSet::new();
         for item in app.transcript.as_slice() {
@@ -367,9 +367,13 @@ impl Catalog {
                             .entry(file.path.clone())
                             .or_default()
                             .push(catalog.docs.len());
-                        catalog
-                            .docs
-                            .push(Document::patch(file, request, tool, edit));
+                        catalog.docs.push(Document::patch(
+                            file,
+                            &app.workspace.project_root,
+                            request,
+                            tool,
+                            edit,
+                        ));
                     }
                 }
                 let failed = matches!(tool.status, ToolStatus::Failed | ToolStatus::Interrupted);
@@ -404,6 +408,16 @@ impl Catalog {
                         && let Some(command) = args.get("command").and_then(|v| v.as_str())
                     {
                         doc.title = format!("$ {}", single_line(command));
+                        let elapsed =
+                            crate::tui::widgets::transcript::format_duration(tool.duration());
+                        let label = if tool.status == ToolStatus::Succeeded
+                            && matches!(status.as_str(), "exit 0" | "succeeded")
+                        {
+                            format!("✓ {elapsed}")
+                        } else {
+                            format!("{status} · {elapsed}")
+                        };
+                        catalog.totals.insert(catalog.docs.len(), label);
                         if !tool.id.is_empty() {
                             // Multiple candidates with the same wire ID must never
                             // send a check to an unrelated invocation.
@@ -412,18 +426,11 @@ impl Catalog {
                                 .and_modify(|entry| *entry = None)
                                 .or_insert(Some((catalog.docs.len(), command.to_string())));
                         }
-                        if sidebar_failures
-                            .iter()
-                            .any(|entry| std::ptr::eq(*entry, tool))
-                        {
-                            catalog.failures.push(catalog.docs.len());
-                        }
                     }
                     catalog.docs.push(doc);
                 }
             }
         }
-        catalog.failures.reverse();
         for (path, edits) in &catalog.files {
             if let Some(&doc) = edits.last() {
                 catalog.work.push(doc);

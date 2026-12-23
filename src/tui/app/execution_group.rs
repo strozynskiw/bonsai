@@ -188,7 +188,14 @@ impl AppState {
     }
 
     pub(crate) fn execution_group_is_expanded(&self, group_id: u64) -> bool {
-        !self.modes.serenity_mode || self.stream.expanded_execution_groups.contains(&group_id)
+        if self.modes.serenity_mode {
+            self.stream.expanded_execution_groups.contains(&group_id)
+        } else {
+            self.selection
+                .group_tool
+                .as_ref()
+                .is_some_and(|s| s.group_id == group_id)
+        }
     }
 
     pub(crate) fn toggle_execution_group_expansion(&mut self, group_id: u64) {

@@ -17,6 +17,7 @@ const QUEUED_CANCEL_LABEL: &str = "Del";
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TranscriptRenderOptions<'a> {
+    project_root: &'a std::path::Path,
     selected: ItemSelection,
     focused: bool,
     active_group_tool_selection: Option<&'a InlineToolSelection>,
@@ -51,6 +52,7 @@ pub(super) fn serenity_reasoning_is_active(
 
 mod common;
 mod diff_card;
+mod edit_card;
 mod hit_test;
 mod layout;
 mod markdown;
@@ -69,8 +71,8 @@ use common::*;
 use layout::resolved_scroll;
 use message::*;
 use selection::item_selection_state;
-pub(crate) use tool_card::patch_target_paths;
 use tool_card::pending_permission_command;
+pub(crate) use tool_card::{compact_call, format_duration, patch_target_paths};
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     let content_width = area.width.saturating_sub(4).max(20) as usize;

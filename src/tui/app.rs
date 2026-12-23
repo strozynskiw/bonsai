@@ -426,7 +426,9 @@ impl AppState {
         use crate::tui::event::{DetailModal, PromptFamily};
         let interrupt = PromptFamily::of_modal(&kind).is_some()
             || matches!(kind, ModalKind::Detail(DetailModal::QuestionPrompt { .. }));
-        if interrupt {
+        let inspect_call = matches!(kind, ModalKind::Detail(DetailModal::ToolDetail { .. }))
+            && matches!(self.modal, Some(ModalKind::Detail(DetailModal::Inspect(_))));
+        if interrupt || inspect_call {
             if let Some(ModalKind::Detail(DetailModal::Inspect(state))) = self.modal.take() {
                 self.modal_ui.suspended_inspection = Some(state);
             }
@@ -444,6 +446,8 @@ impl AppState {
         self.modal_ui.picker_parent = None;
         self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
+        self.modal_ui.tool_tab = Default::default();
+        self.modal_ui.tool_paused = false;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_body_rect.set(None);
         self.modal_ui.modal_selection = None;

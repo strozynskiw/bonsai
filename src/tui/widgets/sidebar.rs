@@ -25,7 +25,6 @@ fn has_facts(app: &AppState) -> bool {
         || !app.queue.queued_inputs.is_empty()
         || app.background_tasks.iter().any(|t| !t.status.is_finished())
         || !app.transcript.changed_files().is_empty()
-        || !app.transcript.recent_failures().is_empty()
 }
 
 pub(crate) fn has_content(app: &AppState) -> bool {
@@ -364,16 +363,9 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
         .filter(|task| !task.status.is_finished())
         .count();
     let queued = app.queue.queued_inputs.len();
-    let failures = app.transcript.recent_failures();
     let check = reported_check(app);
     let offer_draft = !app.task_state.is_busy() && next_task(app).is_some();
-    if changed.is_empty()
-        && running == 0
-        && queued == 0
-        && failures.is_empty()
-        && check.is_none()
-        && !offer_draft
-    {
+    if changed.is_empty() && running == 0 && queued == 0 && check.is_none() && !offer_draft {
         return Vec::new();
     }
 
@@ -405,13 +397,10 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
         ));
         let cwd = &app.workspace.project_root;
         for (i, (path, (added, removed))) in changed.iter().take(5).enumerate() {
-            let shown = std::path::Path::new(path)
-                .strip_prefix(cwd)
-                .ok()
-                .map_or_else(|| path.clone(), |p| p.display().to_string());
+            let shown = super::text::project_path(path, cwd);
             let stats = format!(" +{added} -{removed}");
             let room = width.saturating_sub(stats.len() + 1);
-            let name = path_suffix(&shown, room);
+            let name = path_suffix(shown, room);
             lines.push((
                 Line::from(vec![
                     Span::styled(
@@ -445,20 +434,6 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<(Line<'static>, Start
             heading(&format!("Queued · {queued}")),
             Start::Section(Section::Queue),
         ));
-    }
-    if !failures.is_empty() {
-        lines.push((heading("Recent failures"), Start::Section(Section::Results)));
-        for (i, (command, label)) in failures.iter().enumerate() {
-            let room = width.saturating_sub(label.len() + 2);
-            let name = super::modal::truncate_ascii(command, room);
-            lines.push((
-                Line::from(vec![
-                    Span::styled(format!("{label}  "), theme::label(theme::palette().error)),
-                    Span::raw(name),
-                ]),
-                Start::Failure(i),
-            ));
-        }
     }
     if let Some(summary) = check {
         lines.push((heading("Last run"), Start::Section(Section::Checks)));

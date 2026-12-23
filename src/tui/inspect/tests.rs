@@ -78,8 +78,8 @@ fn work_counts_accepted_operations_only_and_lists_each_file_once() {
 }
 
 #[test]
-fn sidebar_failure_opens_the_same_invocation_after_a_reused_id() {
-    let mut app = session();
+fn failures_stay_in_work_without_creating_a_sidebar() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     for (id, command, status) in [
         ("other", "correct", ToolStatus::Interrupted),
         ("reused", "obsolete", ToolStatus::Interrupted),
@@ -94,9 +94,16 @@ fn sidebar_failure_opens_the_same_invocation_after_a_reused_id() {
         tool.status = status;
         app.transcript.push(TranscriptItem::ToolActivity(tool));
     }
-    assert_eq!(app.transcript.recent_failures()[0].0, "correct");
-    let state = Inspection::new(&app, Start::Failure(0), None);
-    assert_eq!(state.current().unwrap().title, "$ correct");
+    assert!(!crate::tui::widgets::sidebar::has_content(&app));
+    let state = Inspection::new(&app, Start::Section(Section::Results), None);
+    assert_eq!(state.current().unwrap().title, "$ obsolete");
+    assert!(
+        state
+            .data
+            .work
+            .iter()
+            .any(|&i| state.data.docs[i].title == "$ correct")
+    );
 }
 
 #[test]
@@ -768,6 +775,42 @@ fn type_filter(app: &mut AppState, text: &str) {
     for ch in text.chars() {
         key(app, KeyCode::Char(ch));
     }
+}
+
+#[test]
+fn enter_comments_on_the_exact_diff_line_and_tab_preserves_text() {
+    let mut app = session();
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(inspection(&app).page.intent, Some(ReviewIntent::Ask));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.input().is_empty());
+    type_filter(&mut app, "Keep tabs 👩‍💻");
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(inspection(&app).page.intent, Some(ReviewIntent::Fix));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.modal.is_none());
+    assert!(app.input().contains("Keep tabs") && app.input().contains("old line 1"));
+    assert!(app.input().contains("> - old") && app.input().contains("src/parser.rs"));
+    assert!(app.input().contains("```diff"));
+    app.composer.insert_text("!");
+    assert!(app.input().contains("Keep tabs 👩‍💻!\n\n"));
+    assert_eq!(app.transcript.len(), 2);
+}
+
+#[test]
+fn comment_never_overwrites_a_draft_or_turns_typing_into_shortcuts() {
+    let mut app = session();
+    app.composer.insert_text("original");
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Char('r'));
+    type_filter(&mut app, "ciwq");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(inspection(&app).page.filter.text, "ciwq");
+    assert_eq!(app.input(), "original");
+    key(&mut app, KeyCode::Esc);
+    assert!(inspection(&app).patch());
 }
 
 #[test]

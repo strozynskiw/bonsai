@@ -36,16 +36,25 @@ pub(super) fn render_transcript_item(
         }
         TranscriptItem::AssistantMessage { text } => assistant_card(text, width, options),
         TranscriptItem::ReasoningSummary { text } => reasoning_summary_card(text, width, options),
-        TranscriptItem::ToolActivity(activity) => render_tool_activity(
-            activity,
-            width,
-            options.selected,
-            options.focused,
-            options.permission_command,
-            options.tick,
-        ),
+        TranscriptItem::ToolActivity(activity) => render_tool_activity(activity, width, options),
         TranscriptItem::ExecutionGroup(group) => render_execution_group(group, width, options),
         TranscriptItem::CommandOutput { kind, text } => {
+            // Keep the full audit notice in the recorded block and linear view.
+            if matches!(kind, CommandOutputKind::Status)
+                && [
+                    "⚠ Sandbox escape approved (",
+                    "⚠ Command and sandbox escape approved (",
+                    "⚠ Network only, filesystem confined approved (",
+                ]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+                && let Some((notice, _)) = text.split_once("): ")
+            {
+                return vec![Line::styled(
+                    format!("  {notice})"),
+                    theme::body(palette.todo),
+                )];
+            }
             let (title, accent, bg) = command_card_style(kind);
             card(title, text, accent, bg)
         }

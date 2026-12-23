@@ -171,6 +171,13 @@ forbid_input "filter paste stays out of the composer" "ASCII spaces"
 tui_keys "/changes" Enter
 expect "changes is local" "Code first"
 expect "reopen same line" "Line 3/5"
+tui_keys Enter
+expect "enter asks about the selected line" "Ask Bonsai"
+tui_keys "Why not use trim()?" Tab
+expect "tab switches to a fix" "Request a fix"
+expect "switching preserves the comment" "Why not use trim()?"
+tui_keys Escape
+expect "cancel returns to the selected line" "Line 3/5"
 tui_keys w q
 expect "prepare a question with an empty composer" "i insert draft"
 tx resize-window -t "$E2E_SESSION" -x 40 -y 10

@@ -21,7 +21,7 @@ moves the status to the header and pauses input until the composer fits.
 - **Chat** uses the full width for the transcript.
 - **Agent** can show a sidebar starting at 104 columns. After the welcome
   screen, the transcript expands when there is no work to show. The sidebar
-  brings together tasks, recorded file changes, recent command failures,
+  brings together tasks, recorded file changes,
   active background jobs and queued messages. A check summary comes from
   the last verification report and disappears when the transcript changes.
 - **Plan** shows the canvas beside chat. Below 96 columns the two share a
@@ -65,7 +65,7 @@ show up to two changed lines in the transcript.
 - `F9` or `/work` opens tasks, recorded files, verification checks, results,
   background jobs and queued messages. `Tab` and `Shift+Tab` move between
   populated sections. Select a row with the arrow keys and press Enter to
-  inspect it. Clicking a sidebar file or failed command opens that record.
+  inspect it. Click a sidebar file to review its patch. Failed commands stay in Work under Results.
   `f` filters recorded edits by path, newest first within each file. Work
   counts each path once and totals its recorded changes across operations.
 - In Work, press `g` for a separate, read-only Git snapshot. Press `g` again
@@ -94,6 +94,13 @@ show up to two changed lines in the transcript.
   In split view, `↑`, `↓`, `Page Up` and `Page Down` follow the aligned rows.
   Use `Tab` or `Shift+Tab` to switch between Before and After. Narrowing
   the terminal keeps the selected source line in the unified patch.
+- Select a diff line and press `Enter` or `a` to ask a question. Press `r`
+  to request a fix. You can also click **Ask** or **Fix** in the footer.
+  Type your comment and use `Tab` to switch intent without losing the text.
+  `Enter` prepares a chat draft with the file, line and nearby diff.
+  Review it and press `Enter` in chat to send it under your current permissions.
+  Ask requests an explanation without edits. If the composer already has a
+  draft, `Ctrl+Y` copies the review instead of replacing that draft.
 - `w` opens **Why this change?**. If available, `s` opens the earlier request.
   With a retained hunk, `q` previews a question with up to 12 lines around
   the selected line. Copy it with `c` or press `i` to insert it into an empty,
@@ -146,21 +153,28 @@ reports, errors, and blue peer-message cards.
 
 - **Tool cards** show a status glyph (`?` awaiting permission, spinner,
   `✓`/`✗`), per-tool argument previews, live durations, and workflow
-  classification (format/lint/test/build/check/git). File edits
-  (`edit`/`write`/`apply_patch`) show the target path, or `first · N files`
-  for multi-file patches, instead of the raw patch; long commands are cut to
-  the free width so duration and result stay on one line. A failed command
+  classification (format/lint/test/build/check/git). Consecutive successful edits to
+  one file share a heading with the project-relative path and cumulative
+  line counts. Each preview shows a removed and added line when available.
+  Click a preview for that call or use `/changes` to review the patch.
+  Long commands are cut to the free width so duration and result stay on one line. A failed command
   can show an exit code, a timeout or an interruption. Only an explicit
   refusal tied to that call gets a denied label. A refused edit adds no
   changed file or line count.
-- **Execution groups** fold a multi-tool turn into one card with a summary
-  row (`done/failed/running`, `+N more tools`); Enter expands, arrow keys
-  select a tool inside, Enter opens its detail, `d` opens its diff.
-- **Detail views** — Enter on any focused block opens the full scrollable
-  text (complete reasoning, full tool output, diff preview). A tool's detail
-  modal leads with a one-line status header and, for edits, the changes
-  (file count and +/− totals) before anything else; authorization shows as
-  one verdict line rather than the raw audit record.
+- **Live Bash output** shows up to five recent lines under the command.
+  Click the command or its output to follow the retained stream in Results.
+  Scroll up or press Home to pause following. End resumes it. A successful
+  call collapses to a row. A failed call keeps recent diagnostics visible.
+  This view is read-only and the composer keeps your draft.
+- **Execution groups** fold successful read-only inspections. Enter expands
+  a group, arrow keys select a call, and Enter opens its details. Edits,
+  running calls and failures stay visible in Classic Bonsai.
+- **Tool details** open on `1 Results`, including recorded changes for edits.
+  Use `2 Command` for the full shell command or other tool arguments,
+  `3 Access` for permission records and the call ID, and `4 Raw` for the
+  retained text with its original framing. Tab and Shift+Tab cycle views.
+  Press `d` to open an available diff. In `F9` Work, Enter on a completed
+  Bash call opens the same details. Esc returns to the selected row.
 - **Run endings** — a turn that ends normally adds nothing. A run that is
   interrupted, blocked, or fails ends with one plain-language status line
   saying what happened; the technical detail stays in the completion report

@@ -476,7 +476,6 @@ mod tool_timing_tests {
                 expected
             );
         }
-        assert_eq!(app.transcript.recent_failures().len(), 2);
         assert!(app.transcript.changed_files().is_empty());
     }
 

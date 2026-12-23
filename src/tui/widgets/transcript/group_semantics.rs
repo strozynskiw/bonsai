@@ -71,7 +71,12 @@ impl ExecutionGroupSemantics {
             parts.push(file_summary("edited", &self.edited_files));
         }
         if !self.command_labels.is_empty() {
-            parts.push(command_summary(&self.command_labels));
+            let commands = command_summary(&self.command_labels);
+            parts.push(if hidden_tools == self.total {
+                commands
+            } else {
+                format!("cmds: {commands}")
+            });
         }
         if self.added_lines > 0 || self.removed_lines > 0 {
             parts.push(format!("+{} -{}", self.added_lines, self.removed_lines));
@@ -333,7 +338,7 @@ fn file_summary(verb: &str, files: &BTreeSet<String>) -> String {
 
 fn command_summary(labels: &[String]) -> String {
     let shown = labels.iter().take(2).cloned().collect::<Vec<_>>();
-    let mut summary = format!("cmds: {}", shown.join(", "));
+    let mut summary = shown.join(", ");
     let hidden = labels.len().saturating_sub(shown.len());
     if hidden > 0 {
         summary.push_str(&format!(" +{hidden}"));

@@ -48,6 +48,15 @@ pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
         TranscriptAction::OpenPlanFindings => open_plan_findings(app),
         TranscriptAction::CyclePlanFinding(delta) => cycle_plan_finding(app, delta),
         TranscriptAction::OpenFindingEvidence => open_finding_evidence(app),
+        TranscriptAction::SelectToolTab(tab) => {
+            if app.modal_ui.tool_tab != tab {
+                app.modal_ui.tool_tab = tab;
+                app.modal_ui.tool_paused = false;
+                app.modal_ui.modal_scroll = 0;
+                app.modal_ui.modal_selection = None;
+                app.modal_ui.modal_body_rect.set(None);
+            }
+        }
         TranscriptAction::OpenToolDetail(tool_id) => open_tool_detail(app, tool_id),
         TranscriptAction::OpenDiffPreview(tool_id) => open_diff_preview(app, tool_id),
     }
@@ -311,6 +320,18 @@ fn open_focused_detail(app: &mut AppState) {
             .filter(|index| *index < app.transcript.len())
     {
         let group_id = match &app.transcript[index] {
+            TranscriptItem::ExecutionGroup(group)
+                if !app.modes.serenity_mode
+                    && group.tools.len() == 1
+                    && crate::tui::widgets::transcript::compact_call(&group.tools[0]) =>
+            {
+                let tool_id = group.tools[0].id.clone();
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id }),
+                    ModalReturn::Pane(Focus::Transcript),
+                );
+                return;
+            }
             TranscriptItem::ExecutionGroup(group) => Some(group.id),
             _ => None,
         };
@@ -325,18 +346,14 @@ fn open_focused_detail(app: &mut AppState) {
                 app.set_execution_group_tool_selection(group_id, 0);
             }
         } else {
-            app.modal_ui.modal_scroll = 0;
-            app.modal_ui.modal_return_focus = Some(Focus::Transcript);
-            app.modal = if let Some(tool_id) = tool_id {
-                Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::ToolDetail { tool_id },
-                ))
-            } else {
-                Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::BlockDetail { item_index: index },
-                ))
+            let detail = match tool_id {
+                Some(tool_id) => crate::tui::event::DetailModal::ToolDetail { tool_id },
+                None => crate::tui::event::DetailModal::BlockDetail { item_index: index },
             };
-            app.focus = Focus::Modal;
+            app.open_modal(
+                ModalKind::Detail(detail),
+                ModalReturn::Pane(Focus::Transcript),
+            );
         }
     }
 }

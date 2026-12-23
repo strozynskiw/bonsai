@@ -137,7 +137,15 @@ pub(super) fn execution_group_row_hit(
             continue;
         };
         let tool_rows = wrapped_rows_for_lines(
-            &render_nested_tool_activity(activity, width, ItemSelection::None, false, None, tick),
+            &render_nested_tool_activity(
+                (&group.tools, index),
+                std::path::Path::new(""),
+                width,
+                ItemSelection::None,
+                false,
+                permission_command,
+                tick,
+            ),
             width,
         );
         if row_in_item < cursor + tool_rows {
@@ -227,6 +235,7 @@ mod tests {
             &app.transcript[index],
             content_width,
             TranscriptRenderOptions {
+                project_root: std::path::Path::new(""),
                 selected: ItemSelection::None,
                 focused: false,
                 active_group_tool_selection: None,
@@ -380,6 +389,7 @@ mod tests {
             &app.transcript[0],
             content_width,
             TranscriptRenderOptions {
+                project_root: std::path::Path::new(""),
                 selected: ItemSelection::None,
                 focused: false,
                 active_group_tool_selection: None,
@@ -422,6 +432,69 @@ mod tests {
 
         assert_eq!(caret.grapheme, visible.graphemes(true).count());
         assert_eq!(selected.as_deref(), Some(visible.as_str()));
+    }
+
+    #[test]
+    fn consecutive_edits_share_a_heading_but_each_pair_opens_its_own_call() {
+        let path = "/project/src/計算.rs";
+        let mut tools = Vec::new();
+        for id in ["one", "two"] {
+            let mut tool = finished_read_tool(id, path, ToolStatus::Succeeded);
+            tool.name = "edit".into();
+            tool.diff = Some(Box::new(crate::diff::build_file_diff(
+                path.into(),
+                Some("old\nother\n"),
+                &format!("new {id}\n"),
+            )));
+            tools.push(tool);
+        }
+        let group = ExecutionGroup {
+            id: 8,
+            tools,
+            finished_at: Some(std::time::Instant::now()),
+        };
+        let mut app = AppState::new("opencode", "test-model".into(), ".".into(), None);
+        app.workspace.project_root = "/project".into();
+        app.transcript
+            .push(TranscriptItem::ExecutionGroup(group.clone()));
+        for width in [24, 40, 80, 150] {
+            let rows = transcript_lines(&app, width);
+            assert!(rows.iter().all(|l| l.width() <= width));
+            let text = rows
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!text.contains("/project/"), "{text}");
+            if width < 40 {
+                continue;
+            }
+            assert_eq!(text.matches("src/計算.rs").count(), 1, "{text}");
+            assert!(
+                text.contains("+2 -4") && text.contains("+ new one"),
+                "{text}"
+            );
+            assert_eq!(text.matches("- old").count(), 2, "{text}");
+            if width >= 80 {
+                assert_eq!(text.matches("/changes").count(), 1, "{text}");
+                assert!(text.contains("2 edits"), "{text}");
+            }
+            let row = rows
+                .iter()
+                .position(|l| l.to_string().contains("+ new two"))
+                .unwrap();
+            let hit = execution_group_row_hit(&group, width, row, false, false, None, 0);
+            assert!(
+                matches!(
+                    hit,
+                    Some(ExecutionGroupRowHit::Tool {
+                        selected_tool: 1,
+                        ..
+                    })
+                ),
+                "{hit:?}"
+            );
+        }
     }
 
     #[test]
