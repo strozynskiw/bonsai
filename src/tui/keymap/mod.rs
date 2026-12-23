@@ -2753,6 +2753,52 @@ mod tests {
     }
 
     #[test]
+    fn picker_shortcuts_ignore_control_chords_and_repeated_actions() {
+        let repeat = |code| KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+        let ctrl_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        for key in [
+            ctrl_a,
+            repeat(KeyCode::Char('a')),
+            repeat(KeyCode::Enter),
+            repeat(KeyCode::Delete),
+        ] {
+            assert!(matches!(
+                map_session_picker_key(key, false),
+                KeyIntent::Noop
+            ));
+        }
+        assert!(matches!(
+            map_session_picker_key(ctrl_a, true),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_session_picker_key(repeat(KeyCode::Char('a')), true),
+            KeyIntent::Action(_)
+        ));
+        assert!(matches!(
+            map_session_picker_key(repeat(KeyCode::Down), false),
+            KeyIntent::Action(_)
+        ));
+
+        let mut picker = crate::tui::app::ModelPickerState::default();
+        assert!(matches!(
+            map_model_picker_key(ctrl_a, &picker),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_model_picker_key(repeat(KeyCode::Char('a')), &picker),
+            KeyIntent::Action(_)
+        ));
+        picker.active_pane = ModelPickerPane::Reasoning;
+        for key in [ctrl_a, repeat(KeyCode::Char('a')), repeat(KeyCode::Enter)] {
+            assert!(matches!(
+                map_model_picker_key(key, &picker),
+                KeyIntent::Noop
+            ));
+        }
+    }
+
+    #[test]
     fn session_picker_keys_resume_and_delete() {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(

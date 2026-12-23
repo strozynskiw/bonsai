@@ -36,6 +36,9 @@ tui_keys "/#101" Enter
 expect "ID filter reaches the last page" "Work item 1 "
 tui_keys "/" BSpace BSpace BSpace BSpace "apq" Enter
 expect "shortcut letters enter the filter" "Search: apq"
+tui_keys C-a
+expect "Ctrl+A leaves the selected session in Recent" "APQ release"
+forbid "Ctrl+A cannot archive a session" "Archived #130"
 tui_keys a
 expect "archived by id" "Archived #130"
 expect "no matches in Recent" "No matching sessions"

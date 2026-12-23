@@ -288,6 +288,57 @@ fn model_picker_shows_shortcut_badges_for_assigned_letters() {
 }
 
 #[test]
+fn compact_permission_shows_both_commands_and_the_decision_keys() {
+    let area = Rect::new(0, 0, 40, 10);
+    let text = buffer_text(&render_to_buffer(
+        area,
+        "echo EXACT_APPROVAL_A && echo EXACT_APPROVAL_B",
+        0,
+    ));
+    for part in [
+        "EXACT_APPROVAL_A",
+        "EXACT_APPROVAL_B",
+        "this directory.",
+        "D/Esc deny",
+        "N never",
+    ] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+}
+
+#[test]
+fn compact_help_keeps_filter_tail_and_complete_key_hints() {
+    let area = Rect::new(0, 0, 40, 10);
+    let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+    app.modal = Some(ModalKind::Detail(
+        crate::tui::event::DetailModal::CommandHelp,
+    ));
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    for part in [
+        "Slash commands",
+        "results",
+        "Enter insert",
+        "Esc close",
+        "/keys shortcuts",
+    ] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+    app.modal_ui.help_filter = format!("{}tail", "界".repeat(40));
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    for part in ["tail▏", "0 results", "No matches", "Esc close"] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+}
+
+#[test]
+fn compact_search_keeps_the_caret_in_one_row() {
+    let area = Rect::new(0, 0, 40, 10);
+    let line = modal_search_header(area, &format!("{}tail", "界".repeat(40)), true);
+    assert!(line.width() <= 36);
+    assert!(line.to_string().ends_with("tail▏"));
+}
+
+#[test]
 fn command_help_renders_command_board_with_provider_manager() {
     // Keep the entire command board visible in the test viewport.
     let area = Rect::new(0, 0, 160, 48);
@@ -927,7 +978,6 @@ fn mode_picker_renders_axes_with_headers_and_value_rows() {
 
 #[test]
 fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
-    let area = Rect::new(0, 0, 60, 9);
     let rows = vec![
         ModeRow::Header("Autonomy"),
         ModeRow::Value {
@@ -943,7 +993,7 @@ fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
             key: "mode",
             values: &["auto", "off"],
             current: 0,
-            note: None,
+            note: Some("off by default"),
         },
         ModeRow::Header("Sandbox"),
         ModeRow::Value {
@@ -961,18 +1011,25 @@ fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
             note: None,
         },
     ];
-    let buffer = render_mode_picker_to_buffer(area, &rows, 6);
-    let text = buffer_text(&buffer);
-
-    assert!(text.contains("Sandbox"), "missing focused section: {text}");
-    let focused = text
-        .lines()
-        .find(|line| line.contains("network"))
-        .expect("focused Sandbox row should be visible");
-    assert!(
-        focused.contains('>'),
-        "focused row missing marker: {focused}"
-    );
+    for (width, height) in [(40, 10), (42, 10), (60, 9)] {
+        for (cursor, key) in [
+            (1, "level"),
+            (3, "mode"),
+            (5, "confinement"),
+            (6, "network"),
+        ] {
+            let area = Rect::new(0, 0, width, height);
+            let text = buffer_text(&render_mode_picker_to_buffer(area, &rows, cursor));
+            assert!(
+                text.lines()
+                    .any(|line| line.contains('>') && line.contains(key)),
+                "{text}"
+            );
+            if cursor >= 5 {
+                assert!(text.contains("Sandbox"), "{text}");
+            }
+        }
+    }
 }
 
 #[test]

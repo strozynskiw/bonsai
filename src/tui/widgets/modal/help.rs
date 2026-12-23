@@ -109,7 +109,7 @@ fn command_help_regions(area: Rect) -> (Rect, Rect, Rect) {
 /// Each column's area and its fully laid-out lines. The columns scroll together
 /// under one offset, so the taller column decides how far the board scrolls.
 fn command_help_columns(rows: &[HelpRow], body: Rect) -> Vec<(Rect, Vec<Line<'static>>)> {
-    if body.width < TWO_COLUMN_MIN_WIDTH {
+    if rows.len() < 2 || body.width < TWO_COLUMN_MIN_WIDTH {
         return vec![(body, command_help_lines(rows, body.width as usize))];
     }
     let columns = Layout::default()
@@ -145,20 +145,29 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
     let rows = display_rows(app);
     f.render_widget(theme::frame("Commands", true).style(theme::panel()), area);
     let (title, body, footer) = command_help_regions(area);
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("Slash commands", theme::label(theme::palette().tool)),
-            Span::styled(
-                format!(
-                    "  Filter /{} · {} results",
-                    app.modal_ui.help_filter.trim_start_matches('/'),
-                    rows.len()
-                ),
-                theme::dim(),
-            ),
-        ])),
-        title,
-    );
+    let query = app.modal_ui.help_filter.trim_start_matches('/');
+    let count = if rows.len() == 1 {
+        "1 result".to_owned()
+    } else {
+        format!("{} results", rows.len())
+    };
+    let label = if query.is_empty() {
+        "Slash commands"
+    } else {
+        "Filter"
+    };
+    let mut heading = Line::from(Span::styled(label, theme::label(theme::palette().tool)));
+    if !query.is_empty() {
+        let room = usize::from(title.width)
+            .saturating_sub(label.len() + count.len() + "  /▏ · ".chars().count());
+        let tail = crate::tui::widgets::text::path_suffix(query, room);
+        heading.push_span(Span::styled(
+            format!("  /{tail}▏"),
+            theme::body(theme::palette().text),
+        ));
+    }
+    heading.push_span(Span::styled(format!(" · {count}"), theme::dim()));
+    f.render_widget(Paragraph::new(heading), title);
 
     let columns = command_help_columns(&rows, body);
     let mut scroll = app.modal_ui.modal_scroll;
@@ -188,19 +197,21 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
         );
     }
 
-    f.render_widget(
-        Paragraph::new(vec![
-            footer_hint_line(COMMAND_HELP_HINTS),
-            Line::from(Span::styled(
-                "Type to filter · Enter inserts into composer · /keys for shortcuts",
-                theme::dim(),
-            )),
-        ]),
-        footer,
-    );
+    let mut keys = footer_hint_line(COMMAND_HELP_HINTS);
+    if keys.width() > usize::from(footer.width) {
+        keys = footer_hint_line(&[("↑↓", "move"), ("Enter", "insert"), ("Esc", "close")]);
+    }
+    let mut tip = "Type to filter · Enter inserts into composer · /keys for shortcuts";
+    if tip.chars().count() > usize::from(footer.width) {
+        tip = "Type to filter · /keys shortcuts";
+    }
+    f.render_widget(Paragraph::new(vec![keys, modal_subtitle(tip)]), footer);
 }
 
 pub(super) fn command_help_lines(commands: &[HelpRow], width: usize) -> Vec<Line<'static>> {
+    if commands.is_empty() {
+        return vec![modal_subtitle("No matches. Backspace to edit.")];
+    }
     // Fit the label column to the longest command usage so hints are not cut
     // while the description column has room to spare; cap it so descriptions
     // keep at least ~45% of the pane.

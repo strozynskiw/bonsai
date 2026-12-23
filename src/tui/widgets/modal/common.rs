@@ -691,10 +691,16 @@ pub(super) fn modal_heading(text: impl Into<String>) -> Line<'static> {
 /// The filter line every searchable list renders in its header: the live query
 /// and a caret while the user is typing. One implementation, so the provider,
 /// permission, saved-plan and authorize lists cannot drift apart.
-pub(super) fn modal_search_header(query: &str, searching: bool) -> Line<'static> {
+pub(super) fn modal_search_header(area: Rect, query: &str, searching: bool) -> Line<'static> {
+    let prefix = "Search: ";
+    let width = area.width.saturating_sub(MODAL_FRAME_COLUMNS) as usize;
+    let room = width.saturating_sub(prefix.len() + usize::from(searching));
     let mut spans = vec![
-        Span::styled("Search: ", theme::muted()),
-        Span::styled(query.to_string(), theme::body(theme::palette().text)),
+        Span::styled(prefix, theme::muted()),
+        Span::styled(
+            crate::tui::widgets::text::path_suffix(query, room),
+            theme::body(theme::palette().text),
+        ),
     ];
     if searching {
         spans.push(Span::styled("▏", theme::muted()));
@@ -714,20 +720,29 @@ pub(crate) struct ScrollableRegions {
     pub footer: Rect,
 }
 
-/// The single source of the footer-height and 3-vs-2-region math. Both
-/// [`render_scrollable_modal`] and the scroll-metric helpers derive their
-/// geometry here so the clamp can never disagree with what is drawn.
+/// Split a modal with a pre-sized header and a spacer above the action rows.
 pub(crate) fn split_scrollable_modal(
     area: Rect,
     header_line_count: usize,
     footer_line_count: usize,
 ) -> ScrollableRegions {
     let inner = theme::frame(String::new(), true).inner(area);
+    modal_regions(
+        inner,
+        header_line_count,
+        footer_line_count.saturating_add(1),
+    )
+}
+
+fn modal_regions(
+    inner: Rect,
+    header_line_count: usize,
+    footer_line_count: usize,
+) -> ScrollableRegions {
     // Reserve the action rows first. A long header may consume spare space,
     // but must never displace the body or a way out.
-    let rows = u16::try_from(footer_line_count).unwrap_or(u16::MAX);
-    let footer = rows
-        .saturating_add(u16::from(inner.height > rows.saturating_add(1)))
+    let footer = u16::try_from(footer_line_count)
+        .unwrap_or(u16::MAX)
         .min(inner.height.saturating_sub(1));
     let header = u16::try_from(header_line_count)
         .unwrap_or(u16::MAX)
@@ -753,16 +768,14 @@ pub(crate) fn split_scrollable_modal_lines(
 ) -> ScrollableRegions {
     let inner = theme::frame(String::new(), true).inner(area);
     let width = inner.width.max(1) as usize;
-    // A non-empty header is always followed by one blank row, so the body never
-    // starts flush against it. The same reservation is measured here, which is
-    // why render and scroll metrics cannot disagree.
-    let header_rows = if header_lines.is_empty() {
-        0
-    } else {
-        wrapped_lines_height(header_lines, width) + 1
-    };
-    let footer_rows = action_height(footer_lines, width);
-    split_scrollable_modal(area, header_rows, footer_rows)
+    let header = wrapped_lines_height(header_lines, width);
+    let footer = action_height(footer_lines, width);
+    // Spend spare rows on separation only after reserving three for evidence.
+    // In a 40×10 approval the two gaps can otherwise hide half a command.
+    let spare = usize::from(inner.height).saturating_sub(header + footer + 3);
+    let footer_gap = usize::from(footer > 0 && spare > 0);
+    let header_gap = usize::from(header > 0 && spare > footer_gap);
+    modal_regions(inner, header + header_gap, footer + footer_gap)
 }
 
 pub(super) fn wrapped_lines_height(lines: &[Line<'static>], width: usize) -> usize {
@@ -813,8 +826,7 @@ fn selectable_rows(lines: &[Line<'static>], width: usize) -> usize {
         .sum()
 }
 
-/// Draw the frame, the wrapped header (plus the blank row that separates it from
-/// the body) and the wrapped footer of a modal, leaving the body to the caller.
+/// Draw the frame, wrapped header and pinned footer, leaving the body to the caller.
 /// Every modal chrome goes through here, so the title, the header gap and the
 /// pinned footer cannot drift per popup.
 pub(super) fn render_modal_chrome(
@@ -843,9 +855,7 @@ pub(super) fn render_modal_chrome(
     }
 
     if regions.footer.height > 0 && !footer_lines.is_empty() {
-        // The footer region reserves one spacer row, so draw the hints at its
-        // bottom: the blank then separates the hints from the body above them
-        // instead of stranding an empty row under the frame.
+        // Bottom-align the hints so any spare row separates them from the body.
         render_actions(f, regions.footer, footer_lines);
     }
 }

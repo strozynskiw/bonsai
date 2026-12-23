@@ -20,7 +20,7 @@ pub(super) fn render_provider_manager(
     // Header: the search box, shown only once search has been engaged (`/`) or
     // a filter is applied — otherwise the manager keeps its full row budget.
     let header = if searching || !filter.is_empty() {
-        vec![modal_search_header(filter, searching)]
+        vec![modal_search_header(area, filter, searching)]
     } else {
         Vec::new()
     };
@@ -34,16 +34,10 @@ pub(super) fn render_provider_manager(
             }
         })
         .unwrap_or_default();
-    // Fixed three-line bottom block — a spacer, the selected provider's detail line,
-    // and the shared hint row — so the list body keeps a constant height as the
-    // cursor moves between rows. The hint row comes from `hints.rs`, which also knows
-    // the searching and filtered variants this used to spell out inline.
-    let commands = footer_hint_line(provider_manager_hints(searching, filter));
-    // The hint row comes from `hints.rs`; only the status line is local.
-    let footer = vec![
-        Line::from(""),
+    // The modal shell already adds a spacer when there is room.
+    let footer = [
         Line::from(Span::styled(detail, theme::dim())),
-        commands,
+        footer_hint_line(provider_manager_hints(searching, filter)),
     ];
     render_list_picker(f, area, "Providers", &header, &footer, |body_area| {
         if filtered.is_empty() {
@@ -66,7 +60,7 @@ pub(super) fn render_provider_manager(
                 if body_area.width >= 84 {
                     return provider_manager_line(row, idx == cursor);
                 }
-                let tag = format!("{} · {} models", row.status_label(), row.model_count);
+                let tag = row.status_label();
                 let name = format!(
                     "{}{}",
                     row.display_name,

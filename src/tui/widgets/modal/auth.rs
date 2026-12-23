@@ -340,7 +340,7 @@ pub(super) fn render_authorize_provider_picker(
     query: &str,
     cursor: usize,
 ) {
-    let header = vec![modal_search_header(query, false)];
+    let header = vec![modal_search_header(area, query, false)];
     let footer = vec![
         Line::from(vec![
             Span::styled("Legend: ", theme::dim()),
@@ -400,7 +400,7 @@ pub(super) fn render_unauthorize_provider_picker(
     query: &str,
     cursor: usize,
 ) {
-    let header = vec![modal_search_header(query, false)];
+    let header = vec![modal_search_header(area, query, false)];
     let footer = vec![footer_hint_line(UNAUTHORIZE_PICKER_HINTS)];
     let filtered = crate::tui::pickers::filter_authorize_providers(providers, query);
     render_list_picker(

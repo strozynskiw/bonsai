@@ -9,7 +9,7 @@ use crate::tui::event::{
     ContextAction, EffectAction, ModalAction, PickerAction, ScrollAction, TranscriptAction,
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::tui::app::{AppState, ModelPickerPane};
 use crate::tui::event::{
@@ -66,7 +66,7 @@ pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> Ke
     // Only a deliberate key press may answer a prompt. In particular, Ctrl+P
     // must not persist a rule, nor a held Enter approve the next request.
     if matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Esc)
-        && (key.kind != crossterm::event::KeyEventKind::Press
+        && (key.kind != KeyEventKind::Press
             || !(key.modifiers - KeyModifiers::SHIFT).is_empty()
             || (!matches!(key.code, KeyCode::Char(_)) && !key.modifiers.is_empty()))
     {
@@ -758,11 +758,17 @@ pub(super) fn map_model_picker_key(
     picker: &crate::tui::app::ModelPickerState,
 ) -> KeyIntent {
     use crate::tui::event::ModelPickerAction as Action;
+    if key.modifiers.intersects(
+        KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::META | KeyModifiers::HYPER,
+    ) {
+        return KeyIntent::Noop;
+    }
+    let press = key.kind == KeyEventKind::Press;
     let dispatch = |action| KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(action)));
 
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
-        KeyCode::Enter => dispatch(Action::Submit),
+        KeyCode::Esc if press => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter if press => dispatch(Action::Submit),
         KeyCode::Backspace => dispatch(Action::InputBackspace),
         KeyCode::Up => dispatch(Action::Move(-1)),
         KeyCode::Down => dispatch(Action::Move(1)),
@@ -775,31 +781,44 @@ pub(super) fn map_model_picker_key(
         // With the Reasoning pane focused, bare letters assign model shortcuts
         // instead of typing into the filter. In every other pane they stay
         // filter input, so common letters keep working as search.
-        KeyCode::Char(ch)
+        KeyCode::Char(ch) if !ch.is_control() => {
             if picker.active_pane == ModelPickerPane::Reasoning
-                && !key.modifiers.intersects(
-                    KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER,
-                ) =>
-        {
-            match crate::model_role::ModelShortcutKey::new(ch) {
-                Some(key) => dispatch(Action::AssignShortcut(key)),
-                None => dispatch(Action::InputChar(ch)),
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && let Some(shortcut) = crate::model_role::ModelShortcutKey::new(ch)
+            {
+                return if press {
+                    dispatch(Action::AssignShortcut(shortcut))
+                } else {
+                    KeyIntent::Noop
+                };
             }
+            dispatch(Action::InputChar(ch))
         }
-        KeyCode::Char(ch) => dispatch(Action::InputChar(ch)),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_session_picker_key(key: KeyEvent, editing: bool) -> KeyIntent {
     use crate::tui::session_picker::BrowserAction::*;
+    if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        return KeyIntent::Noop;
+    }
     let browse = |action| KeyIntent::Action(AppAction::Picker(PickerAction::SessionBrowse(action)));
     match key.code {
+        KeyCode::Backspace if editing => browse(Backspace),
+        KeyCode::Char(ch) if editing && !ch.is_control() => browse(Input(ch)),
+        KeyCode::Up => browse(Move(-1)),
+        KeyCode::Down => browse(Move(1)),
+        KeyCode::PageUp => browse(Move(-8)),
+        KeyCode::PageDown => browse(Move(8)),
+        KeyCode::Home => browse(Move(i16::MIN)),
+        KeyCode::End => browse(Move(i16::MAX)),
+        // Holding Enter after applying a filter must not resume a session.
+        // Archive also moves the selection, so repeats could affect other rows.
+        _ if key.kind != KeyEventKind::Press => KeyIntent::Noop,
         KeyCode::Esc if editing => browse(Cancel),
         KeyCode::Enter if editing => browse(Apply),
-        KeyCode::Backspace if editing => browse(Backspace),
-        KeyCode::Char(ch) if editing => browse(Input(ch)),
-        KeyCode::Delete if editing => KeyIntent::Noop,
+        _ if editing => KeyIntent::Noop,
         KeyCode::Char('/') => browse(Edit),
         KeyCode::Tab | KeyCode::BackTab => browse(SwitchView),
         KeyCode::Char('a' | 'A') => {
@@ -815,12 +834,6 @@ pub(super) fn map_session_picker_key(key: KeyEvent, editing: bool) -> KeyIntent 
         KeyCode::Delete => {
             KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
         }
-        KeyCode::Up => browse(Move(-1)),
-        KeyCode::Down => browse(Move(1)),
-        KeyCode::PageUp => browse(Move(-8)),
-        KeyCode::PageDown => browse(Move(8)),
-        KeyCode::Home => browse(Move(i16::MIN)),
-        KeyCode::End => browse(Move(i16::MAX)),
         _ => KeyIntent::Noop,
     }
 }

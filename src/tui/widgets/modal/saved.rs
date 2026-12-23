@@ -25,7 +25,7 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
         tab(format!("Archived ({archived})"), SessionView::Archived),
     ])];
     if picker.editing() || !picker.query.is_empty() {
-        header.push(modal_search_header(&picker.query, picker.editing()));
+        header.push(modal_search_header(area, &picker.query, picker.editing()));
     }
     if !picker.notice.is_empty() {
         header.push(Line::from(Span::styled(
@@ -66,7 +66,10 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
                 );
             }
             let widths = table_widths(body_area.width as usize, picker.all_rows(), &columns);
-            let mut lines = vec![table_header(&columns, &widths)];
+            let mut lines = Vec::new();
+            if body_area.height > 1 {
+                lines.push(table_header(&columns, &widths));
+            }
             if rows.is_empty() {
                 let empty = match picker.view {
                     SessionView::Recent if recent == 0 => "No prior sessions",
@@ -96,7 +99,7 @@ pub(super) fn render_plan_picker(
     query: &str,
     cursor: usize,
 ) {
-    let header = vec![modal_search_header(query, false)];
+    let header = vec![modal_search_header(area, query, false)];
     let footer = vec![
         Line::from(Span::styled("Current project only", theme::dim())),
         footer_hint_line(PLAN_PICKER_HINTS),

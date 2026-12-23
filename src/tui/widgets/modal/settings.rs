@@ -61,11 +61,14 @@ pub(super) fn render_settings(
                 _ => "←→ cycles the selected value".into(),
             }
         };
+        // Keep the selected setting's explanation intact on narrow screens.
+        let full = format!("Choices apply live · {hint}");
         vec![
-            modal_subtitle(truncate_ascii(
-                &format!("Choices apply live · {hint}"),
-                content.width as usize,
-            )),
+            modal_subtitle(if full.width() <= usize::from(content.width) {
+                full
+            } else {
+                hint
+            }),
             footer_hint_line(&[
                 ("↑↓", "move"),
                 ("←→", "cycle"),
