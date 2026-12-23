@@ -1,0 +1,33 @@
+name: Retry missing runners
+
+# When GitHub has no free hosted runner, mostly macOS, it cancels the job after
+# about 15 minutes and marks the whole run as failed. Restart only those jobs.
+on:
+  workflow_run:
+    workflows: [Rust]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retry-missing-runners-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Restart jobs without a runner
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # A workflow_run job checks out the default branch, never the pull request.
+      - uses: actions/checkout@v7.0.1
+      - name: Restart the missing jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: bash scripts/retry-missing-runners.sh "$RUN_ID"
