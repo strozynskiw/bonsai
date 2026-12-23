@@ -16,7 +16,9 @@ impl TurnExecution<'_> {
                 objective: goal.record.objective.clone(),
             },
             None => TaskRequest::Start(
-                if self.turn.prompt.trim().is_empty() && matches!(input, TurnInput::Images(_)) {
+                if self.turn.prompt.trim().is_empty()
+                    && matches!(input, TurnInput::Images(_) | TurnInput::Resume(_))
+                {
                     "Image message".to_owned()
                 } else {
                     self.turn.prompt.to_owned()

@@ -57,13 +57,20 @@ impl TurnExecution<'_> {
             TurnInput::PlanComment { .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint);
-                input.completion_contract =
-                    Some(crate::agent::TaskCompletionContract::plan_action());
+                input.completion = crate::agent::CompletionSource::Workflow(
+                    crate::agent::TaskCompletionContract::plan_action(),
+                );
                 ExecutionInput::Prompt(input)
             }
             TurnInput::Prompt => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint);
+                ExecutionInput::Prompt(input)
+            }
+            TurnInput::Resume(images) => {
+                let mut input = crate::server::images::user_input(prompt, &images);
+                input.checkpoint_position = Some(checkpoint);
+                input.completion = crate::agent::CompletionSource::LatestRequest;
                 ExecutionInput::Prompt(input)
             }
             TurnInput::Images(images) => {

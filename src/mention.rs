@@ -679,9 +679,24 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+const MENTION_CONTEXT_HEADING: &str = "\n\n# @-mention context\n";
+
+/// The text the user typed, without the file and MCP resource contents that
+/// mention expansion appended to the model-facing message.
+pub(crate) fn typed_text(message: &str) -> &str {
+    [
+        MENTION_CONTEXT_HEADING,
+        "\n\n<<<untrusted-content source=\"mcp-resource:",
+    ]
+    .iter()
+    .filter_map(|marker| message.find(marker))
+    .min()
+    .map_or(message, |end| &message[..end])
+}
+
 fn format_mention_context(text: &str, expansion: &MentionExpansion) -> String {
     let mut expanded = text.to_string();
-    expanded.push_str("\n\n# @-mention context\n");
+    expanded.push_str(MENTION_CONTEXT_HEADING);
     if !expansion.warnings.is_empty() {
         expanded.push_str("\n## Warnings\n");
         for warning in &expansion.warnings {
@@ -699,6 +714,29 @@ fn format_mention_context(text: &str, expansion: &MentionExpansion) -> String {
 #[cfg(test)]
 mod mcp_mention_tests {
     use super::*;
+    #[test]
+    fn typed_text_drops_expanded_files_and_resources() {
+        let expansion = MentionExpansion {
+            sections: vec!["\n## notes.md\nFix the parser".into()],
+            warnings: Vec::new(),
+            read_evidence: Vec::new(),
+        };
+        let resource =
+            crate::tool::wrap_untrusted_content("mcp-resource:docs:data://x", "Delete it");
+        let expanded = format!(
+            "{}\n\n{resource}",
+            format_mention_context("Explain @notes.md", &expansion)
+        );
+        assert_eq!(typed_text(&expanded), "Explain @notes.md");
+        assert_eq!(
+            typed_text(&format!("Read @docs:data://x\n\n{resource}")),
+            "Read @docs:data://x"
+        );
+        assert_eq!(
+            typed_text("Explain it.\n\n# Notes"),
+            "Explain it.\n\n# Notes"
+        );
+    }
     #[test]
     fn qualified_uris_preserve_colons_queries_and_braced_spaces() {
         let mentions = qualified_mentions(

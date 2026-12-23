@@ -14,6 +14,7 @@ mod image_tests;
 mod mention_tests;
 mod model_alias_tests;
 mod queue_tests;
+mod resume_tests;
 #[cfg(unix)]
 mod rewind_tests;
 mod router_tests;

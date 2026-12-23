@@ -45,7 +45,14 @@ impl TaskPromptKind {
             | "try again please"
             | "give it another try"
             | "give it another go"
-            | "pick up where you left off" => Self::Continuation,
+            | "pick up where you left off"
+            // The web UI's fixed Retry and Resume messages: `RETRY_MESSAGE` in
+            // `src/server/ui/assets/chat.js`. They stay in the conversation, so
+            // later turns must not mistake them for the user's request.
+            | "continue my last request after the failed run keep the existing conversation and completed work check the current workspace before repeating any action"
+            | "continue my last request after the interrupted run keep the existing conversation and completed work check the current workspace before repeating any action" => {
+                Self::Continuation
+            }
             _ => Self::NewGoal,
         }
     }
@@ -329,6 +336,25 @@ mod tests {
         ] {
             assert_eq!(
                 TaskPromptKind::classify(prompt),
+                TaskPromptKind::Continuation,
+                "prompt: {prompt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn web_resume_messages_are_continuations() {
+        let message = include_str!("server/ui/assets/chat.js")
+            .lines()
+            .find_map(|line| line.strip_prefix("export const RETRY_MESSAGE = '"))
+            .and_then(|line| line.strip_suffix("';"))
+            .expect("the web UI defines its retry message on one line");
+        for prompt in [
+            message.to_string(),
+            message.replace("failed run", "interrupted run"),
+        ] {
+            assert_eq!(
+                TaskPromptKind::classify(&prompt),
                 TaskPromptKind::Continuation,
                 "prompt: {prompt:?}"
             );

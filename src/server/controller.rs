@@ -247,6 +247,8 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
+    /// Resume the latest request after its run failed or was stopped.
+    Resume(Vec<crate::storage::SessionImage>),
     Review {
         display: String,
         comments: Vec<crate::protocol::SentReview>,
@@ -974,7 +976,9 @@ impl Controller {
             id,
             request,
             prompt,
-            if images.is_empty() {
+            if matches!(intent, MessageIntent::RetryAfter(_)) {
+                TurnInput::Resume(images)
+            } else if images.is_empty() {
                 TurnInput::Prompt
             } else {
                 TurnInput::Images(images)
@@ -1406,7 +1410,7 @@ impl Controller {
         }
         let run = uuid::Uuid::now_v7().to_string();
         let images = match &input {
-            TurnInput::Images(images) => images.as_slice(),
+            TurnInput::Images(images) | TurnInput::Resume(images) => images.as_slice(),
             _ => &[],
         };
         self.storage
@@ -1471,7 +1475,7 @@ impl Controller {
             TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
                 sink.user_message(display)
             }
-            TurnInput::Images(images) if !images.is_empty() => {
+            TurnInput::Images(images) | TurnInput::Resume(images) if !images.is_empty() => {
                 let references = images
                     .iter()
                     .map(|image| image.reference.clone())

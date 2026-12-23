@@ -435,6 +435,10 @@ queues into an active goal. A duplicate `request_id` returns its original
 receipt before checking this fence, including after the retry completed.
 
 This asks the agent to continue the existing conversation and completed work.
+The new run is held to the request it continues, not to the wording of the
+retry: a stopped explanation may finish as text, while a request for changes
+still fails when nothing was done. Instructions added to `text` can only add
+requirements.
 It does not automatically roll back files or replay recorded tool calls. The
 browser keeps unsent drafts, reuses the same
 request id after an uncertain HTTP response, and offers the action only on the

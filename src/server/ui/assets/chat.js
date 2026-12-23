@@ -3,7 +3,8 @@ import { leaveGuard } from './dom.js';
 
 const inputSizes = new WeakMap();
 
-/** A retry continues from completed work, instead of replaying tool calls. */
+/** A retry continues from completed work, instead of replaying tool calls.
+ * `src/task_intent.rs` recognises this wording; change both together. */
 export const RETRY_MESSAGE = 'Continue my last request after the failed run. Keep the existing conversation and completed work. Check the current workspace before repeating any action.';
 
 /** Count input awaiting this run's safe delivery point, not server start jobs. */

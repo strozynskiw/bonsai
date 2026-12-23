@@ -346,9 +346,6 @@ impl Agent {
             bus.begin_turn(crate::peer::TurnOrigin::Human);
         }
         self.begin_verification_observation_window();
-        self.goal
-            .begin_human_turn(Self::prompt_authorizes_background_work(&input.text))
-            .await;
         self.refresh_execution_policy_snapshot();
         self.set_planning_advisory(None);
         let start = self.message_ids.len();
@@ -358,21 +355,33 @@ impl Agent {
             .snapshot()
             .await
             .filter(|goal| goal.state == crate::goal::GoalState::Active);
-        self.begin_requested_shell_checks(
-            &input.text,
-            explicit_goal.as_ref().map(|goal| goal.id.as_str()),
-        );
-        let continuation_goal = if let Some(contract) = input.completion_contract {
-            self.begin_completion_task(contract);
-            None
+        // An active session goal is the contract, also for a resumed run.
+        let resumes_request =
+            input.completion == CompletionSource::LatestRequest && explicit_goal.is_none();
+        let mut authorizes_background_work = Self::prompt_authorizes_background_work(&input.text);
+        let mut continuation_goal = None;
+        if resumes_request {
+            self.add_requested_shell_checks(&input.text);
+            self.resume_completion_task(&input.text);
+            authorizes_background_work = self.completion_requires_action();
         } else {
-            self.begin_inferred_completion_task(
-                explicit_goal
-                    .as_ref()
-                    .map_or(&input.text, |goal| goal.objective.as_str()),
-            )
-        };
+            self.begin_requested_shell_checks(
+                &input.text,
+                explicit_goal.as_ref().map(|goal| goal.id.as_str()),
+            );
+            if let CompletionSource::Workflow(contract) = input.completion {
+                self.begin_completion_task(contract);
+            } else {
+                continuation_goal = self.begin_inferred_completion_task(
+                    explicit_goal
+                        .as_ref()
+                        .map_or(&input.text, |goal| goal.objective.as_str()),
+                );
+            }
+        }
+        self.goal.begin_human_turn(authorizes_background_work).await;
         if let Some(goal) = continuation_goal {
+            let goal = one_line_preview(goal, 512);
             self.push_harness_note(&format!(
                 "Continuation handoff: the latest human message resumes the established task; it \
                  does not create a new goal. Continue from the current workspace, todo, and \
@@ -398,7 +407,11 @@ impl Agent {
         self.inject_recalled_memory(&input.text).await;
         self.emit_context_updated(sink);
         Ok(OpeningPrompt {
-            policy: SessionTitleRunPolicy::for_human_prompt(&input.text),
+            policy: if resumes_request {
+                SessionTitleRunPolicy::ContinuationOrAutomatic
+            } else {
+                SessionTitleRunPolicy::for_human_prompt(&input.text)
+            },
             ids: self.message_ids[start..].to_vec(),
             previously_retryable,
         })
@@ -469,7 +482,7 @@ impl Agent {
         ));
         let context = self.system_context_for_registry(&self.tool_registry);
         self.set_system_context_message(system_message_from_prompt(&prompt, &context));
-        input.completion_contract = Some(contract);
+        input.completion = CompletionSource::Workflow(contract);
         let result = self
             .run_dispatch(cancellation.into(), sink, None, Some(&input), admission)
             .await;
