@@ -1681,6 +1681,7 @@ mod tests {
             estimate_confidence: crate::provider::EstimateConfidence::Low,
             prompt_estimate_tokens: 12,
             tool_schema_tokens: 0,
+            auto_compaction_tokens: 0,
             last_prompt_tokens: None,
             last_completion_tokens: None,
             last_input_cache: None,

@@ -70,9 +70,14 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
     let input: ModelMutation = body(req).await?;
     request_id(&input.request_id)?;
     let next = offered(api, &input.provider_id, &input.model).await?;
+    let next = with_effort(api, next, input.reasoning.as_deref())?;
     let mut content = format!("{}\n{}", input.provider_id, input.model);
     if input.reload {
         content.push_str("\nreload");
+    }
+    if let Some(effort) = &input.reasoning {
+        content.push_str("\neffort:");
+        content.push_str(effort);
     }
     if let Some(result) = prior(api, "model", session, &input.request_id, &content).await? {
         return Ok(response(result));
@@ -84,11 +89,24 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
         model: summary.model,
         reasoning: summary.reasoning,
     };
-    if input.reload || current.provider_id != next.provider_id || current.model != next.model {
+    if input.reload {
+        reload_on_model(api, sid, &current, &next).await?;
+    } else if current.provider_id != next.provider_id
+        || current.model != next.model
+        || (input.reasoning.is_some() && current.reasoning != next.reasoning)
+    {
         switch_model(api, sid, &current, &next).await?;
     }
-    let result =
-        json!({"session_id": session, "provider_id": next.provider_id, "model": next.model});
+    // Clients keep their stream across the change, so say what it carries.
+    let supports_images = match api.0.pool.get(sid) {
+        Some(controller) => controller
+            .snapshot()
+            .await
+            .ok()
+            .map(|(control, _)| control.supports_images),
+        None => None,
+    };
+    let result = json!({"session_id": session, "provider_id": next.provider_id, "model": next.model, "reasoning": next.reasoning.as_str(), "supports_images": supports_images});
     finish(api, "model", session, &input.request_id, &result).await?;
     Ok(response(result))
 }

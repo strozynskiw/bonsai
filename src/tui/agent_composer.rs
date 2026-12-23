@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::resource::agent::AgentRegistry;
+use crate::resource::frontmatter::yaml_quote;
 use crate::tui::app::Composer;
 use crate::util::slug::slugify;
 
@@ -1105,13 +1106,6 @@ fn cycle(index: usize, len: usize, delta: i16) -> usize {
     next as usize
 }
 
-/// Quote a YAML scalar defensively so free-text descriptions (colons, quotes,
-/// leading specials) always parse back to the same string.
-fn yaml_quote(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
-}
-
 /// Where the composer writes: the resolved directory + `<slug>.md` file path.
 pub(crate) fn agent_file_path(
     state: &AgentComposerState,
@@ -1217,32 +1211,8 @@ pub(crate) fn browser_rows_with_settings(
 /// toggle so a user can turn an agent off without deleting it.
 pub(crate) fn set_enabled_in_markdown(content: &str, enabled: bool) -> String {
     let value = if enabled { "true" } else { "false" };
-    let had_trailing_newline = content.ends_with('\n');
-    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
-
-    // Locate the frontmatter block (first two `---` fences).
-    let mut fences = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.trim() == "---")
-        .map(|(idx, _)| idx);
-    if let (Some(start), Some(end)) = (fences.next(), fences.next()) {
-        let existing = (start + 1..end).find(|&idx| {
-            lines[idx]
-                .split_once(':')
-                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("enabled"))
-        });
-        match existing {
-            Some(idx) => lines[idx] = format!("enabled: {value}"),
-            None => lines.insert(end, format!("enabled: {value}")),
-        }
-    }
-
-    let mut out = lines.join("\n");
-    if had_trailing_newline {
-        out.push('\n');
-    }
-    out
+    crate::resource::frontmatter::set_field(content, "enabled", Some(value))
+        .unwrap_or_else(|| content.to_string())
 }
 
 #[cfg(test)]

@@ -179,6 +179,8 @@ pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
         SessionEvent::MessageDelivery { .. } => "message_delivery",
         SessionEvent::AssistantDelta(_) => "assistant_delta",
         SessionEvent::AssistantDone => "assistant_done",
+        SessionEvent::AssistantDraft(_) => "assistant_draft",
+        SessionEvent::AssistantDraftWithdrawn => "assistant_draft_withdrawn",
         SessionEvent::ReasoningDelta(_) => "reasoning_delta",
         SessionEvent::AttemptStarted => "attempt_started",
         SessionEvent::AttemptDiscarded => "attempt_discarded",
@@ -227,6 +229,8 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
         }
         SessionEvent::AssistantDelta(text) => json!({"text":text}),
         SessionEvent::AssistantDone => json!({}),
+        SessionEvent::AssistantDraft(text) => json!({"text":text}),
+        SessionEvent::AssistantDraftWithdrawn => json!({}),
         SessionEvent::ReasoningDelta(text) => json!({"text":text}),
         SessionEvent::AttemptStarted => json!({}),
         SessionEvent::AttemptDiscarded => json!({}),
@@ -242,8 +246,10 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
             prompt_tokens,
             completion_tokens,
             cost_micros,
+            context,
         } => {
-            json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"cost_micros":cost_micros})
+            json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"cost_micros":cost_micros,
+                "context_tokens":context.used,"context_limit":context.limit})
         }
         SessionEvent::Plan(plan) => json!({"plan":plan}),
         SessionEvent::Todos(todos) => json!({"todos":todos}),
@@ -272,8 +278,8 @@ pub(crate) fn snapshot(
 ) -> Value {
     json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),"supports_images":s.control.supports_images,
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
-        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset.saturating_sub(s.transcript_offset)).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript_total,"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"queued_followups":s.queued_followups,
-        "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
+        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset.saturating_sub(s.transcript_offset)).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript_total,"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"draft":s.draft,"queued_followups":s.queued_followups,
+        "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2,"context_tokens":s.context.used,"context_limit":s.context.limit}})
 }
 
 /// Inspection sections are fetched separately, keeping snapshots and SSE small.
@@ -671,6 +677,8 @@ pub(crate) mod tests {
             },
             SessionEvent::AssistantDelta("Hi".into()),
             SessionEvent::AssistantDone,
+            SessionEvent::AssistantDraft("H".into()),
+            SessionEvent::AssistantDraftWithdrawn,
             SessionEvent::ReasoningDelta("thinking".into()),
             SessionEvent::AttemptStarted,
             SessionEvent::AttemptDiscarded,
@@ -695,6 +703,7 @@ pub(crate) mod tests {
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 cost_micros: None,
+                context: Default::default(),
             },
             SessionEvent::InspectionUpdated(crate::protocol::inspection::ToolInspection {
                 id: crate::protocol::inspection::InspectionId::new(uuid::Uuid::now_v7()),

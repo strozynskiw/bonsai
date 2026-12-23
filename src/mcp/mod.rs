@@ -796,6 +796,37 @@ pub(crate) async fn probe_configured_reachability(
     reachability_report(futures::future::join_all(attempts).await)
 }
 
+/// Connect to one configured server and name the tools it offers, without
+/// registering anything. The connection closes when this returns.
+///
+/// # Errors
+///
+/// Fails with a redacted message the operator can act on.
+pub(crate) async fn check_server(
+    name: &str,
+    server: &McpServerConfig,
+    sandbox: &CommandSandbox,
+    project_root: &Path,
+    credentials: CredentialStore,
+    credential_persistence: CredentialPersistence,
+) -> std::result::Result<Vec<String>, String> {
+    let oauth_store = McpOAuthStore::new(
+        credentials,
+        name,
+        mcp_credential_resource(server),
+        credential_persistence,
+    );
+    connect_and_list(server, sandbox, project_root, &oauth_store)
+        .await
+        .map(|(_connection, tools)| {
+            tools
+                .into_iter()
+                .map(|tool| tool.name.into_owned())
+                .collect()
+        })
+        .map_err(|error| connection_failure_message(name, server, &error))
+}
+
 fn reachability_report(attempts: Vec<(String, bool)>) -> McpReachabilityReport {
     let enabled = attempts.len();
     let reachable = attempts.iter().filter(|(_, reachable)| *reachable).count();

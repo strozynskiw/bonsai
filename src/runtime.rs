@@ -356,8 +356,11 @@ impl RuntimeBuilder {
             project_context = project_context.with_isolated_worktree(&session_project_root);
         }
         if capabilities.repo_map == RepoMapMode::Eager {
-            project_context =
-                project_context.with_repo_map(crate::tool::build_repo_map(&project_root));
+            // A cold scan parses the whole project; other sessions keep running.
+            let root = project_root.clone();
+            let map =
+                tokio::task::spawn_blocking(move || crate::tool::build_repo_map(&root)).await?;
+            project_context = project_context.with_repo_map(map);
         }
         let project_info_runtime = {
             let session_store = session_store.lock().await;
@@ -627,7 +630,9 @@ fn validate_session_binding(
     }
 }
 
-async fn restore_interactive_sandbox_preferences(
+/// Apply the operator's saved sandbox choices where neither the environment
+/// nor the config decides.
+pub(crate) async fn restore_interactive_sandbox_preferences(
     storage: &Storage,
     config: &crate::config::Config,
     sandbox: &crate::sandbox::CommandSandbox,

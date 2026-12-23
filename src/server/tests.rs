@@ -203,6 +203,14 @@ impl SessionFactory for Factory {
         };
         Ok(core)
     }
+
+    async fn install_model(
+        &self,
+        summary: &crate::storage::SessionSummary,
+        core: &mut RuntimeCore,
+    ) -> anyhow::Result<()> {
+        self.runtime.install_model(summary, core).await
+    }
 }
 
 #[tokio::test]
@@ -1696,6 +1704,59 @@ fn sink_retracts_attempts_preserves_typed_results_and_orders_subscription() {
         }
         event => panic!("unexpected event {event:?}"),
     }
+}
+
+#[test]
+fn answer_drafts_are_live_never_recorded_and_settled_by_the_final_text() {
+    use super::sink::SessionEvent;
+    use crate::output::OutputSink;
+    let sink = super::sink::SessionSink::new(Vec::new());
+    let mut live = sink.subscribe_snapshot();
+    assert_eq!(live.draft, None);
+    sink.attempt_started();
+    sink.assistant_draft("\n");
+    sink.assistant_draft("Hel");
+    // Within one screen refresh: kept for the next draft or the final text.
+    sink.assistant_draft("lo");
+    let mid = sink.subscribe_snapshot();
+    assert_eq!(mid.draft.as_deref(), Some("\nHel"));
+    assert!(
+        mid.transcript.is_empty(),
+        "a draft is not part of the record"
+    );
+    sink.assistant_delta("\nHello");
+    sink.assistant_done();
+    let settled = sink.subscribe_snapshot();
+    assert_eq!(settled.draft, None);
+    assert_eq!(settled.transcript.len(), 1);
+
+    sink.assistant_draft("held back");
+    sink.assistant_draft_withdrawn();
+    sink.assistant_draft_withdrawn();
+    sink.assistant_draft("stopped");
+    sink.publish(SessionEvent::Lifecycle {
+        run_id: None,
+        state: "idle".into(),
+    });
+    assert_eq!(sink.subscribe_snapshot().draft, None);
+
+    let mut kinds = Vec::new();
+    while let Ok(event) = live.events.try_recv() {
+        kinds.push(super::contract::event_kind(&event.event));
+    }
+    assert_eq!(
+        kinds,
+        [
+            "attempt_started",
+            "assistant_draft",
+            "assistant_delta",
+            "assistant_done",
+            "assistant_draft",
+            "assistant_draft_withdrawn",
+            "assistant_draft",
+            "lifecycle"
+        ]
+    );
 }
 
 #[test]

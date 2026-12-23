@@ -348,7 +348,7 @@ impl Agent {
         Ok(())
     }
 
-    pub(super) fn automatic_compaction_trigger_tokens(&self) -> usize {
+    pub(in crate::agent) fn automatic_compaction_trigger_tokens(&self) -> usize {
         let percent = if self.smol_applies_to_active_persona() {
             SMOL_AUTO_COMPACTION_TRIGGER_PERCENT
         } else {

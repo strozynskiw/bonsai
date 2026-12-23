@@ -30,6 +30,10 @@ pub(crate) enum SessionEvent {
     },
     AssistantDelta(String),
     AssistantDone,
+    /// More of the answer while it is still being written. Provisional: the
+    /// next `AssistantDelta` carries the final text and replaces all of it.
+    AssistantDraft(String),
+    AssistantDraftWithdrawn,
     ReasoningDelta(String),
     AttemptStarted,
     AttemptDiscarded,
@@ -45,6 +49,7 @@ pub(crate) enum SessionEvent {
         prompt_tokens: u64,
         completion_tokens: u64,
         cost_micros: Option<u64>,
+        context: ContextSize,
     },
     Plan(Box<crate::plan::PlanDoc>),
     Todos(Vec<crate::todo::TodoItem>),
@@ -67,6 +72,13 @@ pub(crate) enum SessionEvent {
     },
 }
 
+/// How full the context window is, small enough to travel with usage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ContextSize {
+    pub(crate) used: usize,
+    pub(crate) limit: usize,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct OrderedEvent {
     pub(crate) sequence: u64,
@@ -83,6 +95,8 @@ pub(crate) struct Subscription {
     pub(crate) attempt_start: Option<usize>,
     pub(crate) queued_followups: Vec<String>,
     pub(crate) status: Option<String>,
+    /// Provisional answer text published so far.
+    pub(crate) draft: Option<String>,
     pub(crate) events: broadcast::Receiver<OrderedEvent>,
 }
 
@@ -91,6 +105,7 @@ struct State {
     sequence: u64,
     prefix: Vec<TranscriptItem>,
     usage: (u64, u64, Option<u64>),
+    context: crate::server::context::ContextView,
     plan_revision: Option<u64>,
     todos: Option<Vec<crate::todo::TodoItem>>,
     goal: Option<Option<crate::goal::GoalRecord>>,
@@ -99,8 +114,21 @@ struct State {
     followups: Option<Followups>,
     inspections: std::collections::BTreeMap<String, ToolInspection>,
     activity: Option<String>,
+    draft: Option<Draft>,
     last_event: Option<std::time::Instant>,
 }
+
+/// The answer being written. Providers send a few characters at a time; one
+/// event per screen refresh is enough and keeps the replay window long.
+#[derive(Debug, Default)]
+struct Draft {
+    text: String,
+    /// Bytes of `text` already published.
+    sent: usize,
+    published: Option<std::time::Instant>,
+}
+
+const DRAFT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
 
 #[derive(Debug)]
 struct Followups {
@@ -330,6 +358,17 @@ impl SessionSink {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         record(&self.recorder);
+        // Final text, a new or abandoned attempt and the end of a run all
+        // settle what the draft was about.
+        if matches!(
+            event,
+            SessionEvent::AssistantDelta(_)
+                | SessionEvent::AttemptStarted
+                | SessionEvent::AttemptDiscarded
+                | SessionEvent::Lifecycle { .. }
+        ) {
+            state.draft = None;
+        }
         state.emit(&self.events, event);
     }
 
@@ -644,6 +683,11 @@ impl SessionSink {
             attempt_start: window.attempt_start,
             queued_followups: queued,
             status: state.activity.clone(),
+            draft: state
+                .draft
+                .as_ref()
+                .filter(|draft| draft.sent > 0)
+                .map(|draft| draft.text[..draft.sent].to_owned()),
             events: self.events.subscribe(),
         }
     }
@@ -669,6 +713,25 @@ impl SessionSink {
         Some(events)
     }
 
+    pub(crate) fn context_size(&self) -> ContextSize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ContextSize {
+            used: state.context.used,
+            limit: state.context.limit,
+        }
+    }
+
+    /// The context window as of the last report, readable during a run.
+    pub(crate) fn context(&self) -> crate::server::context::ContextView {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .context
+            .clone()
+    }
     pub(crate) fn usage(&self) -> (u64, u64, Option<u64>) {
         self.state
             .lock()
@@ -758,6 +821,34 @@ impl OutputSink for SessionSink {
     fn begin_completion_run(&self) {
         self.evidence.begin_run();
     }
+    fn assistant_draft(&self, text: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let draft = state.draft.get_or_insert_default();
+        draft.text.push_str(text);
+        if draft.text.trim().is_empty()
+            || draft
+                .published
+                .is_some_and(|at| at.elapsed() < DRAFT_INTERVAL)
+        {
+            return;
+        }
+        let more = draft.text[draft.sent..].to_owned();
+        draft.sent = draft.text.len();
+        draft.published = Some(std::time::Instant::now());
+        state.emit(&self.events, SessionEvent::AssistantDraft(more));
+    }
+    fn assistant_draft_withdrawn(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.draft.take().is_some_and(|draft| draft.sent > 0) {
+            state.emit(&self.events, SessionEvent::AssistantDraftWithdrawn);
+        }
+    }
     fn assistant_delta(&self, text: &str) {
         self.record(SessionEvent::AssistantDelta(text.into()), |r| {
             r.assistant_delta(text)
@@ -789,17 +880,24 @@ impl OutputSink for SessionSink {
             report.session_completion_tokens,
             report.session_cost_micros,
         );
+        let context = crate::server::context::ContextView::from_report(&report);
+        let size = ContextSize {
+            used: context.used,
+            limit: context.limit,
+        };
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.usage = usage;
+        state.context = context;
         state.emit(
             &self.events,
             SessionEvent::Usage {
                 prompt_tokens: usage.0,
                 completion_tokens: usage.1,
                 cost_micros: usage.2,
+                context: size,
             },
         );
     }

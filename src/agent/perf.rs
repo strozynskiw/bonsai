@@ -177,6 +177,15 @@ impl OutputSink for PerfSink {
         self.inner.assistant_retracted();
     }
 
+    fn assistant_draft(&self, text: &str) {
+        self.mark_first_output(text);
+        self.inner.assistant_draft(text);
+    }
+
+    fn assistant_draft_withdrawn(&self) {
+        self.inner.assistant_draft_withdrawn();
+    }
+
     fn thinking(&self, text: &str) {
         self.inner.thinking(text);
     }

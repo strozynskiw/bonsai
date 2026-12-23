@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Semaphore};
 
+mod context;
 mod extract;
+mod library;
 #[cfg(test)]
 mod middleware_tests;
 mod plans;
@@ -604,6 +606,9 @@ struct CreateSession {
     request_id: String,
     provider_id: Option<String>,
     model: Option<String>,
+    /// `default` or an effort the explicitly picked model advertises.
+    #[serde(default)]
+    reasoning: Option<String>,
     autonomy: Option<String>,
 }
 #[derive(Deserialize)]
@@ -614,6 +619,9 @@ struct ModelMutation {
     reload: bool,
     provider_id: String,
     model: String,
+    /// `default` or one of the model's advertised efforts.
+    #[serde(default)]
+    reasoning: Option<String>,
 }
 /// `POST /sessions/{id}/mode`: the coding agent or the read-only plan agent.
 #[derive(Deserialize)]
@@ -1305,10 +1313,54 @@ async fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRun
     })
 }
 
-/// Reloads `sid` on another model the way ACP does: only while idle, by
+/// `next` with the effort the client asked for, or `400 unknown_effort`.
+fn with_effort(
+    api: &Api,
+    mut next: SessionRunSelection,
+    effort: Option<&str>,
+) -> Result<SessionRunSelection> {
+    use crate::provider::ReasoningSelection;
+    if let Some(effort) = effort {
+        next.reasoning = ReasoningSelection::parse(effort)
+            .filter(|level| level.as_str() == effort)
+            .filter(|level| {
+                *level == ReasoningSelection::Default
+                    || super::models::efforts(&api.0.catalog, &next.provider_id, &next.model)
+                        .contains(level)
+            })
+            .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_effort"))?;
+    }
+    Ok(next)
+}
+
+/// Moves `sid` to another model, only while idle. A loaded session changes in
+/// place and keeps its runtime; one that is not loaded loads on the new model.
+async fn switch_model(
+    api: &Api,
+    sid: SessionId,
+    current: &SessionRunSelection,
+    next: &SessionRunSelection,
+) -> Result<()> {
+    if let Some(controller) = api.0.pool.get(sid) {
+        match controller.set_model(sid, next).await {
+            Ok(super::controller::ModelInstall::Installed) => return Ok(()),
+            Ok(super::controller::ModelInstall::NotLoaded) => {}
+            Err(error) if error.is::<super::controller::SessionBusy>() => {
+                return Err(Failure(StatusCode::CONFLICT, "session_busy"));
+            }
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "model not changed");
+                return Err(Failure(StatusCode::CONFLICT, "model_switch_failed"));
+            }
+        }
+    }
+    reload_on_model(api, sid, current, next).await
+}
+
+/// Reloads `sid` on a model the way ACP does: only while idle, by
 /// releasing the slot and claiming the session again with the new
 /// selection. A failed claim puts the session back on its old model.
-async fn switch_model(
+async fn reload_on_model(
     api: &Api,
     sid: SessionId,
     current: &SessionRunSelection,

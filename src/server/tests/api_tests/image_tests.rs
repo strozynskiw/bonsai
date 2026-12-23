@@ -278,7 +278,8 @@ async fn image_validation_and_nonvision_models_refuse_input_before_admission() {
         .await
         .unwrap();
     assert_eq!(response["error"]["code"], "invalid_images");
-    h.post(&format!("/sessions/{}/model", h.f.id), json!({"request_id":"no-vision","provider_id":h.f.selection.provider_id,"model":"other-model"})).send().await.unwrap().error_for_status().unwrap();
+    let switched: Value = h.post(&format!("/sessions/{}/model", h.f.id), json!({"request_id":"no-vision","provider_id":h.f.selection.provider_id,"model":"other-model"})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(switched["supports_images"], false);
     let snapshot: Value = h
         .get(&format!("/sessions/{}", h.f.id))
         .send()

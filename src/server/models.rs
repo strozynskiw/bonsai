@@ -49,6 +49,34 @@ pub(crate) fn selection_model<'a>(
         .map(String::as_str)
 }
 
+/// The reasoning efforts a client may pick for a model, weakest first; empty
+/// when the model has no such choice or the catalog does not know it.
+pub(crate) fn efforts(
+    catalog: &crate::model_catalog::ModelCatalog,
+    provider_id: &str,
+    model: &str,
+) -> Vec<crate::provider::ReasoningSelection> {
+    let live =
+        crate::model_resolution::live_model_for_provider_model(Some(catalog), provider_id, model)
+            .map(|live| live.supported_reasoning)
+            .unwrap_or_default();
+    let mut levels = if live.is_empty() {
+        crate::model_resolution::resolved_model_for_provider_model(
+            Some(catalog),
+            provider_id,
+            model,
+        )
+        .map(|resolved| resolved.reasoning_selections())
+        .unwrap_or_default()
+    } else {
+        live
+    };
+    levels.retain(|level| level.explicit_effort_rank().is_some());
+    levels.sort_by_key(|level| level.explicit_effort_rank());
+    levels.dedup();
+    levels
+}
+
 /// Every authorized connection's models, in registry order.
 pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
     groups(&runtime.registry, &runtime.catalog, &runtime.session)

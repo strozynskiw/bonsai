@@ -151,6 +151,8 @@ drift from what bonsai emits. The two surfaces cannot diverge silently.
 | `followup_message` | `not carried` | HTTP follow-up admission and delivery metadata. On load, only delivered follow-ups replay as user chunks; unsent input stays display evidence. |
 | `assistant_delta` | `agent_message_chunk` | |
 | `assistant_done` | `not carried` | Implied by the next update or the prompt response. |
+| `assistant_draft` | `not carried` | ACP cannot retract text, so an answer arrives once it is final. |
+| `assistant_draft_withdrawn` | `not carried` | |
 | `reasoning_delta` | `agent_thought_chunk` | |
 | `attempt_started` | `not carried` | |
 | `attempt_discarded` | `not carried` | ACP cannot retract streamed text. Output of a discarded provider attempt stays visible. |
