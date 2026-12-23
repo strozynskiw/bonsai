@@ -59,8 +59,33 @@ pub(super) fn render_transcript_item(
             card(title, text, accent, bg)
         }
         TranscriptItem::CompletionReport(report) => {
-            let (title, accent, bg) = completion_card_style(report.status);
-            card(title, &report.render_compact(), accent, bg)
+            let (title, accent, bg) = if report.status
+                == crate::completion_report::CompletionStatus::Completed
+                && report.final_files_unconfirmed()
+            {
+                ("! completion", palette.progress, palette.assistant_block)
+            } else {
+                completion_card_style(report.status)
+            };
+            // Report rows are already formatted. Markdown joins them and can
+            // interpret punctuation in filenames as markup.
+            render_block_lines(
+                title,
+                report
+                    .render_compact()
+                    .lines()
+                    .map(|line| Line::from(line.to_owned()))
+                    .collect(),
+                BlockStyle {
+                    accent,
+                    body_style: theme::block(palette.text, bg),
+                    block_bg: bg,
+                },
+                width,
+                options.selected,
+                true,
+                options.focused,
+            )
         }
         TranscriptItem::Error { error } => card(
             &format!("✗ {}", error.title),

@@ -320,6 +320,20 @@ pub(crate) struct VerificationRunRecord {
 }
 
 impl VerificationRunRecord {
+    /// Command success alone does not establish which files were tested.
+    pub(crate) fn commands_passed(&self) -> bool {
+        !self.checks.is_empty()
+            && self.checks.iter().all(|check| {
+                check.status == VerificationCheckStatus::Passed && check.exit_code == Some(0)
+            })
+    }
+
+    pub(crate) fn final_files_unconfirmed(&self) -> bool {
+        self.status == VerificationRunStatus::Blocked
+            && self.terminal_reason_kind == Some(VerificationTerminalReason::EnvironmentBlocked)
+            && self.commands_passed()
+    }
+
     pub(crate) fn running(kind: VerificationKind, checks: &[VerificationCheck]) -> Self {
         Self {
             kind,

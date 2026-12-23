@@ -198,6 +198,9 @@ fn markdown_hit_offset(
 /// while visible block boundaries remain newlines.
 pub(crate) fn selection_text_for(item: &TranscriptItem, width: usize) -> String {
     let body = crate::copy::body_text_for(item);
+    if matches!(item, TranscriptItem::CompletionReport(_)) {
+        return body.into_owned();
+    }
     let body = if matches!(item, TranscriptItem::ReasoningSummary { .. }) {
         std::borrow::Cow::Owned(strip_html_comments(&body))
     } else {

@@ -15,6 +15,7 @@ use crate::verification::{VerificationRunRecord, VerificationRunStatus};
 
 const MAX_INTENT_CHARS: usize = 240;
 const MAX_RENDERED_FILES: usize = 5;
+const FILES_UNCONFIRMED: &str = "Bonsai could not confirm which files the checks covered.";
 
 /// Terminal state described by a completion report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +285,9 @@ impl CompletionReport {
             None if !evidence.changed_files.is_empty() => {
                 caveats.push("No verification run observed after file changes.".to_string());
             }
+            Some(run) if run.final_files_unconfirmed() => {
+                caveats.push(FILES_UNCONFIRMED.to_string())
+            }
             Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
                 "Latest {} verification is {}.",
                 run.kind.label(),
@@ -352,6 +356,10 @@ impl CompletionReport {
             .caveats
             .iter()
             .filter(|caveat| Some(caveat.as_str()) != self.status.caveat())
+            // The checks row already explains this limitation.
+            .filter(|caveat| {
+                caveat.as_str() != FILES_UNCONFIRMED || !self.final_files_unconfirmed()
+            })
             .map(String::as_str)
             .collect::<Vec<_>>();
         if !caveats.is_empty() {
@@ -389,7 +397,16 @@ impl CompletionReport {
         }
         if !self.changed_files.is_empty() {
             for change in self.changed_files.iter().take(MAX_RENDERED_FILES) {
-                lines.push(format!("  {} · {}", change.path, change.intent));
+                if change.intent.starts_with("File edited successfully: ")
+                    || change.intent.starts_with("File successfully written: ")
+                {
+                    lines.push(format!(
+                        "  {}  +{} -{}",
+                        change.path, change.added_lines, change.removed_lines
+                    ));
+                } else {
+                    lines.push(format!("  {} · {}", change.path, change.intent));
+                }
             }
             if self.changed_files.len() > MAX_RENDERED_FILES {
                 lines.push(format!(
@@ -401,8 +418,23 @@ impl CompletionReport {
 
         lines
     }
+    pub(crate) fn final_files_unconfirmed(&self) -> bool {
+        self.verification
+            .as_ref()
+            .is_some_and(VerificationRunRecord::final_files_unconfirmed)
+    }
+
     fn append_verification(&self, lines: &mut Vec<String>) {
-        if let Some(run) = self.verification.as_ref() {
+        if let Some(run) = self
+            .verification
+            .as_ref()
+            .filter(|run| run.final_files_unconfirmed())
+        {
+            lines.push(format!(
+                "Checks · {0}/{0} passed · final files unverified",
+                run.checks.len()
+            ));
+        } else if let Some(run) = self.verification.as_ref() {
             let mut summary = format!(
                 "Checks · {} {} · {}/{} passed",
                 run.kind.label(),
@@ -858,6 +890,9 @@ fn normalized_tool_arguments(name: &str, arguments: &str) -> String {
 }
 
 fn compact_intent(result: &str) -> String {
+    let result = result
+        .split_once(crate::tool::POST_EDIT_EXCERPT_HEADING)
+        .map_or(result, |(summary, _)| summary);
     let redacted = crate::redact::redact(result);
     let normalized = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut compact = normalized
@@ -936,6 +971,15 @@ mod tests {
             classify_completion_status(CompletionStatus::Unverified, &looping, None),
             CompletionStatus::Failed
         );
+    }
+
+    #[test]
+    fn edit_intent_omits_the_source_excerpt() {
+        let result = format!(
+            "Update parser\n\n{}\n  2: code",
+            crate::tool::POST_EDIT_EXCERPT_HEADING
+        );
+        assert_eq!(compact_intent(&result), "Update parser");
     }
 
     #[test]

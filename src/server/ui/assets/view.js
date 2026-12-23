@@ -1159,7 +1159,7 @@ export function reportVerification(report, items = []) {
         item.content.exit_code === exit_code ? item.key : null;
       const result = [status === 'pending' ? 'not run' : status?.replaceAll('_', ' ') || 'unknown',
         exit_code != null && 'exit ' + exit_code, attempt_count > 1 && attempt_count + ' attempts',
-        check.terminal_reason_kind?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
+        status !== 'passed' && check.terminal_reason_kind?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
       return { command: command || name, result, target, passed: status === 'passed' };
     }) };
 }
@@ -1172,7 +1172,8 @@ export function verificationPanel({ tone, label, detail, checks, reason }) {
   const head = el('summary');
   head.append(title);
   if (checks.length) head.append(el('span', 'meta', ' · ' + checks.filter(check => check.passed).length + '/' + checks.length + ' passed'));
-  panel.append(head, el('div', 'meta', [detail, reason].filter(Boolean).join(' · ')));
+  panel.append(head);
+  if (reason) panel.append(el('div', 'meta', 'Verification · ' + reason));
   const list = el('ul', 'report-list');
   for (const { command, result, target, passed } of checks) {
     const row = el('li');
@@ -1196,7 +1197,7 @@ export function verificationSummary(evidence) {
   const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'No verification checks recorded';
   if (status === 'failed') return { label: 'Verification failed', tone: 'error', detail };
   if (freshness === 'stale' || status === 'stale') return { label: 'Verification stale', tone: 'attention', detail };
-  if (status === 'blocked' || freshness === 'blocked') return { label: 'Verification blocked', tone: 'attention', detail };
+  if (status === 'blocked' || freshness === 'blocked') return { label: status === 'blocked' && total > 0 && passed === total ? 'Final files unverified' : 'Verification blocked', tone: 'attention', detail };
   if (status === 'passed' && freshness === 'fresh' && total > 0 && passed === total) return { label: 'Verified', tone: 'verified', detail };
   if (total > 0 && passed > 0 && ['passed', 'unstable', 'incomplete', 'interrupted'].includes(status)) return { label: 'Partially verified', tone: 'attention', detail };
   return { label: 'Not verified', tone: 'muted', detail };

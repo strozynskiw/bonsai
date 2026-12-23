@@ -15,16 +15,13 @@ fn check_summary(
     use crate::verification::VerificationRunStatus as Status;
     match (run.status, freshness) {
         (Status::Failed, _) => "Checks failed · review the output before retrying.",
+        (Status::Blocked, Freshness::Blocked) if run.final_files_unconfirmed() => {
+            "Commands passed · Bonsai could not confirm which files were tested."
+        }
         (Status::Blocked, _) => "Checks blocked · resolve the blocker and run /test.",
         (_, Freshness::Stale) => "Checks outdated · run /test on the current files.",
         (Status::Unstable, _) => "Checks unstable · rerun /test.",
-        (Status::Passed, Freshness::Fresh)
-            if !run.checks.is_empty()
-                && run.checks.iter().all(|check| {
-                    check.status == crate::verification::VerificationCheckStatus::Passed
-                        && check.exit_code == Some(0)
-                }) =>
-        {
+        (Status::Passed, Freshness::Fresh) if run.commands_passed() => {
             "Checks passed on the delivered files."
         }
         _ => "Checks incomplete · run /test to confirm.",
@@ -493,8 +490,16 @@ mod tests {
         }
         assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks passed"));
         assert!(check_summary(&run, Freshness::Stale).starts_with("Checks outdated"));
+        run.status = Status::Blocked;
+        assert!(check_summary(&run, Freshness::Blocked).starts_with("Checks blocked"));
+        run.terminal_reason_kind =
+            Some(crate::verification::VerificationTerminalReason::EnvironmentBlocked);
+        assert!(check_summary(&run, Freshness::Blocked).contains("could not confirm"));
         for code in [None, Some(1)] {
+            run.status = Status::Blocked;
             run.checks[1].exit_code = code;
+            assert!(check_summary(&run, Freshness::Blocked).starts_with("Checks blocked"));
+            run.status = Status::Passed;
             assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks incomplete"));
         }
         run.status = Status::Failed;

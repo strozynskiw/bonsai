@@ -281,6 +281,17 @@ const changed = render({ kind: 'completion', report: {
 assert.deepEqual(labels(changed.all('span')), ['Verification failed']);
 assert.deepEqual(labels(changed.all('li')), ['Check manually']);
 assert.deepEqual(labels(changed.all('button')), ['1 file changed', 'Review changes']);
+{
+  const result = render({kind:'completion', report:{
+    status:'completed', verification:{status:'blocked',checks:[
+      {command:'cargo test',status:'passed',exit_code:0,terminal_reason_kind:'environment_blocked'},
+    ]}, verification_evidence:{freshness:'blocked',reason:'environment_blocked'},
+  }});
+  const spans = labels(result.all('span'));
+  assert.ok(spans.includes('Final files unverified'));
+  assert.ok(spans.includes('passed · exit 0'));
+  assert.ok(labels(result.all('div')).includes('Verification · environment blocked'));
+}
 const { completionLinks } = await import(`${dir}/view.js`);
 for (const button of changed.all('button')) assert.equal(completionLinks.get(button).key, 'one');
 {

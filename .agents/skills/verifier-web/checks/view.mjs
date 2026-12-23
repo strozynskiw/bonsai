@@ -12,6 +12,10 @@ assert.equal(verificationSummary({status:'passed',freshness:'fresh',passed:0,tot
 assert.equal(verificationSummary({status:'unstable',freshness:'fresh',passed:1,total:2}).label,'Partially verified');
 assert.equal(verificationSummary({status:'failed',freshness:'blocked',passed:1,total:2}).label,'Verification failed');
 assert.equal(verificationSummary({status:'blocked',passed:0,total:2}).label,'Verification blocked');
+const unconfirmed = verificationSummary({status:'blocked', freshness:'blocked', passed:1, total:1});
+assert.equal(unconfirmed.label, 'Final files unverified');
+assert.equal(unconfirmed.tone, 'attention');
+assert.equal(verificationSummary({status:'blocked',passed:1,total:2}).label,'Verification blocked');
 const { emptySession, applyEvent, recordAnswer } = await import(`${dir}/store.js`);
 
 const t = (name, status = 'succeeded') => ({ kind: 'tool', name, status });

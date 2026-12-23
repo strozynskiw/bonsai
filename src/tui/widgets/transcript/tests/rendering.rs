@@ -4,6 +4,67 @@ use crate::tui::widgets::transcript::diff_card::diff_line;
 use crate::tui::widgets::transcript::tool_card::arg_summary_lines;
 
 #[test]
+fn completed_run_with_unconfirmed_files_keeps_evidence_on_separate_lines() {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionFileChange, CompletionReport,
+        CompletionSessionEvidence, CompletionStatus,
+    };
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+        VerificationRunStatus, VerificationTerminalReason,
+    };
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[VerificationCheck {
+            name: "test".into(),
+            command: "cargo test".into(),
+        }],
+    );
+    run.status = VerificationRunStatus::Blocked;
+    run.terminal_reason_kind = Some(VerificationTerminalReason::EnvironmentBlocked);
+    run.checks[0].status = VerificationCheckStatus::Passed;
+    run.checks[0].exit_code = Some(0);
+    let report = CompletionReport::from_evidence(
+        CompletionStatus::Completed,
+        CompletionEvidenceSnapshot {
+            changed_files: vec![CompletionFileChange {
+                path: "src/_lib_.rs".into(),
+                status: DiffStatus::Modified,
+                intent: "File edited successfully: src/_lib_.rs".into(),
+                added_lines: 2,
+                removed_lines: 1,
+            }],
+            ..Default::default()
+        },
+        CompletionSessionEvidence {
+            verification: Some(run),
+            completion_guard: None,
+            review: None,
+            authorization_decisions: &[],
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    );
+    let item = TranscriptItem::CompletionReport(Box::new(report));
+    let text = selection_text_for(&item, 120);
+    assert!(
+        text.contains("\n  src/_lib_.rs  +2 -1\nChecks · 1/1 passed · final files unverified"),
+        "{text}"
+    );
+    assert!(!text.contains("Caveats"));
+    let mut app = AppState::new("opencode", "test-model".into(), ".".into(), None);
+    app.transcript.push(item);
+    let lines = rendered_text(transcript_lines(&app, 120));
+    assert!(lines.iter().any(|row| row.contains("! completion")));
+    assert!(
+        lines
+            .iter()
+            .any(|row| row.contains("src/_lib_.rs") && !row.contains("Checks"))
+    );
+}
+
+#[test]
 fn render_block_stays_within_provided_width() {
     let body = "| Col 1 | Col 2 | Col 3 |\n| --- | --- | --- |\n| A | B | C |";
     let lines = render_block(
