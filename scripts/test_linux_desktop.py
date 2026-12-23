@@ -158,9 +158,17 @@ def wayland_alert(visible, mock, project, mako):
         if (project / "notes.txt").exists():
             raise RuntimeError("Opening the request approved the write")
 
-    if not visible("Alerts off").queryAction().doAction(0):
+    import pyatspi
+
+    command(visible, "settings notifications")
+    # The checkbox label also includes its help text in WebKitGTK.
+    alerts = visible(re.compile(r"Desktop alerts.*", re.S),
+                     role=pyatspi.ROLE_CHECK_BOX, enabled=True)
+    if alerts.getState().contains(pyatspi.STATE_CHECKED):
+        raise RuntimeError("Desktop alerts unexpectedly enabled in a fresh profile")
+    if not alerts.queryAction().doAction(0):
         raise RuntimeError("Could not enable native notifications")
-    visible("Alerts on")
+    visible("Send test alert", enabled=True)
     command(visible, "new agent")
     visible("What should the agent work on?", focused=True)
     # Hold the reply until Settings is in front. A foreground approval
@@ -184,7 +192,7 @@ def wayland_alert(visible, mock, project, mako):
     xdo("mousemove", "1460", "34", "sleep", "0.5", "click", "1")
     open_request()
     command(visible, "settings notifications")
-    if not visible("Send test alert").queryAction().doAction(0):
+    if not visible("Send test alert", enabled=True).queryAction().doAction(0):
         raise RuntimeError("Could not request a test alert")
     test = wait_for("test alert", lambda: next(
         (n for n in mako.ListNotifications() if n["body"] == "This is a test alert from Bonsai."), None))
