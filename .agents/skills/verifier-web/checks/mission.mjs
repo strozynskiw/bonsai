@@ -217,3 +217,29 @@ assert.equal(isHeld({state:'held'}),true);
   assert.equal(cardActivity({ summary: { ...finished, goal_state: 'complete' }, column: 'done' }), '✓ goal complete');
   assert.equal(cardActivity({ summary: { completion_status: 'failed' }, column: 'paused' }), 'Run failed');
 }
+
+// Agents of other open projects join the view, and never by guesswork.
+{
+  const { peerSessions, projectSections } = await import(`${dir}/mission.js`);
+  const agent = (id, extra = {}) => ({ id, title: 'Agent ' + id, updated_at_ms: now - 1000, progress_done: 1, progress_total: 2, ...extra });
+  const pear = { label: 'b', name: 'Pear', agents: [agent(1, { pending_interactions: 1, working: true }), agent(2, { queued: true }), agent(3, { checks_failed: true, checks_passed: 1, checks_total: 2 })] };
+  const { sessions: peers, queue: waiting } = peerSessions([
+    { label: 'a', name: 'Apple', current: true, agents: [agent(1)] },
+    pear,
+    { label: 'c', name: 'Grape', saved: true, agents: [agent(4, { working: true })] },
+    { label: 'd', name: 'Plum', loading: true, agents: [agent(5)] },
+  ], now);
+  assert.deepEqual(peers.map(s => s.id), ['b:1', 'b:2', 'b:3'], 'only other open projects, under ids of their own');
+  assert.deepEqual(peers.map(s => s.peer.id), [1, 2, 3]);
+  assert.deepEqual(peers[0].todos, { completed: 1, total: 2, cancelled: undefined });
+  assert.equal(peers[2].completion_verification.status, 'failed');
+  assert.deepEqual(waiting.map(entry => entry.id), ['b:2']);
+  assert.equal(peerSessions([{ ...pear, agents: [agent(9, { title: null })] }]).sessions[0].title, 'Session 9', 'an untitled chat shows its own number');
+  assert.deepEqual(peerSessions(undefined), { sessions: [], queue: [] });
+
+  const { columns } = boardColumns([s(1, { working: true }), ...peers], waiting, {}, { now });
+  assert.deepEqual(columns.needs.map(card => card.summary.id), ['b:1']);
+  const sections = [{ name: 'needs', cards: columns.needs }, { name: 'running', cards: columns.running }];
+  const grouped = projectSections(sections, [{ label: 'a', name: 'Apple', current: true }, pear]);
+  assert.deepEqual(grouped.map(section => section.cards.map(card => card.summary.id)), [[1], ['b:1', 'b:2']]);
+}

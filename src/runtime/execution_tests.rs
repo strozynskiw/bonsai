@@ -4,6 +4,7 @@ use async_openai::types::chat::{ChatCompletionRequestMessage, ChatCompletionTool
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::agent::CompletionSource;
 use crate::provider::{FinishReason, StreamTerminal, StreamedResponse};
 
 struct RecordingProvider(Arc<Mutex<Vec<Vec<ChatCompletionRequestMessage>>>>);
@@ -50,7 +51,7 @@ async fn continuation_and_retry_reuse_the_human_turn_and_borrowed_followup_queue
     let (sender, mut queue) = mpsc::unbounded_channel();
     let cancellation = RunCancellation::split();
     let mut input = UserInput::from_text("What is two plus two?");
-    input.completion_contract = Some(TaskCompletionContract::informational());
+    input.completion = CompletionSource::Workflow(TaskCompletionContract::informational());
     for input in [
         ExecutionInput::Prompt(input),
         ExecutionInput::Continue,

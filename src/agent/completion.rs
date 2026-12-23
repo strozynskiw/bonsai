@@ -561,6 +561,9 @@ pub(super) enum CompletionGuardVerdict {
 #[derive(Debug, Default)]
 pub(super) struct CompletionGuardState {
     contract: TaskCompletionContract,
+    /// Whether a task set `contract` in this process. It is lost on restart,
+    /// where the default contract says nothing about the latest request.
+    begun: bool,
     verification_baseline: usize,
     review_baseline: usize,
     action_observed: bool,
@@ -589,6 +592,7 @@ impl CompletionGuardState {
     ) {
         *self = Self {
             contract,
+            begun: true,
             verification_baseline,
             review_baseline,
             ..Self::default()
@@ -633,6 +637,11 @@ impl Agent {
         !TaskPromptKind::classify(prompt).is_continuation()
             && TaskCompletionContract::inferred(prompt).goal_kind == CompletionGoalKind::Action
     }
+
+    pub(super) fn completion_requires_action(&self) -> bool {
+        self.completion.contract.goal_kind == CompletionGoalKind::Action
+    }
+
     pub(super) fn tool_registry_for_current_task(&self) -> Arc<ToolRegistry> {
         self.tool_registry.clone()
     }
@@ -662,6 +671,45 @@ impl Agent {
         continuation_goal
     }
 
+    /// Resume the latest request after its run failed or was stopped.
+    ///
+    /// The guard judges the request as a whole: its contract stays in force
+    /// and effects observed before the stop still count, as they do for
+    /// [`Self::begin_retry_last_turn`]. The resume wording is not classified,
+    /// but any instructions added to it can only make the contract stricter.
+    pub(super) fn resume_completion_task(&mut self, prompt: &str) {
+        if self.completion.begun {
+            self.retry_completion_task();
+            // Denials describe the stopped attempt, not this one.
+            self.completion.permission_denials.clear();
+        } else {
+            let mut contract = self.latest_explicit_human_goal().as_deref().map_or_else(
+                TaskCompletionContract::action,
+                TaskCompletionContract::inferred,
+            );
+            // The run may have made its change before the restart. Without
+            // that evidence, ask for an observable action, not a second edit.
+            if contract.effect != CompletionEffectRequirement::None {
+                contract.effect = CompletionEffectRequirement::AnyAction;
+            }
+            self.begin_completion_task(contract);
+        }
+        if TaskPromptKind::classify(prompt) != TaskPromptKind::Continuation {
+            self.completion.contract = self
+                .completion
+                .contract
+                .merge(TaskCompletionContract::inferred(prompt));
+        }
+    }
+
+    /// Rewound files undo the effects this request was credited with.
+    pub(super) fn forget_completion_effects(&mut self) {
+        self.completion.action_observed = false;
+        self.completion.workspace_mutated = false;
+        self.completion.verification_relevant_mutation = false;
+    }
+
+    /// The latest request as the user typed it, skipping bare continuations.
     fn latest_explicit_human_goal(&self) -> Option<String> {
         self.messages.iter().rev().find_map(|message| {
             let ChatCompletionRequestMessage::User(user) = message else {
@@ -671,9 +719,9 @@ impl Agent {
                 return None;
             }
             let text = try_message_content_string(message)?;
-            let text = text.trim();
+            let text = crate::mention::typed_text(&text).trim();
             (!text.is_empty() && !TaskPromptKind::classify(text).is_continuation())
-                .then(|| one_line_preview(text, 512))
+                .then(|| text.to_owned())
         })
     }
 

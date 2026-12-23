@@ -44,14 +44,12 @@ async function measure() {
         await visible('.assistant', 'mockReply');
         await visible('.completion', 'completion');
         click('#settings-open');
-        await visible('.quick-settings[open] .pref-field', 'quick');
-        click('.quick-settings > .button');
         await visible('#settings-title', 'settings');
         click('.settings-back');
         await visible('#message', 'back');
         click('#all-sessions');
         await visible('.card-open', 'board');
-        click('.mission-main > button');
+        click('#new-session');
         await visible('#spawn-text:focus', 'composer');
         return sample;
       }));

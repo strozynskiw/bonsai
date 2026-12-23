@@ -115,6 +115,7 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
                 "completion_verification": s.completion_verification,
                 "provider_id": s.provider_id,
                 "model": s.model,
+                "reasoning": s.reasoning.as_str(),
                 "model_choice": crate::server::models::selection_model(&models, &api.0.catalog, &s.provider_id, &s.model),
                 "loaded": loaded.contains_key(session),
                 "pending_interactions": pending.len(),
@@ -176,11 +177,15 @@ pub(super) async fn create_session(
         (Some(provider_id), Some(model)) => offered(api, provider_id, model).await?,
         _ => return Err(Failure(StatusCode::BAD_REQUEST, "unknown_model")),
     };
+    let selection = with_effort(api, selection, input.reasoning.as_deref())?;
     // An explicit pick is part of the request; the default keeps the old digest.
     let mut content = match (&input.provider_id, &input.model) {
         (Some(provider_id), Some(model)) => format!("{provider_id}\n{model}"),
         _ => String::new(),
     };
+    if let Some(effort) = input.reasoning.as_deref() {
+        content.push_str(&format!("\nreasoning:{effort}"));
+    }
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, "control", None).await?;
     let level = match input.autonomy.as_deref() {
@@ -232,7 +237,9 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
                     Some(&api.0.catalog), &g.provider_id, id,
                 )?;
                 Some((id, json!({"context": model.context_window, "output": model.output_limit,
-                    "features": model.features, "unverified": model.unverified})))
+                    "features": model.features, "unverified": model.unverified,
+                    "efforts": crate::server::models::efforts(&api.0.catalog, &g.provider_id, id)
+                        .iter().map(|level| level.as_str()).collect::<Vec<_>>()})))
             }).collect();
             json!({"provider_id": g.provider_id, "label": g.label, "models": g.models, "capabilities": capabilities})
         })

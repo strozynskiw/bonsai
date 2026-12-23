@@ -83,9 +83,11 @@ visible. Choose **Show older** to see more. **New chat** opens the composer
 in the current project. Choose a model, set approvals and send the first
 message to start the agent.
 
-Click the project name at the top to find another folder. Select its star
-to pin it at the top of the switcher across restarts. Pins are stored by
-folder path. When two folders have the same name, the labels include the
+Click the project name at the top to find another folder. Each row shows
+the folder path and whether agents there are running or waiting for you.
+Select the star to pin a project at the top of the switcher across restarts.
+Drag pinned projects, or press **Alt+↑** and **Alt+↓**, to put them in your
+own order. Pins are stored by folder path. When two folders have the same name, the labels include the
 shortest parent path that distinguishes them. Choose **+** beside any
 folder to start a new chat there, or **Add folder** to open a new project.
 Switching preserves drafts while the project stays open.
@@ -132,6 +134,20 @@ to manage its history. Choose a session or **All project history** and
 check the folder and session count before confirming. Deletion permanently
 removes the selected history and keeps project files, settings and saved plans.
 
+### Approvals and context
+
+A request from the open chat appears in one card above the message box.
+Several requests show as a list under it, and answered ones stay listed, so
+the buttons don't move. For 0.4 seconds after the card changes, clicks on its
+buttons are ignored, so a late click can't answer the next request.
+
+The **Context** meter at the top of the chat shows how full the model's
+context window is. Select it to see what takes the space. When the chat is
+idle, you can pin a message or tool output, shorten it, leave it out, undo
+each change, or compact the chat. `/context` and `/compact` do the same from
+the message box. The model picker shows each model's context size and
+marks models that are too small for the current chat.
+
 ### Export chats and plans
 
 In the command palette, choose **Export transcript as Markdown** or
@@ -143,9 +159,11 @@ saved, the same place says so. In a browser, exports are ordinary downloads.
 
 ### Mission Control
 
-Choose **Mission Control** in the sidebar or press **G then M** to see the
-current project. The sidebar moves into the **Show sessions** drawer.
-**New chat** still opens the composer directly.
+Choose **Mission Control** in the sidebar or press **G then M**. The
+sidebar stays in place, and **New chat** still opens the composer directly.
+With more than one project open, choose **All projects** or **This project**
+and group the agents by status or by project. **Open in…** takes you to a
+request in another project, because only that project can answer it.
 
 - **Decision desk** opens first. Select an agent to see its current request,
   recent activity, progress and available actions. Use **[** and **]** to
@@ -180,18 +198,34 @@ Interrupted runs don't automatically resume.
 
 ### Settings
 
-The gear opens **Quick settings** beside the chat. Pick **All settings**
-or press **⌘,** on macOS (**Ctrl+,** elsewhere) for the full library.
-Escape returns to your work. Appearance includes a chat preview, theme,
-text size, density and reduced motion.
+The gear opens **Settings**. You can also press **⌘,** on macOS (**Ctrl+,**
+elsewhere). Escape returns to your work. Appearance includes a chat preview,
+theme, text size, density and reduced motion.
 
-In **Agent defaults**, compare **All projects** with the current folder.
+In **New chats**, compare **All projects** with the current folder.
 Choose a model, Code or Plan, approval level, workspace and whether to
 keep working. **Use default** removes an individual override. The desktop
 app saves these choices in its app configuration directory. Project
 overrides follow the folder path, even if another project has the same
 name. They apply to new chats. Existing sessions and selections you
 already made in a draft keep their settings.
+
+**Agents**, **Skills** and **MCP servers** list what the current project can
+use, with a switch for each entry.
+
+- **Agents**: read and edit the instructions, choose which tools an agent
+  may use, and give it its own model, reasoning effort and backup model.
+  **Same as chat** follows the chat. Built-in agents keep their instructions.
+- **Skills**: read the full text of a skill. **Add skill** takes a `SKILL.md`
+  file or pasted text and shows what it will add before saving.
+- **MCP servers**: see the command or address, the tools it offers and any
+  connection problem. **Add server** takes a web address or a program on this
+  computer. A program runs with your user account, so Bonsai shows the exact
+  command and asks before it saves or starts anything. Enter the names of
+  environment variables, never the keys themselves.
+
+New entries go to this project or to all projects. A restricted project
+can't change its own entries. Changes apply to new chats.
 
 The model picker searches connected providers. An unavailable model
 blocks sending until you choose an available one. Approval levels are
@@ -214,7 +248,7 @@ project settings. Check the path, then choose one of the following.
   again next time.
 
 Desktop and the CLI remember the same [decision](security.md#workspace-trust)
-for each project. To change it, open **All settings → Project → Manage
+for each project. To change it, open **Settings → Project → Manage
 workspace trust…**. Finish running tasks and pending approvals, and save
 any unsent drafts. Choose **Trust and reopen** or **Restrict and reopen**.
 Desktop restarts that project's agent and leaves other open projects alone.
@@ -241,7 +275,7 @@ Search for a service, select it, and follow its instructions. After saving,
 select **Choose model** to use it in the current chat, or **Done** to keep
 the current model. A saved API key is checked on first use.
 
-You can also use Quick settings or `/authorize`. Under **Settings → Providers**,
+You can also use `/authorize`. Under **Settings → Providers**,
 choose **Manage** to update a connection. The browser has the same dialog, and
 `bonsai web` can start without credentials. Codex imports an existing
 CLI login on the machine running Bonsai. Both graphical forms render the same

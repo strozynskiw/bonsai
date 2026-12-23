@@ -66,7 +66,8 @@ const state = {
   /** How many agents the server runs at once (from the session list). */ agentLimit: 1,
   /** `GET /models`: what may be picked. @type {import('./models.js').Models|null} */ models: null,
   modelKey: '',
-  switchingModel: false,
+  /** The model change in flight: `{id, selection}`. */
+  switchingModel: null,
   /** The address bar follows the view only once the opening route was applied. */
   routeReady: false,
   /** The open session as last checked for alerts. @type {any} */ alertSeen: null,

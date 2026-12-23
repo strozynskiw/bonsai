@@ -310,6 +310,7 @@ impl Agent {
             .and_then(|report| report.prompt.request_preview.clone());
         ContextReport {
             budget_tokens: self.budget.context_budget_tokens,
+            auto_compaction_tokens: self.automatic_compaction_trigger_tokens(),
             entries,
             ledger,
             estimate_source: estimate.source,

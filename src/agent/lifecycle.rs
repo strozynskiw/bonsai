@@ -619,6 +619,11 @@ impl Agent {
         self.caches.previous_request_body = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_model_identity_for_test(&self) -> Option<&ActiveModelIdentity> {
+        self.active_model_identity.as_ref()
+    }
+
     /// Install a backup used by delegated subagents after a model request fails.
     pub(crate) fn set_provider_fallback(&mut self, fallback: crate::tool::SubagentProviderConfig) {
         self.provider_fallback = Some(fallback);

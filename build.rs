@@ -15,8 +15,9 @@ use oxc::minifier::{CompressOptions, CompressOptionsUnused, Minifier, MinifierOp
 use oxc::parser::Source;
 use oxc::span::SourceType;
 
-// Includes the chat timeline, split review, sidebar, Mission Control and Settings views.
-const MAX_GZIP_BYTES: usize = 132_000;
+// Includes the chat timeline, split review, sidebar, Mission Control, Settings,
+// context editing and the agent, skill and MCP pages.
+const MAX_GZIP_BYTES: usize = 144_000;
 
 fn main() -> Result<()> {
     let root = std::env::var_os("CARGO_MANIFEST_DIR").context("Missing CARGO_MANIFEST_DIR")?;

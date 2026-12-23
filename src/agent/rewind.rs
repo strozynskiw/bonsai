@@ -69,6 +69,7 @@ impl Agent {
     }
 
     pub(crate) async fn invalidate_after_code_rewind(&mut self) {
+        self.forget_completion_effects();
         self.clear_rewind_read_state().await;
         self.push_harness_note("The operator rewound workspace files. Re-read files before relying on earlier observations or verification.");
     }

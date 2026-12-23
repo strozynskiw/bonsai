@@ -31,6 +31,7 @@ const PAGE_SIZE = 12;
  *   exportSession?: (format: 'markdown'|'json') => void,
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
+ *   context?: () => void, compact?: () => void,
  *   startPlan?: (phase: number|null) => void,
  *   authorize?: () => void, settings?: () => void, toggleFocus?: () => void, find?: () => void, inbox?: () => void,
  *   library?: () => void, savePlan?: () => void,
@@ -68,6 +69,10 @@ export function buildCommands(ctx, act) {
     detail: mod + 'F', keywords: 'search messages code logs', run: act.find });
   if (s && !s.running && act.fork) commands.push({ id: 'fork', group: 'Run', label: 'Fork session…', detail: 'copy chat into a new worktree', keywords: 'branch copy history', run: act.fork });
   if (s && act.rewind) commands.push({ id: 'rewind', group: 'Run', label: 'Rewind to a checkpoint…', detail: 'conversation, files or both', keywords: 'undo restore history recovery', run: act.rewind });
+  if (s && act.context) commands.push({ id: 'context', group: 'View', label: 'Show context', detail: 'what the next message sends', keywords: 'ctx tokens window size pin usage', run: act.context });
+  if (s && !s.readOnly && !s.running && act.compact) {
+    commands.push({ id: 'compact', group: 'Run', label: 'Compact now', detail: 'shorten older messages', keywords: 'context ctx summarize shrink tokens', run: act.compact });
+  }
   // A finished worktree agent's changes: offered only once it is idle.
   if (s && !s.readOnly && !s.running && s.worktree && act.land) {
     commands.push(
@@ -191,6 +196,7 @@ export class Palette {
     const previous = dialog.querySelector('.previous');
     const next = dialog.querySelector('.next');
     const count = dialog.querySelector('output');
+    this.keys = dialog.querySelector('.palette-keys');
     this.choices = new CommandList(input, list, command => {
       this.close();
       command.run();
@@ -227,7 +233,8 @@ export class Palette {
   open(commands, scope = '', grouped = false) {
     this.grouped = this.choices.grouped = grouped;
     this.modelEmpty = '';
-    if (!grouped) this.choices.preview = null;
+    if (!grouped) this.choices.preview = this.choices.onTab = null;
+    this.keys.textContent = `↑ ↓ Move · ${commands.some(item => item.spec?.efforts?.length) ? 'Tab Effort · ' : ''}Enter Choose · Esc Close`;
     this.dialog.setAttribute('aria-label', grouped ? 'Choose model' : 'Command palette');
     this.choices.list.setAttribute('aria-label', grouped ? 'Models' : 'Commands');
     this.dialog.classList.toggle('models', grouped);
@@ -318,7 +325,11 @@ class CommandList {
       const detail = document.createElement('span');
       detail.className = 'detail';
       detail.textContent = command.detail ?? '';
-      if (this.grouped) row.append(group, marker, label, detail);
+      detail.classList.toggle('warn', !!command.tight);
+      const size = document.createElement('span');
+      size.className = 'size';
+      size.textContent = command.size ?? '';
+      if (this.grouped) row.append(group, marker, label, size, detail);
       else row.append(marker, group, label, detail);
       return row;
     });
@@ -380,7 +391,7 @@ class CommandList {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       this.#run(this.#selected);
-    }
+    } else if (e.key === 'Tab' && !e.shiftKey && this.onTab?.()) e.preventDefault();
   }
 }
 
@@ -390,6 +401,8 @@ const shortcuts = [
   ['commands', '', 'All commands'],
   ['inbox', 'inbox'],
   ['model', 'model-', 'Switch model'],
+  ['context', 'context'],
+  ['compact', 'compact'],
   ['goal', 'goal-', 'Manage goal'],
   ['plan', 'plan-open'],
   ['review', 'review'],

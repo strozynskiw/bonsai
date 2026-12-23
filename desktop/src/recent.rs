@@ -10,8 +10,9 @@ const LIMIT: usize = 10;
 
 // Shared by all windows. Keep pins independent of the capped recents list
 // and of the main-thread writes that remember open folders and chat ids.
+// The list keeps the order the user gave the projects.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Pins(std::collections::BTreeSet<PathBuf>);
+pub(crate) struct Pins(Vec<PathBuf>);
 
 impl Pins {
     const FILE: &'static str = "pinned-workspaces.json";
@@ -25,16 +26,44 @@ impl Pins {
     }
 
     pub(crate) fn contains(&self, path: &Path) -> bool {
-        self.0.contains(path)
+        self.position(path).is_some()
+    }
+
+    /// Where the user put this project, counted from the top.
+    pub(crate) fn position(&self, path: &Path) -> Option<usize> {
+        self.0.iter().position(|pin| pin == path)
     }
 
     pub(crate) fn set(&mut self, dir: &Path, path: PathBuf, pinned: bool) -> anyhow::Result<()> {
         let Self(mut next) = crate::json_file::load(dir, Self::FILE)?;
-        if pinned {
-            next.insert(path);
-        } else {
-            next.remove(&path);
+        if !pinned {
+            next.retain(|pin| pin != &path);
+        } else if !next.contains(&path) {
+            next.push(path);
         }
+        self.replace(dir, next)
+    }
+
+    /// Put a pinned project in front of another one, or last without one.
+    pub(crate) fn arrange(
+        &mut self,
+        dir: &Path,
+        path: &Path,
+        before: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        let Self(mut next) = crate::json_file::load(dir, Self::FILE)?;
+        let Some(from) = next.iter().position(|pin| pin == path) else {
+            anyhow::bail!("Only pinned projects have an order");
+        };
+        let moved = next.remove(from);
+        let to = before
+            .and_then(|before| next.iter().position(|pin| pin == before))
+            .unwrap_or(next.len());
+        next.insert(to, moved);
+        self.replace(dir, next)
+    }
+
+    fn replace(&mut self, dir: &Path, next: Vec<PathBuf>) -> anyhow::Result<()> {
         crate::json_file::replace(dir, Self::FILE, &next)?;
         self.0 = next;
         Ok(())
@@ -129,6 +158,31 @@ mod tests {
         assert!(!Pins::load(&dir).contains(Path::new("/one/repo")));
         assert!(Pins::load(&dir).contains(Path::new("/two/repo")));
         std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_projects_keep_the_order_the_user_gave_them() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        // Written by a version that sorted the pins by path.
+        std::fs::write(root.join(Pins::FILE), r#"["/a","/b","/c"]"#)?;
+        let mut pins = Pins::load(root);
+        pins.arrange(root, Path::new("/c"), Some(Path::new("/a")))?;
+        pins.arrange(root, Path::new("/a"), None)?;
+        pins.set(root, "/new".into(), true)?;
+        pins.set(root, "/c".into(), true)?;
+        assert_eq!(Pins::load(root), pins);
+        assert_eq!(
+            pins.paths().collect::<Vec<_>>(),
+            ["/c", "/b", "/a", "/new"]
+                .map(PathBuf::from)
+                .iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(pins.position(Path::new("/b")), Some(1));
+        assert!(pins.arrange(root, Path::new("/other"), None).is_err());
+        assert_eq!(Pins::load(root), pins);
         Ok(())
     }
 

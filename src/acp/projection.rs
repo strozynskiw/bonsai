@@ -71,6 +71,10 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         SessionEvent::MessageDelivery { .. } => Carrier::NotCarried,
         SessionEvent::AssistantDelta(_) => Carrier::Update("agent_message_chunk"),
         SessionEvent::AssistantDone => Carrier::NotCarried,
+        // ACP cannot take text back, so it gets the answer once it is final.
+        SessionEvent::AssistantDraft(_) | SessionEvent::AssistantDraftWithdrawn => {
+            Carrier::NotCarried
+        }
         SessionEvent::ReasoningDelta(_) => Carrier::Update("agent_thought_chunk"),
         SessionEvent::AttemptStarted => Carrier::NotCarried,
         SessionEvent::AttemptDiscarded => Carrier::NotCarried,

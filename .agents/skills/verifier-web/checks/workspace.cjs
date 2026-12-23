@@ -56,8 +56,12 @@ async function checkProjects(page) {
   const search = await page.locator('#filter').boundingBox();
   assert.ok(search.y + search.height <= (await tree.boundingBox()).y);
   const pin = page.locator('[data-key="project-19:pin"]');
+  // The row shows its actions under the pointer.
+  const point = () => page.locator('.choice .session[data-key="project-19"]').hover();
+  await point();
   await pin.click();
-  await page.locator('[data-key="project-19:pin"][aria-pressed=true]').waitFor();
+  // It moves up to the other pins, away from the pointer.
+  await page.locator('[data-key="project-19:pin"][aria-pressed=true]').waitFor({state:'attached'});
   assert.equal(await page.locator('.choice .session').first().getAttribute('data-key'),'project-19');
   await page.click('#sidebar-back');
   await picker.click();
@@ -81,8 +85,10 @@ async function checkProjects(page) {
   await page.locator('[data-key="project-1:98"]').waitFor();
   await page.press('#filter', 'Enter');
   await picker.click();
+  await point();
   await page.click('[data-key="project-19:new"]');
   await picker.click();
+  await point();
   await page.click('[data-key="project-19:history"]');
   assert.deepEqual(await page.evaluate(() => window.switches), [
     {type:'switch', label:'project-1', destination:{chat:2}},
@@ -147,7 +153,11 @@ async function checkSupervision(page) {
   await send('failure showcase');
   await page.waitForSelector('#pending button:not([hidden]),.retry-run:visible');
   const allow = page.getByText('Allow once', {exact:true}).first();
-  if (await allow.isVisible()) await allow.click();
+  if (await allow.isVisible()) {
+    // Clicks on a card that just appeared are ignored for 0.4 seconds.
+    await page.waitForTimeout(500);
+    await allow.click();
+  }
   await page.waitForSelector('.retry-run:visible');
   await page.fill('#message', 'Unsent draft');
   const before = messages;
@@ -238,10 +248,7 @@ async function check() {
     assert.equal(await page.getAttribute('#divider', 'aria-valuenow'), '264');
     await page.fill('#spawn-text', 'First task');
     await click('#settings-open');
-    const quick = page.locator('.quick-settings[open]');
-    await quick.getByLabel('Theme').selectOption('light');
-    await visible('html[data-theme=light] .quick-settings');
-    await quick.getByRole('button', {name:'All settings'}).click();
+    await visible('#settings-title');
     await click('.theme-choice:has(.theme-scene.dark)');
     await visible('html[data-theme=dark] #settings');
     await click('.theme-choice:has(.system)');
@@ -249,7 +256,7 @@ async function check() {
     await visible('html[data-motion=reduce] #settings');
     await click('#settings .settings-choice input');
     await visible('html[data-motion=system] #settings');
-    for (const section of ['Appearance', 'Providers', 'Notifications', 'Shortcuts', 'Project', 'Agent defaults']) {
+    for (const section of ['Appearance', 'Providers', 'Notifications', 'Shortcuts', 'Project', 'Agents', 'Skills', 'MCP servers', 'New chats']) {
       const tab = page.locator('#settings nav').getByRole('button', {name:section});
       await tab.click();
       assert.equal(await tab.getAttribute('aria-pressed'), 'true');
@@ -307,7 +314,7 @@ async function check() {
     await visible('#spawn-text:focus');
     await count(0);
     await click('#all-sessions');
-    await click('.mission-main > button');
+    await click('#new-session');
     await visible('#spawn-text:focus');
     assert.equal(await page.inputValue('#spawn-text'), 'First task\n');
     await page.press('#spawn-text', 'Enter');
@@ -320,12 +327,13 @@ async function check() {
     await click('.library-head .link-button');
     await visible('#conversation');
     await click('#settings-open');
-    await quick.getByRole('button', {name:'All settings'}).click();
     await visible('#settings-title');
     await key('Escape');
     await visible('#conversation');
     assert.equal(await page.inputValue('#message'), 'Preserve this draft');
     await click('#all-sessions');
+    // The desktop app lists the other projects too.
+    await page.locator('.mission-pick').filter({hasText:'First task'}).first().click();
     await click('.card-open');
     await visible('#message');
     assert.equal(await page.inputValue('#message'), 'Preserve this draft');
@@ -373,7 +381,6 @@ async function check() {
       await visible('.mission-info .card-open');
       await page.waitForRequest(r => r.url().endsWith('/messages') && r.postDataJSON().text === 'last', {timeout:30000});
       assert.deepEqual(sent, ['slow', 'next', 'last']);
-      await click('#sessions-open');
       await page.locator('#sessions .session').filter({hasText:'Second task'}).first().click();
       await visible('#message');
       assert.equal(await page.inputValue('#message'), 'Still drafting');

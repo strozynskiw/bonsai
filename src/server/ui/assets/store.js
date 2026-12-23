@@ -24,6 +24,9 @@ export function emptySession(id) {
     /** 'coding' or 'planning' while loaded; null when not loaded. @type {string|null} */ mode: null,
     /** The plan part the agent last changed. @type {string|null} */ drafting: null,
     usage: { prompt_tokens: 0, completion_tokens: 0, cost_micros: null },
+    /** How full the context window is: `{used, limit}`, or null while unknown. */
+    context: null,
+    /** The unfinished answer on screen. Only final text joins the record. @type {Item|null} */ draft: null,
     status: '',
     /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
     seq: 0,
@@ -70,6 +73,7 @@ export function applySnapshot(session, snap) {
   next.supportsImages = typeof snap.supports_images === 'boolean' ? snap.supports_images : null;
   next.drafting = session.drafting ?? null;
   next.usage = snap.usage ?? next.usage;
+  next.context = contextSize(snap.usage) ?? session.context;
   next.status = next.state === 'running' && typeof snap.status === 'string' ? snap.status : '';
   next.offset = snap.offset ?? 0;
   next.attemptStart = Number.isSafeInteger(snap.attempt_start) && snap.attempt_start >= 0 ? snap.attempt_start : null;
@@ -77,8 +81,36 @@ export function applySnapshot(session, snap) {
   indexEntries(next, snap.transcript ?? [], next.offset, next.attemptStart);
   if (next.historySettled) settleTools(next);
   if (Array.isArray(snap.queued_followups)) next.queuedFollowups = new Set(snap.queued_followups.map(request => followupKey(next.runId, request)));
+  if (typeof snap.draft === 'string' && isRunning(next)) addDraft(next, snap.draft);
   if (snap.failure || next.state === 'failed') ensureExecutionError(next);
   return next;
+}
+
+/** `null` until the server has measured the open conversation once. */
+function contextSize(usage) {
+  return usage?.context_limit > 0 ? { used: usage.context_tokens, limit: usage.context_limit } : null;
+}
+
+/** Shows more of an answer that is still being written. */
+function addDraft(session, text) {
+  if (!session.draft) {
+    session.draft = streaming(session, 'assistant');
+    session.draft.provisional = true;
+  }
+  session.draft.text += text;
+  if (session.items.at(-1) === session.draft) session.draft.version++;
+  else touch(session, session.draft);
+}
+
+/** The engine kept this answer back, or the run ended before it was final. */
+function dropDraft(session) {
+  const draft = session.draft;
+  if (!draft) return;
+  session.draft = null;
+  session.items = session.items.filter(item => item !== draft);
+  session.open = session.open.filter(item => item !== draft);
+  session.attemptItems.delete(draft);
+  session.historyVersion++;
 }
 
 // A durable entry can produce zero, one or several rows. Mark ownership
@@ -318,7 +350,27 @@ export function applyEvent(session, ev) {
       finishStreaming(session);
       recordFollowup(session, ev.message);
       break;
+    case 'assistant_draft':
+      addDraft(session, ev.text ?? '');
+      break;
+    case 'assistant_draft_withdrawn':
+      dropDraft(session);
+      break;
     case 'assistant_delta':
+      if (session.draft) {
+        // The final text starts from the beginning: the row on screen stays
+        // and its text is replaced, normally by the same words.
+        const item = session.draft;
+        session.draft = null;
+        item.provisional = false;
+        if (item.text !== ev.text) {
+          if (session.items.at(-1) === item) item.version++;
+          else touch(session, item);
+        }
+        item.text = ev.text;
+        break;
+      }
+    // falls through
     case 'reasoning_delta': {
       const item = streaming(session, ev.kind === 'assistant_delta' ? 'assistant' : 'reasoning');
       item.text += ev.text;
@@ -340,6 +392,7 @@ export function applyEvent(session, ev) {
       if (session.attemptStart !== null && session.attemptStart < session.offset) {
         session.needsSnapshot = true;
       }
+      session.draft = null;
       session.attemptStart = null;
       const visible = [...session.attemptItems].some(item => item.text?.trim());
       session.items = session.items.filter(item => !session.attemptItems.has(item));
@@ -408,6 +461,7 @@ export function applyEvent(session, ev) {
     }
     case 'usage':
       session.usage = { prompt_tokens: ev.prompt_tokens, completion_tokens: ev.completion_tokens, cost_micros: ev.cost_micros };
+      session.context = contextSize(ev) ?? session.context;
       break;
     case 'todos':
       session.todos = ev.todos ?? [];
@@ -454,6 +508,7 @@ export function applyEvent(session, ev) {
       session.state = ev.state;
       if (ev.state === 'failed') ensureExecutionError(session);
       if (ev.state !== 'running') {
+        dropDraft(session);
         closeHistory(session);
         session.status = '';
         for (const key of session.queuedFollowups) {
@@ -508,6 +563,11 @@ export function recordAnswer(session, requestId, text, decision) {
   } else {
     push(session, 'answered', { requestId, text, decision });
   }
+}
+
+/** Compacting is work the server does between runs, on request. */
+export function isCompacting(session) {
+  return session?.state === 'compacting';
 }
 
 /** True while a run is executing and can be interrupted. */

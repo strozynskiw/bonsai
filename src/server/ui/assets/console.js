@@ -9,10 +9,12 @@ import { ApiError, requestId } from './api.js';
 import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
 import { holdReason, modelLabel, sendKey } from './mission.js';
-import { sessionSelection } from './models.js';
+import { effortLabel, sessionSelection } from './models.js';
 import { RewindDialog } from './rewind.js';
-import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { activityText, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { ApprovalDeck } from './approvals.js';
+import { ContextView } from './context.js';
+import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
+import { activityText, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -26,17 +28,30 @@ export function createConsole({
 
   // The files link pins a specific turn. The toolbar follows the latest one.
   const tabs = $('run-tabs'), details = $('run-details');
-  let section = 'Context', pinned, previous;
+  const SECTIONS = { Changes: [dom.runFiles, details], Activity: [dom.runActivity, details], Checks: [details], Context: [dom.runContext] };
+  let section = 'Activity', pinned, previous;
   function showSection(name, result = pinned) {
     section = name;
     pinned = result;
     for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.textContent === name));
-    $('run-context').hidden = name !== 'Context';
-    details.hidden = name === 'Context';
+    for (const part of new Set(Object.values(SECTIONS).flat())) part.hidden = !SECTIONS[name].includes(part);
     panels.host.scrollTop = 0;
     previous = null;
     renderDetails(state.session);
+    schedule();
   }
+
+  /** The meter opens its own tab, and closes it again. */
+  function toggleContext() {
+    if (panels.active?.name === 'context' && section === 'Context') return panels.close();
+    panels.open('context', dom.ctxMeter);
+    showSection('Context', null);
+  }
+
+  const deck = new ApprovalDeck({ box: dom.approval, cards: dom.pending, list: dom.pendingQueue,
+    leave: () => dom.conversation.focus({ preventScroll: true }) });
+  const context = new ContextView({ root: dom.runContext, meter: dom.ctxMeter, label: dom.ctxShare,
+    api: () => state.api, live: () => ensureLive(), changed: schedule });
 
   function renderDetails(s) {
     if (!s || panels.active?.name !== 'context' || details.hidden) return;
@@ -87,7 +102,8 @@ export function createConsole({
   tabs.addEventListener('click', event => {
     if (event.target.matches('button')) showSection(event.target.textContent);
   });
-  $('context-open').addEventListener('click', () => showSection('Context', null));
+  $('context-open').addEventListener('click', () => showSection(section, null));
+  dom.ctxMeter.addEventListener('click', toggleContext);
   panels.dialog.addEventListener('close', () => {
     if (panels.active?.name === 'context') return;
     previous = pinned = null;
@@ -141,6 +157,8 @@ export function createConsole({
     rewind.sync(state.settings || state.library ? null : s?.id);
     const rewindBlocked = rewind.flow.blocked(s?.id);
     const checkingFork = rewindBlocked && rewind.flow.state(s.id).mode === 'fork';
+    dom.chatMenu.hidden = !s || state.settings || state.library;
+    dom.exportRow.hidden = !s;
     dom.forkOpen.hidden = !s || (rewindBlocked && !checkingFork);
     dom.forkOpen.textContent = checkingFork ? 'Check fork…' : 'Fork…';
     dom.rewindOpen.hidden = !s || checkingFork;
@@ -184,18 +202,18 @@ export function createConsole({
     renderRecovery(s);
     const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
-    const requestLabel = pending.some(request => request.kind === 'question') ? 'request' : 'approval';
-    dom.jumpLatest.classList.toggle('to-approval', pending.length > 0);
-    dom.jumpLatest.textContent = pending.length ? `Jump to ${requestLabel} ↓` : unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
-    dom.jumpLatest.setAttribute('aria-label', pending.length ? `Jump to ${requestLabel}` : unread
+    dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
+    dom.jumpLatest.setAttribute('aria-label', unread
       ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
     const pendingKey = JSON.stringify([s?.id, s?.runId, state.readOnly, pending.map(p => p.request_id)]);
     if (pendingKey !== state.pendingKey) {
       state.pendingKey = pendingKey;
-      renderPending(dom.pending, state.readOnly ? [] : pending, answer, s?.id, s?.runId, state.responses);
+      deck.render(state.readOnly ? [] : pending, answer, s?.id, s?.runId, state.responses);
     }
     const running = isRunning(s);
-    const task = running ? activityText(summary, s) : '';
+    const compacting = isCompacting(s);
+    const busy = running || compacting;
+    const task = compacting ? 'Compacting the conversation' : !running ? '' : pending.length ? 'Paused until you answer' : activityText(summary, s);
     const start = running && summary?.working && summary.run_started_at_ms;
     const activityKey = JSON.stringify([start, task]);
     if (state.activityKey !== activityKey) {
@@ -211,13 +229,13 @@ export function createConsole({
       dom.runState.textContent = status;
       dom.runState.dataset.state = s.goal?.state ?? s.state;
       dom.runProgress.textContent = detail;
-      dom.runSummary.title = status + ' · ' + detail;
+      dom.runSummary.title = [status, detail].filter(Boolean).join(' · ');
     }
-    dom.message.placeholder = running ? 'Queue a follow-up…' : 'Reply, @ file or / command…';
+    dom.message.placeholder = running ? 'Queue a follow-up…' : compacting ? 'Wait until the conversation is compacted…' : 'Reply, @ file or / command…';
     if (state.confirmStop && (state.confirmStop !== s?.runId || !running || state.settings ||
         state.library || state.link === 'reconnecting')) dom.confirm.close();
     const offline = state.link === 'reconnecting';
-    dom.linkBar.hidden = state.link === 'live';
+    dom.linkBar.hidden = state.link === 'live' || !state.linkShown;
     dom.linkBar.className = `link-bar ${state.link}`;
     dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
     const wait = rewindBlocked ? { text: rewind.flow.notice(s.id), canMove: false }
@@ -231,10 +249,11 @@ export function createConsole({
       dom.continueWorktree.disabled = state.movingToWorktree;
       dom.continueWorktree.textContent = state.movingToWorktree ? 'Moving…' : 'Continue in a worktree';
     }
-    dom.pending.inert = offline;
+    dom.approval.inert = offline;
     dom.stop.hidden = !running || state.readOnly;
     dom.stop.disabled = s?.stopping || offline;
-    dom.stop.textContent = s?.stopping ? 'Stopping…' : 'Stop';
+    const stopLabel = s?.stopping ? 'Stopping…' : 'Stop';
+    if (dom.stop.textContent !== stopLabel) dom.stop.textContent = stopLabel;
     transcriptImages.sweep();
     const images = imageDrafts.list(s?.id);
     const imagePolicy = attachmentPolicy(images, s?.supportsImages);
@@ -248,41 +267,46 @@ export function createConsole({
     queuedReplies.render(s?.id);
     dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
       images: images.length, imagesReady: !imagePolicy,
-      readOnly: state.readOnly || rewindBlocked,
+      readOnly: state.readOnly || rewindBlocked || compacting,
       offline, sending: state.sending.has(s?.id), stopping: s?.stopping });
     const sending = state.sending.has(s?.id);
     const cooling = !!lastSubmission && lastSubmission.id === s?.id && Date.now() - lastSubmission.at < 650;
-    const interrupted = running && (dom.send.disabled || s?.stopping) && !sending;
+    const interrupted = busy && (dom.send.disabled || s?.stopping) && !sending;
     dom.send.hidden = interrupted && !state.readOnly;
     dom.stop.hidden = !interrupted || state.readOnly;
     dom.send.disabled ||= cooling && !running;
-    dom.send.textContent = sending ? 'Sending…' : running ? 'Queue' : cooling ? lastSubmission.label : 'Send';
-    dom.send.classList.toggle('arrow', dom.send.textContent === 'Send');
+    // The arrow never changes size; its name says what it does right now.
+    const sendLabel = sending ? 'Sending…' : running ? 'Queue' : cooling ? lastSubmission.label : 'Send';
+    if (dom.send.textContent !== sendLabel) {
+      dom.send.textContent = sendLabel;
+      dom.send.title = running ? 'Queue for the next turn (Enter)' : 'Enter to send · Shift+Enter for a new line';
+    }
     dom.message.disabled = !s || state.readOnly;
     dom.chatMode.value = s?.mode ?? 'coding';
-    dom.chatMode.disabled = !s || running || state.readOnly || rewindBlocked || offline;
+    dom.chatMode.disabled = !s || busy || state.readOnly || rewindBlocked || offline;
     resizeMessageInput(dom.message);
     drafts.restoreScroll();
     if (!state.hintLocked) {
-      dom.hint.textContent = !running || s?.stopping
-        ? ''
-        : s.goal && s.goal.state === 'active'
-          ? pendingFollowups(s) ? `${pendingFollowups(s)} queued` : 'Messages queue for this goal'
-          : 'Enter queues a reply for the next turn';
+      const waiting = running && !s.stopping && s.goal?.state === 'active' ? pendingFollowups(s) : 0;
+      const hint = waiting ? `${waiting} queued` : '';
+      if (dom.hint.textContent !== hint) dom.hint.textContent = dom.hint.title = hint;
     }
-    renderModelPicker(s, summary, running);
+    renderModelPicker(s, summary, busy);
     // Rebuild the side panels only when what they show changed, so streaming
     // does not churn their DOM (and screen readers) on every frame.
     const contextKey = s
-      ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files], !!s.offset, !!summary?.worktree])
+      ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, [...s.files], !!s.offset, !!summary?.worktree])
       : '';
     if (contextKey !== state.contextKey) {
       state.contextKey = contextKey;
       renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview }, { worktree: !!summary?.worktree });
     }
     renderDetails(s);
+    const shown = panels.active?.name === 'context' && section === 'Context';
+    context.renderMeter(s, shown);
+    context.render(s, { visible: shown, readOnly: state.readOnly || rewindBlocked || offline });
     syncGoalTimer(s);
-    // Prompt cards and the status line shrink the transcript too: re-pin
+    // Prompt cards shrink the transcript too: re-pin
     // after every layout change, not only when items were added.
     if (s && state.followTail && dom.conversation.clientHeight) {
       dom.conversation.scrollTop = dom.conversation.scrollHeight;
@@ -330,7 +354,7 @@ export function createConsole({
       dom.goalError.textContent = '';
       dom.goalObjective.value = state.session?.goal?.objective ?? '';
       panels.open('context');
-      showSection('Context', null);
+      showSection('Activity', null);
       dom.goalObjective.focus();
     });
   }
@@ -573,7 +597,13 @@ export function createConsole({
 
   /** @param {'live'|'reconnecting'|'updated'} link */
   function setLink(link) {
-    clearTimeout(state.linkTimer);
+    if (link !== 'reconnecting' || state.link !== 'reconnecting') clearTimeout(state.linkTimer);
+    if (link === 'reconnecting' && state.link !== 'reconnecting') {
+      // Most reconnects take a moment. Only a longer one is worth a notice.
+      state.linkShown = false;
+      state.linkTimer = setTimeout(() => { state.linkShown = true; schedule(); }, 800);
+    }
+    if (link === 'updated' && !state.linkShown) link = 'live';
     state.link = link;
     if (link === 'updated') {
       state.linkTimer = setTimeout(() => setLink('live'), 2000);
@@ -592,9 +622,12 @@ export function createConsole({
     }
   }
 
-  const stop = (run) => stopRun(state, confirmInPage, schedule, flashHint, run);
+  function stop(run) {
+    const s = state.session;
+    if (!isCompacting(s)) return stopRun(state, confirmInPage, schedule, flashHint, run);
+    return state.api.stopCompacting(s.id).catch(e => flashHint(`Stop failed: ${e.code ?? e.message}`));
+  }
 
-  /** Shows a composer message that the render loop leaves alone for a while. */
   /** A passing confirmation: in the composer when a session is open, else in the top bar. */
   function notice(text) {
     if (state.session) {
@@ -606,13 +639,29 @@ export function createConsole({
       if (dom.conn.textContent === text) setConn('');
     }, 6000);
   }
+  let hintTimer;
+  /** Shows a composer message that the render loop leaves alone for a while. */
   function flashHint(text) {
+    clearTimeout(hintTimer);
     state.hintLocked = true;
-    dom.hint.textContent = text;
-    setTimeout(() => {
+    dom.hint.textContent = dom.hint.title = text;
+    dom.hint.classList.add('flash');
+    hintTimer = setTimeout(() => {
       state.hintLocked = false;
+      dom.hint.classList.remove('flash');
       schedule();
     }, 4000);
+  }
+
+  /** Compacting needs the loaded chat; how it went shows in the chat. */
+  async function compactChat() {
+    const s = state.session;
+    if (!s) return;
+    try {
+      if (await ensureLive()) await state.api.editContext(s.id, 'compact');
+    } catch (e) {
+      flashHint(e.code === 'session_busy' ? 'Compact after the run finishes' : `Not compacted: ${e.code ?? e.message}`);
+    }
   }
 
   async function goalAction(action) {
@@ -821,6 +870,7 @@ export function createConsole({
   function switchDraft(id) {
     drafts.switchTo(state.session?.id, id);
     state.hintLocked = false;
+    dom.hint.classList.remove('flash');
     resizeMessageInput(dom.message);
   }
 
@@ -840,16 +890,20 @@ export function createConsole({
   }
 
   /** The open session's model; switching needs it idle and owned here. */
-  function renderModelPicker(s, summary, running) {
+  function renderModelPicker(s, summary, busy) {
+    // The choice shows at once; a refusal puts the saved model back.
+    if (summary && state.switchingModel?.id === s?.id) summary = { ...summary, ...state.switchingModel.selection, model_choice: null };
     const show = !!s && !!state.models && !!summary?.model;
-    const locked = !show || running || state.readOnly || rewind.flow.blocked(s?.id) || s?.stopping || state.switchingModel || state.link !== 'live';
-    const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, summary?.model_choice, !!state.models]);
+    const locked = !show || busy || state.readOnly || rewind.flow.blocked(s?.id) || s?.stopping || state.switchingModel || state.link !== 'live';
+    const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, summary?.model_choice, summary?.reasoning, !!state.models]);
     if (key === state.modelKey) return;
     state.modelKey = key;
     dom.modelWrap.hidden = !show;
     if (!show) return;
     dom.model.classList.toggle('needs-provider', !state.models.groups.length);
-    dom.model.textContent = state.models.groups.length ? modelLabel(sessionSelection(summary)?.model ?? summary.model) : 'Connect provider';
+    dom.model.textContent = state.models.groups.length
+      ? [modelLabel(sessionSelection(summary)?.model ?? summary.model), effortLabel(summary.reasoning)].filter(Boolean).join(' · ')
+      : 'Connect provider';
     dom.model.disabled = locked;
     dom.model.setAttribute('aria-label', 'Model · ' + dom.model.textContent);
     dom.model.title = `${summary.provider_id} · ${summary.model}`;
@@ -857,38 +911,19 @@ export function createConsole({
       ? 'Remove this start from the queue before changing its model'
       : state.readOnly
       ? 'Read-only here: the model is changed where the session runs'
-      : running || s?.stopping
+      : busy || s?.stopping
         ? 'Switch after the run finishes'
-        : `${summary.model} · switching reloads the session on the new model`;
+        : summary.model;
   }
 
-  async function switchModel(providerId, model, reload = false) {
-    const s = state.session;
-    if (!s || state.readOnly || rewind.flow.blocked(s.id) || isRunning(s) || state.switchingModel) return;
-    state.switchingModel = true;
-    state.modelKey = '';
-    schedule();
-    const detached = detachStream(s.id);
-    try {
-      await state.api.setModel(s.id, providerId, model, reload);
-      await refreshSessions();
-      // The session was reloaded: reattach to its new runtime.
-      if (state.session?.id === s.id) await select(s.id, { live: true });
-      flashHint(`Now on ${model}`);
-    } catch (e) {
-      if (detached && state.session?.id === s.id && !state.stream) stream(s.id);
-      const why = { session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy', unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one' };
-      flashHint(`Model not changed: ${why[e.code] ?? e.code ?? e.message}`);
-    } finally {
-      state.switchingModel = false;
-      state.modelKey = '';
-      schedule();
-    }
-  }
+  const switchModel = (providerId, model, reload = false, reasoning = null) => changeModel(state, {
+    refresh: refreshSessions, select, ensureLive, detachStream, schedule, hint: flashHint, reopen: stream,
+    blocked: id => rewind.flow.blocked(id),
+  }, { provider_id: providerId, model, ...(reasoning ? { reasoning } : {}) }, reload);
 
   /**
    * Ends the open session's stream on purpose before an action that unloads
-   * it (landing, a model switch), so the server closing it is not mistaken
+   * it (landing, new credentials), so the server closing it is not mistaken
    * for a lost connection and "Reconnecting…" never shows (BACKLOG #9).
    * @returns {boolean} true when it was the open, idle session's stream
    */
@@ -1000,6 +1035,32 @@ export function createConsole({
     schedule();
   }
 
+  /** Rare chat actions. A plain group of buttons: Tab, arrows and Esc work. */
+  function wireChatMenu() {
+    const { chatMenu: menu, chatMenuOpen: opener, chatMenuList: list } = dom;
+    const toggle = (open, focus = false) => {
+      list.hidden = !open;
+      opener.setAttribute('aria-expanded', String(open));
+      if (focus) (open ? list.querySelector('button:not([hidden])') : opener).focus({ preventScroll: true });
+    };
+    opener.addEventListener('click', event => toggle(list.hidden, event.detail === 0));
+    list.addEventListener('click', event => { if (event.target.closest('button')) toggle(false); });
+    menu.addEventListener('keydown', event => {
+      if (list.hidden) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        return toggle(false, true);
+      }
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const items = [...list.querySelectorAll('button')].filter(node => node.getClientRects().length);
+      items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
+    });
+    document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) toggle(false); });
+  }
+
   const { trackReadingPosition, loadEarlier, reflow, revealItem, pin } = conversationHistory(state, dom, schedule, renderWorkspace);
   const find = chatFind({ $, state, dom, schedule, loadEarlier, pin });
   $('find-open').title = MAC ? 'Find in chat (⌘F)' : 'Find in chat (Ctrl+F)';
@@ -1035,7 +1096,7 @@ export function createConsole({
     });
     dom.jumpLatest.addEventListener('click', () => {
       state.followTail = true;
-      (dom.pending.querySelector('.prompt') ?? dom.conversation).focus({ preventScroll: true });
+      dom.conversation.focus({ preventScroll: true });
       schedule();
     });
     window.addEventListener('resize', () => {
@@ -1110,6 +1171,7 @@ export function createConsole({
       if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
     });
     dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
+    wireChatMenu();
 
     dom.attach.addEventListener('click', () => dom.imageFiles.click());
     dom.imageFiles.addEventListener('change', () => {
@@ -1134,6 +1196,7 @@ export function createConsole({
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
+    toggleContext, compact: () => compactChat(), showPrompt: card => deck.show(card),
     rewindBlocked: (id) => rewind.flow.blocked(id),
   };
 }
@@ -1249,6 +1312,44 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   }
 
   return { trackReadingPosition, loadEarlier, reflow, revealItem, pin };
+}
+
+const MODEL_REFUSALS = {
+  session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy',
+  unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one',
+};
+
+/**
+ * Moves the open session to another model. The server changes a loaded
+ * session in place, so the transcript and the stream stay as they are.
+ * `reload` rebuilds the session instead, to pick up new credentials.
+ */
+export async function changeModel(state, ui, selection, reload = false) {
+  const s = state.session;
+  if (!s || state.readOnly || ui.blocked(s.id) || isRunning(s) || state.switchingModel) return;
+  const open = () => state.session?.id === s.id;
+  state.switchingModel = { id: s.id, selection };
+  state.modelKey = '';
+  ui.schedule();
+  const detached = reload && ui.detachStream(s.id);
+  try {
+    const changed = await state.api.setModel(s.id, selection.provider_id, selection.model, reload, selection.reasoning);
+    if (open()) state.session.supportsImages = changed?.supports_images ?? null;
+    // Correct here even when the list cannot be read again right now.
+    state.sessions = state.sessions.map(row => row.id === s.id
+      ? { ...row, ...selection, reasoning: changed?.reasoning ?? selection.reasoning ?? row.reasoning, model_choice: null } : row);
+    await ui.refresh().catch(() => {});
+    if (open() && reload) await ui.select(s.id, { live: true });
+    else if (open()) await ui.ensureLive();
+    ui.hint(['Now on ' + selection.model, effortLabel(changed?.reasoning)].filter(Boolean).join(' · '));
+  } catch (e) {
+    if (detached && open() && !state.stream) ui.reopen(s.id);
+    ui.hint(`Model not changed: ${MODEL_REFUSALS[e.code] ?? e.code ?? e.message}`);
+  } finally {
+    state.switchingModel = null;
+    state.modelKey = '';
+    ui.schedule();
+  }
 }
 
 /** The palette can stay open across run changes. Recheck after confirmation,

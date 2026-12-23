@@ -16,7 +16,9 @@ use crate::runtime::run_session::RunKeepAlive;
 use crate::runtime::{RuntimeBuildRequest, RuntimeBuilder, RuntimeCore, SurfaceKind};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
 
+mod context;
 mod turn;
+pub(crate) use context::{ContextEdit, ContextEditOutcome};
 use turn::{ServerTurn, execute_turn};
 
 #[cfg(unix)]
@@ -37,6 +39,23 @@ pub(crate) trait SessionFactory: Send + Sync {
         active: crate::tool::SharedActiveSessionId,
         execution_root: &Path,
     ) -> Result<RuntimeCore>;
+
+    /// Points an idle, already built runtime at the model `summary` names.
+    /// The conversation, tools, MCP servers and hooks stay as they are.
+    async fn install_model(
+        &self,
+        summary: &crate::storage::SessionSummary,
+        core: &mut RuntimeCore,
+    ) -> Result<()>;
+}
+
+/// Whether a model change reached a runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelInstall {
+    /// The loaded runtime now uses the model.
+    Installed,
+    /// Nothing is loaded; the model applies when the session loads.
+    NotLoaded,
 }
 
 /// ACP shares its editor-owned knob; parallel browser agents own separate knobs.
@@ -170,6 +189,22 @@ impl SessionFactory for SessionRuntime {
         .build()
         .await
     }
+
+    async fn install_model(
+        &self,
+        summary: &crate::storage::SessionSummary,
+        core: &mut RuntimeCore,
+    ) -> Result<()> {
+        let session = self.session_for(summary).await?;
+        crate::commands::rebuild_agent_provider(
+            &mut core.agent,
+            &core.registry,
+            &session,
+            Some(&core.model_catalog),
+        );
+        *core.session_store.lock().await = session;
+        Ok(())
+    }
 }
 
 /// Why `resume` could not claim a session.
@@ -247,6 +282,8 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
+    /// Resume the latest request after its run failed or was stopped.
+    Resume(Vec<crate::storage::SessionImage>),
     Review {
         display: String,
         comments: Vec<crate::protocol::SentReview>,
@@ -320,6 +357,8 @@ pub(crate) struct SessionSnapshot {
     /// Absolute transcript entry where the current provider attempt began.
     pub(crate) attempt_start: Option<usize>,
     pub(crate) status: Option<String>,
+    /// Provisional answer text of the run in progress.
+    pub(crate) draft: Option<String>,
     pub(crate) queued_followups: Vec<String>,
     pub(crate) plan: crate::plan::PlanDoc,
     pub(crate) todos: Vec<crate::todo::TodoItem>,
@@ -327,6 +366,7 @@ pub(crate) struct SessionSnapshot {
     pub(crate) goal_elapsed_ms: Option<u64>,
     pub(crate) budget: crate::run_budget::RunBudget,
     pub(crate) usage: (u64, u64, Option<u64>),
+    pub(crate) context: super::sink::ContextSize,
 }
 
 #[derive(Debug)]
@@ -974,7 +1014,9 @@ impl Controller {
             id,
             request,
             prompt,
-            if images.is_empty() {
+            if matches!(intent, MessageIntent::RetryAfter(_)) {
+                TurnInput::Resume(images)
+            } else if images.is_empty() {
                 TurnInput::Prompt
             } else {
                 TurnInput::Images(images)
@@ -1229,6 +1271,54 @@ impl Controller {
         Ok(())
     }
 
+    /// Change the model of the loaded session in place, only while it and its
+    /// children are idle. Clients keep their stream and history.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionBusy`] while anything runs; otherwise fails when the model
+    /// cannot be saved or installed, leaving the old one in use.
+    pub(crate) async fn set_model(
+        &self,
+        id: SessionId,
+        next: &SessionRunSelection,
+    ) -> Result<ModelInstall> {
+        let state = self.state.lock().await;
+        let Some(loaded) = state.loaded.as_ref() else {
+            return Ok(ModelInstall::NotLoaded);
+        };
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        Self::ensure_idle(&state).await.map_err(|_| SessionBusy)?;
+        let previous = self
+            .storage
+            .session_summary(id)
+            .await?
+            .context("Session disappeared")?;
+        let mut summary = previous.clone();
+        summary.provider_id.clone_from(&next.provider_id);
+        summary.model.clone_from(&next.model);
+        summary.reasoning = next.reasoning;
+        let mut core = loaded.core.lock().await;
+        self.factory.install_model(&summary, &mut core).await?;
+        if let Err(error) = self
+            .storage
+            .set_session_run_selection(id, &next.provider_id, &next.model, next.reasoning)
+            .await
+        {
+            self.factory.install_model(&previous, &mut core).await?;
+            return Err(error);
+        }
+        let supports_images = crate::model_resolution::model_supports_vision(
+            &core.registry,
+            Some(&core.model_catalog),
+            &next.provider_id,
+            &next.model,
+        );
+        loaded.control.lock().await.supports_images = supports_images;
+        loaded.sink.context_updated(core.agent.context_report());
+        Ok(ModelInstall::Installed)
+    }
+
     /// Hand the session's plan to the coding agent and run it, as the TUI's
     /// `/start` does: a fresh context seeded with the plan and its todos.
     /// `phase` limits the run to one phase of a phased plan.
@@ -1382,6 +1472,24 @@ impl Controller {
         core.agent.active_persona().builtin()
     }
 
+    /// The provider and model the loaded agent would call next.
+    #[cfg(test)]
+    pub(crate) async fn agent_model_for_test(&self) -> Option<(String, String)> {
+        let core = {
+            let state = self.state.lock().await;
+            state.loaded.as_ref()?.core.clone()
+        };
+        let core = core.lock().await;
+        let session = core.session_store.lock().await;
+        let identity = core.agent.active_model_identity_for_test()?;
+        assert_eq!(
+            identity,
+            &crate::model_resolution::active_model_identity(&session),
+            "the agent and its session settings name the same model"
+        );
+        Some((identity.provider_id.to_string(), identity.model.clone()))
+    }
+
     /// Admit and spawn a new foreground run on an idle loaded session.
     async fn spawn_run(
         &self,
@@ -1406,7 +1514,7 @@ impl Controller {
         }
         let run = uuid::Uuid::now_v7().to_string();
         let images = match &input {
-            TurnInput::Images(images) => images.as_slice(),
+            TurnInput::Images(images) | TurnInput::Resume(images) => images.as_slice(),
             _ => &[],
         };
         self.storage
@@ -1471,7 +1579,7 @@ impl Controller {
             TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
                 sink.user_message(display)
             }
-            TurnInput::Images(images) if !images.is_empty() => {
+            TurnInput::Images(images) | TurnInput::Resume(images) if !images.is_empty() => {
                 let references = images
                     .iter()
                     .map(|image| image.reference.clone())
@@ -1596,6 +1704,7 @@ impl Controller {
             status: (control.state == "running")
                 .then_some(subscription.status)
                 .flatten(),
+            draft: subscription.draft,
             queued_followups: subscription.queued_followups,
             plan: plan.clone(),
             todos: todos.todos().to_vec(),
@@ -1603,6 +1712,7 @@ impl Controller {
             goal_elapsed_ms: None,
             budget: loaded.run_budget,
             usage: loaded.sink.usage(),
+            context: loaded.sink.context_size(),
         };
         drop(todos);
         drop(plan);
@@ -2092,6 +2202,8 @@ async fn execute(job: TurnJob) {
         cancel.cancel();
         reconcile_failed_turn(&mut core, &storage, id, &sink, initial_goal.as_ref()).await;
     }
+    // The last report was taken inside the run, with the run's own tool set.
+    sink.context_updated(core.agent.context_report());
     busy.store(false, std::sync::atomic::Ordering::Release);
     finish_turn_state(&control, &sink, run, result).await;
 }

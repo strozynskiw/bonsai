@@ -10,8 +10,10 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnswerDelivery {
     /// Hold every delta until the run loop decides: `flush` delivers it,
-    /// `discard` drops it unseen. For surfaces that cannot take back text
-    /// they already printed (headless stdout, server and ACP streams).
+    /// `discard` drops it. For surfaces that cannot take back text they
+    /// already printed (headless stdout, server and ACP streams). Each delta
+    /// is also offered as an [`OutputSink::assistant_draft`], which a surface
+    /// may show as provisional or ignore.
     Deferred,
     /// Forward deltas as they stream; `discard` withdraws what was shown via
     /// [`OutputSink::assistant_retracted`]. For surfaces that can retract.
@@ -70,8 +72,11 @@ impl DeferredAssistantSink {
     /// Hold the response's answer text back: drop the buffer, and withdraw
     /// anything a live surface already showed.
     pub(super) fn discard(&self) {
-        if self.take_output().streamed {
+        let output = self.take_output();
+        if output.streamed {
             self.inner.assistant_retracted();
+        } else if self.delivery == AnswerDelivery::Deferred && !output.text.is_empty() {
+            self.inner.assistant_draft_withdrawn();
         }
     }
 
@@ -96,12 +101,24 @@ impl OutputSink for DeferredAssistantSink {
         self.inner.assistant_retracted();
     }
 
+    fn assistant_draft(&self, text: &str) {
+        self.inner.assistant_draft(text);
+    }
+
+    fn assistant_draft_withdrawn(&self) {
+        self.inner.assistant_draft_withdrawn();
+    }
+
     fn assistant_delta(&self, text: &str) {
         let Ok(mut output) = self.assistant.lock() else {
             return;
         };
         match self.delivery {
-            AnswerDelivery::Deferred => output.text.push_str(text),
+            AnswerDelivery::Deferred => {
+                output.text.push_str(text);
+                drop(output);
+                self.inner.assistant_draft(text);
+            }
             AnswerDelivery::Live if output.streamed => {
                 drop(output);
                 self.inner.assistant_delta(text);
@@ -386,6 +403,55 @@ mod tests {
         sink.discard();
 
         assert_eq!(inner.take(), vec!["delta:doomed", "attempt_discarded"]);
+    }
+
+    #[test]
+    fn deferring_surface_may_show_a_draft_until_the_answer_is_decided() {
+        #[derive(Default)]
+        struct DraftSink(Mutex<Vec<String>>);
+        impl DraftSink {
+            fn push(&self, event: String) {
+                self.0
+                    .lock()
+                    .expect("draft sink mutex should not be poisoned")
+                    .push(event);
+            }
+        }
+        impl OutputSink for DraftSink {
+            fn assistant_delta(&self, text: &str) {
+                self.push(format!("final:{text}"));
+            }
+            fn assistant_draft(&self, text: &str) {
+                self.push(format!("draft:{text}"));
+            }
+            fn assistant_draft_withdrawn(&self) {
+                self.push("withdrawn".into());
+            }
+        }
+        let inner = Arc::new(DraftSink::default());
+        let sink = DeferredAssistantSink::new(inner.clone());
+
+        sink.assistant_delta("one ");
+        sink.assistant_delta("two");
+        sink.assistant_done();
+        sink.flush();
+        sink.assistant_delta("held");
+        sink.discard();
+        sink.discard();
+
+        assert_eq!(
+            *inner
+                .0
+                .lock()
+                .expect("draft sink mutex should not be poisoned"),
+            [
+                "draft:one ",
+                "draft:two",
+                "final:one two",
+                "draft:held",
+                "withdrawn"
+            ]
+        );
     }
 
     #[test]

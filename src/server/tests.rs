@@ -203,6 +203,14 @@ impl SessionFactory for Factory {
         };
         Ok(core)
     }
+
+    async fn install_model(
+        &self,
+        summary: &crate::storage::SessionSummary,
+        core: &mut RuntimeCore,
+    ) -> anyhow::Result<()> {
+        self.runtime.install_model(summary, core).await
+    }
 }
 
 #[tokio::test]
@@ -688,16 +696,26 @@ async fn acp_busy_goal_rejects_prompt_and_retiring_worker_allows_new_run() {
             .is_none()
     );
 
-    // Begin admission while the preceding run still owns the worker.
-    let retire = async {
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        f.mock.release.notify_one();
-    };
-    let (result, ()) = tokio::join!(
-        crate::acp::admit_idle(&f.controller, f.id, "next", "Next request"),
-        retire
-    );
-    let next = result.unwrap();
+    // An editor prompts again once the run has announced its end. The worker
+    // may still own the session then, which `admit_idle` tolerates.
+    let (_, mut events) = f.controller.subscribe().await.unwrap();
+    f.mock.release.notify_one();
+    tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            if let super::sink::SessionEvent::Lifecycle { run_id, state } =
+                events.recv().await.unwrap().event
+                && run_id.as_ref() == Some(&first.run_id)
+                && state != "running"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let next = crate::acp::admit_idle(&f.controller, f.id, "next", "Next request")
+        .await
+        .unwrap();
     assert_ne!(next.run_id, first.run_id);
     f.wait_calls(2).await;
     f.mock.release.notify_one();
@@ -1696,6 +1714,59 @@ fn sink_retracts_attempts_preserves_typed_results_and_orders_subscription() {
         }
         event => panic!("unexpected event {event:?}"),
     }
+}
+
+#[test]
+fn answer_drafts_are_live_never_recorded_and_settled_by_the_final_text() {
+    use super::sink::SessionEvent;
+    use crate::output::OutputSink;
+    let sink = super::sink::SessionSink::new(Vec::new());
+    let mut live = sink.subscribe_snapshot();
+    assert_eq!(live.draft, None);
+    sink.attempt_started();
+    sink.assistant_draft("\n");
+    sink.assistant_draft("Hel");
+    // Within one screen refresh: kept for the next draft or the final text.
+    sink.assistant_draft("lo");
+    let mid = sink.subscribe_snapshot();
+    assert_eq!(mid.draft.as_deref(), Some("\nHel"));
+    assert!(
+        mid.transcript.is_empty(),
+        "a draft is not part of the record"
+    );
+    sink.assistant_delta("\nHello");
+    sink.assistant_done();
+    let settled = sink.subscribe_snapshot();
+    assert_eq!(settled.draft, None);
+    assert_eq!(settled.transcript.len(), 1);
+
+    sink.assistant_draft("held back");
+    sink.assistant_draft_withdrawn();
+    sink.assistant_draft_withdrawn();
+    sink.assistant_draft("stopped");
+    sink.publish(SessionEvent::Lifecycle {
+        run_id: None,
+        state: "idle".into(),
+    });
+    assert_eq!(sink.subscribe_snapshot().draft, None);
+
+    let mut kinds = Vec::new();
+    while let Ok(event) = live.events.try_recv() {
+        kinds.push(super::contract::event_kind(&event.event));
+    }
+    assert_eq!(
+        kinds,
+        [
+            "attempt_started",
+            "assistant_draft",
+            "assistant_delta",
+            "assistant_done",
+            "assistant_draft",
+            "assistant_draft_withdrawn",
+            "assistant_draft",
+            "lifecycle"
+        ]
+    );
 }
 
 #[test]

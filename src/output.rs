@@ -149,6 +149,13 @@ pub trait OutputSink: Send + Sync {
     /// reasoning stays visible; only the answer text goes. Sent only to sinks
     /// whose [`Self::retracts_streamed_answer`] is `true`.
     fn assistant_retracted(&self) {}
+    /// Provisional answer text, as it streams, for a surface that receives the
+    /// answer itself only once it is final ([`Self::retracts_streamed_answer`]
+    /// is `false`). It is never part of the record: the final text still
+    /// arrives through [`Self::assistant_delta`] and replaces it.
+    fn assistant_draft(&self, _text: &str) {}
+    /// The provisional answer text will not be delivered: drop it.
+    fn assistant_draft_withdrawn(&self) {}
     fn thinking(&self, _text: &str) {}
     fn tool_calls_started(&self, calls: &[ToolCallStart]) {
         for call in calls {

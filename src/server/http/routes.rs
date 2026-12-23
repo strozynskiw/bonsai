@@ -24,6 +24,28 @@ pub(super) fn router() -> Router<Api> {
             "/autonomy",
             get(policy::get).head(method_not_allowed).post(policy::set),
         )
+        .route(
+            "/agents",
+            get(library::agents::list)
+                .head(method_not_allowed)
+                .post(library::agents::change),
+        )
+        .route(
+            "/skills",
+            get(library::skills::list)
+                .head(method_not_allowed)
+                .post(library::skills::change),
+        )
+        .route(
+            "/skills/{name}",
+            get(library::skills::read).head(method_not_allowed),
+        )
+        .route(
+            "/mcp",
+            get(library::mcp::list)
+                .head(method_not_allowed)
+                .post(library::mcp::change),
+        )
         .route("/plans", get(plans::list).head(method_not_allowed))
         .route("/plans/{plan}", get(plans::get).head(method_not_allowed))
         .route("/plans/{plan}/open", post(plans::open))
@@ -86,6 +108,12 @@ pub(super) fn router() -> Router<Api> {
         .route(
             "/sessions/{session}/model",
             post(session_mutations::set_model),
+        )
+        .route(
+            "/sessions/{session}/context",
+            get(context::get)
+                .head(method_not_allowed)
+                .post(context::edit),
         )
         .route(
             "/sessions/{session}/mode",

@@ -1,5 +1,5 @@
 // Device preferences are separate from server policy and session state.
-import { isOffered, pickerLabel } from './models.js';
+import { effortLabel, isOffered, pickerLabel } from './models.js';
 import { ISOLATIONS, MODES, LEVEL_LABELS } from './mission.js';
 
 export const AGENT_FIELDS = [
@@ -16,7 +16,7 @@ export function agentDefaults(saved, info) {
   const values = { ...saved.app, ...saved.project };
   const pick = values.model;
   const settings = { model: typeof pick?.provider_id === 'string' && typeof pick.model === 'string'
-    ? {provider_id: pick.provider_id, model: pick.model} : null };
+    ? {provider_id: pick.provider_id, model: pick.model, ...(typeof pick.reasoning === 'string' ? {reasoning: pick.reasoning} : {})} : null };
   for (const [key, , list] of AGENT_FIELDS.slice(1)) {
     const choices = list ?? approvalChoices(info);
     settings[key] = choices.find(([id]) => id === values[key])?.[0] ?? (list?.[0][0] ?? 'ask');
@@ -28,7 +28,8 @@ export function modelName(pick, models) {
   if (!pick) return 'Server default';
   const group = models?.groups.find(g => g.provider_id === pick.provider_id);
   const name = pickerLabel(pick.provider_id, pick.model, new Set(group?.models));
-  return (group?.label ?? pick.provider_id) + ' · ' + name +
+  const effort = effortLabel(pick.reasoning);
+  return (group?.label ?? pick.provider_id) + ' · ' + name + (effort ? ' · ' + effort : '') +
     (models && !isOffered(models, pick.provider_id, pick.model) ? ' (unavailable)' : '');
 }
 

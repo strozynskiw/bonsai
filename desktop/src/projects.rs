@@ -2,7 +2,7 @@
 //! the owning server. The renderer cannot choose a filesystem path.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, Webview};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -143,6 +143,8 @@ pub(crate) fn load_history(app: &AppHandle, choose_initial: bool) {
 pub(crate) struct Project {
     label: String,
     name: String,
+    /// Shown under the name. Requests name a project by its label only.
+    path: String,
     current: bool,
     loading: bool,
     saved: bool,
@@ -181,6 +183,10 @@ pub(crate) enum Event {
         label: String,
         pinned: bool,
     },
+    Order {
+        label: String,
+        before: Option<String>,
+    },
     Pick {},
     Trust {},
     Close {},
@@ -189,11 +195,39 @@ pub(crate) enum Event {
 
 const CLOSED: &str = "Project no longer open.";
 
+/// The folder as people write it, with `~` for their home folder.
+fn short(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+/// The folder behind a label, whether the project is open or only saved.
+fn folder(
+    open: &HashMap<String, Workspace>,
+    history: &[Saved],
+    label: &str,
+) -> Result<PathBuf, &'static str> {
+    open.get(label)
+        .map(|project| &project.path)
+        .or_else(|| {
+            history
+                .iter()
+                .find(|project| project.label == label)
+                .map(|project| &project.path)
+        })
+        .cloned()
+        .ok_or(CLOSED)
+}
+
 fn list(
     open: &HashMap<String, Workspace>,
     history: &[Saved],
     caller: &str,
     pins: &Pins,
+    home: Option<&Path>,
 ) -> Vec<Project> {
     let mut names = HashMap::new();
     for path in open
@@ -249,15 +283,17 @@ fn list(
         .into_iter()
         .map(|(label, w)| {
             let current = label == caller;
-            Project {
+            let project = Project {
                 label: label.clone(),
                 name: display(&w.path),
+                path: short(&w.path, home),
                 current,
                 saved: false,
                 pinned: pins.contains(&w.path),
                 loading: !w.ready,
                 agents: if current { None } else { w.agents.clone() },
-            }
+            };
+            (&w.path, project)
         })
         .collect();
     for p in history {
@@ -266,17 +302,25 @@ fn list(
         {
             continue;
         }
-        projects.push(Project {
+        let project = Project {
             label: p.label.clone(),
             name: display(&p.path),
+            path: short(&p.path, home),
             saved: true,
             pinned: pins.contains(&p.path),
             current: false,
             loading: false,
             agents: Some(p.agents.clone()),
-        });
+        };
+        projects.push((&p.path, project));
     }
-    projects
+    // Pinned projects first, in the user's order. The rest stay by last use.
+    let mut projects: Vec<_> = projects
+        .into_iter()
+        .map(|(path, project)| (pins.position(path).unwrap_or(usize::MAX), project))
+        .collect();
+    projects.sort_by_key(|(position, _)| *position);
+    projects.into_iter().map(|(_, project)| project).collect()
 }
 
 pub(crate) fn switch(app: &AppHandle, label: &str, destination: Destination) {
@@ -351,21 +395,13 @@ pub(crate) async fn projects(
             if Some(current) != revision {
                 let history = shell.history.lock().map_err(|_| CLOSED)?;
                 let pins = shell.pins.lock().map_err(|_| CLOSED)?;
-                return Ok(Some((current, list(&open, &history, caller, &pins))));
+                let home = app.path().home_dir().ok();
+                let projects = list(&open, &history, caller, &pins, home.as_deref());
+                return Ok(Some((current, projects)));
             }
         }
         Event::Pin { label, pinned } => {
-            let path = if let Some(target) = open.get(&label) {
-                target.path.clone()
-            } else {
-                let history = shell.history.lock().map_err(|_| CLOSED)?;
-                history
-                    .iter()
-                    .find(|p| p.label == label)
-                    .ok_or(CLOSED)?
-                    .path
-                    .clone()
-            };
+            let path = folder(&open, &shell.history.lock().map_err(|_| CLOSED)?, &label)?;
             drop(open);
             let dir = app.path().app_config_dir().map_err(|_| CLOSED)?;
             shell
@@ -374,6 +410,23 @@ pub(crate) async fn projects(
                 .map_err(|_| CLOSED)?
                 .set(&dir, path, pinned)
                 .map_err(|_| "Could not save pinned projects.")?;
+            shell.changed();
+        }
+        Event::Order { label, before } => {
+            let (path, before) = {
+                let history = shell.history.lock().map_err(|_| CLOSED)?;
+                let path = folder(&open, &history, &label)?;
+                let before = before.map(|label| folder(&open, &history, &label));
+                (path, before.transpose()?)
+            };
+            drop(open);
+            let dir = app.path().app_config_dir().map_err(|_| CLOSED)?;
+            shell
+                .pins
+                .lock()
+                .map_err(|_| CLOSED)?
+                .arrange(&dir, &path, before.as_deref())
+                .map_err(|_| "Could not save the order.")?;
             shell.changed();
         }
         Event::Switch { label, destination } => {
@@ -508,12 +561,17 @@ mod tests {
             ("two".to_owned(), workspace("/b/repo", "Second")),
             ("three".to_owned(), workspace("/b/other", "Third")),
         ]);
-        let mut items = list(&open, &[], "one", &Pins::default());
+        let mut items = list(&open, &[], "one", &Pins::default(), Some(Path::new("/a")));
         items.sort_by(|a, b| a.name.cmp(&b.name));
         assert!(items[1].current && items[1].agents.is_none());
         assert_eq!(items[0].name, "other");
         assert_eq!(items[1].name, "repo · a");
         assert_eq!(items[2].name, "repo · b");
+        assert_eq!(items[0].path, "/b/other");
+        assert_eq!(
+            items[1].path,
+            Path::new("~").join("repo").display().to_string()
+        );
         assert_eq!(
             items[2].agents.as_ref().unwrap()[0].title.as_deref(),
             Some("Second")
@@ -529,7 +587,7 @@ mod tests {
             path: path.into(),
             agents: vec![],
         });
-        let items = list(&open, &saved, "one", &Pins::default());
+        let items = list(&open, &saved, "one", &Pins::default(), None);
         assert_eq!(items.len(), 2);
         assert!(items[0].current && !items[0].saved);
         assert!(items[1].saved && !items[1].loading);
@@ -538,6 +596,27 @@ mod tests {
             items[1].agents.as_deref(),
             &Destination::Chat(7)
         ));
+    }
+
+    #[test]
+    fn pinned_projects_come_first_in_the_users_order() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let open = HashMap::from([("one".into(), workspace("/open", "First"))]);
+        let saved = ["/late", "/early"].map(|path| Saved {
+            label: format!("saved-{path}"),
+            path: path.into(),
+            agents: vec![],
+        });
+        let mut pins = Pins::default();
+        pins.set(dir.path(), "/late".into(), true)?;
+        pins.set(dir.path(), "/early".into(), true)?;
+        pins.arrange(dir.path(), Path::new("/early"), Some(Path::new("/late")))?;
+        let items = list(&open, &saved, "one", &pins, None);
+        let names: Vec<_> = items.iter().map(|p| (p.name.as_str(), p.pinned)).collect();
+        assert_eq!(names, [("early", true), ("late", true), ("open", false)]);
+        assert_eq!(folder(&open, &saved, "saved-/late"), Ok("/late".into()));
+        assert!(folder(&open, &saved, "/late").is_err());
+        Ok(())
     }
 
     #[test]
@@ -568,6 +647,7 @@ mod tests {
         for input in [
             r#"{"type":"pick","path":"/tmp"}"#,
             r#"{"type":"pin","label":"one","pinned":true,"path":"/tmp"}"#,
+            r#"{"type":"order","label":"one","before":"two","path":"/tmp"}"#,
             r#"{"type":"publish","label":"other","agents":[]}"#,
             r#"{"type":"close","label":"other"}"#,
             r#"{"type":"trust","decision":"trusted"}"#,

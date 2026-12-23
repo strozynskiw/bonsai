@@ -15,6 +15,7 @@
 //! still loads. Only a file that fails to parse as TOML at all, or the legacy
 //! global-config collision, drops that whole layer.
 
+pub(crate) mod edit;
 mod merge;
 pub(crate) mod schema;
 mod validate;

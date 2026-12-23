@@ -119,7 +119,8 @@ impl AgentRegistry {
         Self::load_from_with_project_resources(project_root, bonsai_home, true)
     }
 
-    fn load_from_with_project_resources(
+    /// [`Self::load_from`], leaving a restricted project's own agents out.
+    pub(crate) fn load_from_with_project_resources(
         project_root: &Path,
         bonsai_home: &Path,
         include_project_resources: bool,
@@ -221,7 +222,21 @@ pub(crate) fn reload_into(handle: &SharedAgentRegistry, project_root: &Path) {
 
 fn parse_agent(resource: &DiscoveredResource) -> anyhow::Result<AgentDef> {
     let content = std::fs::read_to_string(&resource.path)?;
-    let Parsed { frontmatter, body } = parse_frontmatter::<AgentFrontmatter>(&content)?;
+    parse_agent_text(&content, &resource.path, &resource.provenance)
+}
+
+/// Parse a definition's text by the rules used at load time, so a file
+/// accepted here is one the registry will offer.
+///
+/// # Errors
+///
+/// Fails with the reason when the frontmatter is unusable.
+pub(crate) fn parse_agent_text(
+    content: &str,
+    source_path: &Path,
+    provenance: &Provenance,
+) -> anyhow::Result<AgentDef> {
+    let Parsed { frontmatter, body } = parse_frontmatter::<AgentFrontmatter>(content)?;
     frontmatter.validate_supported_capabilities()?;
     if let Some(max_turns) = frontmatter.max_turns
         && !(1..=CUSTOM_AGENT_MAX_TURNS).contains(&max_turns)
@@ -260,8 +275,8 @@ fn parse_agent(resource: &DiscoveredResource) -> anyhow::Result<AgentDef> {
         view: frontmatter.view,
         surface: frontmatter.surface,
         color: frontmatter.color,
-        source_path: resource.path.clone(),
-        provenance: resource.provenance.clone(),
+        source_path: source_path.to_path_buf(),
+        provenance: provenance.clone(),
         truncated,
     })
 }

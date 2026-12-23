@@ -8,12 +8,15 @@ use crate::server::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+mod context_tests;
 #[cfg(unix)]
 mod fork_tests;
 mod image_tests;
+mod library_tests;
 mod mention_tests;
 mod model_alias_tests;
 mod queue_tests;
+mod resume_tests;
 #[cfg(unix)]
 mod rewind_tests;
 mod router_tests;
@@ -2251,7 +2254,203 @@ async fn goal_read_is_scoped_and_survives_session_resume() {
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 #[tokio::test]
-async fn model_switch_offers_only_authorized_models_and_reloads_the_session() {
+async fn model_switch_keeps_the_loaded_runtime_stream_and_history() {
+    let h = HttpFixture::new().await;
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    h.resume().await;
+    let messages = format!("/sessions/{}/messages", h.f.id);
+    let path = format!("/sessions/{}/model", h.f.id);
+    let send = async |request: &str| {
+        h.post(&messages, json!({"request_id":request,"text":"Hello"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        tokio::time::timeout(STATE_WAIT, async {
+            while h.ctl().is_busy().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    send("before").await;
+    let (_, sink) = h.ctl().snapshot().await.unwrap();
+    let before = sink.transcript().len();
+    let mut events = h
+        .get(&format!("/sessions/{}/events", h.f.id))
+        .send()
+        .await
+        .unwrap();
+    events.chunk().await.unwrap().unwrap();
+    let builds = h.f.factory.builds.load(Ordering::SeqCst);
+    let calls = h.f.mock.calls.load(Ordering::SeqCst);
+
+    let next = json!({"request_id":"in-place","provider_id":h.f.selection.provider_id,"model":"other-model"});
+    h.post(&path, next)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(h.f.factory.builds.load(Ordering::SeqCst), builds);
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), calls);
+    let (_, kept) = h.ctl().snapshot().await.unwrap();
+    assert!(Arc::ptr_eq(&sink, &kept), "clients keep the same stream");
+    assert_eq!(kept.transcript().len(), before);
+    let (_, model) = h.ctl().agent_model_for_test().await.unwrap();
+    assert_eq!(model, "other-model");
+
+    // The stream opened before the switch carries the next run.
+    send("after").await;
+    tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            let chunk = String::from_utf8(events.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+            if chunk.contains("\"state\":\"running\"") {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // New credentials still need a rebuilt runtime.
+    let reload = json!({"request_id":"rebuild","provider_id":h.f.selection.provider_id,"model":"other-model","reload":true});
+    h.post(&path, reload)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(h.f.factory.builds.load(Ordering::SeqCst), builds + 1);
+    drop(events);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn model_switch_waits_for_the_running_turn() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.post(
+        &format!("/sessions/{}/messages", h.f.id),
+        json!({"request_id":"busy","text":"Hello"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let refused = h
+        .post(
+            &format!("/sessions/{}/model", h.f.id),
+            json!({"request_id":"too-soon","provider_id":h.f.selection.provider_id,"model":"other-model"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["error"]["code"], "session_busy");
+    let summary =
+        h.f.db
+            .storage
+            .session_summary(h.f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(summary.model, h.f.selection.model);
+    h.f.mock.release.notify_one();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn model_switch_sets_an_effort_the_model_advertises() {
+    let f = Fixture::new().await;
+    let catalog = &f.factory.runtime.catalog;
+    let provider = &f.selection.provider_id.clone();
+    let model = &crate::model_catalog::available_model_ids_for_provider(
+        Some(catalog),
+        provider,
+        crate::provider::metadata_for(provider).unwrap(),
+        "",
+    )
+    .into_iter()
+    .find(|model| !crate::server::models::efforts(catalog, provider, model).is_empty())
+    .expect("a built-in model with efforts");
+    let groups = vec![crate::server::models::ModelGroup {
+        provider_id: provider.clone(),
+        label: "Test".into(),
+        models: vec![f.selection.model.clone(), model.clone()],
+        reasoning: f.selection.reasoning,
+    }];
+    let h = HttpFixture::with_fixture(f, Config::default(), groups).await;
+    let models: Value = h.get("/models").send().await.unwrap().json().await.unwrap();
+    let efforts = models["groups"][0]["capabilities"][model]["efforts"].clone();
+    let effort = efforts.as_array().and_then(|levels| levels.last()).unwrap();
+    h.resume().await;
+    let path = format!("/sessions/{}/model", h.f.id);
+    let choose = async |request: &str, effort: &Value| {
+        h.post(
+            &path,
+            json!({"request_id":request,"provider_id":provider,"model":model,"reasoning":effort}),
+        )
+        .send()
+        .await
+        .unwrap()
+    };
+    let refused = choose("bad", &json!("extreme")).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let set: Value = choose("set", effort).await.json().await.unwrap();
+    assert_eq!(&set["reasoning"], effort);
+    let list: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(&list["sessions"][0]["reasoning"], effort);
+    let reset: Value = choose("reset", &json!("default"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reset["reasoning"], "default");
+    // A new chat may start on an effort as well.
+    let create = async |request: &str, effort: &Value| {
+        h.post(
+            "/sessions",
+            json!({"request_id":request,"provider_id":provider,"model":model,"reasoning":effort}),
+        )
+        .send()
+        .await
+        .unwrap()
+    };
+    let refused = create("new-bad", &json!("extreme")).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let created: Value = create("new", effort).await.json().await.unwrap();
+    let list: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let row = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == created["session_id"])
+        .unwrap();
+    assert_eq!(&row["reasoning"], effort);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn model_switch_offers_only_authorized_models_and_saves_the_choice() {
     let h = HttpFixture::new().await;
     let models: Value = h.get("/models").send().await.unwrap().json().await.unwrap();
     assert_eq!(models["default"]["model"], json!(h.f.selection.model));

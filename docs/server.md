@@ -81,7 +81,7 @@ fallback and 406 when neither representation is acceptable. GET and HEAD share
 the selected representation's headers and strong ETag; conditional requests can
 return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
 Only static UI responses use this path; API responses and event streams are
-unchanged. The build rejects an embedded gzip total of 132,000 bytes or more.
+unchanged. The build rejects an embedded gzip total of 144,000 bytes or more.
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
@@ -90,7 +90,7 @@ API with the Bearer token it holds in memory; other origins still need
 Browser Settings displays workspace trust and agent limits as read-only.
 Change trust locally in [Desktop](desktop.md#workspace-trust) or the TUI.
 To change the agent limit, restart the server with `--agents`.
-Notification event choices (approval, question, done, failed) and appearance are saved in browser storage. **Agent defaults** stores
+Notification event choices (approval, question, done, failed) and appearance are saved in browser storage. **New chats** stores
 new-chat defaults for this browser origin and overrides by workspace path.
 Changing a default leaves existing sessions and server policy unchanged.
 The desktop app stores these preferences across server port changes.
@@ -194,15 +194,19 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/plans/{id}` | workspace-wide `read`; `{summary,plan}` containing the frozen saved document; foreign-workspace and missing IDs return 404 `not_found` |
 | POST | `/plans/{id}/open` | workspace-wide `control`; `{request_id}` → 201 `{session_id,saved_plan_id,mode:"planning"}`. Creates a fresh, unloaded planning session with the saved document and no prior conversation; it does not reserve an agent slot or call a model. Start coding explicitly with the session's `/start` endpoint |
 | DELETE | `/sessions` | Requires workspace-wide `read` and `control`. Send `{request_id, sessions: [id], project: false}` for one session or `project: true` with the full reviewed ID list. Returns `{deleted: count}`. A changed list, live agent, pending start or unfinished worktree prevents deletion. Files, saved plans and project configuration stay. |
-| POST | `/sessions` | `{request_id, provider_id?, model?, autonomy?}` → 201 + session_id; a model must be one `GET /models` offers (both fields or neither, else 400 `unknown_model`); omitted, the server's default. Explicit `autonomy` is saved atomically with the unloaded session; canonical levels only, capped at the saved operator level. Omission retains legacy inheritance |
+| POST | `/sessions` | `{request_id, provider_id?, model?, reasoning?, autonomy?}` → 201 + session_id; `reasoning` is `default` or one of the model's `efforts` (else 400 `unknown_effort`); a model must be one `GET /models` offers (both fields or neither, else 400 `unknown_model`); omitted, the server's default. Explicit `autonomy` is saved atomically with the unloaded session; canonical levels only, capped at the saved operator level. Omission retains legacy inheritance |
 | POST | `/sessions/{id}/queue` | session `control`; `{request_id,text,goal?,mode?,isolation?,max_autonomy}` → 202 + the queued entry. Requires a fresh session with no conversation, goal or admitted run. Freezes its model selection, first message, optional goal, `mode` (`coding` default or `planning`), `isolation` (`auto` default, `checkout` or `worktree`) and canonical approval limit; at most 100 pending entries per workspace. 409 `queue_conflict` for an existing start or used session; 429 `queue_full` |
 | DELETE | `/sessions/{id}/queue` | session `control`; `{request_id,queue_id}` removes exactly the displayed pending entry, without starting it or deleting its session. 409 `queue_changed` if it already started or was replaced |
 | POST | `/sessions/{id}/queue/release` | session `control`; `{request_id,queue_id,max_autonomy}` confirms a held start at the approval limit shown by the client and replaces its authorization reference with the current token. 409 `autonomy_changed` if the effective policy is now higher; 409 `queue_changed` for a stale entry |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `task_started_at_ms` and `task_ended_at_ms` (latest task attempt, null when unavailable), `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `last_finished` (latest run to finish while loaded), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
-| GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models,capabilities}]}`: every model of every currently authorized connection; refreshed after provider setup without restarting agents |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `task_started_at_ms` and `task_ended_at_ms` (latest task attempt, null when unavailable), `goal_state`, `provider_id`, `model`, `reasoning`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `last_finished` (latest run to finish while loaded), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
+| GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models,capabilities}]}`: every model of every currently authorized connection; refreshed after provider setup without restarting agents. Each model's `capabilities` entry has `{context,output,features,unverified,efforts}`; `efforts` lists the reasoning efforts it accepts, weakest first, and is empty when it has none |
 | GET | `/providers` | Operator `providers` scope, workspace-wide only. `{current,persistence,providers:[{id,label,method,setup_method,origin,settings}]}`; methods: `ready`, `key`, `codex`, `endpoint`, `endpoint_key`. Origins omit paths, query strings and credentials. No secrets are returned |
 | POST | `/providers/test` | Operator `providers` scope. Accepts only `{id}` for a connected provider. Performs read-only discovery with a 10-second timeout. Returns `{status}` with reachable, unauthorized, forbidden, quota, rate_limited, unsupported, timeout or unavailable. Never returns raw upstream diagnostics or sends a generation request. A public listing does not validate chat access. |
 | POST | `/providers` | Same operator scope. `{id,key?,endpoint?,model?,replace?,origin?,context_window?,persistence?}` → `{connected:true}`; transactional TUI authorization; a blank endpoint model uses the same model discovery as the TUI. Key and endpoint requirements follow the listed method; `codex` imports the server machine’s CLI cache; `ready` selects an existing connection for new agents. With `replace:true`, use `setup_method` to update an existing connection instead. Sanitized `400 provider_setup_failed` includes a safe explanation. Secret bodies are never stored in admission/idempotency journals. Running agents retain their existing runtime; newly loaded agents use the updated connection state |
+| GET, POST | `/agents` | Operator `providers` scope. `{trusted,tools,agents:[{name,description,origin,enabled,models:{model,effort,fallback_model,fallback_effort}}]}`; custom agents add `tools`, `instructions`, `place`, `editable` and `switchable`. Actions: `{action:"enable",name,on}`; `{action:"assign",name,models}` with models as `connection:model` (null means the chat's); `{action:"save",name,scope?,description,instructions,tools?,models?}`, where `scope` (`project` or `global`) creates a new one and its absence edits in place, keeping other fields and comments; `{action:"delete",name}` for custom agents. See [library routes](#library-routes) |
+| GET, POST | `/skills` | Operator `providers` scope. `{trusted,skills:[{name,description,origin,enabled,active,hint,place}]}`. Actions: `{action:"enable",name,on}`; `{action:"review",content}` parses a `SKILL.md` and returns what it would add without writing; `{action:"add",scope,content}`; `{action:"delete",name}` removes the `SKILL.md` of a skill that is not built in |
+| GET | `/skills/{name}` | Operator `providers` scope. `{name,description,body,truncated,place}` |
+| GET, POST | `/mcp` | Operator `providers` scope. `{trusted,servers:[{name,origin,transport,target,secrets,enabled,switchable,allow_tools}],problems}`; `secrets` names environment variables and headers, never values. Actions: `{action:"enable",name,on}`; `{action:"check",name}` connects once and returns `{name,status:"connected",tools}` or `{name,status:"failed",message}`; `{action:"add",scope,name,server,confirmed?}` with `server` as `{transport:"http",url,token_env?}` or `{transport:"stdio",command,args,env}`. A `stdio` server starts a program, so it needs `confirmed:true` (else 409 `confirmation_required`). `{action:"delete",name}` takes the entry out of the settings file that defines it |
 | GET | `/autonomy` | workspace-wide `read`; `{level, ceiling, levels}`: the legacy default and selectable levels (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
 | GET | `/sessions/{id}/autonomy` | session `read`; `{session_id,level,ceiling,levels,inherited}`; effective policy without loading the runtime. Inherited sessions follow the legacy default |
@@ -210,7 +214,9 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, mode, goal, pending, usage; loaded sessions also plan/todo/budget |
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
-| POST | `/sessions/{id}/model` | `{request_id,provider_id,model,reload?}` (`reload:true` also refreshes unchanged selections after credential replacement). Reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
+| POST | `/sessions/{id}/model` | `{request_id,provider_id,model,reasoning?,reload?}` (`reload:true` also refreshes unchanged selections after credential replacement). Moves the session to a model `GET /models` offers, only while idle (409 `session_busy`). A loaded session changes in place: its event stream, history, tools and MCP servers stay, and `SessionStart` hooks do not run again. `reasoning` is `default` or one of the model's `efforts` (else 400 `unknown_effort`); omitted, the connection's saved effort applies to a new model. The answer is `{session_id,provider_id,model,reasoning,supports_images}`, where `supports_images` is `null` when nothing is loaded. `reload:true`, or a session that is not loaded, loads it on the model instead (409 `slot_busy` or `agents_busy` when it cannot load yet, the new model then applying on its next load). A failure keeps the old model (409 `model_switch_failed`) |
+| GET | `/sessions/{id}/context` | session `read`; `{session_id,context}` for a loaded session, also during a run (409 `session_not_loaded` otherwise). `context` is `{used,limit,compact_at,messages:{count,tokens},always:[{label,tokens}],items:[{id,kind,label,tokens,pinned,shortened,left_out,can_shorten,restorable}]}`: estimated tokens the next request sends, what is always sent, and the rows that can be controlled. Rows name content, never carry it |
+| POST | `/sessions/{id}/context` | session `control`; `{request_id,action,item?,on?}`, only while idle (409 `session_busy`). `pin`, `shorten` (tool output only) and `leave_out` take an `item` and the wanted state `on`, so a repeat never flips it back; `restore` takes an `item` and puts the messages behind a summary back; 409 `context_item_changed` when the row is gone or does not accept the change. `leave_out` lasts for the next model request; the others stay. `compact` takes neither and answers at once with `compacting:true`: the session is `compacting` until a `notice` reports the result, and `/interrupt` stops it. Returns `{session_id,compacting,context}` |
 | POST | `/sessions/{id}/resume` | `{request_id, isolation?}`; claims/loads only, in the checkout or a worktree (see Parallel agents); `isolation: "worktree"` puts a session that is not loaded and has no worktree into a new one, even when the checkout is free (and instead of waiting when it is busy); `isolation: "checkout"` never isolates a fresh session, so it waits (`slot_busy`) while another agent works in the checkout; without `isolation` the placement is automatic; 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works, `worktree_unavailable` when a worktree was asked for and cannot be made |
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | GET | `/sessions/{id}/mentions?q=src` | File suggestions for chat. Requires workspace-wide `read` and `control` plus saved workspace trust. Returns `{files,partial}` as shown in [the fixture](server-contract.json). See [file suggestions](#file-suggestions) |
@@ -435,6 +441,10 @@ queues into an active goal. A duplicate `request_id` returns its original
 receipt before checking this fence, including after the retry completed.
 
 This asks the agent to continue the existing conversation and completed work.
+The new run is held to the request it continues, not to the wording of the
+retry: a stopped explanation may finish as text, while a request for changes
+still fails when nothing was done. Instructions added to `text` can only add
+requirements.
 It does not automatically roll back files or replay recorded tool calls. The
 browser keeps unsent drafts, reuses the same
 request id after an uncertain HTTP response, and offers the action only on the
@@ -531,6 +541,23 @@ controls. Mutations return an acknowledgement; use `goal 12 get` for the
 current record. Setting or resuming a goal does not start a run: send a
 message separately.
 
+## Library routes
+
+`/agents`, `/skills` and `/mcp` read and write the same files and settings as
+the terminal commands of the same names. They are operator-only because an
+entry takes part in every later chat. Each `POST` answers with the refreshed
+list, and changes apply to chats loaded afterwards.
+
+- A restricted project's own agents, skills and servers are neither listed nor
+  added (409 `project_not_trusted`). Global entries stay available.
+- Request bodies are never journaled. Secrets are referenced by environment
+  variable name (`env`, `token_env`) and never sent, stored or returned.
+- A new MCP server is appended to `config.toml`; comments and other entries stay
+  as they are. A file that cannot be extended that way is refused with 409
+  `config_not_editable`.
+- An existing name is 409 `library_name_taken`; an unusable entry is 400
+  `invalid_agent`, `invalid_skill` or `invalid_server`.
+
 ## Event stream
 
 `GET /sessions/{id}/events` streams Server-Sent Events; each data frame is one
@@ -548,6 +575,8 @@ cannot drift apart.
 | `message_delivery` | `{run_id, request_id, state}` | A queued follow-up was `delivered`, or `interrupted` because its run ended first. |
 | `assistant_delta` | `{text}` | Incremental assistant text. |
 | `assistant_done` | `{}` | The current assistant message ended. |
+| `assistant_draft` | `{text}` | More of the answer while the model is still writing it. Provisional: the engine may hold an answer back, and only `assistant_delta` text is saved. Show it as unfinished or ignore it. The next `assistant_delta` carries the final text from its start and replaces the whole draft; `attempt_discarded` and the end of the run drop it. A snapshot taken mid-answer has the draft so far in `draft`. |
+| `assistant_draft_withdrawn` | `{}` | The draft will not be delivered: remove it, without a notice. Reasoning stays. |
 | `reasoning_delta` | `{text}` | Incremental reasoning text, when the provider streams it. |
 | `attempt_started` | `{}` | A provider attempt began; a retry starts another one. |
 | `attempt_discarded` | `{}` | Assistant/reasoning text from the current attempt was discarded and must be dropped; retain earlier conversation, tools and follow-ups. A client may show a quiet Retried notice when visible text was withdrawn. |
@@ -555,7 +584,7 @@ cannot drift apart.
 | `tool_output` | `{id, text}` | Current output preview from a running call. Replace the previous preview; `text` is not a delta. Large output uses a rolling head/tail window with a truncation notice. |
 | `tool_result` | `{id, result, timing}` | Terminal result carrying the typed envelope, including file diffs, and the recorder's tool chronology. |
 | `inspection` | `{inspection}` | Updated read-only reference, matched by its opaque `id`, never by a reusable tool-call or task id. Output sections are fetched separately. |
-| `usage` | `{prompt_tokens, completion_tokens, cost_micros}` | Cumulative session usage; `cost_micros` is null when pricing is unknown. |
+| `usage` | `{prompt_tokens, completion_tokens, cost_micros, context_tokens, context_limit}` | Cumulative session usage; `cost_micros` is null when pricing is unknown. `context_tokens` of `context_limit` is how full the context window is now; both are 0 before the first report. |
 | `plan` | `{plan}` | Plan-canvas document replacement. |
 | `todos` | `{todos}` | Todo list replacement. |
 | `goal` | `{goal}` | Current goal record, or null after removal. |

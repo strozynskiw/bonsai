@@ -1,8 +1,9 @@
-// Shared settings library and quick drawer. Server policy stays read-only.
+// The settings pages. Server policy stays read-only.
 import { button, el } from './dom.js';
 import { formatCost } from './view.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
+import { AgentsPage, McpPage, SkillsPage } from './library.js';
 import { THEMES } from './theme.js';
 
 const DENSITY_KEY = 'bonsai.density';
@@ -160,7 +161,7 @@ export class SettingsView {
     }
     const toggleAlerts = async () => {
       this.toggling = true;
-      this.master.disabled = this.quickAlerts.disabled = true;
+      this.master.disabled = true;
       await this.#change(() => hooks.toggleNotifications(), this.alertError);
       this.toggling = false;
       hooks.changed();
@@ -228,7 +229,10 @@ export class SettingsView {
     this.preferenceError.setAttribute('role', 'alert');
     this.providerList = el('div');
     providers.body.append(this.providerList);
-    const defaults = section('Agent defaults', 'Applies to new chats only');
+    const defaults = section('New chats', 'What a new chat starts with');
+    this.agents = new AgentsPage(hooks.library);
+    this.skills = new SkillsPage(hooks.library);
+    this.mcp = new McpPage(hooks.library);
     this.grid = defaults.body;
     this.project = el('strong', 'settings-folder');
     const menu = el('nav', 'settings-nav');
@@ -242,7 +246,10 @@ export class SettingsView {
       ['Appearance', 'M12 3a9 9 0 1 0 .1 0M12 3v18M15 5v14M18 7v10', appearance],
       ['Providers', 'M9 2v6m6-6v6M4 8h16M6 8v4a6 6 0 1 0 12 0V8M12 18v4', providers],
       ['Shortcuts', 'M2 5h20v14H2zM6 10h1m4 0h1m4 0h1M8 15h8', shortcuts],
-      ['Agent defaults', 'M3 6h4m4 0h10M3 18h10m4 0h4M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0', defaults],
+      ['New chats', 'M3 6h4m4 0h10M3 18h10m4 0h4M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0', defaults],
+      ['Agents', 'M12 3v3M6 6h12v10H6zM9 20l1-4m5 4-1-4M9.5 11h.01m5 0h.01M3 9v4m18-4v4', this.agents],
+      ['Skills', 'M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z', this.skills],
+      ['MCP servers', 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01', this.mcp],
       ['Notifications', 'M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0', notifications],
       ['Project', 'M2 4h7l3 3h10v13H2z', workspace, limits, about],
     ];
@@ -253,9 +260,11 @@ export class SettingsView {
       this.category.value = name;
       content.replaceChildren(...sections.map(section => section.node));
       page.scrollTop = 0;
+      this.page = name;
+      for (const section of sections) section.show?.();
     };
     for (const [label, path] of pages) {
-      if (label === 'Agent defaults') menu.append(this.project);
+      if (label === 'New chats') menu.append(this.project);
       const tab = button('', () => this.show(label), 'quiet');
       const ns = 'http://www.w3.org/2000/svg';
       const svg = document.createElementNS(ns, 'svg');
@@ -279,41 +288,6 @@ export class SettingsView {
     root.replaceChildren(library);
     this.title = title;
     this.show('Appearance');
-
-    const quick = this.quick = el('dialog', 'quick-settings');
-    quick.setAttribute('aria-label', 'Quick settings');
-    const top = el('div', 'settings-head');
-    const close = button('×', () => quick.close(), 'quiet');
-    close.setAttribute('aria-label', 'Close quick settings');
-    top.append(el('h2', '', 'Quick settings'), close);
-    const jump = name => {
-      quick.close();
-      hooks.open(name);
-    };
-    this.quickFields = el('div', 'quick-fields');
-    this.quickTitle = el('h3');
-    const theme = preferenceSelect('Theme', THEMES, v => this.#save('theme', v));
-    const size = preferenceSelect('Text size', TEXT_SIZES, v => this.#save('size', v));
-    this.theme = theme.input;
-    this.size = size.input;
-    const alerts = checkbox('Desktop alerts');
-    this.quickAlerts = alerts.input;
-    alerts.input.addEventListener('change', toggleAlerts);
-    this.quickError = el('div', 'error');
-    this.quickError.setAttribute('role', 'alert');
-    const more = el('div', 'quick-links');
-    const connect = button('+ Connect provider', () => hooks.authorize(), 'link-button');
-    for (const name of ['Agent defaults','Providers','Notifications','Shortcuts']) {
-      const link = button(name, () => jump(name), 'quiet');
-      more.append(link);
-    }
-    quick.append(top, this.quickTitle, this.quickFields, connect, alerts.row,
-      el('h3', '', 'Appearance'), theme.row, size.row, this.quickError, more,
-      button('All settings', () => jump('Appearance'), 'button'));
-    document.body.append(quick);
-    quick.addEventListener('click', e => {
-      if (e.target === quick && e.clientX < quick.getBoundingClientRect().left) quick.close();
-    });
   }
 
   #save(key, value, project = false) {
@@ -327,12 +301,10 @@ export class SettingsView {
     if (signature === this.agentKey && this.groups === models?.groups) return;
     this.groups = models?.groups;
     this.agentKey = signature;
-    const current = this.quick.open ? this.quickFields : this.grid;
-    const buttons = () => [...current.querySelectorAll('button,select')];
+    const buttons = () => [...this.grid.querySelectorAll('button,select')];
     const focus = buttons().includes(document.activeElement) && document.activeElement.dataset.field;
     const name = workspace?.name || 'This project';
     this.project.textContent = name;
-    this.quickTitle.textContent = name;
     const connections = groups.map(g => {
       const row = el('div', 'provider-connection');
       const info = el('div', '', g.label);
@@ -351,7 +323,6 @@ export class SettingsView {
     });
     this.providerList.replaceChildren(...(connections.length ? connections :
       [el('p', 'meta', models ? 'No providers connected yet.' : 'Models unavailable.')]));
-    this.quickFields.replaceChildren();
     const header = el('div', 'pref-line pref-heading meta');
     header.append(el('span', '', 'Setting'), el('span', '', 'All projects'), el('span', '', name));
     this.grid.replaceChildren(header);
@@ -360,11 +331,11 @@ export class SettingsView {
     for (const [key, label, options] of AGENT_FIELDS) {
       const inherited = !Object.hasOwn(saved.project, key);
       const list = options ?? approvals;
-      const field = (project, quick = false) => {
+      const field = project => {
         const scope = project ? name : 'All projects';
         const value = (project ? effective : app)[key];
         const node = el('div', 'pref-field' + (project && !inherited ? ' overridden' : ''));
-        const title = el('span', 'meta', quick ? (key === 'model' ? 'New chat model' : 'New chat approvals') : scope);
+        const title = el('span', 'meta', scope);
         const save = v => this.#save(key, v, project);
         let control;
         if (key === 'model') {
@@ -387,7 +358,7 @@ export class SettingsView {
         }
         control.dataset.field = (project ? 'project-' : 'app-') + key;
         control.disabled ||= project && !workspace?.path;
-        const description = (quick ? title.textContent : label) + ' · ' + scope;
+        const description = label + ' · ' + scope;
         control.setAttribute('aria-label', key === 'model' ? description + ' · ' + control.textContent : description);
         node.append(title, control);
         if (project && inherited) node.append(el('span', 'meta', 'Uses default'));
@@ -402,7 +373,6 @@ export class SettingsView {
       const line = el('div', 'pref-line');
       line.append(el('strong', '', label), field(false), field(true));
       this.grid.append(line);
-      if (key === 'model' || key === 'autonomy') this.quickFields.append(field(true, true));
     }
     const summary = approvals.find(([id]) => id === effective.autonomy)?.[2];
     const restricted = (saved.project.autonomy ?? saved.app.autonomy ?? 'ask') !== effective.autonomy;
@@ -472,15 +442,9 @@ export class SettingsView {
     this.master.disabled = !!this.testing || !notifications.supported || notifications.blocked || notifications.busy || this.toggling;
     this.notice.textContent = this.alertStatus(notifications);
     for (const [id, input] of this.kindInputs) { input.disabled = !!notifications.busy; input.checked = notifications.kinds[id]; }
-    this.quickAlerts.checked = this.master.checked;
-    this.quickAlerts.disabled = this.master.disabled;
-    this.quickError.textContent = this.preferenceError.textContent || this.alertError.textContent ||
-      (this.master.disabled ? this.notice.textContent : '');
     this.showDensity(density);
     this.showSize(size);
     for (const [id, tile] of this.themes) tile.setAttribute('aria-pressed', String(id === theme));
     this.motion.checked = motion;
-    this.size.value = size;
-    this.theme.value = theme;
   }
 }

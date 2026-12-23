@@ -82,6 +82,83 @@ fn split_on_closing_delim(rest: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Set, replace or (with `None`) remove one top-level frontmatter field. The
+/// body, comments and every other field stay byte for byte as they were.
+/// `value` is the YAML after `key: `. Returns `None` without a frontmatter
+/// block to edit.
+pub(crate) fn set_field(content: &str, key: &str, value: Option<&str>) -> Option<String> {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let end = closing_line(&lines)?;
+    let ending = line_ending(lines.first()?);
+    let start = (1..end).find(|&index| {
+        !lines[index].starts_with([' ', '\t', '#'])
+            && lines[index]
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(key))
+    });
+    // A field's value may continue on indented lines, `- item` lines, and
+    // blank lines between them.
+    let (from, to) = match start {
+        Some(start) => {
+            let mut stop = start + 1;
+            for (index, line) in lines.iter().enumerate().take(end).skip(start + 1) {
+                if line.starts_with([' ', '\t']) || line.starts_with("- ") || bare(line) == "-" {
+                    stop = index + 1;
+                } else if !bare(line).is_empty() {
+                    break;
+                }
+            }
+            (start, stop)
+        }
+        None => (end, end),
+    };
+    let mut out: String = lines[..from].concat();
+    if let Some(value) = value {
+        out.push_str(&format!("{key}: {value}{ending}"));
+    }
+    out.push_str(&lines[to..].concat());
+    Some(out)
+}
+
+/// Replace everything after the frontmatter block.
+pub(crate) fn set_body(content: &str, body: &str) -> Option<String> {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let end = closing_line(&lines)?;
+    let mut out: String = lines[..end].concat();
+    out.push_str(bare(lines[end]));
+    out.push_str(line_ending(lines.first()?));
+    out.push_str(body.trim_end());
+    out.push('\n');
+    Some(out)
+}
+
+/// Quote a YAML scalar so free text (colons, quotes, leading specials) always
+/// parses back to the same single-line string.
+pub(crate) fn yaml_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn bare(line: &str) -> &str {
+    line.trim_end_matches('\n').trim_end_matches('\r')
+}
+
+fn line_ending(line: &str) -> &'static str {
+    if line.ends_with("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// Index of the line closing the frontmatter block that opens the file.
+fn closing_line(lines: &[&str]) -> Option<usize> {
+    if bare(lines.first()?).trim_start_matches('\u{feff}') != "---" {
+        return None;
+    }
+    lines
+        .iter()
+        .skip(1)
+        .position(|line| bare(line) == "---")
+        .map(|index| index + 1)
+}
+
 /// Skill frontmatter. The body is the on-demand instruction set.
 ///
 /// Capability-shaped fields are parsed so Bonsai can reject them explicitly
@@ -218,6 +295,30 @@ impl FrontmatterValidationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_edit_leaves_everything_else_alone() {
+        let content = "---\nname: a\n# keep me\ntools:\n  - read\n\n  - grep\nmodel: x:y\n---\nBody\n---\ntools: no\n";
+        let edited = set_field(content, "tools", Some("[git]")).expect("frontmatter");
+        assert_eq!(
+            edited,
+            "---\nname: a\n# keep me\ntools: [git]\nmodel: x:y\n---\nBody\n---\ntools: no\n"
+        );
+        let removed = set_field(&edited, "model", None).expect("frontmatter");
+        assert!(!removed.contains("model:"));
+        let added = set_field(&removed, "effort", Some("low")).expect("frontmatter");
+        assert!(added.contains("tools: [git]\neffort: low\n---\nBody"));
+        assert_eq!(set_field("no frontmatter", "name", Some("x")), None);
+    }
+
+    #[test]
+    fn a_body_edit_keeps_the_frontmatter_and_its_line_endings() {
+        let content = "---\r\nname: a\r\n---\r\nOld\r\n";
+        assert_eq!(
+            set_body(content, "New text\n\n").as_deref(),
+            Some("---\r\nname: a\r\n---\r\nNew text\n")
+        );
+    }
 
     #[test]
     fn folded_description_and_duplicate_keys_are_handled() {

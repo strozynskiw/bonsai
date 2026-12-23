@@ -19,6 +19,19 @@ pub struct ImageAttachment {
     pub byte_len: usize,
 }
 
+/// Where the completion contract of a user turn comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CompletionSource {
+    /// Infer it from the text of the turn.
+    #[default]
+    Prompt,
+    /// A trusted structured workflow names its observable effect.
+    Workflow(super::TaskCompletionContract),
+    /// The turn resumes or retries the latest request, so it is held to that
+    /// request rather than to the wording that asked for the resume.
+    LatestRequest,
+}
+
 /// One user turn's worth of input: the model-facing text plus any attached
 /// images. `text` already has paste-chip placeholders expanded (see
 /// `Composer::submission`); mention expansion still runs on it downstream.
@@ -28,8 +41,7 @@ pub struct UserInput {
     pub images: Vec<ImageAttachment>,
     pub(crate) external_dirs: Vec<std::path::PathBuf>,
     pub(crate) checkpoint_position: Option<usize>,
-    /// Trusted structured workflows may name their observable effect.
-    pub(crate) completion_contract: Option<super::TaskCompletionContract>,
+    pub(crate) completion: CompletionSource,
 }
 
 impl UserInput {
@@ -40,7 +52,7 @@ impl UserInput {
             text,
             images: Vec::new(),
             checkpoint_position: None,
-            completion_contract: None,
+            completion: CompletionSource::Prompt,
         }
     }
 

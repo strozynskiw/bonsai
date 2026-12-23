@@ -69,7 +69,7 @@ view.render(sessions, [], now);
 
 view.filter.typeValue('archive');
 assert.deepEqual(sections(), ['Done']);
-assert.match(view.capacity.textContent, /^1 of 3/);
+assert.match(view.capacityLine, /^1 of 3 agent slots/);
 phone.matches = true;
 view.render(sessions, [], now);
 assert.deepEqual(sections(), ['Recent']);

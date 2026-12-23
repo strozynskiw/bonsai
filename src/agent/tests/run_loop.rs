@@ -37,7 +37,9 @@ async fn structured_plan_actions_complete_on_a_real_finding_without_workspace_ed
     agent.set_mode(AgentMode::Planning);
     let mut input =
         crate::agent::UserInput::from_text("Record this cancellation concern as a plan finding");
-    input.completion_contract = Some(super::super::TaskCompletionContract::plan_action());
+    input.completion = crate::agent::CompletionSource::Workflow(
+        super::super::TaskCompletionContract::plan_action(),
+    );
     let result = agent
         .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
         .await
@@ -2011,6 +2013,235 @@ async fn completion_guard_does_not_accept_future_prose_as_mutation_evidence() {
         }
     ));
     assert_eq!(requests.lock().await.len(), 1);
+}
+
+const RESUME_MESSAGE: &str = "Continue my last request after the interrupted run. Keep the existing conversation and completed work. Check the current workspace before repeating any action.";
+
+fn resumable_agent(
+    fixture: &TestFixture,
+    responses: Vec<crate::provider::ProviderResult<StreamedResponse>>,
+) -> Agent {
+    Agent::new(
+        Box::new(MockProvider::new(responses)),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap()
+}
+
+async fn stop_during(agent: &mut Agent, prompt: &str) {
+    let result = agent
+        .run(prompt, CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap();
+    assert!(
+        matches!(result, AgentRunResult::Interrupted(_)),
+        "{result:?}"
+    );
+}
+
+async fn resume_with(agent: &mut Agent, text: &str) -> AgentRunResult {
+    let mut input = crate::agent::UserInput::from_text(text);
+    input.completion = crate::agent::CompletionSource::LatestRequest;
+    agent
+        .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap()
+}
+
+fn rejected_gaps(result: AgentRunResult) -> Vec<crate::agent::CompletionGap> {
+    let AgentRunResult::Incomplete { failure, .. } = result else {
+        panic!("the resumed request must be rejected: {result:?}");
+    };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Failed
+    );
+    failure.gaps
+}
+
+#[tokio::test]
+async fn resumed_text_only_answer_completes() {
+    let fixture = TestFixture::new();
+    let mut agent = resumable_agent(
+        &fixture,
+        vec![
+            Ok(StreamedResponse::interrupted()),
+            Ok(StreamedResponse::interrupted()),
+            finished_response("The parser reads one token at a time."),
+        ],
+    );
+    stop_during(&mut agent, "Explain how the parser works").await;
+    // Stopping the resumed run again must not turn its wording into a request.
+    let result = resume_with(&mut agent, RESUME_MESSAGE).await;
+    assert!(
+        matches!(result, AgentRunResult::Interrupted(_)),
+        "{result:?}"
+    );
+
+    let result = resume_with(&mut agent, RESUME_MESSAGE).await;
+
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+}
+
+#[tokio::test]
+async fn resumed_action_request_without_an_action_is_rejected() {
+    let fixture = TestFixture::new();
+    // Neither the UI's wording nor a client's own may relax the request.
+    for text in [RESUME_MESSAGE, "Go on from the completed work."] {
+        let mut agent = resumable_agent(
+            &fixture,
+            vec![
+                Ok(StreamedResponse::interrupted()),
+                finished_response("The parser is fixed."),
+            ],
+        );
+        stop_during(&mut agent, "Fix the parser bug").await;
+
+        assert_eq!(
+            rejected_gaps(resume_with(&mut agent, text).await),
+            vec![crate::agent::CompletionGap::WorkspaceMutationMissing],
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resumed_answer_with_unfinished_todos_is_rejected() {
+    let fixture = TestFixture::new();
+    let mut agent = resumable_agent(
+        &fixture,
+        vec![
+            Ok(StreamedResponse::interrupted()),
+            finished_response("The parser reads one token at a time."),
+        ],
+    );
+    let mut todos = crate::todo::TodoStore::new();
+    todos.set_todos(vec![crate::todo::TodoItem {
+        content: "describe the lexer".to_string(),
+        status: crate::todo::TodoStatus::Pending,
+    }]);
+    agent.set_todo_store(Arc::new(tokio::sync::Mutex::new(todos)));
+    stop_during(&mut agent, "Explain how the parser works").await;
+
+    assert_eq!(
+        rejected_gaps(resume_with(&mut agent, RESUME_MESSAGE).await),
+        vec![crate::agent::CompletionGap::PendingTodos(1)]
+    );
+}
+
+#[tokio::test]
+async fn resume_instructions_add_to_the_original_request() {
+    let fixture = TestFixture::new();
+    let mut agent = resumable_agent(
+        &fixture,
+        vec![
+            Ok(StreamedResponse::interrupted()),
+            finished_response("The parser reads one token at a time."),
+        ],
+    );
+    stop_during(&mut agent, "Explain how the parser works").await;
+
+    assert_eq!(
+        rejected_gaps(resume_with(&mut agent, "Retry, then add a parser test").await),
+        vec![crate::agent::CompletionGap::WorkspaceMutationMissing]
+    );
+}
+
+#[tokio::test]
+async fn resume_keeps_earlier_effects_until_the_files_are_rewound() {
+    let fixture = TestFixture::new();
+    let mut agent = resumable_agent(
+        &fixture,
+        vec![
+            Ok(StreamedResponse::interrupted()),
+            Ok(StreamedResponse::interrupted()),
+            finished_response("The parser is fixed."),
+            finished_response("The parser is fixed."),
+        ],
+    );
+    stop_during(&mut agent, "Fix the parser bug").await;
+    agent.note_completion_workspace_mutation();
+    agent.note_completion_permission_denials(vec!["bash".to_string()]);
+
+    let result = resume_with(&mut agent, RESUME_MESSAGE).await;
+    assert!(
+        matches!(result, AgentRunResult::Interrupted(_)),
+        "{result:?}"
+    );
+    let result = resume_with(&mut agent, RESUME_MESSAGE).await;
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+
+    agent.invalidate_after_code_rewind().await;
+    assert_eq!(
+        rejected_gaps(resume_with(&mut agent, RESUME_MESSAGE).await),
+        vec![crate::agent::CompletionGap::WorkspaceMutationMissing]
+    );
+}
+
+#[tokio::test]
+async fn resume_after_a_restart_uses_the_original_request() {
+    let fixture = TestFixture::new();
+    let long_context = "The lexer splits the input into tokens. ".repeat(20);
+    for (request, completes) in [
+        ("Explain how the parser works".to_string(), true),
+        ("Fix the parser bug".to_string(), false),
+        // The directive has its own line, past any preview of the request.
+        (format!("{long_context}\nfix it"), false),
+        // Attached file contents are not part of the request.
+        (
+            "Explain @notes.md\n\n# @-mention context\n\nFix the parser bug".to_string(),
+            true,
+        ),
+    ] {
+        let mut agent = resumable_agent(&fixture, vec![finished_response("Here is the answer.")]);
+        agent.push_user_message_raw(&request);
+        agent.push_user_message_raw(RESUME_MESSAGE);
+
+        let result = resume_with(&mut agent, RESUME_MESSAGE).await;
+
+        if completes {
+            assert!(
+                matches!(result, AgentRunResult::Completed(_)),
+                "{request}: {result:?}"
+            );
+        } else {
+            assert_eq!(
+                rejected_gaps(result),
+                vec![crate::agent::CompletionGap::RequestedActionMissing],
+                "{request}"
+            );
+        }
+    }
+}
+
+/// The TUI, headless and ACP surfaces send a typed "continue" as an ordinary
+/// prompt, possibly in a session that was resumed in the browser before.
+#[tokio::test]
+async fn typed_continue_after_a_browser_resume_keeps_the_original_request() {
+    let fixture = TestFixture::new();
+    for (request, completes) in [
+        ("Explain how the parser works", true),
+        ("Fix the parser bug", false),
+    ] {
+        let mut agent = resumable_agent(&fixture, vec![finished_response("Here is the answer.")]);
+        agent.push_user_message_raw(request);
+        agent.push_user_message_raw(RESUME_MESSAGE);
+
+        let result = agent
+            .run("continue", CancellationToken::new(), Arc::new(StdoutSink))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            matches!(result, AgentRunResult::Completed(_)),
+            completes,
+            "{request}: {result:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -180,7 +180,7 @@ impl SkillRegistry {
         Self::load_from_with_project_resources(project_root, bonsai_home, true)
     }
 
-    fn load_from_with_project_resources(
+    pub(crate) fn load_from_with_project_resources(
         project_root: &Path,
         bonsai_home: &Path,
         include_project_resources: bool,
@@ -527,7 +527,36 @@ fn parse_skill(
     resource: &DiscoveredResource,
 ) -> anyhow::Result<(SkillDef, Option<ActivationRule>)> {
     let content = std::fs::read_to_string(&resource.path)?;
-    let Parsed { frontmatter, body } = parse_frontmatter::<SkillFrontmatter>(&content)?;
+    let text = parse_skill_text(&content)?;
+    let def = SkillDef {
+        name: text.name,
+        description: text.description,
+        body: text.body,
+        source_path: resource.path.clone(),
+        provenance: resource.provenance.clone(),
+        truncated: text.truncated,
+    };
+    Ok((def, text.activation))
+}
+
+/// What a `SKILL.md` declares, before it belongs to a scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillText {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub truncated: bool,
+    pub activation: Option<ActivationRule>,
+}
+
+/// Parse the text of a `SKILL.md` by the rules used at load time, so a skill
+/// accepted here is one the registry will offer.
+///
+/// # Errors
+///
+/// Fails with the reason when the frontmatter or the instructions are unusable.
+pub(crate) fn parse_skill_text(content: &str) -> anyhow::Result<SkillText> {
+    let Parsed { frontmatter, body } = parse_frontmatter::<SkillFrontmatter>(content)?;
     frontmatter.validate_supported_capabilities()?;
     let name = &frontmatter.name;
     anyhow::ensure!(
@@ -540,15 +569,13 @@ fn parse_skill(
     );
     let (body, truncated) = cap_body(body);
     anyhow::ensure!(!body.trim().is_empty(), "skill instructions are empty");
-    let def = SkillDef {
+    Ok(SkillText {
         name: frontmatter.name,
         description: frontmatter.description,
         body,
-        source_path: resource.path.clone(),
-        provenance: resource.provenance.clone(),
         truncated,
-    };
-    Ok((def, frontmatter.activation))
+        activation: frontmatter.activation,
+    })
 }
 
 #[cfg(test)]

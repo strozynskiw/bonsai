@@ -120,10 +120,18 @@ async fn rewind_api_restores_all_modes_and_invalidates_old_event_replay() {
             .json()
             .await
             .unwrap();
+        for spent in ["prompt_tokens", "completion_tokens", "cost_micros"] {
+            assert_eq!(
+                restored["usage"][spent], before["usage"][spent],
+                "rewind is not a usage refund: {spent}"
+            );
+        }
+        // The context is measured again: it is what the next message sends.
         assert_eq!(
-            restored["usage"], before["usage"],
-            "rewind is not a usage refund"
+            restored["usage"]["context_limit"],
+            before["usage"]["context_limit"]
         );
+        assert!(restored["usage"]["context_tokens"].as_u64().unwrap() > 0);
         assert_eq!(
             std::fs::read(h.f.db.project_path().join("unrelated.txt")).unwrap(),
             b"later user edit\n"
