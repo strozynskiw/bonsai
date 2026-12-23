@@ -36,6 +36,7 @@ pub(crate) struct ApiSessionSummary {
     /// The connection and model the session runs on next.
     pub provider_id: String,
     pub model: String,
+    pub reasoning: crate::provider::ReasoningSelection,
     /// Latest persisted completion report's status, if present.
     pub completion_status: Option<String>,
     pub approval_level: Option<crate::tool::ApprovalLevel>,
@@ -280,9 +281,14 @@ impl Storage {
                 FROM todos WHERE session_id IN (SELECT id FROM requested) GROUP BY session_id
              )
              SELECT sessions.id, sessions.summary, forks.parent_id AS forked_from, sessions.updated_at_ms, sessions.cost_micros,
-                    sessions.provider_id, sessions.model, sessions.server_approval_level,
+                    sessions.provider_id, sessions.model, sessions.reasoning_json, sessions.server_approval_level,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
-                    sessions.busy, sessions.active_run_started_at_ms,
+                    sessions.busy,
+                    -- Each heartbeat moves the open timer forward, so the run's
+                    -- own start is the one on its unfinished task.
+                    CASE WHEN task.ended_at_ms IS NULL
+                         THEN MIN(sessions.active_run_started_at_ms, COALESCE(task.started_at_ms, sessions.active_run_started_at_ms))
+                         ELSE sessions.active_run_started_at_ms END AS run_start,
                     task.started_at_ms AS task_start, task.ended_at_ms AS task_end,
                     CASE WHEN json_valid(goal.record_json) THEN json_extract(goal.record_json, '$.state') END AS goal_state,
                     CASE WHEN json_valid(goal.record_json) THEN substr(json_extract(goal.record_json, '$.objective'), 1, 512) END AS goal_objective,
@@ -327,7 +333,7 @@ impl Storage {
             cost_micros: row.try_get("cost_micros")?,
             live,
             working: live && row.try_get::<i64, _>("busy")? != 0,
-            run_started_at_ms: row.try_get("active_run_started_at_ms")?,
+            run_started_at_ms: row.try_get("run_start")?,
             task_started_at_ms: row.try_get("task_start")?,
             task_ended_at_ms: row.try_get("task_end")?,
             goal_state: row.try_get("goal_state")?,
@@ -361,6 +367,8 @@ impl Storage {
             },
             provider_id: row.try_get("provider_id")?,
             model: row.try_get("model")?,
+            reasoning: serde_json::from_str(&row.try_get::<String, _>("reasoning_json")?)
+                .unwrap_or_default(),
             changed_files: row.try_get("changed_files")?,
             caveats: row.try_get("caveats")?,
             completion_status: row.try_get("completion_status")?,
@@ -403,6 +411,28 @@ mod tests {
         let rows = storage.api_session_summaries(&[id]).await.unwrap();
         assert_eq!(rows[&id].task_started_at_ms, Some(5));
         assert_eq!(rows[&id].task_ended_at_ms, Some(15));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_keeps_the_start_of_the_running_task() {
+        let fixture = super::super::test_utils::TestStorage::new().await;
+        let storage = &fixture.storage;
+        let id = fixture.start_session().await;
+        let raw = id.as_i64();
+        let start =
+            async || storage.api_session_summaries(&[raw]).await.unwrap()[&raw].run_started_at_ms;
+        assert_eq!(start().await, None);
+        sqlx::query("INSERT INTO task_runs(session_id, goal_id, goal, started_at_ms) VALUES (?, 'test', 'task', 5)")
+            .bind(raw).execute(&storage.pool).await.unwrap();
+        storage.begin_session_run(id).await.unwrap();
+        storage.record_session_heartbeat(id, true).await.unwrap();
+        assert_eq!(start().await, Some(5));
+        // An older, finished task says nothing about this run.
+        sqlx::query("UPDATE task_runs SET ended_at_ms = 6, outcome = 'succeeded'")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        assert!(start().await.unwrap() > 6);
     }
 
     #[tokio::test]
