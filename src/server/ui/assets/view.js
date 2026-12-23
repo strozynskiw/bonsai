@@ -1346,6 +1346,18 @@ const TEST_COMMAND = /(^|[\s;&|(])(cargo (nextest run|test)|pytest|python3? -m (
 const TOOL_ACTION = /^([a-z][a-z_]*): (.+?)(?: \[([a-z][a-z-]*)\])?$/s;
 export const FILE_TOOLS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 
+/** One line for a request in a list: what it is about, and its kind. */
+export function promptBrief(request) {
+  const action = request.kind === 'permission' ? toolAction(request.command?.split('\n')[0]) : null;
+  const file = FILE_TOOLS.has(action?.tool);
+  const kind = request.kind === 'question' ? 'Question' : request.kind === 'web_domain' || request.scope === 'https_read' ? 'Web'
+    : request.kind === 'extension' ? 'Tool' : request.kind === 'hook_trust' ? 'Hook'
+    : file || request.scope === 'files' ? 'Edit' : 'Command';
+  const text = request.kind === 'question' ? request.header || request.prompt
+    : file ? action.target.replace(/^"([^"]*)"$/, '$1') : promptTarget(request);
+  return { kind, text: String(text || promptTitle(request)).split('\n')[0] };
+}
+
 export function toolAction(command) {
   const match = TOOL_ACTION.exec(command ?? '');
   if (!match || match[1] === 'bash') return null;
@@ -1423,7 +1435,7 @@ function promptTarget(request) {
   return request.command ?? request.url ?? request.args_preview ?? request.action_preview ?? '';
 }
 
-/** Goal, todos, usage and changed files in the context panel. */
+/** Changed files, goal and todos in the run details panel. */
 export function renderContext(dom, session, actions, { worktree = false } = {}) {
   const goal = session?.goal;
   const running = session?.state === 'running';
@@ -1467,11 +1479,6 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
         })
       : [el('li', 'meta', 'No todos.')]),
   );
-  const usage = session?.usage;
-  dom.usageDetail.textContent = usage
-    ? `${formatTokens(usage.prompt_tokens + usage.completion_tokens)} tokens · ${formatCost(usage.cost_micros)}`
-    : '';
-  if (dom.exportRow) dom.exportRow.hidden = !session;
   const files = [...(session?.files ?? new Map())];
   dom.files.replaceChildren(
     ...(files.length
@@ -1525,7 +1532,10 @@ export function activityText(summary, live) {
   const total = live?.todos?.length || summary?.todos?.total || summary?.progress_total;
   const done = live?.todos?.length ? live.todos.filter(t => t.status === 'completed').length
     : summary?.todos?.completed ?? summary?.progress_done ?? 0;
-  const task = current || live?.status || summary?.activity || summary?.goal_objective || 'Working';
+  // Text on the screen is the better status once the model answers.
+  const open = live?.status === 'Calling model' && live.open?.at(-1)?.kind;
+  const status = open === 'assistant' ? 'Writing' : open === 'reasoning' ? 'Thinking' : live?.status;
+  const task = current || status || summary?.activity || summary?.goal_objective || 'Working';
   const quiet = summary?.quiet_minutes;
   return (total ? done + '/' + total + ' · ' : '') + task +
     (quiet >= 2 ? ' · No new events for ' + quiet + ' min' : '');
@@ -1561,9 +1571,8 @@ export function runSummary(session, { dormant, readOnly } = {}, queued = null) {
   const todos = session.todos ?? [];
   const done = todos.filter((todo) => todo.status === 'completed').length;
   const cancelled = todos.filter(todo => todo.status === 'cancelled').length;
-  const progress = todos.length ? `todos ${done}/${todos.length} · ` : '';
-  const skipped = cancelled ? `${cancelled} cancelled · ` : '';
-  return { status: state + elapsed, detail: progress + skipped + formatCost(session.usage.cost_micros) };
+  return { status: state + elapsed,
+    detail: [todos.length && `todos ${done}/${todos.length}`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ') };
 }
 
 /** A session's sidebar title: its `set_session_title` text, else its number. */

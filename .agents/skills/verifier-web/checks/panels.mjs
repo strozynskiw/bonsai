@@ -47,6 +47,6 @@ assert.equal(panelState(tiny, focusView, desktop).focused, true);
 for (const surface of ['home', 'connect', 'settings', 'plans', 'review', 'plan']) {
   const hidden = panelState(inDrawer, { ...focusView, surface }, desktop);
   assert.deepEqual([hidden.canFocus, hidden.focused, hidden.sessions, hidden.context, hidden.active],
-    [false, false, surface === 'home', false, null]);
+    [false, false, false, false, null], 'the wide sidebar stays inline on every page');
 }
 console.log('responsive panel checks passed');

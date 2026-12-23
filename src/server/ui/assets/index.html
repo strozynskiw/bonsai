@@ -15,17 +15,29 @@
     <a class="brand" href="/" aria-label="bonsai · Mission control" title="Mission control"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-8C12 8 9 5 3 5c0 6 3 8 9 8Zm0 3c0-5 3-8 9-8 0 5-3 8-9 8Z"/></svg><span>bonsai</span></a>
     <button class="panel-open" id="sessions-open" type="button" aria-label="Show sessions" title="Sessions" aria-controls="side-drawer" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16"/></svg></button>
     <h1 id="session-title"></h1>
+    <div class="chat-menu" id="chat-menu" hidden>
+      <button class="panel-open" id="chat-menu-open" type="button" aria-label="Chat options" title="Chat options" aria-controls="chat-menu-list" aria-expanded="false">⋯</button>
+      <div class="menu" id="chat-menu-list" role="group" aria-label="Chat options" hidden>
+        <button id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
+        <button id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
+        <button id="fork-parent" type="button" hidden></button>
+        <div id="export-row" hidden>
+          <button type="button" data-format="markdown">Export as Markdown</button>
+          <button type="button" data-format="json">Export as JSON</button>
+        </div>
+      </div>
+    </div>
     <span class="meta mono" id="session-detail"></span>
     <div class="run-summary" id="run-summary" hidden><span id="run-state"></span><span id="run-progress"></span></div>
     <span class="spacer"></span>
     <button id="needs-you" type="button" title="Open inbox" hidden>Needs you <span class="mono"></span></button>
+    <button class="ctx-meter" id="ctx-meter" type="button" aria-controls="context-panel" hidden><span class="ctx-word">Context</span><span class="ctx-bar" aria-hidden="true"><i></i></span><span id="ctx-share"></span></button>
     <span class="meta mono" id="usage"></span>
     <button class="panel-open" id="find-open" type="button" aria-label="Find in chat" aria-controls="chat-find" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
     <button class="panel-open" id="focus-mode" type="button" aria-label="Focus mode" aria-pressed="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
-    <button class="panel-open" id="context-open" type="button" aria-label="Show run context" title="Run context" aria-controls="side-drawer" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM15 4v16"/></svg></button>
-    <button class="notify-toggle" id="notify" type="button" aria-pressed="false" aria-label="Alerts off" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0"/></svg></button>
+    <button class="panel-open" id="context-open" type="button" aria-label="Show run details" title="Run details" aria-controls="side-drawer" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM15 4v16"/></svg></button>
     <button class="palette-open mono" id="palette-open" type="button" aria-label="Command palette" title="Command palette">⌘K</button>
-    <a class="settings-open" id="settings-open" href="/settings" title="Quick settings" aria-label="Quick settings" aria-haspopup="dialog" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3h4l.6 2.2 2 .9 2.1-1 2.2 3.8-1.6 1.6v3l1.6 1.6-2.2 3.8-2.1-1-2 .9L14 21h-4l-.6-2.2-2-.9-2.1 1-2.2-3.8 1.6-1.6v-3L3.1 8.9l2.2-3.8 2.1 1 2-.9ZM15.2 12a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 1 1 6.4 0Z"/></svg></a>
+    <a class="settings-open" id="settings-open" href="/settings" title="Settings" aria-label="Settings" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3h4l.6 2.2 2 .9 2.1-1 2.2 3.8-1.6 1.6v3l1.6 1.6-2.2 3.8-2.1-1-2 .9L14 21h-4l-.6-2.2-2-.9-2.1 1-2.2-3.8 1.6-1.6v-3L3.1 8.9l2.2-3.8 2.1 1 2-.9ZM15.2 12a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 1 1 6.4 0Z"/></svg></a>
     <span class="conn" id="conn" role="status"></span>
   </header>
 
@@ -89,10 +101,15 @@
     </div>
     <div class="conversation" id="conversation" role="region" aria-label="Conversation" tabindex="0">
       <div class="transcript" id="transcript" aria-label="Transcript"></div>
-      <div class="pending" id="pending" aria-live="polite"></div>
+    </div>
+    <div class="chat-dock">
+      <button class="jump-latest" id="jump-latest" type="button" aria-controls="conversation" hidden>Jump to latest ↓</button>
+      <div class="approval" id="approval" hidden>
+        <div class="pending" id="pending" aria-live="polite"></div>
+        <ul id="pending-queue" class="queue" aria-label="Waiting requests" hidden></ul>
+      </div>
       <div class="status-line" id="status-line" aria-live="off"></div>
     </div>
-    <button class="jump-latest" id="jump-latest" type="button" aria-controls="conversation" hidden>Jump to latest ↓</button>
     <div class="wait-bar" id="wait-bar" role="status" hidden>
       <span id="wait-text"></span>
       <button type="button" class="button" id="continue-worktree" hidden>Continue in a worktree</button>
@@ -119,10 +136,10 @@
           <span class="visually-hidden">Autonomy</span>
           <select id="mode" aria-label="Autonomy"></select>
         </label>
+        <span class="meta" id="composer-hint" role="status"></span>
         <button type="button" class="button quiet" id="stop" hidden>Stop</button>
-        <button type="submit" class="button primary" id="send">Send</button>
+        <button type="submit" class="button primary arrow" id="send">Send</button>
       </div>
-      <span class="meta" id="composer-hint" role="status"></span>
     </form>
   </main>
 
@@ -136,22 +153,23 @@
   <section class="settings" id="settings" role="main" aria-label="Settings" hidden></section>
   <section class="plan-library" id="plan-library" role="main" aria-label="Saved plans" hidden></section>
 
-  <aside class="context" id="context-panel" aria-label="Run context" tabindex="-1">
+  <aside class="context" id="context-panel" aria-label="Run details" tabindex="-1">
     <div id="run-tabs" role="group" aria-label="Run details">
       <button type="button">Changes</button>
-      <button type="button">Activity</button>
+      <button type="button" aria-pressed="true">Activity</button>
       <button type="button">Checks</button>
-      <button type="button" aria-pressed="true">Context</button>
+      <button type="button">Context</button>
     </div>
-    <div id="run-details" hidden></div>
-    <div id="run-context">
-      <section id="active-step-section" hidden>
-        <h2 class="label">Current step</h2>
-        <div id="current-step"></div>
-      </section>
+    <div id="run-files" hidden>
       <section>
         <h2 class="label">Changed files</h2>
         <ul id="files" class="files"></ul>
+      </section>
+    </div>
+    <div id="run-activity">
+      <section id="active-step-section" hidden>
+        <h2 class="label">Current step</h2>
+        <div id="current-step"></div>
       </section>
       <section>
         <h2 class="label">Goal</h2>
@@ -174,21 +192,9 @@
         <h2 class="label">Todos <span id="todo-count"></span></h2>
         <ul id="todos" class="todos"></ul>
       </section>
-      <section>
-        <h2 class="label">Usage</h2>
-        <div id="usage-detail" class="meta mono"></div>
-        <div class="export-row" id="export-row" hidden>
-          <span class="meta">Export</span>
-          <button type="button" data-format="markdown">Markdown</button>
-          <button type="button" data-format="json">JSON</button>
-        </div>
-        <div class="checkpoint-actions">
-          <button class="link-button" id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
-          <button class="link-button" id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
-          <button class="link-button" id="fork-parent" type="button" hidden></button>
-        </div>
-      </section>
     </div>
+    <div id="run-details" hidden></div>
+    <div id="run-context" hidden></div>
   </aside>
 
   <dialog class="side-drawer" id="side-drawer" aria-labelledby="drawer-title">

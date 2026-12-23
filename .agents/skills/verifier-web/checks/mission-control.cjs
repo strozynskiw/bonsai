@@ -44,7 +44,7 @@ async function check() {
     await page.waitForFunction(() => document.querySelectorAll('.inbox-card:not([hidden])').length === 2);
     await mode('Run timeline');
     assert.equal(await option.getAttribute('aria-pressed'), 'true');
-    await page.selectOption('.mission-tools select', '120');
+    await page.selectOption('.mission-tools select:visible', '120');
     await page.waitForSelector('.run-track .queued');
     await page.locator('.queued .mission-pick').click();
     await mode('Remove from queue');

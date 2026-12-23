@@ -9,13 +9,14 @@
 import { axis, track } from './run-timeline.js';
 import { button, leaveGuard } from './dom.js';
 import { resizeMessageInput } from './chat.js';
-import { isOffered } from './models.js';
+import { effortLabel, isOffered } from './models.js';
 import { el, formatCost, sessionMeta, sessionTitle, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
 const BRIEFS_KEY = 'bonsai.briefs';
 const BRIEFS_KEPT = 100;
+const VIEW_KEY = 'bonsai.mission';
 const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
 export const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced','auto-accept':'Auto-accept',yolo:'Yolo'};
 
@@ -130,6 +131,27 @@ export const MODES = /** @type {const} */ ([
   ['code', 'Code', 'The coding agent works on the task'],
   ['plan', 'Plan', 'Plan first in read-only mode'],
 ]);
+
+/**
+ * Chats of the other open projects, in the shape of this project's own. Their
+ * ids only count inside their project, so the key carries the project too.
+ * @param {any[]|undefined} projects what the desktop app knows about each one
+ */
+export function peerSessions(projects, now = Date.now()) {
+  const sessions = [], queue = [];
+  for (const project of projects ?? []) {
+    if (project.current || project.loading || project.saved) continue;
+    for (const agent of project.agents ?? []) {
+      const id = project.label + ':' + agent.id;
+      sessions.push({ ...agent, id, title: agent.title?.trim() || 'Session ' + agent.id, peer: { project, id: agent.id },
+        completion_verification: agent.checks_failed ? { status: 'failed', passed: agent.checks_passed, total: agent.checks_total }
+          : agent.verified ? { status: 'passed', freshness: 'fresh', passed: agent.checks_passed, total: agent.checks_total } : null,
+        todos: { completed: agent.progress_done, total: agent.progress_total, cancelled: agent.progress_cancelled } });
+      if (agent.queued) queue.push({ id, state: 'queued', queued_at_ms: agent.updated_at_ms ?? now });
+    }
+  }
+  return { sessions, queue };
+}
 
 // ------------------------------------------------------------ persistence
 
@@ -271,6 +293,15 @@ export function controlSections(columns, phone, board) {
   ];
 }
 
+/** The same cards grouped by project, most urgent first inside each one. */
+export function projectSections(sections, projects) {
+  const cards = sections.flatMap(section => section.cards);
+  return projects.map(project => ({
+    name: 'project', title: project.name, empty: 'No recent chats.',
+    cards: cards.filter(({ summary }) => project.current ? !summary.peer : summary.peer?.project.label === project.label),
+  })).filter(section => section.cards.length);
+}
+
 export class MissionView {
   /**
    * @param {HTMLElement} root
@@ -285,6 +316,7 @@ export class MissionView {
     this.mode = 'desk';
     this.span = 30 * 60000;
     this.waits = new Map();
+    this.view = { scope: 'all', group: 'status', ...readJson(VIEW_KEY, {}) };
     this.phone = window.matchMedia('(max-width: 600px)');
     this.#build();
     this.phone.addEventListener('change', () => {
@@ -427,10 +459,9 @@ export class MissionView {
     this.board = el('div', 'board');
     this.cards = [];
     this.tools = el('div', 'mission-tools');
-    this.capacity = el('span', 'meta');
     this.filter = /** @type {HTMLInputElement} */ (el('input'));
     this.filter.type = 'search';
-    this.filter.placeholder = 'Filter agents';
+    this.filter.placeholder = 'Filter';
     this.filter.setAttribute('aria-label', 'Filter by name, task, model or #number');
     this.clearFilter = () => {
       this.filter.value = '';
@@ -465,13 +496,30 @@ export class MissionView {
       this.span = Number(this.range.value) * 60000;
       this.refilter();
     };
-    this.tools.append(this.filter, this.range, this.capacity);
-    const create = el('button', 'button primary', '+ New chat');
-    create.addEventListener('click', this.hooks.newAgent);
+    // Only useful, and only shown, while more than one project is open.
+    this.choices = [['scope', 'Projects shown', [['all', 'All projects'], ['one', 'This project']]],
+      ['group', 'Group by', [['status', 'By status'], ['project', 'By project']]]].map(([key, label, options]) => {
+      const select = el('select');
+      select.setAttribute('aria-label', label);
+      for (const [value, text] of options) {
+        const option = el('option', '', text);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = this.view[key];
+      select.addEventListener('change', () => {
+        this.view[key] = select.value;
+        this.selected = this.current;
+        try { localStorage.setItem(VIEW_KEY, JSON.stringify(this.view)); } catch {}
+        this.refilter();
+      });
+      return select;
+    });
+    this.tools.append(...this.choices, this.range, this.filter);
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
-    content.append(modes, this.tools, create);
+    content.append(modes, this.tools);
     this.scroll = el('div', 'mission-scroll');
     this.inspect = el('div', 'mission-inspect');
     this.info = el('div', 'mission-info');
@@ -497,7 +545,8 @@ export class MissionView {
       else this.filter.blur();
     } else if (input && e.key === 'Enter' && this.filter.value.trim()) {
       e.preventDefault();
-      if (!e.repeat && this.firstId != null) this.hooks.open(this.firstId);
+      const peer = this.firstPeer;
+      if (!e.repeat && this.firstId != null) peer ? this.hooks.openPeer(peer) : this.hooks.open(this.firstId);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const down = e.key === 'ArrowDown';
@@ -554,7 +603,7 @@ export class MissionView {
     const pick = this.selection;
     this.unavailable = pick && (!models || !isOffered(models, pick.provider_id, pick.model));
     this.updateStart();
-    this.model.textContent = modelLabel(pick?.model ?? models?.default.model ?? 'Default')
+    this.model.textContent = [modelLabel(pick?.model ?? models?.default.model ?? 'Default'), effortLabel(pick?.reasoning)].filter(Boolean).join(' · ')
       + (this.unavailable ? ' unavailable' : '');
     const pickLabel = this.selection ?? models?.default;
     this.model.setAttribute('aria-label', 'Model · ' + this.model.textContent);
@@ -571,8 +620,7 @@ export class MissionView {
     const busy = agentsBusy(sessions, this.limit);
     const waiting = queue.length > 0;
     const used = sessions.filter(summary => summary.working || summary.pending_interactions > 0).length;
-    this.capacity.textContent = `${used} of ${this.limit} agent slots in use${queue.length ? ` · ${queue.length} queued` : ''}`;
-    this.tools.hidden = !sessions.length && !queue.length;
+    this.capacityLine = `${used} of ${this.limit} agent slots${queue.length ? ` · ${queue.length} queued` : ''}`;
 
     this.start.textContent = busy || waiting ? 'Queue' : 'Send';
     this.start.classList.toggle('arrow', !busy && !waiting);
@@ -588,12 +636,27 @@ export class MissionView {
 
     const briefs = loadBriefs();
     const query = this.filter.value.trim();
-    const key = JSON.stringify([this.root.hidden, this.mode, this.selected, this.span, ...this.waits, sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
+    const projects = this.hooks.projects?.();
+    const others = peerSessions(projects, now);
+    const open = (projects ?? []).filter(project => !project.saved && !project.loading);
+    const single = open.length < 2;
+    this.here = single || this.view.scope === 'one' ? '' : open.find(project => project.current)?.name ?? 'This project';
+    const own = { sessions, queue };
+    if (this.here) {
+      sessions = [...sessions, ...others.sessions].sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0));
+      queue = [...queue, ...others.queue];
+    }
+    const [scopeBy, groupBy] = this.choices;
+    scopeBy.hidden = single;
+    groupBy.hidden = !this.here;
+    const byProject = this.here && this.view.group === 'project';
+    this.tools.hidden = !sessions.length && !queue.length && single;
+    const key = JSON.stringify([this.root.hidden, this.here, byProject, this.mode, this.selected, this.span, ...this.waits, sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     // Keep result activation in sync even when typing and pressing Enter
     // within the same animation frame.
-    this.refilter = () => this.render(sessions, queue);
+    this.refilter = () => this.render(own.sessions, own.queue);
     const board = this.mode === 'board';
     const timeline = this.mode === 'timeline';
     this.root.dataset.view = this.mode;
@@ -605,12 +668,14 @@ export class MissionView {
     const focusId = focused?.dataset.sessionId;
     const focusAction = document.activeElement?.dataset.cardAction;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, query });
-    const sections = controlSections(columns, this.phone.matches, board);
+    const sections = byProject ? projectSections(controlSections(columns, this.phone.matches, false), open)
+      : controlSections(columns, this.phone.matches, board);
     const list = sections.flatMap(section => section.cards);
     const chosen = list.find(c => c.summary.id === this.selected) ?? list[0];
     if (this.current !== chosen?.summary.id) this.inspect.scrollTop = 0;
     this.current = chosen?.summary.id;
     this.firstId = list[0]?.summary.id;
+    this.firstPeer = list[0]?.summary.peer;
     this.info.hidden = this.log.hidden = board || !chosen;
     this.info.replaceChildren();
     this.filterPrompts();
@@ -621,8 +686,9 @@ export class MissionView {
       this.#activity(chosen);
     }
     const noMatches = query && !list.length && !columns.needs.length;
-    this.board.classList.toggle('is-empty', this.tools.hidden || !!noMatches);
-    if (this.tools.hidden) {
+    const none = !sessions.length && !queue.length;
+    this.board.classList.toggle('is-empty', none || !!noMatches);
+    if (none) {
       const welcome = el('section', 'mission-empty');
       welcome.append(el('h1', '', 'No active chats'),
         el('p', '', 'Start a chat to follow progress and review requests here.'));
@@ -638,7 +704,9 @@ export class MissionView {
     const focusedOlder = this.more && document.activeElement === this.more;
     this.more = null;
     const active = [], finished = [];
-    const nodes = sections.filter(section => section.cards.length || ((section.name === 'done' || section.name === 'recent') && olderDone > 0)).map(({ name, title, empty, cards }) => {
+    const older = name => name === 'done' || name === 'recent' || name === 'older';
+    if (byProject && olderDone > 0) sections.push({ name: 'older', title: 'Older', cards: [], empty: '' });
+    const nodes = sections.filter(section => section.cards.length || (older(section.name) && olderDone > 0)).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name === 'review' ? 'review-next' : name}`);
       column.setAttribute('aria-label', title);
       const heading = el('h2', 'label', title);
@@ -646,7 +714,7 @@ export class MissionView {
       column.append(heading);
       if (!cards.length) column.append(el('p', 'meta column-empty', empty));
       for (const card of cards) column.append(board ? this.#card(card, now) : this.#row(card, now));
-      if ((name === 'done' || name === 'recent') && olderDone > 0) {
+      if (older(name) && olderDone > 0) {
         const more = el('button', 'show-older', this.showOlder ? 'Hide older' : `Show ${olderDone} older`);
         more.setAttribute('aria-expanded', String(this.showOlder));
         more.addEventListener('click', () => {
@@ -656,7 +724,7 @@ export class MissionView {
         this.more = more;
         column.append(more);
       }
-      if (board) (['running','queued','paused'].includes(name) ? active : finished).push(column);
+      if (board && !byProject) (['running','queued','paused'].includes(name) ? active : finished).push(column);
       return column;
     });
     if (timeline && chosen) {
@@ -710,7 +778,7 @@ export class MissionView {
     const timeline = this.mode === 'timeline';
     const node = el('div', 'mission-row');
     node.dataset.sessionId = String(s.id);
-    const pick = button('', () => this.choose(s.id), 'mission-pick');
+    const pick = button('', () => this.choose(s.id), 'mission-pick' + (card.column === 'needs' ? ' asks' : ''));
     pick.setAttribute('aria-pressed', String(this.current === s.id));
     pick.dataset.cardAction = 'select';
     pick.addEventListener('keydown', e => this.navigate(e));
@@ -721,14 +789,16 @@ export class MissionView {
       : s.working ? 'Running' : landable(s) ? 'Review' : card.column === 'paused' ? cardActivity(card) : 'Done';
     const name = el('span', 'mission-name', title);
     pick.append(name);
+    const project = this.here && this.view.group !== 'project' ? s.peer?.project.name ?? this.here : '';
     if (timeline) {
       const bar = track(card, now, this.span, this.waits.get(s.id));
       if (bar.title) pick.title += ' · ' + bar.title;
+      if (project) name.append(el('span', 'mission-sub', project));
       pick.append(bar, el('span', 'mission-state', status));
     } else {
       const sub = card.column === 'needs' ? status : card.queued ? (card.held ? 'Held' : 'Waiting for a slot')
         : cardVerification(s)?.label || cardActivity(card) || modelLabel(s.model);
-      if (sub) name.append(el('span', 'mission-sub', sub));
+      if (sub || project) name.append(el('span', 'mission-sub', [project, sub].filter(Boolean).join(' · ')));
       if (!['needs','paused'].includes(card.column)) pick.append(el('span', 'meta', meta));
     }
     node.append(pick);
@@ -744,7 +814,7 @@ export class MissionView {
     this.logKey = key;
     this.log.replaceChildren();
     clearTimeout(this.timer);
-    if (card.queued) return;
+    if (card.queued || s.peer) return;
     // Coalesce keyboard travel. Never append late results to another agent.
     this.timer = setTimeout(async () => {
       if (this.root.hidden || this.mode === 'board') { this.logKey = ''; return; }
@@ -793,6 +863,13 @@ export class MissionView {
       node.append(head);
     } else open.append(head);
     const body = detail ? node : open;
+    const { peer } = summary;
+    if (peer && detail && card.column === 'needs') {
+      open.textContent = 'Open in ' + peer.project.name;
+      body.append(el('p', 'card-brief', `This chat belongs to ${peer.project.name}. Open it there to answer.`));
+    } else if (this.here && (detail || this.view.group !== 'project')) {
+      body.append(el('p', 'card-worktree', peer?.project.name ?? this.here));
+    }
     if (card.brief && card.brief !== summary.title) body.append(el('p', 'card-brief', card.brief));
     const progress = todoProgress(summary.todos);
     if (progress) {
@@ -818,7 +895,7 @@ export class MissionView {
     foot.append(el('span', 'card-model mono', modelLabel(summary.model)));
     if (summary.cost_micros != null) foot.append(el('span', 'mono', formatCost(summary.cost_micros)));
     body.append(foot);
-    open.addEventListener('click', () => this.hooks.open(summary.id));
+    open.addEventListener('click', () => peer ? this.hooks.openPeer(peer) : this.hooks.open(summary.id));
     node.append(open);
     if (summary.loaded && !card.queued && card.column !== 'needs') {
       const action = summary.goal_state === 'active' ? 'pause' : summary.goal_state === 'paused' ? 'resume' : summary.working ? 'stop' : null;

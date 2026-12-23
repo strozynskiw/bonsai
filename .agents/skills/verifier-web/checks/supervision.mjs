@@ -19,6 +19,8 @@ assert.deepEqual(rows.map(r => r.label), ['1 approval · 1 question','1 approval
 assert.equal(new Set(rows.map(r => r.key)).size, rows.length);
 assert.equal(activityText(waiting), 'Waiting for 2 requests');
 assert.equal(activityText({progress_done:1,progress_total:3}), '1/3 · Working');
+const calling = open => activityText({}, {pending:[], status:'Calling model', open});
+assert.deepEqual([[], [{kind:'reasoning'}], [{kind:'assistant'}]].map(calling), ['Calling model', 'Thinking', 'Writing']);
 assert.equal(activityText({}, {pending:[],todos:[{content:'Index',status:'completed'},{content:'Test',status:'in_progress'}]}), '1/2 · Test');
 const peer = {id:'peer-project-7', sessionId:7, group:'Agent', label:'Build', keywords:'Peach'};
 assert.deepEqual(filterCommands([peer], 'peach #7'), [peer]);

@@ -15,7 +15,7 @@ import { agentDefaults, localDefaults } from './defaults.js';
 import { ThemeController } from './theme.js';
 import { SessionSidebar, matchesSessionScope } from './sidebar.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
-import { isRunning } from './store.js';
+import { isCompacting, isRunning } from './store.js';
 import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
 import { createSessionViews } from './session-views.js';
@@ -23,10 +23,7 @@ import { createLanding, createConfirmation } from './landing.js';
 import { createSpawn } from './spawn.js';
 
 export function createWorkspace({ state, dom, $ }) {
-  // Theme setup can schedule an immediate attention update when a restored
-  // project starts hidden, before the first animation frame.
   const notifier = new Notifier({ open: openWaiting });
-  const theme = new ThemeController(schedule);
   let focused = false;
   const panels = new ResponsivePanels({
     shell: dom.shell, layout: $('focus-mode'),
@@ -34,6 +31,10 @@ export function createWorkspace({ state, dom, $ }) {
     panels: { sessions: $('session-panel'), context: $('context-panel') },
     buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.searchOpen,
   });
+  // Theme setup can schedule an immediate attention update when a restored
+  // project starts hidden, before the first animation frame. The update reads
+  // the notifier and the panels.
+  const theme = new ThemeController(schedule);
 
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
   const palette = new Palette(
@@ -55,7 +56,6 @@ export function createWorkspace({ state, dom, $ }) {
 
   async function openWaiting(id, target) {
     if (!state.api || (state.session?.id !== id && !state.sessions.some(s => s.id === id))) return;
-    if (quick.open) quick.close();
     if (palette.isOpen) palette.close();
     panels.close({ restoreFocus: false });
     if (state.session?.id !== id || (target && state.dormant)) {
@@ -134,8 +134,13 @@ export function createWorkspace({ state, dom, $ }) {
     testAlert: () => notifier.test(),
     setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
     save: savePreference,
-    open: openSettings,
     pick: showModels,
+    library: {
+      api: () => state.api,
+      project: () => projects?.name || state.about?.workspace?.name,
+      confirm: (...args) => confirmInPage(...args),
+      pick: (current, choose, none = 'Same as chat') => showModels(current, choose, null, { none }),
+    },
   });
 
   // Actions run after construction, once the console and session views are wired.
@@ -160,6 +165,8 @@ export function createWorkspace({ state, dom, $ }) {
     },
     spawn: (...args) => spawn(...args),
     open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    projects: () => projects?.peers,
+    openPeer: ({ project, id }) => projects.openChat(project, id),
     unqueue: (id) => queueAction(id, false),
     release: (id) => queueAction(id, true),
     land: (id, action) => landWorktree(id, action),
@@ -174,7 +181,6 @@ export function createWorkspace({ state, dom, $ }) {
 
   dom.newChat.append(mission.form);
   let approvalPolicy;
-  const quick = settingsView.quick;
   if (nativePrefs) {
     readPreferences();
     window.addEventListener('focus', readPreferences);
@@ -222,7 +228,6 @@ export function createWorkspace({ state, dom, $ }) {
   });
   function showInbox(id) {
     if (!state.api) return;
-    if (quick.open) quick.close();
     if (palette.isOpen) palette.close();
     panels.close({ restoreFocus: false });
     unified.show(id);
@@ -264,13 +269,15 @@ export function createWorkspace({ state, dom, $ }) {
 
   function updateAttention() {
     const live = liveSession();
-    const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}`;
+    // The sidebar's Inbox already shows the count.
+    const covered = !panels.state.sessions && !state.reviewing;
+    const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}:${covered}`;
     if (key === state.attentionKey) return;
     state.attentionKey = key;
     notifier.waiting(state.sessions, live);
     const count = pendingCount(state.sessions, live);
     document.title = count ? `(${count}) bonsai` : 'bonsai';
-    dom.needsYou.hidden = !count;
+    dom.needsYou.hidden = !count || covered;
     dom.needsYou.firstElementChild.textContent = String(count);
   }
 
@@ -329,7 +336,7 @@ export function createWorkspace({ state, dom, $ }) {
     dom.library.hidden = !state.library;
     dom.settings.hidden = !state.settings;
     dom.settingsOpen.hidden = !state.api;
-    if (state.settings || quick.open) settingsView.render({
+    if (state.settings) settingsView.render({
       saved, models: state.models, autonomy: state.autonomy,
       about: state.about, loading: state.aboutLoading, error: state.aboutError,
       notifications: { busy: notifier.busy, supported: notifier.supported, enabled: notifier.enabled,
@@ -339,7 +346,7 @@ export function createWorkspace({ state, dom, $ }) {
       motion: saved.app.motion, theme: theme.preference,
     });
     dom.mission.hidden = !home;
-    const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : promptFocus(dom.pending, dom.conversation);
+    const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : null;
     const restoreCard = home ? missionFocus(dom.mission, mission.filter) : null;
     if (home) {
       const entries = inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen);
@@ -358,11 +365,11 @@ export function createWorkspace({ state, dom, $ }) {
         stepPending(step);
       }
     } else inbox.leave();
-    dom.usage.textContent = state.settings || state.library ? '' : s
-      ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
-      : home
-        ? todayLine(todayUsage(state.sessions))
-        : '';
+    const cost = state.settings || state.library ? '' : s ? formatCost(s.usage.cost_micros)
+      : home ? [mission.capacityLine, todayLine(todayUsage(state.sessions))].filter(Boolean).join(' · ') : '';
+    if (dom.usage.textContent !== cost) dom.usage.textContent = cost;
+    dom.usage.title = cost && s
+      ? `Cost of this chat · ${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tokens in total` : '';
     const rewindBlocked = chat.render(s, summary, queued, views.reviewRequests(s?.id, !!summary?.worktree));
     restorePrompt?.();
     restoreCard?.();
@@ -377,18 +384,17 @@ export function createWorkspace({ state, dom, $ }) {
       }
     }
     updateAttention();
-    renderNotifyToggle();
     syncUrl();
     if (s) projects?.selected(s.id);
     views.render(s, summary, rewindBlocked);
   }
 
-  /** "today: 3 agents · $1.20" for Mission control's top bar. */
+  /** "today $1.20" for Mission control's top bar. */
   function todayLine(today) {
     if (!today.agents) return '';
     const cost = today.cost_micros == null ? 'cost unknown' : formatCost(today.cost_micros);
     const partial = today.cost_micros != null && today.unpriced ? ` + ${today.unpriced} unpriced` : '';
-    return `today: ${today.agents} agent${today.agents === 1 ? '' : 's'} · ${cost}${partial}`;
+    return `today ${cost}${partial}`;
   }
 
   const sidebar = new SessionSidebar({
@@ -521,13 +527,14 @@ export function createWorkspace({ state, dom, $ }) {
     }, { id, choose, apply });
   }
 
-  function showModels(current, choose, group) {
-    const connect = () => openAuthorization(null, added => showModels(current, choose, added));
+  /** `options`: `used`, what the open chat holds, and `efforts` as in browseModels. */
+  function showModels(current, choose, group, options) {
+    const connect = () => openAuthorization(null, added => showModels(current, choose, added, options));
     const groups = group ? [group] : state.models?.groups;
     if (!groups?.length) return connect();
     $('connect-provider').onclick = () => { palette.close(); connect(); };
     browseModels({palette, $, groups, current, choose, preferences: () => saved.app, save: savePreference,
-      notice:setConn, scope:group ? 'Choose a model from ' + group.label : 'Filter models by name, provider or capability'});
+      notice:setConn, ...options, scope:group ? 'Choose a model from ' + group.label : 'Filter models by name, provider or capability'});
   }
 
   function backToWork() {
@@ -539,7 +546,6 @@ export function createWorkspace({ state, dom, $ }) {
 
   function openSettings(page = 'Appearance') {
     if (!state.api) return;
-    if (quick.open) quick.close();
     panels.close({ restoreFocus: false });
     settingsView.show(page);
     state.settings = true;
@@ -583,33 +589,6 @@ export function createWorkspace({ state, dom, $ }) {
     return result;
   }
 
-  function renderNotifyToggle() {
-    dom.notify.hidden = !notifier.supported || !state.api;
-    dom.notify.disabled = !!notifier.busy;
-    const on = notifier.enabled;
-    const muted = on && !Object.values(notifier.kinds).some(Boolean);
-    dom.notify.setAttribute('aria-label', muted ? 'All alert events off' : on ? 'Alerts on' : 'Alerts off');
-    dom.notify.setAttribute('aria-pressed', String(on));
-    if (on && settingsView.testError.textContent) {
-      dom.notify.setAttribute('aria-label', 'Last alert test failed');
-      dom.notify.title = 'Last alert test failed. Retry in Settings → Notifications.';
-      return;
-    }
-    if (muted) {
-      dom.notify.title = 'Choose events in Settings → Notifications to receive alerts';
-      return;
-    }
-    if (notifier.native) {
-      dom.notify.title = on ? 'Turn off background alerts for this workspace' : 'Get native alerts for background sessions in this workspace';
-      return;
-    }
-    dom.notify.title = notifier.blocked
-      ? 'Notifications are blocked for this page in the browser settings'
-      : on
-        ? 'Notifying when an agent needs you or finishes while this tab is in the background. Click to turn off.'
-        : 'Notify me when an agent needs approval, asks a question or finishes while this tab is in the background';
-  }
-
   // ------------------------------------------------------------- routes
 
   /** Pushes the address of what is on screen; history entries per view. */
@@ -628,7 +607,6 @@ export function createWorkspace({ state, dom, $ }) {
 
   /** Shows what an address names: on load, and on back/forward. */
   async function applyRoute(route) {
-    if (quick.open) quick.close();
     if (palette.isOpen) palette.close();
     if (route.fresh) { newAgent(); return; }
     if (route.settings) { openSettings(); return; }
@@ -695,6 +673,7 @@ export function createWorkspace({ state, dom, $ }) {
   /** Focus the group itself. Enter after navigation must never grant access. */
   function focusPrompt(card) {
     if (!dom.mission.hidden) mission.revealPrompt(card);
+    else chat.showPrompt(card);
     card.focus({ preventScroll: true });
     card.scrollIntoView({ block: 'nearest' });
   }
@@ -751,7 +730,8 @@ export function createWorkspace({ state, dom, $ }) {
 
   function pickModel(draft) {
     const id = state.session?.id;
-    const current = draft ? mission.selection ?? state.models?.default : sessionSelection(state.sessions.find(s => s.id === id));
+    const row = state.sessions.find(s => s.id === id);
+    const current = draft ? mission.selection ?? state.models?.default : sessionSelection(row) && { ...sessionSelection(row), reasoning: row.reasoning };
     showModels(current, choice => {
       if (draft) {
         mission.edited.add('model');
@@ -759,10 +739,11 @@ export function createWorkspace({ state, dom, $ }) {
         mission.setModels(state.models);
         mission.focus();
       } else if (state.session?.id === id && !dom.model.disabled &&
-          (current?.provider_id !== choice.provider_id || current.model !== choice.model)) {
-        chat.switchModel(choice.provider_id, choice.model);
+          (current?.provider_id !== choice.provider_id || current.model !== choice.model ||
+            (choice.reasoning ?? 'default') !== (current.reasoning ?? 'default'))) {
+        chat.switchModel(choice.provider_id, choice.model, false, choice.reasoning);
       }
-    });
+    }, null, draft ? {} : { used: state.session?.context?.used });
   }
 
   function manageHistory() {
@@ -802,7 +783,7 @@ export function createWorkspace({ state, dom, $ }) {
       {
         session: s && {
           id: s.id,
-          running: isRunning(s),
+          running: isRunning(s) || isCompacting(s),
           readOnly: state.readOnly || chat.rewindBlocked(s.id),
           stopping: s.stopping || state.link === 'reconnecting',
           goalState: s.goal?.state ?? null,
@@ -837,6 +818,7 @@ export function createWorkspace({ state, dom, $ }) {
       {
         toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => showInbox(),
         review: () => views.openReview(null),
+        context: chat.toggleContext, compact: chat.compact,
         rewind: chat.openRewind,
         fork: chat.openFork,
         newSession: newAgent,
@@ -855,7 +837,7 @@ export function createWorkspace({ state, dom, $ }) {
           views.saveCurrentPlan(s.id, s.plan.revision).then((saved) => chat.flashHint(`Saved “${saved.saved_plan.title}”.`))
             .catch((e) => setConn(e.code === 'plan_changed' ? 'The plan changed. Save its current revision again.' : `Not saved: ${e.code ?? e.message}`));
         },
-        model: chat.switchModel,
+        model: (providerId, model) => chat.switchModel(providerId, model),
         land: (action) => state.session && landWorktree(state.session.id, action),
         continueInWorktree: chat.continueInWorktree,
         exportSession: views.exportSession,
@@ -882,7 +864,10 @@ export function createWorkspace({ state, dom, $ }) {
       Appearance: 'theme light dark density font text size motion',
       Providers: 'models connections authorize keys',
       Shortcuts: 'keyboard keys commands',
-      'Agent defaults': 'model permission autonomy isolation worktree',
+      'New chats': 'agent defaults model effort permission autonomy isolation worktree',
+      Agents: 'subagents models assign edit instructions tools',
+      Skills: 'skill add review instructions',
+      'MCP servers': 'mcp connections tools add server',
       Notifications: 'alerts background sounds',
       Project: 'workspace trust limits versions about',
     };
@@ -917,15 +902,7 @@ export function createWorkspace({ state, dom, $ }) {
     dom.settingsOpen.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
-      quick.showModal();
-      quick.scrollTop = 0;
-      schedule();
-    });
-    dom.notify.addEventListener('click', async () => {
-      try { await toggleNotifications(); }
-      catch (error) { setConn(typeof error === 'string' ? error : 'Could not save notification preferences'); }
-      if (notifier.blocked) setConn('Notifications are blocked for this page in the browser settings');
-      schedule();
+      openSettings();
     });
     document.addEventListener('keydown', (e) => {
       const leader = Date.now() - state.leader < 1000;

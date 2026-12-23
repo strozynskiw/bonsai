@@ -30,7 +30,7 @@ export function button(text, onClick, className = 'button') {
 }
 
 /** @typedef {Record<string, HTMLElement> & {
-  notify: HTMLButtonElement, model: HTMLButtonElement, mode: HTMLSelectElement,
+  model: HTMLButtonElement, mode: HTMLSelectElement,
   filter: HTMLInputElement, composer: HTMLFormElement, message: HTMLTextAreaElement,
   stop: HTMLButtonElement, send: HTMLButtonElement, goalEditor: HTMLFormElement,
   goalObjective: HTMLTextAreaElement, connect: HTMLDialogElement, confirm: HTMLDialogElement,

@@ -161,10 +161,31 @@ export class Api {
     return this.#call('GET', '/models');
   }
 
-  /** @param {number} id @param {string} providerId @param {string} model */
-  setModel(id, providerId, model, reload = false) {
-    return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model, ...(reload ? {reload} : {}) });
+  /**
+   * @param {number} id @param {string} providerId @param {string} model
+   * @param {string|null} [reasoning] an effort the model offers, or `default`
+   */
+  setModel(id, providerId, model, reload = false, reasoning = null) {
+    return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model,
+      ...(reload ? {reload} : {}), ...(reasoning ? {reasoning} : {}) });
   }
+
+  /** What the next message sends, largest first. Only a loaded chat knows. */
+  context(id) { return this.#call('GET', `/sessions/${id}/context`); }
+
+  /** @param {'pin'|'shorten'|'leave_out'|'restore'|'compact'} action */
+  editContext(id, action, item = null, on = true) {
+    return this.#call('POST', `/sessions/${id}/context`, { request_id: requestId(), action,
+      ...(item == null ? {} : {item}), ...(['pin', 'shorten', 'leave_out'].includes(action) ? {on} : {}) });
+  }
+
+  agents() { return this.#call('GET', '/agents'); }
+  changeAgent(change) { return this.#call('POST', '/agents', change); }
+  skills() { return this.#call('GET', '/skills'); }
+  skill(name) { return this.#call('GET', `/skills/${encodeURIComponent(name)}`); }
+  changeSkill(change) { return this.#call('POST', '/skills', change); }
+  mcp() { return this.#call('GET', '/mcp'); }
+  changeMcp(change) { return this.#call('POST', '/mcp', change); }
 
   /** @param {number} id */
   /**
@@ -250,6 +271,11 @@ export class Api {
   interrupt(id, run_id) {
     if (!run_id) throw new TypeError('Missing run ID');
     return this.#call('POST', `/sessions/${id}/interrupt`, { request_id: requestId(), run_id });
+  }
+
+  /** Compacting belongs to no run. */
+  stopCompacting(id) {
+    return this.#call('POST', `/sessions/${id}/interrupt`, { request_id: requestId() });
   }
 
   /** @param {number} id @param {string} text */
