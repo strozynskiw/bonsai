@@ -696,16 +696,26 @@ async fn acp_busy_goal_rejects_prompt_and_retiring_worker_allows_new_run() {
             .is_none()
     );
 
-    // Begin admission while the preceding run still owns the worker.
-    let retire = async {
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        f.mock.release.notify_one();
-    };
-    let (result, ()) = tokio::join!(
-        crate::acp::admit_idle(&f.controller, f.id, "next", "Next request"),
-        retire
-    );
-    let next = result.unwrap();
+    // An editor prompts again once the run has announced its end. The worker
+    // may still own the session then, which `admit_idle` tolerates.
+    let (_, mut events) = f.controller.subscribe().await.unwrap();
+    f.mock.release.notify_one();
+    tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            if let super::sink::SessionEvent::Lifecycle { run_id, state } =
+                events.recv().await.unwrap().event
+                && run_id.as_ref() == Some(&first.run_id)
+                && state != "running"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let next = crate::acp::admit_idle(&f.controller, f.id, "next", "Next request")
+        .await
+        .unwrap();
     assert_ne!(next.run_id, first.run_id);
     f.wait_calls(2).await;
     f.mock.release.notify_one();
