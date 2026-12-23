@@ -78,7 +78,12 @@ fn diff_tool_activity_renders_comparison_view() {
             timing: Default::default(),
         }));
 
-    let rendered = rendered_text(transcript_lines(&app, 80));
+    let rows = transcript_lines(&app, 80);
+    for row in rows.iter().filter(|row| row.width() > 0) {
+        assert!(row.to_string().starts_with("┃ "));
+        assert_eq!(row.style.bg, Some(theme::palette().tool_block));
+    }
+    let rendered = rendered_text(rows);
 
     // Keep the summary intact above the compact patch excerpt.
     assert!(
@@ -98,7 +103,7 @@ fn diff_tool_activity_renders_comparison_view() {
 }
 
 #[test]
-fn long_read_path_keeps_the_filename_on_one_plain_row() {
+fn long_read_path_keeps_the_filename_on_one_card_row() {
     let activity = ToolActivity {
         id: "tool-1".to_string(),
         name: "read".to_string(),
@@ -118,7 +123,8 @@ fn long_read_path_keeps_the_filename_on_one_plain_row() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].to_string().contains("transcript.rs"));
     assert!(rows[0].width() <= 36);
-    assert!(rows[0].spans.iter().all(|s| s.style.bg.is_none()));
+    assert_eq!(rows[0].style.bg, Some(theme::palette().tool_block));
+    assert!(rows[0].to_string().starts_with("┃ "));
 }
 
 fn transcript_lines_for_activity(activity: &ToolActivity, width: usize) -> Vec<Line<'static>> {
@@ -1032,7 +1038,13 @@ fn running_bash_row_surfaces_live_output_preview() {
             None,
         )));
 
-    let rendered = rendered_text(transcript_lines(&app, 120));
+    let lines = transcript_lines(&app, 120);
+    for line in lines.iter().filter(|line| line.width() > 0) {
+        assert_eq!(line.width(), 120);
+        assert!(line.to_string().starts_with("┃ "));
+        assert_eq!(line.style.bg, Some(theme::palette().tool_block));
+    }
+    let rendered = rendered_text(lines);
     assert!(
         rendered.iter().any(|line| line.contains("copy this code")),
         "running bash row should surface live output: {rendered:?}"

@@ -58,6 +58,7 @@ tui_keys "Run project checks" Enter
 expect "approval before execution" "╭Permission"
 tui_keys a
 expect "live output" "Waiting for smoke tests"
+expect "live output has a chat rail" "┃   Waiting for smoke tests"
 expect "multiple lines" "test cli::preserves_tabs"
 forbid "bounded tail" "case_80"
 tui_keys "My draft"
@@ -71,6 +72,7 @@ if [ -z "$row" ]; then
 fi
 tx send-keys -t "$E2E_SESSION" -l $'\033[<0;10;'"$row"$'M\033[<0;10;'"$row"'m'
 expect "opens on output" "1 Results"
+expect "output sits inside the terminal frame" "╭ Terminal "
 expect "follows latest output" "test parser::case_80"
 forbid "initial rows scrolled off" "case_1 ..."
 tui_keys Home
@@ -81,6 +83,7 @@ tui_keys End
 expect "follows new lines" "test cli::smoke ... ok"
 tui_keys 2
 expect "command tab" "sh check.sh"
+forbid "command tab keeps its full width" "╭ Terminal "
 tui_keys Tab
 expect "access tab" "authorization"
 tui_keys 4

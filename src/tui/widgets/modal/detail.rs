@@ -19,6 +19,22 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
     let body_width = area.width.saturating_sub(6) as usize;
     let (header, body_lines) = tool_page(app, activity, body_width);
     let footer_lines = vec![tool_detail_footer(activity)];
+    let regions = split_scrollable_modal_lines(area, &header, &footer_lines);
+    if let Some(frame) = terminal_frame(app, activity, regions.body) {
+        let inner = frame.inner(regions.body);
+        render_modal_chrome(f, area, &title, &regions, &header, &footer_lines);
+        f.render_widget(frame, regions.body);
+        render_scroll_body(
+            f,
+            inner,
+            &body_lines,
+            app.modal_ui.modal_selection.map(|s| s.range()),
+            app.modal_ui.modal_scroll,
+        );
+        app.modal_ui.modal_body_rect.set(Some(inner));
+        *app.modal_ui.modal_body_lines.borrow_mut() = body_lines;
+        return;
+    }
     render_scrollable_modal(
         f,
         area,
@@ -686,10 +702,27 @@ fn authorization_entry_lines(entry: &str) -> Vec<Line<'static>> {
     lines
 }
 
+// Keep the border outside the selectable buffer. On short screens give
+// the rows back to output and retain just the enclosing tool frame.
+fn terminal_frame(
+    app: &AppState,
+    activity: &ToolActivity,
+    body: Rect,
+) -> Option<ratatui::widgets::Block<'static>> {
+    (app.modal_ui.tool_tab == ToolTab::Results
+        && matches!(activity.name.as_str(), "bash" | "terminal")
+        && !app.modes.screen_reader_mode
+        && body.width >= 24
+        && body.height >= 6)
+        .then(|| theme::frame(" Terminal ", false))
+}
+
 pub(super) fn max_tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppState) -> u16 {
     let (header, body_lines) = tool_page(app, activity, area.width.saturating_sub(6) as usize);
     let footer_lines = vec![tool_detail_footer(activity)];
-    scrollable_modal_max_scroll(area, &header, &footer_lines, &body_lines)
+    let body = split_scrollable_modal_lines(area, &header, &footer_lines).body;
+    let inner = terminal_frame(app, activity, body).map_or(body, |frame| frame.inner(body));
+    detail_max_scroll(inner, &body_lines)
 }
 
 pub(super) fn tool_argument_lines(activity: &ToolActivity) -> Vec<Line<'static>> {

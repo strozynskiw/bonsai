@@ -465,6 +465,29 @@ fn tool_detail_summarizes_json_array_arguments_without_dumping_json() {
 }
 
 #[test]
+fn terminal_output_frame_keeps_last_line_reachable() {
+    use crate::tui::event::ToolTab;
+    for (height, tab, framed) in [
+        (22, ToolTab::Results, true),
+        (10, ToolTab::Results, false),
+        (22, ToolTab::Raw, false),
+    ] {
+        let output = format!("{}last line", "wide 界 output\n".repeat(40));
+        let buffer = render_tool_detail_activity_to_buffer(
+            Rect::new(0, 0, 68, height),
+            "bash",
+            r#"{"command":"ls"}"#,
+            &output,
+            tab,
+            u16::MAX,
+        );
+        let text = buffer_text(&buffer);
+        assert_eq!(text.contains("╭ Terminal "), framed, "{text}");
+        assert!(text.contains("last line"), "{text}");
+    }
+}
+
+#[test]
 fn bash_tool_detail_summarizes_command_arguments() {
     let area = Rect::new(0, 0, 100, 24);
     let arguments = serde_json::json!({

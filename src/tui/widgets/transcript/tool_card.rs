@@ -110,7 +110,7 @@ pub(super) fn render_execution_group_summary_row(
         } else {
             format!("{} calls", group.tools.len())
         };
-        let mut line = Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(marker, theme::label(accent)),
             execution_group_marker(group, &options, accent),
             Span::styled(
@@ -118,10 +118,7 @@ pub(super) fn render_execution_group_summary_row(
                 theme::body(theme::palette().text),
             ),
         ]);
-        if !matches!(options.selected, ItemSelection::None) {
-            line = line.style(theme::selection_block(accent));
-        }
-        return vec![line];
+        return tool_block(vec![line], width, options.selected, options.focused);
     }
     let (summary, accent, bg) =
         execution_group_render_summary(group, options.permission_command, hidden_tools);
@@ -321,6 +318,47 @@ pub(super) fn render_tool_activity(
     lines
 }
 
+/// Compact previews already reserve a two-cell focus gutter. Reuse its
+/// first cell so adding the rail never changes clipping or click offsets.
+fn tool_block(
+    mut rows: Vec<Line<'static>>,
+    width: usize,
+    selected: ItemSelection,
+    focused: bool,
+) -> Vec<Line<'static>> {
+    let p = theme::palette();
+    let bg = if matches!(selected, ItemSelection::None) {
+        p.tool_block
+    } else {
+        p.selection_bg
+    };
+    for row in &mut rows {
+        let padding = width.saturating_sub(row.width());
+        if let Some(first) = row.spans.first_mut()
+            && first.content.starts_with(' ')
+        {
+            first.content.to_mut().remove(0);
+            row.spans.insert(
+                0,
+                Span::styled(
+                    if focused { "▌" } else { "┃" },
+                    Style::default().fg(if focused { p.border_active } else { p.tool }),
+                ),
+            );
+        }
+        row.style = row.style.bg(bg);
+        if !matches!(selected, ItemSelection::None) {
+            for span in &mut row.spans {
+                span.style = span.style.bg(bg);
+            }
+        }
+        if padding > 0 {
+            row.spans.push(Span::raw(" ".repeat(padding)));
+        }
+    }
+    rows
+}
+
 pub(super) fn render_nested_tool_activity(
     (tools, index): (&[ToolActivity], usize),
     project_root: &std::path::Path,
@@ -334,18 +372,22 @@ pub(super) fn render_nested_tool_activity(
         return Vec::new();
     };
     if activity.accepted_edit() {
-        let mut lines = edit_card::rows(tools, index, project_root, width, focused);
-        if !matches!(selected, ItemSelection::None) {
-            for line in &mut lines {
-                line.style = line.style.bg(theme::palette().selection_bg);
-            }
-        }
-        return lines;
+        return tool_block(
+            edit_card::rows(tools, index, project_root, width, focused),
+            width,
+            selected,
+            focused,
+        );
     }
     let (_, block_bg) = tool_status_style(activity.status);
     let card_accent = theme::palette().tool;
     if activity.name == "bash" {
-        return shell_rows(activity, width, selected, focused, permission_command, tick);
+        return tool_block(
+            shell_rows(activity, width, focused, permission_command, tick),
+            width,
+            selected,
+            focused,
+        );
     }
     if compact_call(activity) {
         let mut spans = vec![Span::styled(
@@ -358,12 +400,7 @@ pub(super) fn render_nested_tool_activity(
             tick,
             width.saturating_sub(2),
         ));
-        if !matches!(selected, ItemSelection::None) {
-            for span in &mut spans {
-                span.style = span.style.bg(theme::palette().selection_bg);
-            }
-        }
-        return vec![Line::from(spans)];
+        return tool_block(vec![Line::from(spans)], width, selected, focused);
     }
     let spans =
         tool_activity_summary_spans(activity, permission_command, tick, width.saturating_sub(4));
@@ -534,7 +571,6 @@ fn append_tool_timing(
 fn shell_rows(
     activity: &ToolActivity,
     width: usize,
-    selected: ItemSelection,
     focused: bool,
     permission: Option<&str>,
     tick: u64,
@@ -593,11 +629,7 @@ fn shell_rows(
             theme::label(accent)
         },
     ));
-    let mut header = Line::from(spans);
-    if !matches!(selected, ItemSelection::None) {
-        header = header.style(theme::selection_block(accent));
-    }
-    let mut rows = vec![header];
+    let mut rows = vec![Line::from(spans)];
     if pending {
         return rows;
     }
