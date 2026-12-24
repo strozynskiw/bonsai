@@ -150,6 +150,32 @@ pub struct GrepTool {
     path_evidence: Option<PathEvidence>,
 }
 
+/// A single root-relative filter, applied after path and ignore checks.
+/// A second leading bang quotes a literal first bang in an inclusion.
+struct GrepGlob {
+    pattern: glob::Pattern,
+    exclude: bool,
+}
+
+impl GrepGlob {
+    fn parse(raw: &str) -> Result<Self> {
+        let (pattern, exclude) = match raw.strip_prefix('!') {
+            Some("") => anyhow::bail!("Expected a glob after !. Use !! for a literal !."),
+            Some(rest) => (rest, !rest.starts_with('!')),
+            None => (raw, false),
+        };
+        Ok(Self {
+            pattern: glob::Pattern::new(pattern)
+                .with_context(|| format!("Invalid glob pattern: {raw}"))?,
+            exclude,
+        })
+    }
+
+    fn accepts(&self, path: &std::path::Path) -> bool {
+        self.pattern.matches_path(path) != self.exclude
+    }
+}
+
 impl GrepTool {
     pub fn new(project_root: PathBuf, read_tracker: ReadTracker) -> Self {
         Self {
@@ -179,14 +205,14 @@ impl GrepTool {
         glob_path: &std::path::Path,
         gitignore: Option<&ignore::gitignore::Gitignore>,
         respect_gitignore: bool,
-        glob: &Option<glob::Pattern>,
+        glob: &Option<GrepGlob>,
         type_: &Option<String>,
     ) -> bool {
         if search::is_hidden_or_gitignored(gitignore_path, gitignore, respect_gitignore) {
             return true;
         }
         if let Some(pattern) = glob
-            && !pattern.matches_path(glob_path)
+            && !pattern.accepts(glob_path)
         {
             return true;
         }
@@ -265,7 +291,9 @@ impl Tool for GrepTool {
                 ),
                 (
                     "glob",
-                    string_property("Optional glob to restrict searched files"),
+                    string_property(
+                        "File glob relative to each search root. Prefix ! to exclude matches, e.g. !**/tests/**. Use !! for a literal leading !.",
+                    ),
                 ),
                 (
                     "type",
@@ -349,7 +377,7 @@ impl Tool for GrepTool {
         let reused_missing_paths = resolved_roots.reused_missing_paths;
 
         let respect_gitignore = search::respect_gitignore("BONSAI_GREP_RESPECT_GITIGNORE");
-        let glob_pattern = search::compile_glob(args.glob.as_deref(), None)?;
+        let glob_pattern = args.glob.as_deref().map(GrepGlob::parse).transpose()?;
         let matcher = RegexMatcherBuilder::new()
             .multi_line(args.multiline)
             .build(&args.pattern)
@@ -405,7 +433,7 @@ struct GrepSearch {
     )>,
     respect_gitignore: bool,
     matcher: grep_regex::RegexMatcher,
-    glob_pattern: Option<glob::Pattern>,
+    glob_pattern: Option<GrepGlob>,
     type_: Option<String>,
     mode: GrepMode,
     multiline: bool,
@@ -1153,6 +1181,84 @@ mod tests {
         };
         assert!(output.contains("kept.rs"), "output: {output}");
         assert!(!output.contains("ignored.txt"), "output: {output}");
+    }
+
+    #[tokio::test]
+    async fn grep_negated_glob_excludes_nested_tests_before_granting_read_credit() {
+        let fixture = TestFixture::new();
+        fixture.create_gitignore(&["src/generated.rs"]);
+        let kept = fixture.create_file("src/policy.rs", "needle");
+        let omitted = [
+            "src/tests/policy.rs",
+            "src/backend/tests/policy.rs",
+            "src/generated.rs",
+            "src/.hidden.rs",
+            "src/policy.py",
+            "other/policy.rs",
+        ]
+        .map(|path| fixture.create_file(path, "needle"));
+        let tool = GrepTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let output = grep_body(
+            tool.execute(json!({
+                "pattern": "needle", "path": "src", "type": "rust",
+                "mode": "content", "glob": "!**/tests/**"
+            }))
+            .await
+            .unwrap(),
+        );
+        assert!(output.contains("src/policy.rs"), "{output}");
+        assert!(
+            fixture
+                .read_tracker
+                .is_read(&kept.canonicalize().unwrap())
+                .await
+        );
+        for path in omitted {
+            assert!(
+                !output.contains(
+                    path.strip_prefix(&fixture.project_root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ),
+                "{output}"
+            );
+            assert!(
+                !fixture
+                    .read_tracker
+                    .is_read(&path.canonicalize().unwrap())
+                    .await
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn grep_exclusions_apply_to_each_root_and_literal_bang_is_searchable() {
+        let fixture = TestFixture::new();
+        for path in [
+            "a/prod.rs",
+            "a/tests/one.rs",
+            "b/tests/two.rs",
+            "b/!note.rs",
+        ] {
+            fixture.create_file(path, "needle");
+        }
+        let tool = GrepTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let search =
+            |glob: &str| tool.execute(json!({"path":"a b","pattern":"needle","glob":glob}));
+        let body = grep_body(search("!tests/**").await.unwrap());
+        assert!(
+            body.contains("a/prod.rs") && body.contains("b/!note.rs"),
+            "{body}"
+        );
+        assert!(!body.contains("tests/"), "{body}");
+        let literal = grep_body(search("!!note.rs").await.unwrap());
+        assert!(
+            literal.contains("b/!note.rs") && !literal.contains("a/prod.rs"),
+            "{literal}"
+        );
+        assert!(search("!").await.is_err());
+        assert!(search("![").await.is_err());
     }
 
     #[tokio::test]

@@ -107,6 +107,11 @@ for multiple), `glob`, `type`, `mode` (`files_with_matches` default,
 mode contribute partial read evidence. Counts, paths and files hidden by the
 output cap give no read credit.
 
+The `glob` filter applies relative to each search root. Use `**/*.rs` to
+include Rust files or `!**/tests/**` to exclude test directories. Use `!!`
+for a literal leading `!`. Exclusions leave the path, file type and ignore
+rules in effect.
+
 ### `glob`
 File-name pattern matching (`pattern` required, `path`, `limit`), sorted
 newest-first, gitignore- and hidden-aware.
