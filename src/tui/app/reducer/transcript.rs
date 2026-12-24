@@ -53,13 +53,7 @@ pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
             let ui = &mut app.modal_ui;
             if ui.tool_tab != tab {
                 ui.tool_find = None;
-                let position = &mut ui.tool_positions[ui.tool_tab as usize];
-                position.scroll = ui.modal_scroll;
-                // Two key presses can arrive between draws. Keep the last
-                // known width until this tab has actually rendered again.
-                if let Some(body) = ui.modal_body_rect.take() {
-                    position.body = Some(body);
-                }
+                ui.remember_tool_position();
                 ui.tool_tab = tab;
                 ui.modal_scroll = ui.tool_positions[tab as usize].scroll;
                 ui.modal_selection = None;

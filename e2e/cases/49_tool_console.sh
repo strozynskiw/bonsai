@@ -38,7 +38,8 @@ while [ ! -f finish ]; do sleep 0.1; done
 echo 'All checks finished'
 """)
 SCRIPT.clear()
-SCRIPT.update({1:("",run("sh check.sh")),2:("Checks complete.",[])})
+Path("format.sh").write_text("echo 'Formatting verified'\n")
+SCRIPT.update({1:("",run("sh check.sh")),2:("",run("sh format.sh")),3:("Checks complete.",[])})
 with BatchingServer(("127.0.0.1", 0), requests) as server:
     ready.write_text(f"http://127.0.0.1:{server.server_port}/v1")
     server.serve_forever()
@@ -150,8 +151,17 @@ expect "live follow restored" "live  $ sh check.sh"
 resize_terminal 120 32
 tui_keys 2
 expect "inspect command while running" "▎ command"
+tui_keys F7 "check.sh"
 touch finish
+expect "next command needs approval" "╭Permission"
+expect "second command is shown" "sh format.sh"
+forbid "reader is suspended during approval" "Find check.sh"
+resize_terminal 76 19
+tui_keys a
+expect "approval returns to the command search" "Find check.sh"
 expect "finished while inspecting command" "done"
+tui_keys Escape
+resize_terminal 120 32
 tui_keys 1
 expect "following includes final output" "All checks finished"
 tui_keys Escape
@@ -160,7 +170,8 @@ expect "completed" "Checks complete."
 forbid "successful command collapses" "Waiting for smoke tests"
 tui_keys F9
 expect "Work preview" "Selected call"
-tui_keys Enter
+# The formatting check is now the most recent call.
+tui_keys End Enter
 expect "open retained results" "1 Results"
 # This output is longer than the chat preview, but fits the command capture.
 tui_keys End

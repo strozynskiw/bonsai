@@ -432,15 +432,24 @@ impl AppState {
                 ModalKind::Detail(DetailModal::ToolDetail { .. } | DetailModal::PlainText { .. })
             ) && matches!(self.modal, Some(ModalKind::Detail(DetailModal::Inspect(_))));
         if interrupt || inspect_child {
-            if let Some(ModalKind::Detail(DetailModal::Inspect(state))) = self.modal.take() {
-                self.modal_ui.suspended_inspection = Some(state);
+            match self.modal.take() {
+                Some(ModalKind::Detail(DetailModal::Inspect(state))) => {
+                    self.modal_ui.suspended_inspection = Some(state);
+                }
+                Some(ModalKind::Detail(DetailModal::ToolDetail { tool_id })) => {
+                    self.suspend_tool(tool_id);
+                }
+                _ => {}
             }
         } else {
             self.modal_ui.suspended_inspection = None;
+            self.modal_ui.suspended_tool = None;
         }
-        // A second permission prompt may replace the first. Preserve both the
-        // review and the pane it was opened from through the entire sequence.
-        let return_to = if self.modal_ui.suspended_inspection.is_some() {
+        // A second permission prompt may replace the first. Preserve the
+        // reader and its original return pane through the entire sequence.
+        let return_to = if self.modal_ui.suspended_inspection.is_some()
+            || self.modal_ui.suspended_tool.is_some()
+        {
             ModalReturn::Caller
         } else {
             return_to
@@ -502,7 +511,10 @@ impl AppState {
             // The viewport may have shrunk while the detail was open.
             self.scroll.scroll_transcript_focus_into_view = true;
         }
-        if let Some(state) = resume {
+        if self.resume_tool() {
+            // Work is still the parent of the restored tool, if present.
+            self.modal_ui.suspended_inspection = resume;
+        } else if let Some(state) = resume {
             self.open_modal(
                 ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state)),
                 ModalReturn::Caller,

@@ -764,6 +764,59 @@ fn work_reanchors_edits_by_identity_after_new_tasks_and_files_arrive() {
 }
 
 #[test]
+fn successive_prompts_return_to_the_tool_search_then_work_then_the_original_pane() {
+    use crate::tui::event::{Focus, ToolTab};
+    let mut app = session();
+    app.focus = Focus::Transcript;
+    app.composer.insert_text("saved draft");
+    let now = std::time::Instant::now();
+    let mut tool = ToolActivity::new(
+        "check".into(),
+        "bash".into(),
+        r#"{"command":"make test"}"#.into(),
+        now,
+    );
+    tool.status = ToolStatus::Succeeded;
+    tool.finished_at = Some(now);
+    tool.result = Some("first match\nsecond match".into());
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::Section(Section::Results)).into());
+    let original = inspection(&app).page.cursor;
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('4'));
+    key(&mut app, KeyCode::F(7));
+    type_filter(&mut app, "match");
+    screen(&app, 120, 32);
+    key(&mut app, KeyCode::Down);
+    for request_id in [1, 2] {
+        app.open_modal(
+            ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::ExactCommand,
+                request_id,
+                command: "make lint".into(),
+                origin: None,
+            }),
+            ModalReturn::Input,
+        );
+        assert!(app.modal_ui.tool_find.is_none());
+        assert!(!screen(&app, 76, 19).contains("Find match"));
+    }
+    app.dismiss_modal();
+    assert_eq!(app.modal_ui.tool_tab, ToolTab::Raw);
+    let restored = screen(&app, 76, 19);
+    assert!(
+        restored.contains("Find match") && restored.contains("2/2"),
+        "{restored}"
+    );
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(inspection(&app).page.cursor, original);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.focus, Focus::Transcript);
+    assert_eq!(app.input(), "saved draft");
+}
+
+#[test]
 fn successive_permission_prompts_return_to_the_review_and_original_pane() {
     use crate::tui::event::Focus;
     let mut app = session();

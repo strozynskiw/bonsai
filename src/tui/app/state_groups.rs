@@ -108,6 +108,18 @@ pub(crate) struct ToolTabPosition {
     pub(crate) body: Option<ratatui::layout::Rect>,
 }
 
+impl ModalUiState {
+    /// A tab switch or an interrupt can precede the next draw. Keep the
+    /// previous dimensions until the tab has actually rendered again.
+    pub(super) fn remember_tool_position(&mut self) {
+        let position = &mut self.tool_positions[self.tool_tab as usize];
+        position.scroll = self.modal_scroll;
+        if let Some(body) = self.modal_body_rect.take() {
+            position.body = Some(body);
+        }
+    }
+}
+
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
@@ -125,6 +137,7 @@ pub(crate) struct ModalUiState {
     pub(crate) last_patch: Option<crate::tui::inspect::Bookmark>,
     pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
     pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,
+    pub(super) suspended_tool: Option<Box<super::tool_activity::SuspendedTool>>,
     pub(crate) tool_tab: crate::tui::event::ToolTab,
     pub(crate) tool_find: Option<crate::tui::tool_find::ToolFind>,
     pub(crate) tool_paused: bool,
