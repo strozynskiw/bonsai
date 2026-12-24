@@ -331,11 +331,14 @@ const READ_ONLY = {
   recall: ['archived episode', 'recalled', 'recalling'],
 };
 
-function isRead(item) {
-  if (item.kind !== 'tool' || item.diff || !Object.hasOwn(READ_ONLY, item.name)
-      || (item.status !== 'running' && item.status !== 'succeeded')) return false;
+function routineActivity(item) {
   const activity = activityDetails(item);
   return !activity || activity.kind === 'context';
+}
+
+function isRead(item) {
+  return item.kind === 'tool' && !item.diff && Object.hasOwn(READ_ONLY, item.name)
+    && (item.status === 'running' || item.status === 'succeeded') && routineActivity(item);
 }
 
 // Group routine work and one-time receipts. Active reads have a live
@@ -343,10 +346,7 @@ function isRead(item) {
 export function groupActivity(items) {
   function routine(item) {
     if (item.kind === 'answered') return item.decision === 'allow_once';
-    if (item.kind !== 'tool' || item.status !== 'succeeded') return false;
-    if (taskNotice(item)) return false;
-    const activity = activityDetails(item);
-    return !activity || activity.kind === 'context';
+    return item.kind === 'tool' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
   }
   const out = [];
   for (let i = 0; i < items.length; ) {
@@ -370,12 +370,11 @@ export function groupActivity(items) {
 }
 
 function capitalize(word) {
-  return word[0].toUpperCase() + word.slice(1);
+  return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
 function plural(n, noun) {
-  if (n === 1) return `1 ${noun}`;
-  return `${n} ${noun.endsWith('y') ? `${noun.slice(0, -1)}ies` : `${noun}s`}`;
+  return n + ' ' + (n === 1 ? noun : noun.replace(/y$/, 'ie') + 's');
 }
 
 /** "Read 2 files, searched 2 patterns", counted per verb and noun. */
@@ -384,13 +383,14 @@ export function summarizeReads(tools) {
   const counts = new Map();
   for (const tool of tools) {
     const key = READ_ONLY[tool.name];
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!counts.has(key)) counts.set(key, new Set());
+    // Distinct ranges of a known file count once. Preserve anonymous calls.
+    const args = key === FILE_READ ? toolArgs(tool) : {};
+    counts.get(key).add(args.path || args.file_path || tool);
   }
-  const parts = [...counts].map(([[noun, past, present], n], index) => {
-    const word = running ? present : past;
-    return `${index ? word : capitalize(word)} ${plural(n, noun)}`;
-  });
-  return `${parts.join(', ')}${running ? '…' : ''}`;
+  const parts = [...counts].map(([[noun, past, present], group]) =>
+    (running ? present : past) + ' ' + plural(group.size, noun));
+  return capitalize(parts.join(', ')) + (running ? '…' : '');
 }
 
 const taskTool = item => item.name === 'todowrite' || item.name === 'todo_write';
@@ -411,7 +411,7 @@ function taskNotice(item) {
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
   const edits = tools.flatMap(t => editFiles(t.diff));
-  const files = new Set(edits.map(file => file.path));
+  const files = new Set(edits.map(file => file.path)).size;
   const reads = [];
   let commands = 0, tasks = 0, other = 0;
   for (const tool of tools) {
@@ -423,20 +423,20 @@ function updateReadSummary(summary, entries) {
     }
   }
   const label = [
-    reads.length && summarizeReads(reads),
+    summarizeReads(reads),
     commands && 'Ran ' + plural(commands, 'command'),
-    files.size && 'Edited ' + plural(files.size, 'file'),
+    files && 'Edited ' + plural(files, 'file'),
     tasks && plural(tasks, 'task update'),
     other && plural(other, 'tool call'),
   ].filter(Boolean).join(' · ');
-  summary.dataset.kind = files.size ? 'edit' : commands ? 'command' : 'read';
+  summary.dataset.kind = files ? 'edit' : commands ? 'command' : 'read';
   // Parallel calls overlap. Use the recorded wall-clock span, never a sum.
   const elapsed = tools.length > 1 && reads.length !== tools.length && commandDuration({
     started_at_ms: Math.min(...tools.map(t => t.timing?.started_at_ms ?? NaN)),
     finished_at_ms: Math.max(...tools.map(t => t.timing?.finished_at_ms ?? NaN)),
   });
   summary.replaceChildren(el('span', 'group-action', label));
-  if (files.size) {
+  if (files) {
     summary.append(diffCounts(edits.reduce((n, file) => n + (file.added_lines ?? 0), 0),
       edits.reduce((n, file) => n + (file.removed_lines ?? 0), 0)));
   }
@@ -586,7 +586,7 @@ const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', i
 function toolCard(style, title, description, state, duration) {
   const details = el('details', 'item tool ' + style);
   const summary = el('summary');
-  const subject = READ_ONLY[title] === FILE_READ
+  const subject = READ_ONLY[title] === FILE_READ || title === 'read_symbol'
     ? fileLabel(description, 'subject path')
     : el('span', 'subject', description);
   subject.title = description ?? '';
@@ -857,13 +857,28 @@ function summarizeArgs(item) {
     const active = args.todos.find(t => t?.status === 'in_progress')?.content;
     return typeof active === 'string' && active.trim() ? active : plural(args.todos.length, 'task');
   }
-  if ((item.name === 'grep' || item.name === 'glob') && typeof args.pattern === 'string') {
+  if (READ_ONLY[item.name] === SEARCH && typeof args.pattern === 'string') {
     const scope = typeof args.path === 'string' && args.path && args.path !== '.' ? ` in ${args.path}` : '';
     return `${JSON.stringify(args.pattern)}${scope}`;
   }
-  const value = args.path ?? args.file_path ?? args.pattern ?? args.command ?? args.query ?? args.url;
+  const path = args.path ?? args.file_path;
+  const value = path ?? args.pattern ?? args.command ?? args.query ?? args.url;
   if (typeof value !== 'string') return '';
+  if (path && item.name === 'read_symbol' && typeof args.query === 'string') return value + ' ' + args.query;
+  if (path && READ_ONLY[item.name] === FILE_READ) return value + requestedLines(item.name, args);
   return value.length > 80 && !Object.hasOwn(READ_ONLY, item.name) ? `${value.slice(0, 80)}…` : value;
+}
+
+// A request may be wider or narrower than the returned excerpt.
+function requestedLines(name, {offset = 1, limit, start_line, end_line}) {
+  const region = name === 'read_region';
+  const start = region ? start_line : offset;
+  if (!Number.isSafeInteger(start) || start < 1) return '';
+  const label = ' L' + start;
+  if (!region && limit == null) return start > 1 ? label + '+' : '';
+  const end = region ? end_line : Number.isSafeInteger(limit) && start + (limit - 1);
+  if (!Number.isSafeInteger(end) || end < start) return '';
+  return end === start ? label : label + '–' + end;
 }
 
 /** Files recorded by one mutation, in the tool's order. Paths stay inert text. */
@@ -1156,7 +1171,7 @@ export function renderCompletion(result, verification, review = false) {
   node.dataset.status = status;
   node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
   const files = report?.changed_files?.length;
-  const count = files ? `${files} file${files === 1 ? '' : 's'} changed` : 'No edits recorded';
+  const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {
     const paths = el('details', 'reply-checks');
     paths.append(el('summary', '', count));

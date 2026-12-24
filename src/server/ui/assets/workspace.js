@@ -10,6 +10,7 @@ import { Palette, buildCommands, wireCompletions } from './palette.js';
 import { createPanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
+import { createSessionViews } from './session-views.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
 import { agentDefaults, localDefaults } from './defaults.js';
 import { ThemeController } from './theme.js';
@@ -18,7 +19,6 @@ import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
 import { isCompacting, isRunning } from './store.js';
 import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
-import { createSessionViews } from './session-views.js';
 import { createLanding, createConfirmation } from './landing.js';
 import { createSpawn } from './spawn.js';
 

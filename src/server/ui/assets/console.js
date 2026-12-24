@@ -1,18 +1,18 @@
 // Selected session, live events, transcript and composer.
-import { testConnection } from './providers.js';
-import { replyQueue } from './replies.js';
-import { button, wireOptions } from './dom.js';
-import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
-import { chatFind } from './find.js';
-import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { ApiError, requestId } from './api.js';
+import { ApprovalDeck } from './approvals.js';
+import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
-import { readEvents } from './sse.js';
+import { ContextView } from './context.js';
+import { button, wireOptions } from './dom.js';
+import { chatFind } from './find.js';
+import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
 import { holdReason, modelLabel, sendKey } from './mission.js';
 import { effortLabel, sessionSelection } from './models.js';
+import { testConnection } from './providers.js';
+import { replyQueue } from './replies.js';
 import { RewindDialog } from './rewind.js';
-import { ApprovalDeck } from './approvals.js';
-import { ContextView } from './context.js';
+import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { activityText, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 

@@ -62,12 +62,34 @@ const glob = {...read('d'), name:'glob', args:'{"pattern":"*.py","path":"."}'};
 const path = 'crates/client/src/settings/authorization/客户 roles.rs';
 const region = {...read('part'), name:'read_region', args:JSON.stringify({file_path:path})};
 render([read(path), region]);
-assert.equal(transcript.firstChild.firstChild.firstChild.textContent, 'Read 2 files');
+assert.equal(transcript.firstChild.firstChild.firstChild.textContent, 'Read 1 file');
 for (const key of [path, 'part']) {
   const subject = cache.get(key).node.firstChild.children[1];
   assert.equal(subject.title, path);
   assert.equal(subject.firstChild.textContent, 'crates/client/src/settings/authorization/');
   assert.equal(subject.children.at(-1).textContent, '客户 roles.rs');
+}
+const requests = [
+  ['read', {offset:2, limit:3}, ' L2–4'],
+  ['read', {offset:7, limit:1}, ' L7'],
+  ['read', {offset:12}, ' L12+'],
+  ['read', {limit:3}, ' L1–3'],
+  ['read', {offset:0, limit:3}, ''],
+  ['read', {offset:7, limit:'3'}, ''],
+  ['read', {offset:Number.MAX_SAFE_INTEGER, limit:2}, ''],
+  ['read_region', {start_line:12, end_line:14}, ' L12–14'],
+  ['read_region', {start_line:7, end_line:2}, ''],
+  ['read_symbol', {query:'can_write'}, ' can_write'],
+];
+const scoped = requests.map(([name, args], index) => ({
+  ...read('request-' + index), name, args:JSON.stringify({path, ...args}),
+}));
+render(scoped);
+assert.equal(transcript.firstChild.firstChild.firstChild.textContent, 'Read 1 file, read 1 symbol');
+for (const [index, call] of scoped.entries()) {
+  const subject = cache.get(call.key).node.firstChild.children[1];
+  assert.equal(subject.title, path + requests[index][2]);
+  assert.equal(subject.children.at(-1).textContent, '客户 roles.rs' + requests[index][2]);
 }
 render([first]);
 const original = transcript.firstChild;
