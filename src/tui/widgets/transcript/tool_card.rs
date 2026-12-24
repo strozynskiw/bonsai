@@ -491,6 +491,17 @@ pub(super) fn tool_activity_summary_spans(
     if let Some(target) = edit_target_spans(activity, budget) {
         arg_spans.push(Span::raw(" ".to_string()));
         arg_spans.extend(target);
+    } else if let Some(notice) = task_notice(activity) {
+        arg_spans.push(Span::styled(
+            format!(" {}", excerpt(notice, 0, budget)),
+            Style::default().fg(if activity.status == ToolStatus::Failed {
+                theme::palette().error
+            } else if notice.starts_with("Removed ") {
+                theme::palette().todo
+            } else {
+                theme::palette().muted
+            }),
+        ));
     } else if activity.name == "question" {
         arg_spans.extend(question_summary_spans(&activity.arguments));
         if let Some(answer) = question_answer(activity) {
@@ -515,6 +526,42 @@ pub(super) fn tool_activity_summary_spans(
     spans.splice(arg_index..arg_index, arg_spans);
     spans
 }
+
+// Live results can have authorization records ahead of the receipt.
+// Only the first body line is a heading. Tasks may quote earlier results.
+fn task_notice(activity: &ToolActivity) -> Option<&str> {
+    if !activity.is_task_update() {
+        return None;
+    }
+    let heading = activity
+        .result
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .find(|line| !line.is_empty() && !line.starts_with("[authorization]"))
+        .unwrap_or_default();
+    match activity.status {
+        ToolStatus::Failed if heading == "Error: only one todo may be in_progress at a time" => {
+            Some("Only one task can be active")
+        }
+        ToolStatus::Failed | ToolStatus::Interrupted => Some("Update not applied"),
+        ToolStatus::Succeeded if heading.starts_with("Todo list unchanged") => Some("Unchanged"),
+        ToolStatus::Succeeded if heading == "Todo list cleared." => Some("Cleared"),
+        ToolStatus::Succeeded
+            if heading
+                .strip_prefix("Removed ")
+                .and_then(|s| {
+                    s.strip_suffix(" open tasks")
+                        .or_else(|| s.strip_suffix(" open task"))
+                })
+                .is_some_and(|s| s.parse::<usize>().is_ok()) =>
+        {
+            Some(heading)
+        }
+        _ => None,
+    }
+}
+
 fn append_tool_evidence(spans: &mut Vec<Span<'static>>, activity: &ToolActivity) {
     // Compact reuse is model-visible work avoided, whether the retained result
     // came from a file read or an exact repository inspection.

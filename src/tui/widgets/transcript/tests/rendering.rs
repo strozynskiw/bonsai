@@ -242,9 +242,8 @@ fn arg_summary_renders_command_without_json() {
     assert!(!text.contains('{'), "raw JSON must not leak: {text}");
 }
 
-#[test]
-fn tool_card_summarizes_todowrite_in_progress_item() {
-    let activity = ToolActivity {
+fn task_activity() -> ToolActivity {
+    ToolActivity {
             id: "t-1".to_string(),
             name: "todowrite".to_string(),
             arguments: r#"{"todos":[{"content":"Inspect uncommitted changes","status":"in_progress"},{"content":"Run tests","status":"pending"}]}"#
@@ -257,7 +256,63 @@ fn tool_card_summarizes_todowrite_in_progress_item() {
             started_at: std::time::Instant::now(),
             finished_at: Some(std::time::Instant::now()),
             timing: Default::default(),
-        };
+    }
+}
+
+#[test]
+fn task_summary_reports_the_outcome_instead_of_repeating_the_request() {
+    let mut activity = task_activity();
+    activity.name = "todo_write".into();
+    for (status, result, summary) in [
+        (
+            ToolStatus::Succeeded,
+            "Todo list unchanged — identical",
+            "Unchanged",
+        ),
+        (ToolStatus::Succeeded, "Todo list cleared.", "Cleared"),
+        (
+            ToolStatus::Succeeded,
+            "Removed 1 open task\nRun tests",
+            "Removed 1 open task",
+        ),
+        (
+            ToolStatus::Succeeded,
+            "Removed 2 open tasks\nRun tests; Build",
+            "Removed 2 open tasks",
+        ),
+        (
+            ToolStatus::Succeeded,
+            "Todo list updated:\nRemoved 4 open tasks",
+            "Inspect uncommitted changes",
+        ),
+        (
+            ToolStatus::Failed,
+            "Error: only one todo may be in_progress at a time",
+            "Only one task can be active",
+        ),
+        (
+            ToolStatus::Failed,
+            "Todo list cleared.",
+            "Update not applied",
+        ),
+        (
+            ToolStatus::Interrupted,
+            "Todo list unchanged",
+            "Update not applied",
+        ),
+    ] {
+        activity.status = status;
+        activity.result = Some(format!(
+            "[authorization] allow · workspace-write\n\n{result}"
+        ));
+        let text = rendered_text(transcript_lines_for_activity(&activity, 55)).join("\n");
+        assert!(text.contains(&format!("Tasks {summary}")), "{text}");
+    }
+}
+
+#[test]
+fn tool_card_summarizes_todowrite_in_progress_item() {
+    let activity = task_activity();
     let lines = transcript_lines_for_activity(&activity, 120);
     let text: String = lines
         .iter()
