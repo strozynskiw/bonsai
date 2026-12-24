@@ -3,16 +3,18 @@ import { downloadText } from './api.js';
 import { sessionSelection } from './models.js';
 import { desktop } from './notify.js';
 import { ReviewView, composeMessage } from './review.js';
+import { PullRequests, pullRequestText } from './finish.js';
 import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
 import { PlanLibraryView } from './plans.js';
 import { isRunning } from './store.js';
 import { completionLinks, el, previewComment, sessionTitle } from './view.js';
 
-export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, openWaiting }) {
+export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, commitWorktree, openWaiting }) {
   const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
 
   function render(s, summary, locked) {
     if (!state.reviewing) reviewOrigin = null;
+    renderPullRequest(s, summary);
     dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
     if (dom.review.hidden) dom.review.querySelector('.review-batch')?.close();
     dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
@@ -38,6 +40,25 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     const open = el('button', 'link-button', 'Open plan');
     open.addEventListener('click', openPlan);
     dom.planSummary.replaceChildren(line, open);
+  }
+
+  const pullRequests = new PullRequests({
+    load: (id) => state.api.pullRequest(id),
+    watching: (id) => state.session?.id === id && !document.hidden,
+    rerender: schedule,
+  });
+
+  /** The chat's pull request and its checks, in the header. */
+  function renderPullRequest(s, summary) {
+    if (s && state.api && summary && !summary.working) pullRequests.sync(s.id, summary.updated_at_ms ?? '');
+    const pr = s && !state.settings && !state.library ? pullRequests.get(s.id) : null;
+    const link = dom.pullRequest;
+    link.hidden = !pr;
+    if (!pr) return;
+    link.textContent = pullRequestText(pr);
+    link.href = pr.url;
+    link.title = [pr.title, ...pr.checks.failures.map(name => `Failed: ${name}`)].join('\n');
+    link.classList.toggle('warn', pr.checks.failed > 0);
   }
 
   const review = new ReviewView(dom.review, {
@@ -97,6 +118,8 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     },
     preview: (id) => state.api.worktree(id),
     land: (id, action) => landWorktree(id, action),
+    finish: { load: (id) => state.api.finish(id), commit: commitWork, pullRequests,
+      destination: (id) => state.api.destination(id), publish: (id, request) => state.api.publish(id, request) },
     close: () => closeReview(),
     rewind: openRewind,
     fork: chat.openFork,
@@ -114,6 +137,22 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     state.reviewing = true;
     state.planning = false;
     schedule();
+  }
+
+  /** One commit, with the form back in view if a reload closed it. */
+  async function commitWork(id, request) {
+    if (!state.sessions.find(x => x.id === id)?.worktree) return state.api.commit(id, request);
+    try {
+      return await commitWorktree(id, request);
+    } finally {
+      if (state.session?.id === id && !state.reviewing) openFinish();
+    }
+  }
+
+  /** Review with the commit form in view, on phones too. */
+  function openFinish() {
+    openReview(null);
+    review.showFinish();
   }
 
   const planView = new PlanView(dom.plan, {
@@ -308,7 +347,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     reviewRequests: (id, isolated) => review.requests(id, isolated, state.session),
     stepRequest: direction => review.stepRequest(direction),
     stepFile: direction => review.stepFile(direction),
-    render, openReview, closeReview, openPlan, closePlan, openPlans, saveCurrentPlan,
+    render, openReview, openFinish, closeReview, openPlan, closePlan, openPlans, saveCurrentPlan,
     setMode, startPlan, exportSession, get selectedPlanId() { return libraryView.selectedId; },
   };
 }

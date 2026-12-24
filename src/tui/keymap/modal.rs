@@ -1357,6 +1357,46 @@ pub(super) fn map_busy_command_key(key: KeyEvent) -> KeyIntent {
     }
 }
 
+/// `/finish`. Fields take every printable key while they are edited, and only
+/// `y` on the destination screen sends anything.
+pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishForm) -> KeyIntent {
+    use crate::tui::finish::{FinishField, FinishInput, FinishStep, TextInput};
+    let input = if form.busy.is_some() {
+        // A commit or push cannot be taken back halfway.
+        return KeyIntent::Noop;
+    } else if form.editing() {
+        match key.code {
+            KeyCode::Enter | KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                FinishInput::EndEdit
+            }
+            _ => match crate::tui::filter::Edit::from_key(key) {
+                Some(edit) => FinishInput::Text(TextInput(edit)),
+                None => return KeyIntent::Noop,
+            },
+        }
+    } else {
+        let publishing = matches!(form.step, FinishStep::Publish(_));
+        match key.code {
+            KeyCode::Esc => {
+                return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal));
+            }
+            KeyCode::Up => FinishInput::Move(-1),
+            KeyCode::Down => FinishInput::Move(1),
+            _ if !action_press(key) => return KeyIntent::Noop,
+            KeyCode::Char('y' | 'Y') if publishing => FinishInput::Publish,
+            KeyCode::Char('e') => FinishInput::Edit(FinishField::Message),
+            _ if publishing => return KeyIntent::Noop,
+            KeyCode::Enter => FinishInput::Commit(false),
+            KeyCode::Char('p') => FinishInput::Commit(true),
+            KeyCode::Char(' ') => FinishInput::Toggle,
+            KeyCode::Char('b') => FinishInput::SwitchBranch,
+            KeyCode::Char('n') => FinishInput::Edit(FinishField::Branch),
+            _ => return KeyIntent::Noop,
+        }
+    };
+    KeyIntent::Action(AppAction::Effect(EffectAction::Finish(input)))
+}
+
 #[cfg(unix)]
 pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
     use crate::recovery::rewind::RewindMode;

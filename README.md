@@ -275,7 +275,9 @@ and resolve unfinished worktrees first. Run `/new` to leave a current TUI task.
 
 Open **Mission control** for a project overview. Answer prompts in **Needs you**.
 Completed worktrees appear under **Review next**. Open **Review changes** to
-inspect the patch and checks before choosing **Merge**, **Keep branch**, or **Discard**.
+inspect the patch and checks, then **Finish** it: one commit under your name, on a new
+or the current branch. **Commit and open PR** shows the exact destination and pushes
+only when you confirm. Applying without a commit and discarding are under **More**.
 
 Use **Filter agents** to find sessions by name, task or model, including
 older sessions. Press **Esc** to clear the filter. The inbox always shows

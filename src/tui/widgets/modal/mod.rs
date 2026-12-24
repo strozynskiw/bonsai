@@ -43,6 +43,7 @@ mod context_turns;
 mod detail;
 mod doctor;
 mod episodes;
+mod finish;
 mod help;
 mod hints;
 mod list_detail;
@@ -140,7 +141,7 @@ pub(crate) fn decision_obscured(app: &AppState, area: Rect) -> bool {
         || matches!(
             kind,
             ModalKind::Detail(DetailModal::QuestionPrompt { .. })
-                | ModalKind::Picker(PickerModal::BudgetWarning { .. })
+                | ModalKind::Picker(PickerModal::BudgetWarning { .. } | PickerModal::Finish(_))
         )
         || app.modal_ui.confirmation.is_some();
     #[cfg(unix)]
@@ -383,6 +384,7 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
         PickerModal::ReviewScopePicker { cursor } => {
             render_review_scope_picker(f, modal, app, *cursor)
         }
+        PickerModal::Finish(form) => finish::render_finish(f, modal, app, form),
         PickerModal::RewindPicker {
             checkpoints,
             cursor,

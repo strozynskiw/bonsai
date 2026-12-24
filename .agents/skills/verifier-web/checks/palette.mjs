@@ -32,7 +32,7 @@ for (const focused of [true, false]) {
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'context', 'compact', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'context', 'compact', 'finish', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.

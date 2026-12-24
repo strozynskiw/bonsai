@@ -1,0 +1,392 @@
+//! State of the `/finish` form: choose files and commit them, then decide
+//! whether the branch is pushed and a draft pull request opened.
+//!
+//! Input is applied here without side effects. Anything that touches Git or
+//! GitHub comes back as a [`FinishEffect`] for the runtime to carry out, and
+//! its result returns as a [`FinishUpdate`].
+
+use std::collections::BTreeMap;
+
+use crate::finish::{
+    CommitReceipt, CommitRequest, Destination, FinishFile, FinishPreview, FinishSource,
+    PublishPreview, PublishReceipt, PublishRequest,
+};
+use crate::tui::filter::{Edit, Filter};
+
+/// The commit form while the user decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommitDraft {
+    pub(crate) preview: FinishPreview,
+    /// Files the user switched; the rest follow whose change they are.
+    choices: BTreeMap<String, bool>,
+    pub(crate) cursor: usize,
+    pub(crate) message: Filter,
+    pub(crate) branch: Filter,
+    /// Commit to the checked-out branch instead of a new one.
+    pub(crate) on_current: bool,
+    pub(crate) editing: Option<FinishField>,
+}
+
+/// The destination while the user decides whether anything is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublishDraft {
+    pub(crate) preview: PublishPreview,
+    pub(crate) title: Filter,
+    pub(crate) editing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FinishStep {
+    /// Reading Git or GitHub before there is anything to show.
+    Loading(&'static str),
+    Commit(Box<CommitDraft>),
+    Publish(Box<PublishDraft>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishForm {
+    /// Results of an older form are ignored.
+    pub(crate) request_id: u64,
+    pub(crate) step: FinishStep,
+    /// What is running now. The form is locked until it is done.
+    pub(crate) busy: Option<&'static str>,
+    pub(crate) error: Option<String>,
+    /// The last result of the project's checks.
+    pub(crate) checks: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishField {
+    Message,
+    Branch,
+}
+
+/// One keypress in the form.
+#[derive(Debug, Clone)]
+pub enum FinishInput {
+    Move(i16),
+    Toggle,
+    /// Commit, and with `true` ask about a pull request next.
+    Commit(bool),
+    Edit(FinishField),
+    SwitchBranch,
+    /// Yes to pushing exactly what is on screen.
+    Publish,
+    Text(TextInput),
+    EndEdit,
+}
+
+/// Wraps the crate-private filter edit for the public action enum.
+#[derive(Debug, Clone)]
+pub struct TextInput(pub(crate) Edit);
+
+/// Work for the runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FinishEffect {
+    Commit {
+        request: CommitRequest,
+        then_publish: bool,
+    },
+    Publish(PublishRequest),
+}
+
+/// A finished piece of background work.
+#[derive(Debug, Clone)]
+pub enum FinishUpdate {
+    Files(Box<Result<FinishFiles, String>>),
+    Committed {
+        result: Result<CommitDone, String>,
+        then_publish: bool,
+    },
+    Destination(Box<Result<PublishTarget, String>>),
+    Published(Result<PublishDone, String>),
+}
+
+/// Wrappers keep the crate-private Git types out of the public event enum.
+#[derive(Debug, Clone)]
+pub struct FinishFiles(pub(crate) FinishPreview);
+#[derive(Debug, Clone)]
+pub struct CommitDone(pub(crate) CommitReceipt);
+#[derive(Debug, Clone)]
+pub struct PublishTarget(pub(crate) PublishPreview);
+#[derive(Debug, Clone)]
+pub struct PublishDone(pub(crate) PublishReceipt);
+
+fn text(value: &str) -> Filter {
+    let mut field = Filter::default();
+    field.insert(value);
+    field
+}
+
+impl CommitDraft {
+    pub(crate) fn new(preview: FinishPreview) -> Self {
+        Self {
+            message: text(&preview.message),
+            branch: text(&preview.suggested_branch),
+            preview,
+            choices: BTreeMap::new(),
+            cursor: 0,
+            on_current: false,
+            editing: None,
+        }
+    }
+
+    /// Shows a newer list and keeps what the user already decided.
+    fn refresh(&mut self, preview: FinishPreview) {
+        self.cursor = self.cursor.min(preview.files.len().saturating_sub(1));
+        self.preview = preview;
+    }
+
+    /// A worktree is committed whole, so its files cannot be left out.
+    pub(crate) fn picks_files(&self) -> bool {
+        self.preview.source == FinishSource::Checkout
+    }
+
+    pub(crate) fn includes(&self, file: &FinishFile) -> bool {
+        !self.picks_files() || self.choices.get(&file.path).copied().unwrap_or(file.owned)
+    }
+
+    pub(crate) fn included(&self) -> impl Iterator<Item = &FinishFile> {
+        self.preview.files.iter().filter(|file| self.includes(file))
+    }
+
+    /// Why it cannot be committed as it is.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        if let Some(reason) = &self.preview.blocked {
+            return Some(reason);
+        }
+        if self.included().next().is_none() {
+            return Some("Choose at least one file.");
+        }
+        if self.message.text.trim().is_empty() {
+            return Some("Write a commit message.");
+        }
+        if self.on_current && self.preview.branch.is_none() {
+            return Some("No branch is checked out. Choose a new branch.");
+        }
+        if !self.on_current && self.branch.text.trim().is_empty() {
+            return Some("Name the new branch.");
+        }
+        None
+    }
+
+    fn request(&self) -> CommitRequest {
+        CommitRequest {
+            revision: self.preview.revision.clone(),
+            files: self.included().map(|file| file.path.clone()).collect(),
+            message: self.message.text.trim().to_string(),
+            destination: if self.on_current {
+                Destination::CurrentBranch
+            } else {
+                Destination::NewBranch(self.branch.text.trim().to_string())
+            },
+        }
+    }
+}
+
+impl PublishDraft {
+    pub(crate) fn new(preview: PublishPreview) -> Self {
+        Self {
+            title: text(&preview.title),
+            preview,
+            editing: false,
+        }
+    }
+
+    pub(crate) fn problem(&self) -> Option<&str> {
+        match &self.preview.blocked {
+            Some(reason) => Some(reason),
+            None if self.title.text.trim().is_empty() => Some("Write a title."),
+            None => None,
+        }
+    }
+
+    fn request(&self) -> PublishRequest {
+        PublishRequest {
+            revision: self.preview.revision.clone(),
+            branch: self.preview.branch.clone(),
+            title: self.title.text.trim().to_string(),
+            body: self.preview.body.clone(),
+        }
+    }
+}
+
+impl FinishForm {
+    pub(crate) fn loading(request_id: u64, checks: String, what: &'static str) -> Self {
+        Self {
+            request_id,
+            step: FinishStep::Loading(what),
+            busy: None,
+            error: None,
+            checks,
+        }
+    }
+
+    /// Whether typed characters belong to a field instead of shortcuts.
+    pub(crate) fn editing(&self) -> bool {
+        self.busy.is_none()
+            && match &self.step {
+                FinishStep::Loading(_) => false,
+                FinishStep::Commit(draft) => draft.editing.is_some(),
+                FinishStep::Publish(draft) => draft.editing,
+            }
+    }
+
+    /// Applies one input. Work it asks for is returned, and the form is then
+    /// locked until [`Self::update`] brings the result.
+    pub(crate) fn input(&mut self, input: FinishInput) -> Option<FinishEffect> {
+        if self.busy.is_some() {
+            return None;
+        }
+        match &mut self.step {
+            FinishStep::Loading(_) => None,
+            FinishStep::Commit(draft) => {
+                let effect = commit_input(draft, input)?;
+                self.busy = Some("Committing… Commit hooks may take a while.");
+                self.error = None;
+                Some(effect)
+            }
+            FinishStep::Publish(draft) => {
+                let effect = publish_input(draft, input)?;
+                self.busy = Some("Pushing…");
+                self.error = None;
+                Some(effect)
+            }
+        }
+    }
+
+    /// Shows a result. Returns false when the form has nothing left to do.
+    pub(crate) fn update(&mut self, update: FinishUpdate) -> bool {
+        match update {
+            FinishUpdate::Files(result) => {
+                self.busy = None;
+                match *result {
+                    Ok(FinishFiles(preview)) => match &mut self.step {
+                        FinishStep::Commit(draft) => draft.refresh(preview),
+                        _ => self.step = FinishStep::Commit(Box::new(CommitDraft::new(preview))),
+                    },
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            FinishUpdate::Committed {
+                result: Ok(_),
+                then_publish,
+            } => {
+                self.busy = None;
+                self.step = FinishStep::Loading("Checking where to push…");
+                return then_publish;
+            }
+            FinishUpdate::Destination(result) => {
+                self.busy = None;
+                match *result {
+                    Ok(PublishTarget(preview)) => {
+                        self.step = FinishStep::Publish(Box::new(PublishDraft::new(preview)));
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            FinishUpdate::Published(Ok(_)) => return false,
+            FinishUpdate::Committed {
+                result: Err(error), ..
+            }
+            | FinishUpdate::Published(Err(error)) => {
+                self.busy = None;
+                self.error = Some(error);
+            }
+        }
+        true
+    }
+}
+
+fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEffect> {
+    match input {
+        FinishInput::Move(delta) => {
+            draft.cursor = draft
+                .cursor
+                .saturating_add_signed(isize::from(delta))
+                .min(draft.preview.files.len().saturating_sub(1));
+        }
+        FinishInput::Toggle if draft.picks_files() => {
+            if let Some(file) = draft.preview.files.get(draft.cursor) {
+                let included = draft.includes(file);
+                draft.choices.insert(file.path.clone(), !included);
+            }
+        }
+        FinishInput::Edit(field) => {
+            if field == FinishField::Branch {
+                draft.on_current = false;
+            }
+            draft.editing = Some(field);
+        }
+        FinishInput::SwitchBranch if draft.preview.branch.is_some() => {
+            draft.on_current = !draft.on_current;
+        }
+        FinishInput::Text(TextInput(edit)) => match draft.editing {
+            Some(FinishField::Message) => {
+                draft.message.edit(edit);
+            }
+            Some(FinishField::Branch) => {
+                draft.branch.edit(edit);
+            }
+            None => {}
+        },
+        FinishInput::EndEdit => draft.editing = None,
+        FinishInput::Commit(then_publish)
+            if draft.editing.is_none() && draft.problem().is_none() =>
+        {
+            return Some(FinishEffect::Commit {
+                request: draft.request(),
+                then_publish,
+            });
+        }
+        FinishInput::Commit(_)
+        | FinishInput::Publish
+        | FinishInput::Toggle
+        | FinishInput::SwitchBranch => {}
+    }
+    None
+}
+
+fn publish_input(draft: &mut PublishDraft, input: FinishInput) -> Option<FinishEffect> {
+    match input {
+        FinishInput::Edit(_) if draft.preview.pull_request.is_none() => draft.editing = true,
+        FinishInput::Text(TextInput(edit)) if draft.editing => {
+            draft.title.edit(edit);
+        }
+        FinishInput::EndEdit => draft.editing = false,
+        FinishInput::Publish if !draft.editing && draft.problem().is_none() => {
+            return Some(FinishEffect::Publish(draft.request()));
+        }
+        _ => {}
+    }
+    None
+}
+
+/// The transcript line for a commit.
+pub(crate) fn commit_text(receipt: &CommitReceipt) -> String {
+    format!(
+        "Committed {} file{} to {} · {}",
+        receipt.files,
+        if receipt.files == 1 { "" } else { "s" },
+        receipt.branch,
+        &receipt.commit[..receipt.commit.len().min(8)]
+    )
+}
+
+/// The transcript line for a push.
+pub(crate) fn publish_text(receipt: &PublishReceipt) -> String {
+    if receipt.created {
+        format!(
+            "Pushed {} and opened a draft pull request: {}",
+            receipt.branch, receipt.url
+        )
+    } else {
+        format!(
+            "Pushed {} to its open pull request: {}",
+            receipt.branch, receipt.url
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

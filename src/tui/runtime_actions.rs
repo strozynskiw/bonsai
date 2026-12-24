@@ -54,6 +54,7 @@ mod completion;
 mod composer;
 mod context;
 mod execution;
+mod finish;
 mod local_models;
 mod mcp;
 mod memory;
@@ -71,6 +72,7 @@ pub(super) use clipboard::paste_from_clipboard;
 use completion::{
     AppliedAction, CatalogAction, CatalogResources, failed_action, selection_for_session,
 };
+pub(in crate::tui) use finish::{open_finish, open_publish};
 pub(crate) use onboarding::open_first_run_step;
 pub(super) use permissions::open_permissions_manager;
 pub(in crate::tui) use providers::handle_providers_command;
@@ -221,6 +223,7 @@ async fn dispatch_all(
     let action = composer::dispatch(action, context).await?;
     let action = skills::dispatch(action, context).await?;
     let action = models::dispatch(action, context).await?;
+    let action = finish::dispatch(action, context).await?;
     let action = execution::dispatch(action, context).await?;
     let action = sessions::dispatch(action, context).await?;
     let action = memory::dispatch(action, context).await?;

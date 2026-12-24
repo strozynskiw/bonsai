@@ -606,6 +606,68 @@ async fn preview_shows_the_change_and_conflicts_without_landing() {
 }
 
 #[tokio::test]
+async fn finishing_commits_the_sessions_files_once_the_checkout_is_idle() {
+    use crate::finish::{CommitRequest, Destination, FinishError};
+    let f = PoolFixture::new(3).await;
+    for (key, value) in [
+        ("user.name", "Ada Example"),
+        ("user.email", "ada@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&f.repo, &["config", key, value]);
+    }
+    let (main, side) = (f.session().await, f.session().await);
+    f.resume(main).await.unwrap();
+    f.start(main).await;
+    f.resume(side).await.unwrap();
+    std::fs::write(f.repo.join("agent.txt"), "agent\n").unwrap();
+    std::fs::write(f.repo.join("tracked.txt"), "my own edit\n").unwrap();
+    f.storage
+        .record_session_file_changes(main, &["agent.txt".to_string()])
+        .await
+        .unwrap();
+
+    // Looking is fine while the agent works; committing waits for it.
+    let shown = f.pool.finish_preview(main, "Add agent file").await.unwrap();
+    let files: Vec<_> = shown
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.owned))
+        .collect();
+    assert_eq!(files, [("agent.txt", true), ("tracked.txt", false)]);
+    let mut request = CommitRequest {
+        revision: shown.revision,
+        files: vec!["agent.txt".into()],
+        message: shown.message,
+        destination: Destination::NewBranch(shown.suggested_branch),
+    };
+    assert!(matches!(
+        f.pool.finish(main, &request).await,
+        Err(PoolError::CheckoutBusy)
+    ));
+    // The other agent's worktree offers its own change, not these files.
+    let other = f.pool.finish_preview(side, "").await.unwrap();
+    assert_eq!(other.source, crate::finish::FinishSource::Worktree);
+    assert!(other.files.is_empty());
+
+    f.finish_all(&[main]).await;
+    let receipt = f.pool.finish(main, &request).await.unwrap();
+    assert_eq!(receipt.branch, "bonsai/add-agent-file");
+    git(&f.repo, &["cat-file", "-e", "HEAD:agent.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("tracked.txt")).unwrap(),
+        "my own edit\n"
+    );
+    // The same decision cannot be carried out twice.
+    request.destination = Destination::CurrentBranch;
+    assert!(matches!(
+        f.pool.finish(main, &request).await,
+        Err(PoolError::Finish(FinishError::Changed))
+    ));
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn keep_saves_a_worktree_as_a_branch() {
     let f = PoolFixture::new(3).await;
     let (main, side) = (f.session().await, f.session().await);

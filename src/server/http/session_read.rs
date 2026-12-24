@@ -101,20 +101,7 @@ pub(super) async fn mentions(context: SessionRequest, req: Request) -> Result<Re
     if q.len() > 256 || q.contains(char::is_control) {
         return Err(Failure(StatusCode::BAD_REQUEST, "invalid_search"));
     }
-    let project = api
-        .0
-        .storage
-        .api_workspace_summary(&api.0.root)
-        .await
-        .map_err(|_| Failure::internal())?
-        .ok_or_else(Failure::internal)?;
-    let trust =
-        crate::workspace_trust::WorkspaceTrustGate::load(api.0.storage.clone(), project.project_id)
-            .await
-            .map_err(|_| Failure::internal())?;
-    if trust.state() != crate::workspace_trust::WorkspaceTrust::Trusted {
-        return Err(Failure(StatusCode::FORBIDDEN, "workspace_untrusted"));
-    }
+    require_trust(api).await?;
     let root = crate::recovery::RecoveryWorkspace::session_execution_root(
         &api.0.storage,
         &api.0.pool.root,
@@ -129,6 +116,67 @@ pub(super) async fn mentions(context: SessionRequest, req: Request) -> Result<Re
         .await
         .map_err(|_| Failure(StatusCode::CONFLICT, "checkout_unavailable"))?;
     Ok(response(json!(result)))
+}
+
+/// `GET /sessions/{id}/finish`: the uncommitted files, a drafted message and
+/// where a commit would go. Names and line counts only, never content.
+pub(super) async fn finish_preview(context: SessionRequest) -> Result<Response> {
+    let api = &context.request.api;
+    // The list names other uncommitted work too, so one session's grant is
+    // not enough.
+    authorize(api, &context.request.id, "read", None).await?;
+    require_trust(api).await?;
+    let title = &context.summary.summary;
+    let preview = match api.0.pool.finish_preview(context.sid, title).await {
+        Ok(preview) => preview,
+        Err(PoolError::Failed(error)) => {
+            let detail = format!("{error:#}");
+            return Ok(error_with(
+                StatusCode::CONFLICT,
+                "finish_unavailable",
+                &crate::redact::redact(&detail),
+                &context.request.id.request,
+            ));
+        }
+        Err(error) => return Err(pool_failure(error)),
+    };
+    let mut value = serde_json::to_value(preview).map_err(|_| Failure::internal())?;
+    value["session_id"] = json!(context.sid.as_i64());
+    Ok(response(value))
+}
+
+/// `GET /sessions/{id}/publish`: where the session's branch would be pushed.
+/// Asks GitHub, and sends and changes nothing.
+pub(super) async fn publish_preview(context: SessionRequest) -> Result<Response> {
+    let api = &context.request.api;
+    let id = &context.request.id;
+    authorize(api, id, "read", None).await?;
+    require_trust(api).await?;
+    let preview = match api.0.pool.publish_preview(context.sid).await {
+        Ok(preview) => preview,
+        Err(error) => {
+            return session_mutations::finish_refusal(error, "publish_unavailable", &id.request);
+        }
+    };
+    let mut value = serde_json::to_value(preview).map_err(|_| Failure::internal())?;
+    value["session_id"] = json!(context.sid.as_i64());
+    Ok(response(value))
+}
+
+/// `GET /sessions/{id}/pull-request`: its state and checks, or null.
+pub(super) async fn pull_request(context: SessionRequest) -> Result<Response> {
+    let api = &context.request.api;
+    let id = &context.request.id;
+    authorize(api, id, "read", None).await?;
+    require_trust(api).await?;
+    match api.0.pool.pull_request(context.sid).await {
+        Ok(pull_request) => Ok(response(
+            json!({"session_id": context.sid.as_i64(), "pull_request": pull_request}),
+        )),
+        Err(error) => {
+            session_mutations::finish_refusal(error, "pull_request_unavailable", &id.request)
+        }
+    }
 }
 
 #[cfg(unix)]

@@ -740,6 +740,11 @@ fn handle_paste_event(
             ModalKind::Detail(DetailModal::CommandHelp) => {
                 app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
             }
+            ModalKind::Picker(PickerModal::Finish(form)) if form.editing() => {
+                form.input(crate::tui::finish::FinishInput::Text(
+                    crate::tui::finish::TextInput(Edit::Paste(text)),
+                ));
+            }
             ModalKind::Picker(PickerModal::SessionPicker(picker)) if picker.editing() => {
                 let edit = BrowserAction::Change(Edit::Paste(text));
                 app.reduce(AppAction::Picker(PickerAction::SessionBrowse(edit)));

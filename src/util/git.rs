@@ -1,7 +1,14 @@
-//! Shared configuration for Git subprocesses used for inspection.
+//! Shared Git subprocesses: inspection commands and the runners behind
+//! recovery and finishing.
 
+use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Construct an inspection command without optional index writes or common
 /// repository-configured helpers. Git clean filters are not disabled here.
@@ -25,6 +32,170 @@ pub(crate) fn async_inspection_command(root: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::from(inspection_command(root));
     command.kill_on_drop(true);
     command
+}
+
+pub(crate) async fn optional_git_stdout(
+    repository_path: &Path,
+    args: &[&str],
+) -> Result<Option<String>> {
+    let output = git_output(repository_path, args.iter().map(OsString::from), &[], None).await?;
+    if output.status.success() {
+        Ok(Some(trimmed_stdout(&output)?))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) async fn run_git_stdout(repository_path: &Path, args: &[&str]) -> Result<String> {
+    run_git_stdout_os(repository_path, args.iter().map(OsString::from), &[]).await
+}
+
+pub(crate) async fn run_git_stdout_os<I>(
+    repository_path: &Path,
+    args: I,
+    env: &[(&str, OsString)],
+) -> Result<String>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let output = git_output(repository_path, args, env, None).await?;
+    ensure_git_success(&output)?;
+    trimmed_stdout(&output)
+}
+
+pub(crate) async fn run_git<I>(
+    repository_path: &Path,
+    args: I,
+    env: &[(&str, OsString)],
+) -> Result<()>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let output = git_output(repository_path, args, env, None).await?;
+    ensure_git_success(&output)
+}
+
+pub(crate) async fn run_git_bytes<I>(
+    repository_path: &Path,
+    args: I,
+    env: &[(&str, OsString)],
+) -> Result<Vec<u8>>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let output = git_output(repository_path, args, env, None).await?;
+    ensure_git_success(&output)?;
+    Ok(output.stdout)
+}
+
+pub(crate) async fn run_git_with_input(
+    repository_path: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<()> {
+    let output = git_output(
+        repository_path,
+        args.iter().map(OsString::from),
+        &[],
+        Some(input),
+    )
+    .await?;
+    ensure_git_success(&output)
+}
+
+/// Runs Git with the usual deadline. A nonzero exit is not an error here.
+pub(crate) async fn git_output<I>(
+    repository_path: &Path,
+    args: I,
+    env: &[(&str, OsString)],
+    input: Option<&[u8]>,
+) -> Result<Output>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    git_output_within(GIT_TIMEOUT, repository_path, args, env, input).await
+}
+
+/// [`git_output`] for commands that may run hooks and need longer.
+pub(crate) async fn git_output_within<I>(
+    deadline: Duration,
+    repository_path: &Path,
+    args: I,
+    env: &[(&str, OsString)],
+    input: Option<&[u8]>,
+) -> Result<Output>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut command = tokio::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(repository_path)
+        .args(args)
+        .kill_on_drop(true)
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().context("Failed to start git")?;
+    if let Some(input) = input {
+        let mut stdin = child.stdin.take().context("Failed to open git stdin")?;
+        use tokio::io::AsyncWriteExt;
+        stdin
+            .write_all(input)
+            .await
+            .context("Failed to write to git")?;
+    }
+    tokio::time::timeout(deadline, child.wait_with_output())
+        .await
+        .context("Git operation timed out")?
+        .context("Failed to wait for git")
+}
+
+pub(crate) fn ensure_git_success(output: &Output) -> Result<()> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if stderr.is_empty() { stdout } else { stderr };
+    anyhow::bail!(
+        "Git exited with {}{}",
+        output.status,
+        if detail.is_empty() {
+            String::new()
+        } else {
+            format!(": {detail}")
+        }
+    )
+}
+
+pub(crate) fn trimmed_stdout(output: &Output) -> Result<String> {
+    let stdout = std::str::from_utf8(&output.stdout).context("Git returned non-UTF-8 output")?;
+    Ok(stdout.trim().to_string())
+}
+
+/// Writes an executable script that a test is about to run. Another process
+/// writes it: a file this one held open for writing could still be open in a
+/// child that a parallel test forks, and Linux refuses to run it ("Text file
+/// busy").
+#[cfg(all(test, unix))]
+pub(crate) fn write_test_script(path: &Path, script: &str) {
+    let source = path.with_extension("source");
+    std::fs::write(&source, script).unwrap();
+    let copied = Command::new("sh")
+        .args(["-c", "cp \"$1\" \"$2\" && chmod 755 \"$2\"", "sh"])
+        .args([&source, path])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_file(source).unwrap();
 }
 
 #[cfg(test)]

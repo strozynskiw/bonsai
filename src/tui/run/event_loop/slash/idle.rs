@@ -31,11 +31,11 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::AgentComposer => agent_composer(context),
         IdleAction::Autonomy => autonomy(context),
         IdleAction::Build => build(context),
-        IdleAction::Commit => commit(context),
         IdleAction::ContinuePlan => continue_plan(context),
         IdleAction::Ctx => ctx(context),
         IdleAction::Episodes => episodes(context),
         IdleAction::ExternalReview => external_review(context),
+        IdleAction::Finish => finish(context),
         IdleAction::Init => init(context),
         IdleAction::InitWithArgs => init_with_args(context),
         IdleAction::Mode => mode(context),
@@ -178,14 +178,11 @@ fn retry<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     })
 }
 
-/// Execute the registered commit command.
-fn commit<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+/// Open the form that commits finished work.
+fn finish<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let IdleContext {
-            app, tasks, deps, ..
-        } = context;
-
-        commit_changes(app, tasks, deps.agent.clone(), deps.sink.clone()).await;
+        let session = *context.persistence.current_session_id;
+        crate::tui::runtime_actions::open_finish(context.app, &context.deps, session);
     })
 }
 
@@ -209,14 +206,11 @@ fn init_with_args<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture
     })
 }
 
-/// Execute the registered pull request command.
+/// Show where this session's branch would be pushed, and ask.
 fn pull_request<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let IdleContext {
-            app, tasks, deps, ..
-        } = context;
-
-        create_pull_request(app, tasks, deps.agent.clone(), deps.sink.clone()).await;
+        let session = *context.persistence.current_session_id;
+        crate::tui::runtime_actions::open_publish(context.app, &context.deps, session);
     })
 }
 

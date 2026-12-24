@@ -45,6 +45,7 @@ class Element extends EventTarget {
   insertBefore(node, before) {
     node.remove();
     const index = this.children.indexOf(before);
+    if (before && index < 0) throw new Error('NotFoundError: insertBefore needs a child of this node');
     node.parentElement = this;
     this.children.splice(index < 0 ? this.children.length : index, 0, node);
   }
@@ -251,7 +252,7 @@ const state = { session, sessions: [], api: { fixReview: async (id, comments) =>
   sent.push(id);
   return {run_id:'review-8'};
 } } };
-const dom = { review: root, plan: new Element(), library: new Element(), planSection: new Element() };
+const dom = { review: root, pullRequest: new Element(), plan: new Element(), library: new Element(), planSection: new Element() };
 let resume;
 globalThis.matchMedia = () => new EventTarget();
 const waiting = [];
@@ -1182,7 +1183,7 @@ console.log('Run-specific reports, edit links, and session-wide navigation passe
   assert.ok(find('Conflicts with the checkout'));
   click('Recheck merge');
   await finishCheck(['b']);
-  assert.ok(find('Merge').disabled, 'a different file blocks the merge only');
+  assert.ok(find('Apply without commit').disabled, 'a different file blocks the merge only');
   click('Accept fix');
   pending.shift().reject(new Error('offline'));
   await Promise.resolve();
@@ -1204,6 +1205,36 @@ console.log('Run-specific reports, edit links, and session-wide navigation passe
   assert.equal(pending.length, 0);
 }
 console.log('Worktree conflict checks and recovery passed');
+
+// The last run's checks stay on screen through committing and the push step.
+{
+  const settle = () => new Promise(resolve => setTimeout(resolve));
+  const work = {id:89, state:'idle', items:[
+    {kind:'tool', key:'edit', diff:file('a','new')},
+    {kind:'completion', key:'done', report:{status:'completed', verification:{status:'passed', checks:[{status:'passed', command:'test a'}]}}},
+  ]};
+  const rerender = () => finishing.render(work, 'Finishing', {id:89});
+  const list = {source:'checkout', revision:'r', branch:'main', files:[{path:'a',added:1,removed:0,kind:'modified',owned:true}],
+    message:'fix: a', suggested_branch:'fix/a', blocked:null, builds_on:[]};
+  const finishing = new ReviewView(root, { rerender, finish: {
+    load: async () => list,
+    commit: async () => ({commit:'0123456789ab', branch:'fix/a', files:1}),
+    destination: async () => ({revision:'p', branch:'fix/a', remote:'origin', url:'https://example.com/x.git', repository:'ada/x', base:'main',
+      commits:['fix: a'], commit_count:1, pull_request:null, title:'fix: a', body:'', blocked:null}),
+    publish: async () => assert.fail('nothing was confirmed'),
+  } });
+  const checks = () => root.all().filter(node => node.className === 'merge-verification').length;
+  finishing.open(89);
+  rerender();
+  await settle();
+  assert.equal(checks(), 1);
+  click('Commit and open PR…');
+  await settle();
+  await settle();
+  assert.ok(find('Push and open draft PR'));
+  assert.equal(checks(), 1);
+}
+console.log('Checks beside commit and push passed');
 
 // Use a fresh page for the leave guard. Earlier scenarios intentionally
 // leave editors open in other sessions.

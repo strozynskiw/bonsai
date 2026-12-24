@@ -73,6 +73,10 @@ export function buildCommands(ctx, act) {
   if (s && !s.readOnly && !s.running && act.compact) {
     commands.push({ id: 'compact', group: 'Run', label: 'Compact now', detail: 'shorten older messages', keywords: 'context ctx summarize shrink tokens', run: act.compact });
   }
+  // The commit form in Review, never a message to the model.
+  if (s && !s.running && act.finish) {
+    commands.push({ id: 'finish', group: 'Run', label: 'Commit changes…', detail: '/commit', keywords: 'finish git commit branch save ship', run: act.finish });
+  }
   // A finished worktree agent's changes: offered only once it is idle.
   if (s && !s.readOnly && !s.running && s.worktree && act.land) {
     commands.push(
@@ -404,6 +408,8 @@ const shortcuts = [
   ['context', 'context'],
   ['compact', 'compact'],
   ['goal', 'goal-', 'Manage goal'],
+  ['commit', 'finish'],
+  ['finish', 'finish'],
   ['plan', 'plan-open'],
   ['review', 'review'],
   ['mode', 'mode-', 'Choose agent mode'],

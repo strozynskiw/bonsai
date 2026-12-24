@@ -1,0 +1,277 @@
+//! Git and GitHub work behind the `/finish` form.
+
+use super::*;
+use crate::finish::{FinishError, FinishPreview, Publisher};
+use crate::recovery::{RecoveryWorkspace, WorktreeAfter};
+use crate::storage::{RecoveryPoint, SessionId};
+use crate::tui::event::{EffectAction, ModalAction, ModalEvent, PickerModal};
+use crate::tui::finish::{
+    CommitDone, FinishEffect, FinishFiles, FinishForm, FinishInput, FinishUpdate, PublishDone,
+    PublishTarget,
+};
+use crate::tui::transcript::TranscriptItem;
+
+/// What the background work needs, detached from the event loop.
+#[derive(Clone)]
+struct Work {
+    storage: Storage,
+    /// Where this session's files are: the checkout or its own copy.
+    root: std::path::PathBuf,
+    /// The project the session belongs to.
+    project: std::path::PathBuf,
+    session: SessionId,
+    request_id: u64,
+    sender: mpsc::UnboundedSender<RuntimeEvent>,
+}
+
+impl Work {
+    fn send(&self, update: FinishUpdate) {
+        let _ = self.sender.send(RuntimeEvent::Modal(ModalEvent::Finish {
+            request_id: self.request_id,
+            update,
+        }));
+    }
+
+    async fn point(&self) -> anyhow::Result<Option<RecoveryPoint>> {
+        RecoveryWorkspace::session_point(&self.storage, &self.project, self.session).await
+    }
+
+    async fn files(
+        &self,
+        mut owned: std::collections::BTreeSet<String>,
+    ) -> anyhow::Result<FinishPreview> {
+        let title = self
+            .storage
+            .session_summary(self.session)
+            .await?
+            .map(|summary| summary.summary)
+            .unwrap_or_default();
+        if let Some(point) = self.point().await? {
+            return crate::recovery::preview_worktree(&self.storage, &point.id, &title).await;
+        }
+        owned.extend(self.storage.session_changed_paths(self.session).await?);
+        crate::finish::preview(self.storage.home_dir(), &self.root, &owned, &title).await
+    }
+
+    async fn commit(
+        &self,
+        request: &crate::finish::CommitRequest,
+    ) -> Result<crate::finish::CommitReceipt, FinishError> {
+        let receipt = match self.point().await? {
+            Some(point) => {
+                crate::recovery::commit_worktree(
+                    &self.storage,
+                    &point.id,
+                    request,
+                    WorktreeAfter::KeepWorking,
+                )
+                .await?
+            }
+            None => crate::finish::commit(self.storage.home_dir(), &self.root, request).await?,
+        };
+        // The commit is made; losing this record only costs a shortcut later.
+        if let Err(error) = self
+            .storage
+            .record_session_commit(self.session, &receipt.branch, &receipt.commit)
+            .await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "commit not linked to its session");
+        }
+        Ok(receipt)
+    }
+
+    /// The branch this session committed to, else the one checked out.
+    async fn branch(&self) -> anyhow::Result<String> {
+        if let Some(saved) = self.storage.session_branch(self.session).await? {
+            return Ok(saved.branch);
+        }
+        crate::util::git::optional_git_stdout(
+            &self.root,
+            &["symbolic-ref", "--short", "-q", "HEAD"],
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Commit this work first with /finish."))
+    }
+
+    async fn destination(&self) {
+        let result = async {
+            let branch = self.branch().await?;
+            Ok(Publisher::new(&self.root).preview(&branch).await?)
+        }
+        .await
+        .map(PublishTarget)
+        .map_err(|error: anyhow::Error| reason(&error));
+        self.send(FinishUpdate::Destination(Box::new(result)));
+    }
+}
+
+/// An error as it may be shown.
+fn reason(error: &anyhow::Error) -> String {
+    crate::redact::redact(&format!("{error:#}")).into_owned()
+}
+
+fn work(deps: &RuntimeActionDeps, session: SessionId, request_id: u64) -> Work {
+    Work {
+        storage: deps.storage.clone(),
+        root: deps.project_root.clone(),
+        project: deps.session_project_root.clone(),
+        session,
+        request_id,
+        sender: deps.runtime_sender.clone(),
+    }
+}
+
+fn open(app: &mut AppState, what: &'static str) -> u64 {
+    let request_id = app.next_local_model_wizard_request_id();
+    let checks = app.checks_label();
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        PickerModal::Finish(Box::new(FinishForm::loading(request_id, checks, what))),
+    ))));
+    request_id
+}
+
+/// Paths this session changed that may not be saved yet.
+fn unsaved_paths(app: &AppState) -> std::collections::BTreeSet<String> {
+    let items: Vec<_> = app
+        .transcript
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                TranscriptItem::ToolActivity(_)
+                    | TranscriptItem::ExecutionGroup(_)
+                    | TranscriptItem::CompletionReport(_)
+            )
+        })
+        .map(crate::protocol::TranscriptItem::from)
+        .collect();
+    crate::finish::changed_paths(&items)
+}
+
+/// `/finish`: opens the form and lists what can be committed.
+pub(in crate::tui) fn open_finish(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    session: SessionId,
+) {
+    let owned = unsaved_paths(app);
+    let request_id = open(app, "Checking for uncommitted files…");
+    let work = work(deps, session, request_id);
+    spawn_panicked(async move {
+        let result = work.files(owned).await.map(FinishFiles);
+        work.send(FinishUpdate::Files(Box::new(
+            result.map_err(|error| reason(&error)),
+        )));
+    });
+}
+
+/// `/pr`: shows where the session's branch would be pushed.
+pub(in crate::tui) fn open_publish(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    session: SessionId,
+) {
+    let request_id = open(app, "Checking where to push…");
+    let work = work(deps, session, request_id);
+    spawn_panicked(async move { work.destination().await });
+}
+
+pub(super) async fn dispatch(
+    action: AppAction,
+    context: &mut ActionContext<'_, '_>,
+) -> ControlFlow<(), AppAction> {
+    let AppAction::Effect(EffectAction::Finish(input)) = action else {
+        return ControlFlow::Continue(action);
+    };
+    let session = *context.state.current_session_id;
+    apply(context.app, &context.deps, session, input).await;
+    ControlFlow::Break(())
+}
+
+async fn apply(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    session: SessionId,
+    input: FinishInput,
+) {
+    let owned = unsaved_paths(app);
+    let busy = app.task_state.is_busy();
+    let Some(ModalKind::Picker(PickerModal::Finish(form))) = &mut app.modal else {
+        return;
+    };
+    let Some(effect) = form.input(input) else {
+        return;
+    };
+    // Held until the work is done, so no run can start on moving files.
+    let agent = match deps.agent.clone().try_lock_owned() {
+        Ok(agent) if !busy => agent,
+        _ => return refuse(form, "Wait for the agent to finish."),
+    };
+    // Hooks are the repository's own programs.
+    if agent.workspace_trust() != crate::workspace_trust::WorkspaceTrust::Trusted {
+        return refuse(
+            form,
+            "Trust this project first: committing runs its Git hooks.",
+        );
+    }
+    if deps.project_root != deps.session_project_root && !agent.rewind_is_idle().await {
+        return refuse(form, "Finish or stop background work in this copy first.");
+    }
+    let request_id = form.request_id;
+    let work = work(deps, session, request_id);
+    spawn_panicked(async move {
+        let _agent = agent;
+        match effect {
+            FinishEffect::Commit {
+                request,
+                then_publish,
+            } => {
+                let result = work.commit(&request).await;
+                let moved = matches!(result, Err(FinishError::Changed));
+                let done = result.is_ok();
+                work.send(FinishUpdate::Committed {
+                    result: result
+                        .map(CommitDone)
+                        .map_err(|error| reason(&error.into())),
+                    then_publish,
+                });
+                if done && then_publish {
+                    work.destination().await;
+                } else if moved && let Ok(files) = work.files(owned).await {
+                    // Show what is there now, under the reason.
+                    work.send(FinishUpdate::Files(Box::new(Ok(FinishFiles(files)))));
+                }
+            }
+            FinishEffect::Publish(request) => {
+                let result = Publisher::new(&work.root).publish(&request).await;
+                if let Ok(receipt) = &result
+                    && let Err(error) = work
+                        .storage
+                        .record_session_pull_request(
+                            work.session,
+                            &receipt.branch,
+                            &receipt.commit,
+                            &receipt.url,
+                        )
+                        .await
+                {
+                    tracing::warn!(error = %format!("{error:#}"), "pull request not linked to its session");
+                }
+                let moved = matches!(result, Err(FinishError::Changed));
+                work.send(FinishUpdate::Published(
+                    result
+                        .map(PublishDone)
+                        .map_err(|error| reason(&error.into())),
+                ));
+                if moved {
+                    work.destination().await;
+                }
+            }
+        }
+    });
+}
+
+fn refuse(form: &mut FinishForm, why: &str) {
+    form.busy = None;
+    form.error = Some(why.to_string());
+}

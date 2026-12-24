@@ -85,6 +85,18 @@ function fixture() {
   assert.match(calls[1][1], /conflict/);
 }
 
+// A commit unloads the session even when Git refuses it, and the reason reaches the form.
+{
+  const { calls, state, commitWorktree } = fixture();
+  state.api.commit = async () => ({ commit: 'c0ffee' });
+  assert.deepEqual(await commitWorktree(1, {}), { commit: 'c0ffee' });
+  assert.deepEqual(calls.map(([name]) => name), ['detach', 'refresh', 'select']);
+  calls.length = 0;
+  state.api.commit = async () => { throw new Error('hook'); };
+  await assert.rejects(commitWorktree(1, {}), /hook/);
+  assert.deepEqual(calls.map(([name]) => name), ['detach', 'refresh', 'select']);
+}
+
 // Switching sessions while the merge is in flight must win over reattachment.
 {
   const { calls, state, landWorktree } = fixture();

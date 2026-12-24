@@ -2,7 +2,9 @@
 use super::*;
 use crate::agent::WaitReason;
 use crate::tui::event::UiError;
-use crate::tui::event::{CommandEvent, ModalEvent, RunEvent, UpdateEvent, WorkspaceEvent};
+use crate::tui::event::{
+    CommandEvent, CoreAction, ModalEvent, RunEvent, UpdateEvent, WorkspaceEvent,
+};
 
 type RunResult = Result<AgentRunOutcome, UiError>;
 
@@ -91,8 +93,60 @@ impl AppState {
         }
     }
 
+    /// What the last run's checks came to, for the `/finish` header.
+    pub(in crate::tui) fn checks_label(&self) -> String {
+        let summary = self.transcript.iter().rev().find_map(|item| {
+            let TranscriptItem::CompletionReport(report) = item else {
+                return None;
+            };
+            report
+                .verification
+                .as_ref()
+                .zip(report.verification_evidence.as_ref())
+                .map(|(run, evidence)| check_summary(run, evidence.freshness))
+        });
+        let summary = summary.unwrap_or("Checks not run");
+        summary
+            .split(" · ")
+            .next()
+            .unwrap_or(summary)
+            .trim_end_matches('.')
+            .to_lowercase()
+    }
+
+    /// Reports a commit or push even when its form is gone.
+    fn apply_finish_update(&mut self, request_id: u64, update: crate::tui::finish::FinishUpdate) {
+        use crate::tui::event::PickerModal;
+        use crate::tui::finish::{FinishUpdate, commit_text, publish_text};
+        let message = match &update {
+            FinishUpdate::Committed {
+                result: Ok(done), ..
+            } => Some(commit_text(&done.0)),
+            FinishUpdate::Published(Ok(done)) => Some(publish_text(&done.0)),
+            _ => None,
+        };
+        let open = match &mut self.modal {
+            Some(ModalKind::Picker(PickerModal::Finish(form))) if form.request_id == request_id => {
+                Some(form.update(update))
+            }
+            _ => None,
+        };
+        if open == Some(false) {
+            self.reduce(AppAction::Modal(ModalAction::CloseModal));
+        }
+        if let Some(text) = message {
+            self.reduce(AppAction::Core(CoreAction::CommandOutput {
+                kind: CommandOutputKind::Status,
+                text,
+            }));
+        }
+    }
+
     fn apply_modal_event(&mut self, event: ModalEvent) {
         match event {
+            ModalEvent::Finish { request_id, update } => {
+                self.apply_finish_update(request_id, update)
+            }
             ModalEvent::WizardFetchFinished { request_id, result } => {
                 self.apply_wizard_fetch(request_id, result)
             }

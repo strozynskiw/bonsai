@@ -1340,17 +1340,39 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
-        name: "/commit",
-        description: "Commit pending changes",
+        name: "/finish",
+        description: "Commit finished work, and open a pull request if you want",
         usage_hint: None,
         surface: tui_only_no_args(
-            "/commit is a TUI command — type /commit inside the bonsai TUI to create a git commit.",
+            "/finish is a TUI command — type /finish inside the bonsai TUI to commit finished work.",
         ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
-            action: IdleAction::Commit,
-            work: IdleWork::Model,
+            action: IdleAction::Finish,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/commit",
+        description: "Same as /finish",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/commit is a TUI command — type /commit inside the bonsai TUI to commit finished work.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            action: IdleAction::Finish,
+            work: IdleWork::Local,
         }],
         busy_read: None,
         busy_immediate: None,
@@ -1363,16 +1385,16 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/pr",
-        description: "Create or update a pull request",
+        description: "Push this chat's branch and open a draft pull request",
         usage_hint: None,
         surface: tui_only_no_args(
-            "/pr is a TUI command — type /pr inside the bonsai TUI to create or update a pull request.",
+            "/pr is a TUI command — type /pr inside the bonsai TUI to push a branch and open a draft pull request.",
         ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
             action: IdleAction::PullRequest,
-            work: IdleWork::Model,
+            work: IdleWork::Local,
         }],
         busy_read: None,
         busy_immediate: None,
@@ -1789,7 +1811,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 72);
+        assert_eq!(COMMANDS.len(), 73);
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

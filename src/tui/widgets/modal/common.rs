@@ -261,6 +261,11 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows = review_scope_rows(area, *cursor);
             ModalFootprint::Prompt.area(area, Some(rows))
         }
+        PickerModal::Finish(form) => {
+            let width = decision_inner_width(area);
+            let (header, body, footer) = super::finish::finish_layout(form, width);
+            ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
+        }
         PickerModal::RewindPicker {
             checkpoints,
             cursor,
@@ -525,6 +530,10 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
         }
         PickerModal::ReviewScopePicker { cursor } => {
             let layout = review_scope_layout(*cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        PickerModal::Finish(form) => {
+            let layout = super::finish::finish_layout(form, decision_inner_width(modal));
             Some(decision_max_scroll(modal, layout))
         }
         PickerModal::RewindPicker {

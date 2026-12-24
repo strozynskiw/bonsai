@@ -1,0 +1,131 @@
+//! Committing over HTTP: who may, what is refused, and safe retries.
+use super::*;
+use crate::workspace_trust::WorkspaceTrust;
+
+fn git(root: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+    let response = request.send().await.unwrap();
+    (response.status(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
+    let h = HttpFixture::new().await;
+    let path = format!("/sessions/{}/finish", h.f.id);
+    let (status, body) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "workspace_untrusted");
+    h.f.factory
+        .runtime
+        .trust
+        .set_state(WorkspaceTrust::Trusted)
+        .await
+        .unwrap();
+
+    // Outside Git there is a reason, not a list.
+    let (status, body) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "finish_unavailable");
+
+    let root = h.f.db.project_path();
+    git(root, &["init", "--quiet", "--initial-branch=main"]);
+    for (key, value) in [
+        ("user.name", "Ada Example"),
+        ("user.email", "ada@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+    // This fixture keeps its bonsai home inside the project.
+    std::fs::write(root.join(".gitignore"), "*\n!*.md\n").unwrap();
+    git(root, &["add", "--force", ".gitignore"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    std::fs::write(root.join("notes.md"), "notes\n").unwrap();
+    std::fs::write(root.join("mine.md"), "mine\n").unwrap();
+
+    // One session's grant covers neither the other files nor a commit.
+    let narrow = h
+        .token(&["read", "control"], vec![h.f.id.as_i64()], 3600)
+        .await;
+    let url = format!("{}{path}", h.url);
+    let (status, _) = answer(h.client.get(&url).bearer_auth(&narrow)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let request = |shown: &Value, id: &str| {
+        json!({"request_id":id,"revision":shown["revision"],"files":["notes.md"],
+            "message":"docs: add notes","branch":"docs/notes"})
+    };
+    let (status, shown) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown["files"].as_array().unwrap().len(), 2);
+    let denied = h
+        .client
+        .post(&url)
+        .bearer_auth(&narrow)
+        .json(&request(&shown, "narrow"));
+    assert_eq!(answer(denied).await.0, StatusCode::FORBIDDEN);
+
+    // A checkout that moved, and a request that cannot work, commit nothing.
+    std::fs::write(root.join("mine.md"), "changed\n").unwrap();
+    let (status, body) = answer(h.post(&path, request(&shown, "stale"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "changes_moved");
+    let (_, shown) = answer(h.get(&path)).await;
+    let mut taken = request(&shown, "taken");
+    taken["branch"] = json!("main");
+    let (status, body) = answer(h.post(&path, taken)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_finish");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already exists")
+    );
+    assert_eq!(git(root, &["rev-list", "--count", "--all"]).trim(), "1");
+
+    // A lost response is retried without a second commit.
+    let (status, receipt) = answer(h.post(&path, request(&shown, "commit"))).await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["branch"], "docs/notes");
+    let again = answer(h.post(&path, request(&shown, "commit"))).await;
+    assert_eq!(again, (StatusCode::OK, receipt));
+    assert_eq!(git(root, &["rev-list", "--count", "--all"]).trim(), "2");
+    assert_eq!(git(root, &["status", "--porcelain"]), "?? mine.md\n");
+
+    // The branch is known to the chat, and without a remote there is nowhere
+    // to push it.
+    let publish = format!("/sessions/{}/publish", h.f.id);
+    let (status, body) = answer(h.get(&publish)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_finish");
+    let yes = json!({"request_id":"push","revision":"unseen","branch":"docs/notes","title":"docs: add notes"});
+    let narrow_push = h
+        .client
+        .post(format!("{}{publish}", h.url))
+        .bearer_auth(&narrow)
+        .json(&yes);
+    assert_eq!(answer(narrow_push).await.0, StatusCode::FORBIDDEN);
+    let mut other = yes.clone();
+    other["branch"] = json!("main");
+    let (status, body) = answer(h.post(&publish, other)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "changes_moved");
+    let (status, body) = answer(h.get(&format!("/sessions/{}/pull-request", h.f.id))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["pull_request"], Value::Null);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}

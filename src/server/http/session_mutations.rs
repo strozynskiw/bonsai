@@ -509,6 +509,110 @@ pub(super) async fn respond(context: SessionRequest, req: Request) -> Result<Res
     Ok(response(result))
 }
 
+/// `POST /sessions/{id}/finish`: one commit of exactly the files the user chose.
+pub(super) async fn finish_commit(context: SessionRequest, req: Request) -> Result<Response> {
+    use crate::finish::{CommitRequest, Destination};
+    let lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    // A commit can hold any file in the checkout, not just this session's.
+    authorize(api, id, "control", None).await?;
+    let input: FinishMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let content =
+        serde_json::to_string(&(&input.revision, &input.files, &input.message, &input.branch))
+            .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(api, "finish", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    require_trust(api).await?;
+    admit(api, id, "finish", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", None).await?;
+    // Hooks can run for minutes. The pool allows one commit at a time, so
+    // other agents' requests need not wait behind this one.
+    drop(lock);
+    let commit = CommitRequest {
+        revision: input.revision,
+        files: input.files,
+        message: input.message,
+        destination: input
+            .branch
+            .map_or(Destination::CurrentBranch, Destination::NewBranch),
+    };
+    let receipt = match api.0.pool.finish(sid, &commit).await {
+        Ok(receipt) => receipt,
+        Err(error) => return finish_refusal(error, "finish_failed", &id.request),
+    };
+    let mut result = serde_json::to_value(receipt).map_err(|_| Failure::internal())?;
+    result["session_id"] = json!(session);
+    finish(api, "finish", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+/// `POST /sessions/{id}/publish`: the only request that sends anything to a
+/// remote. It carries the revision of the destination the user was shown.
+pub(super) async fn publish(context: SessionRequest, req: Request) -> Result<Response> {
+    let lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    // The branch can hold more than this session's commits.
+    authorize(api, id, "control", None).await?;
+    let input: PublishMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let content =
+        serde_json::to_string(&(&input.revision, &input.branch, &input.title, &input.body))
+            .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(api, "publish", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    require_trust(api).await?;
+    admit(api, id, "publish", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", None).await?;
+    // Pre-push hooks and the network can take minutes.
+    drop(lock);
+    let request = crate::finish::PublishRequest {
+        revision: input.revision,
+        branch: input.branch,
+        title: input.title,
+        body: input.body,
+    };
+    let receipt = match api.0.pool.publish(sid, &request).await {
+        Ok(receipt) => receipt,
+        Err(error) => return finish_refusal(error, "publish_failed", &id.request),
+    };
+    let mut result = serde_json::to_value(receipt).map_err(|_| Failure::internal())?;
+    result["session_id"] = json!(session);
+    finish(api, "publish", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+/// What Git, a hook, GitHub or the check said is the answer.
+pub(super) fn finish_refusal(
+    error: PoolError,
+    failed: &'static str,
+    request: &str,
+) -> Result<Response> {
+    use crate::finish::FinishError;
+    let (status, code, detail) = match error {
+        PoolError::Finish(FinishError::Changed) => {
+            return Err(Failure(StatusCode::CONFLICT, "changes_moved"));
+        }
+        PoolError::Finish(FinishError::Invalid(reason)) => {
+            (StatusCode::BAD_REQUEST, "invalid_finish", reason)
+        }
+        PoolError::Finish(FinishError::Git(error)) | PoolError::Failed(error) => {
+            (StatusCode::CONFLICT, failed, format!("{error:#}"))
+        }
+        error => return Err(pool_failure(error)),
+    };
+    let reason = crate::redact::redact(&detail);
+    Ok(error_with(status, code, &reason, request))
+}
+
 pub(super) async fn land_worktree(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Control).await?;
     let api = &context.request.api;

@@ -4,6 +4,7 @@
 import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
+import { FinishPanel } from './finish.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
 /** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, accepted?: boolean, replyTo?: string}} Comment */
@@ -346,11 +347,12 @@ export class ReviewView {
   #unsaved = new Set();
   #position;
   #selectedRun;
+  #toFinish = false;
   #report;
 
   /**
    * @param {HTMLElement} root
-   * @param {{flashHint?: (text:string) => void, send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   * @param {{flashHint?: (text:string) => void, send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, finish?: {load: (id: number) => Promise<any>, commit: (id: number, request: object) => Promise<any>, destination?: (id: number) => Promise<any>, publish?: (id: number, request: object) => Promise<any>, pullRequests?: import('./finish.js').PullRequests}, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -366,6 +368,9 @@ export class ReviewView {
     /** @type {{sig: string, preview: any, error: string, checking: boolean}|null} */
     this.worktree = null;
     this.landing = false;
+    /** Whether More is open, once the user chose. @type {boolean|null} */
+    this.showMore = null;
+    this.finish = actions.finish && new FinishPanel({ ...actions.finish, rerender: () => this.actions.rerender() });
   }
 
   // Chat decisions and Review share one in-memory copy, including when
@@ -422,10 +427,19 @@ export class ReviewView {
     this.selectedId = null;
     this.lastRequest = null;
     this.pane = 'diff';
+    this.#toFinish = false;
+    this.showMore = null;
     this.comparisons = new WeakMap();
     this.key = '';
     // Fetch again on open: the checkout may have moved since the last look.
     if (this.worktree) this.worktree.sig = '';
+    this.finish?.refresh(sessionId);
+  }
+
+  /** Moves to the commit form once its files are listed. */
+  showFinish() {
+    this.pane = 'side';
+    this.#toFinish = true;
   }
 
   /**
@@ -491,6 +505,12 @@ export class ReviewView {
       this.key = '';
     }
     this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
+    this.finishing = !!this.finish && !!summary;
+    if (this.#toFinish && !(this.finishing && this.finish.loading(session.id))) {
+      this.#toFinish = false;
+      if (this.finishing) this.focusTarget = 'finish:message';
+    }
+    if (this.finishing) this.finish.sync(session.id, JSON.stringify([this.idle, summary.worktree?.id, [...edits.values()].map(f => f.edits.length)]));
     const key = JSON.stringify([
       title, this.split, this.wide?.matches, session.offset, session.paging,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
@@ -502,6 +522,7 @@ export class ReviewView {
       this.current.busy,
       this.locked,
       inWorktree && [this.worktree.checking, this.worktree.preview?.merge, this.worktree.preview?.omitted, this.worktree.error, this.idle, this.landing],
+      this.finishing && [this.idle, ...this.finish.key(session.id)],
     ]);
     // A snapshot can reuse keys and line counts with new line objects.
     const selected = files.get(this.path);
@@ -584,6 +605,7 @@ export class ReviewView {
   async #checkMerge(sig, comment) {
     const request = { sig, preview: this.worktree?.preview ?? null, error: '', checking: true };
     this.worktree = request;
+    this.finish?.refresh(this.sessionId);
     try {
       request.preview = await this.actions.preview(this.sessionId);
     } catch (e) {
@@ -831,7 +853,7 @@ export class ReviewView {
       head.append(review);
     }
     const panels = el('div', 'review-panels');
-    for (const [name, label] of [['files', 'Files'], ['diff', 'Diff'], ['side', inWorktree ? 'Comments & merge' : 'Comments & report']]) {
+    for (const [name, label] of [['files', 'Files'], ['diff', 'Diff'], ['side', this.finishing ? 'Comments & finish' : inWorktree ? 'Comments & merge' : 'Comments & report']]) {
       const button = textButton(label, () => this.#showPane(name));
       button.dataset.paneName = name;
       button.dataset.reviewFocus = name;
@@ -1561,7 +1583,7 @@ export class ReviewView {
     return check;
   }
 
-  /** Worktree status and Merge / Keep branch / Discard (SPEC §5.3, G13). */
+  /** Worktree status and the ways to land it without a commit (SPEC §5.3, G13). */
   #landingPanel(state) {
     const section = el('section', 'review-landing');
     section.append(el('h2', 'label', 'Worktree'));
@@ -1578,8 +1600,8 @@ export class ReviewView {
       section.append(list);
     }
     const row = el('div', 'land-actions');
-    for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
-      const button = actionButton(label, () => this.#land(action), action === 'merge' ? 'button primary' : 'button');
+    for (const [action, label] of /** @type {const} */ ([['merge', 'Apply without commit'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
+      const button = actionButton(label, () => this.#land(action), action === 'merge' && !this.finishing ? 'button primary' : 'button');
       button.disabled = this.locked || state[action].disabled;
       button.title = this.locked ? 'Changes unavailable in this session' : state[action].title;
       row.append(button);
@@ -1590,8 +1612,17 @@ export class ReviewView {
 
   #side(landing) {
     const aside = el('aside', 'review-side');
-    const landingPanel = landing && this.#landingPanel(landing);
+    const worktree = landing && this.#landingPanel(landing);
+    const landingPanel = this.finishing ? this.finish.render(this.sessionId, { idle: this.idle && !this.locked }) : worktree;
     if (landingPanel) aside.append(landingPanel);
+    if (worktree && this.finishing) {
+      const more = el('details', 'finish-more');
+      more.open = this.showMore ?? this.finish.stuck(this.sessionId);
+      const summary = el('summary', '', 'More');
+      summary.addEventListener('click', () => { this.showMore = !more.open; });
+      more.append(summary, worktree);
+      aside.append(more);
+    }
     const comments = el('section');
     comments.append(el('h2', 'label', 'Comments'));
     const entries = this.entries();
@@ -1633,7 +1664,9 @@ export class ReviewView {
       if (verification && landingPanel) {
         const evidence = el('div', 'merge-verification');
         evidence.append(el('span', 'meta', this.#selectedRun ? 'Selected run' : 'Last run'), verification);
-        landingPanel.insertBefore(evidence, landingPanel.querySelector('.land-actions'));
+        const actions = landingPanel.querySelector('.land-actions');
+        if (actions) actions.parentElement.insertBefore(evidence, actions);
+        else landingPanel.append(evidence);
       } else if (verification && !node.contains(verification)) node.append(verification);
       section.append(node, el('p', 'meta fine', 'Recorded by bonsai.'));
       if (this.actions.chat) section.append(textButton('View in chat', () => this.actions.chat(result.key)));

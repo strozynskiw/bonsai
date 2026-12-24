@@ -24,10 +24,17 @@
     "queue_cancel": {"request_id":"remove-start","queue_id":"start-1"},
     "queue_release": {"request_id":"confirm-start","queue_id":"start-1","max_autonomy":"balanced"},
     "answer": {"request_id": "request-3", "run_id": "run-1", "answer": {"kind": "permission", "decision": "deny"}},
+    "finish": {"request_id":"finish-1","revision":"5d41402abc4b2a76b9719d911017c592","files":["src/parser.rs"],"message":"fix: validate parser input","branch":"fix/parser-input"},
+    "publish": {"request_id":"publish-1","revision":"7d793037a0760186574b0282f2f435e7","branch":"fix/parser-input","title":"fix: validate parser input","body":"Rejects empty input."},
     "save_plan": {"request_id": "request-4", "revision": 1},
     "plan_comment": {"request_id":"request-5","comment":{"intent":"revise","text":"Explain the input validation","selection":{"revision":1,"target":{"kind":"title"},"start":0,"end":10,"quote":"Parser fix"}}}
   },
   "checkpoints": {"session_id":7,"revision":"runtime-1:42","ready":true,"reason":null,"checkpoints":[{"id":1,"prompt":"Fix the parser","transcript_position":0,"code_state":"check_on_restore"}]},
+  "finish_preview": {"session_id":7,"source":"checkout","builds_on":[],"revision":"5d41402abc4b2a76b9719d911017c592","branch":"main","files":[{"path":"src/parser.rs","added":4,"removed":1,"kind":"modified","owned":true}],"message":"fix: validate parser input","suggested_branch":"fix/parser-input","blocked":null},
+  "finish": {"session_id":7,"commit":"0123456789abcdef0123456789abcdef01234567","branch":"fix/parser-input","files":1},
+  "publish_preview": {"session_id":7,"revision":"7d793037a0760186574b0282f2f435e7","branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","remote":"origin","url":"https://github.com/ada/project.git","repository":"ada/project","base":"main","commits":["fix: validate parser input"],"commit_count":1,"pull_request":null,"title":"fix: validate parser input","body":"Rejects empty input.","blocked":null},
+  "publish": {"session_id":7,"branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","url":"https://github.com/ada/project/pull/12","created":true},
+  "pull_request": {"session_id":7,"pull_request":{"number":12,"url":"https://github.com/ada/project/pull/12","title":"fix: validate parser input","state":"open","draft":true,"checks":{"passed":2,"failed":1,"pending":0,"failures":["lint"]}}},
   "fork": {"session_id":8,"parent_id":7,"checkpoint_id":1,"state":"forked"},
   "rewind": {"session_id":7,"checkpoint_id":1,"mode":"both","state":"rewound"},
   "saved_plan": {

@@ -91,6 +91,8 @@ pub enum PickerModal {
     ReviewScopePicker {
         cursor: usize,
     },
+    /// `/finish` and `/pr`: commit, then push on a separate yes.
+    Finish(Box<crate::tui::finish::FinishForm>),
     #[cfg(unix)]
     RewindPicker {
         checkpoints: Vec<(i64, String)>,
@@ -1014,6 +1016,11 @@ pub enum CommandEvent {
 /// Asynchronous replies scoped to an open modal and its request generation.
 #[derive(Debug, Clone)]
 pub enum ModalEvent {
+    /// Background work behind the `/finish` form is done.
+    Finish {
+        request_id: u64,
+        update: crate::tui::finish::FinishUpdate,
+    },
     WizardFetchFinished {
         request_id: u64,
         result: Result<crate::tui::local_model_wizard::WizardFetchOutcome, UiError>,
@@ -1723,6 +1730,7 @@ pub enum EffectAction {
     SubtaskOverrideModel,
     OnboardingSkip,
     PlanDiscardConfirmSubmit,
+    Finish(crate::tui::finish::FinishInput),
     #[cfg(unix)]
     RewindMove(i16),
     #[cfg(unix)]

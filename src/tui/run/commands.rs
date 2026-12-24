@@ -1310,20 +1310,6 @@ pub(in crate::tui) async fn open_cached_model_picker(
     ))));
 }
 
-/// Build the focused workflow prompt used by `/commit`.
-pub(in crate::tui) fn commit_workflow_prompt() -> String {
-    "Create a git commit for the current repository changes.\n\n\
-Workflow:\n\
-1. Inspect the worktree using the `git` read tool: `status`, staged `diff`, and unstaged `diff`. For untracked files shown by status, read them as needed to understand what would be committed.\n\
-2. If the staged diff has changes, commit only the staged index. Do not run `git add` or stage extra files; preserve the user's partial-commit workflow.\n\
-3. If nothing is staged but worktree changes or untracked files exist, run `git add -A` through `bash`, then inspect the staged diff again with the `git` tool.\n\
-4. If the repository is clean, stop and say there is nothing to commit.\n\
-5. Generate a Conventional Commit message from the committed changes: `type(scope): summary`, <=70 chars; add a body only when useful.\n\
-6. Create the commit with `git commit` through `bash` only. Do not edit files, change branches, reset/revert, or amend existing commits.\n\
-7. After committing, report the commit hash and message. If git refuses to commit, stop and show the error."
-        .to_string()
-}
-
 /// Build the focused workflow prompt used by `/init`.
 pub(in crate::tui) fn init_workflow_prompt() -> String {
     "Create concise, project-aware root `AGENTS.md` guidance through the normal read/write tools and permission flow. Do not use direct filesystem APIs or invent unverified commands.\n\n\
@@ -1334,20 +1320,6 @@ Workflow:\n\
 4. Do not add generic coding etiquette, TODO placeholders, exhaustive dependency or file lists, volatile machine state, secrets, prose already obvious from standard manifests, a redundant `# AGENTS.md` title, or copied detailed documentation. Prefer a pointer to detailed docs when useful.\n\
 5. Write only root `AGENTS.md` with the normal file tools after reading its current contents when it exists. Preserve useful verified rules during an improvement; do not overwrite it when the user chose leave unchanged.\n\
 6. Finish by summarizing the evidence used and the concise guidance written. State that newly written steering is loaded on the next launch."
-        .to_string()
-}
-
-/// Build the focused workflow prompt used by `/pr`.
-pub(in crate::tui) fn pr_workflow_prompt() -> String {
-    "Create or update a GitHub pull request for the current branch.\n\n\
-Workflow:\n\
-1. Inspect repository state using supported `git` read-tool operations: `status` for the current branch and worktree state, then `log` and `diff` against the likely base. Try common base refs such as `origin/main`, `origin/master`, `main`, and `master`; if none work, stop and say the base branch could not be determined.\n\
-2. Require committed changes on a non-default feature branch. If there are uncommitted changes, stop and ask the user to commit or stash them first. If there are no commits ahead of the base, stop.\n\
-3. Check GitHub CLI availability and auth with `gh` through `bash` (`gh --version`, then an auth/status command). If `gh` is missing or unauthenticated, stop with the exact blocker.\n\
-4. Check for an existing PR for the current branch with `gh pr view` through `bash`. If one exists, reuse it; do not create a duplicate.\n\
-5. If no PR exists, generate a concise title and body from the branch diff/log, then create the PR with `gh pr create` through `bash`. Do not push, force-push, change branches, reset/revert, amend, or edit files.\n\
-6. After creating or finding the PR, read review/comments with `gh pr view --comments` through `bash` and summarize any actionable feedback.\n\
-7. Report the PR URL, title, and whether it was created or already existed. If a command fails, stop and show the error."
         .to_string()
 }
 
@@ -1381,26 +1353,6 @@ async fn start_focused_coding_workflow(
         return false;
     }
     true
-}
-
-/// Starts a focused coding-agent workflow that inspects the worktree and creates
-/// one Conventional Commit when there are pending changes.
-pub(in crate::tui) async fn commit_changes(
-    app: &mut AppState,
-    tasks: &mut TaskController,
-    agent: Arc<Mutex<Agent>>,
-    sink: SharedSink,
-) -> bool {
-    start_focused_coding_workflow(
-        app,
-        tasks,
-        agent,
-        sink,
-        commit_workflow_prompt(),
-        crate::agent::TaskCompletionContract::action(),
-        "Committing pending changes",
-    )
-    .await
 }
 
 /// Starts a focused coding-agent workflow that creates or improves root project
@@ -1584,24 +1536,6 @@ pub(in crate::tui::run) async fn retry_last_turn(
         return false;
     }
     true
-}
-
-pub(in crate::tui) async fn create_pull_request(
-    app: &mut AppState,
-    tasks: &mut TaskController,
-    agent: Arc<Mutex<Agent>>,
-    sink: SharedSink,
-) -> bool {
-    start_focused_coding_workflow(
-        app,
-        tasks,
-        agent,
-        sink,
-        pr_workflow_prompt(),
-        crate::agent::TaskCompletionContract::action(),
-        "Preparing pull request",
-    )
-    .await
 }
 
 pub(in crate::tui) async fn implement_plan(
@@ -2133,9 +2067,7 @@ mod tests {
             "/test",
             "/build",
             "/retry",
-            "/commit",
             "/init",
-            "/pr",
             "/review",
             "/security-review",
         ] {
@@ -2144,7 +2076,16 @@ mod tests {
                 "{input} should be gated before model work"
             );
         }
-        for input in ["/ctx", "/model", "/settings", "/skills", "/theme"] {
+        for input in [
+            "/commit",
+            "/ctx",
+            "/finish",
+            "/model",
+            "/pr",
+            "/settings",
+            "/skills",
+            "/theme",
+        ] {
             assert!(
                 idle_slash_command(input).is_some_and(|command| !command.dispatches_model_work()),
                 "{input} should remain available without a budget warning"

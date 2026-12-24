@@ -252,6 +252,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::AuthorizeProviderPicker { .. } => map_authorize_provider_picker_key(key),
             PickerModal::BudgetWarning { .. } => map_budget_warning_key(key),
             PickerModal::ReviewScopePicker { .. } => map_review_scope_picker_key(key),
+            PickerModal::Finish(form) => map_finish_key(key, form),
             #[cfg(unix)]
             PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
             PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),

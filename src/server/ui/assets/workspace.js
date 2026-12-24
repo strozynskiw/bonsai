@@ -242,12 +242,12 @@ export function createWorkspace({ state, dom, $ }) {
     refreshSessions, confirmInPage, reconnect, pickModel: () => pickModel(false), openReview: (...args) => views.openReview(...args),
   });
   const { select, refreshModels, refreshAutonomy } = chat;
-  const { landWorktree } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
+  const { landWorktree, commitWorktree } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
   const { spawn, queueAction } = createSpawn({
     state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn,
   });
   const views = createSessionViews({
-    state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, openWaiting,
+    state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, commitWorktree, openWaiting,
   });
 
   // ---------------------------------------------------------------- render loop
@@ -324,7 +324,7 @@ export function createWorkspace({ state, dom, $ }) {
     const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
     dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
     dom.title.title = [dom.title.textContent, dom.detail.textContent].filter(Boolean).join(' · ');
-    dom.detail.title = isolation ? 'Separate Git worktree. Merge, keep or discard changes in Mission Control.' : '';
+    dom.detail.title = isolation ? 'Separate Git worktree. Open Review to commit, apply or discard its changes.' : '';
     dom.shell.classList.toggle('home', home);
     dom.shell.classList.toggle('configuring', state.settings);
     dom.shell.classList.toggle('browsing-plans', state.library);
@@ -815,6 +815,7 @@ export function createWorkspace({ state, dom, $ }) {
       {
         toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => showInbox(),
         review: () => views.openReview(null),
+        finish: () => views.openFinish(),
         context: chat.toggleContext, compact: chat.compact,
         rewind: chat.openRewind,
         fork: chat.openFork,

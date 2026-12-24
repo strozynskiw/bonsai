@@ -64,6 +64,7 @@ pub(crate) use rewind::CheckpointEpisodes;
 mod self_review;
 pub(crate) mod server_api;
 mod server_commands;
+mod session_branches;
 mod session_kind;
 mod session_owner;
 pub(crate) use garbage_collection::collect_garbage;

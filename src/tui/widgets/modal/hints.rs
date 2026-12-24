@@ -543,6 +543,7 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         ModalKind::Picker(PickerModal::StartPlanChoice { .. }) => START_PLAN_CHOICE_HINTS,
         ModalKind::Picker(PickerModal::BudgetWarning { .. }) => BUDGET_WARNING_HINTS,
         ModalKind::Picker(PickerModal::ReviewScopePicker { .. }) => REVIEW_SCOPE_HINTS,
+        ModalKind::Picker(PickerModal::Finish(form)) => super::finish::finish_hints(form),
         #[cfg(unix)]
         ModalKind::Picker(PickerModal::RewindPicker { .. }) => REWIND_HINTS,
         ModalKind::Picker(PickerModal::AuthorizeProviderPicker { .. }) => AUTHORIZE_PICKER_HINTS,

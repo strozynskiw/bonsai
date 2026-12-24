@@ -1845,11 +1845,11 @@ fn command_metadata_builds_completion_preview() {
     );
     assert_eq!(
         command_completion_preview("/commit").as_deref(),
-        Some("Commit pending changes")
+        Some("Same as /finish")
     );
     assert_eq!(
         command_completion_preview("/pr").as_deref(),
-        Some("Create or update a pull request")
+        Some("Push this chat's branch and open a draft pull request")
     );
     assert_eq!(
         command_completion_preview("/wizard").as_deref(),
@@ -2004,6 +2004,7 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/new-plan", Block),
         ("/clear", Block),
         ("/copy", RunNow),
+        ("/finish", Block),
         ("/commit", Block),
         ("/pr", Block),
         ("/review", RunNow),

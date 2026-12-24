@@ -17,6 +17,7 @@ mod doctor;
 mod episode;
 mod eval;
 mod extension;
+mod finish;
 mod goal;
 mod headless;
 mod hooks;

@@ -25,29 +25,21 @@ export function createConfirmation(dom, $) {
 export function createLanding({ state, confirmInPage, refreshSessions, setConn, chat }) {
   const { detachStream, notice, select, stream } = chat;
 
-  /** Merges, keeps or discards a finished worktree agent's changes. */
-  async function landWorktree(id, action) {
-    const summary = state.sessions.find((x) => x.id === id);
-    const name = sessionTitle(summary ?? { id });
-    if (action === 'discard' && !(await confirmInPage('Discard worktree?', `The changes ${name} made in its worktree are deleted with it. This cannot be undone.`, 'Discard'))) return;
+  /**
+   * Runs `land` with the session's stream closed, then opens it again.
+   * @param {boolean} [unloads] even a refusal unloads the session
+   */
+  async function reattaching(id, land, unloads = false) {
     const detached = detachStream(id);
     let landed = false;
     try {
-      const result = await state.api.landWorktree(id, action);
+      const result = await land();
       landed = true;
-      setConn('');
-      notice(result.message);
-    } catch (e) {
-      const why = {
-        session_busy: 'it is still running',
-        slot_busy: 'an agent is working in the checkout; merge when it is idle',
-        no_worktree: 'it has no worktree',
-      };
-      setConn(`${name}: not ${action === 'keep' ? 'kept' : `${action}d`} — ${e.detail ?? why[e.code] ?? e.code ?? e.message}`);
+      return result;
     } finally {
       await refreshSessions();
       if (state.session?.id === id && !state.readOnly) {
-        if (landed) {
+        if (landed || unloads) {
           // Landing unloaded the session; reattach so the console stays live.
           await select(id, { live: true }).catch(() => {});
         } else if (detached && !state.stream) {
@@ -58,5 +50,32 @@ export function createLanding({ state, confirmInPage, refreshSessions, setConn, 
     }
   }
 
-  return { landWorktree };
+  /** Merges, keeps or discards a finished worktree agent's changes. */
+  async function landWorktree(id, action) {
+    const summary = state.sessions.find((x) => x.id === id);
+    const name = sessionTitle(summary ?? { id });
+    if (action === 'discard' && !(await confirmInPage('Discard worktree?', `The changes ${name} made in its worktree are deleted with it. This cannot be undone.`, 'Discard'))) return;
+    await reattaching(id, async () => {
+      try {
+        const result = await state.api.landWorktree(id, action);
+        setConn('');
+        notice(result.message);
+      } catch (e) {
+        const why = {
+          session_busy: 'it is still running',
+          slot_busy: 'an agent is working in the checkout; merge when it is idle',
+          no_worktree: 'it has no worktree',
+        };
+        setConn(`${name}: not ${action === 'keep' ? 'kept' : `${action}d`} — ${e.detail ?? why[e.code] ?? e.code ?? e.message}`);
+        throw e;
+      }
+    }).catch(() => {});
+  }
+
+  /** Commits a worktree's change. Resolves with the receipt, or rejects as the API does. */
+  function commitWorktree(id, request) {
+    return reattaching(id, () => state.api.commit(id, request), true);
+  }
+
+  return { landWorktree, commitWorktree };
 }

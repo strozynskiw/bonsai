@@ -104,8 +104,11 @@ export class Api {
   fixReview(id, comments) { return this.#planMutation(`fix:${id}:${JSON.stringify(comments)}`, `/sessions/${id}/review/fixes`, { comments }); }
   askReview(id, questions) { return this.#planMutation(`ask:${id}:${JSON.stringify(questions)}`, `/sessions/${id}/review/questions`, { questions }); }
 
-  /** A lost response retries the same admitted request, never a new copy. */
-  async #planMutation(key, path, body) {
+  /**
+   * A lost response retries the same admitted request, never a new copy.
+   * @param {boolean} [refusable] a 409 is the answer, so trying again is a new request
+   */
+  async #planMutation(key, path, body, refusable = false) {
     const request = this.#planRequests.get(key) ?? requestId();
     this.#planRequests.set(key, request);
     try {
@@ -113,7 +116,7 @@ export class Api {
       this.#planRequests.delete(key);
       return result;
     } catch (e) {
-      if (e.status && e.status < 500 && e.status !== 409) this.#planRequests.delete(key);
+      if (e.status && e.status < 500 && (refusable || e.status !== 409)) this.#planRequests.delete(key);
       throw e;
     }
   }
@@ -250,6 +253,40 @@ export class Api {
    */
   landWorktree(id, action) {
     return this.#call('POST', `/sessions/${id}/worktree`, { request_id: requestId(), action });
+  }
+
+  /** The checkout's uncommitted files and a drafted commit. @param {number} id */
+  finish(id) {
+    return this.#call('GET', `/sessions/${id}/finish`);
+  }
+
+  /**
+   * One commit of exactly the listed files. Never repeats a commit whose
+   * response was lost: the same request returns its receipt.
+   * @param {number} id
+   * @param {{revision: string, files: string[], message: string, branch?: string}} request
+   */
+  commit(id, request) {
+    return this.#planMutation(`finish:${id}:${JSON.stringify(request)}`, `/sessions/${id}/finish`, request, true);
+  }
+
+  /** Where the session's branch would be pushed. Sends nothing. @param {number} id */
+  destination(id) {
+    return this.#call('GET', `/sessions/${id}/publish`);
+  }
+
+  /**
+   * Pushes, and opens a draft pull request. Only on the user's yes to `destination`.
+   * @param {number} id
+   * @param {{revision: string, branch: string, title: string, body: string}} request
+   */
+  publish(id, request) {
+    return this.#planMutation(`publish:${id}:${JSON.stringify(request)}`, `/sessions/${id}/publish`, request, true);
+  }
+
+  /** @param {number} id */
+  pullRequest(id) {
+    return this.#call('GET', `/sessions/${id}/pull-request`);
   }
 
   /**

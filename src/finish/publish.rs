@@ -1,0 +1,623 @@
+//! Pushes a finished branch and opens a draft pull request with `gh`.
+//!
+//! [`Publisher::preview`] only reads, and names the exact destination.
+//! [`Publisher::publish`] is the one function that sends anything. It takes
+//! the preview's revision, so what is sent is what the user said yes to.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::Duration;
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+
+use super::{FinishError, revision_of};
+use crate::util::git::{
+    ensure_git_success, git_output_within, optional_git_stdout, run_git_bytes, run_git_stdout,
+};
+
+/// Pre-push hooks may run a test suite.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
+const GH_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_LISTED_COMMITS: usize = 20;
+const MAX_TITLE_CHARS: usize = 256;
+const MAX_BODY_BYTES: usize = 60 * 1024;
+
+/// Results of the checks that ran on a pull request's latest commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Checks {
+    pub passed: usize,
+    pub failed: usize,
+    pub pending: usize,
+    /// Names of the failed checks.
+    pub failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// `open`, `closed` or `merged`.
+    pub state: String,
+    pub draft: bool,
+    pub checks: Checks,
+}
+
+/// Where a branch would go, for the user to agree to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PublishPreview {
+    /// Identifies this branch, commit and destination together.
+    pub revision: String,
+    pub branch: String,
+    pub commit: String,
+    pub remote: String,
+    /// The address pushed to, without any credentials.
+    pub url: String,
+    /// The repository the pull request is opened in, as `owner/name`.
+    pub repository: String,
+    /// The branch the pull request asks to merge into.
+    pub base: String,
+    /// Subjects of the commits it holds, newest first, up to a limit.
+    pub commits: Vec<String>,
+    pub commit_count: usize,
+    /// An open pull request that a push would update.
+    pub pull_request: Option<PullRequest>,
+    pub title: String,
+    pub body: String,
+    /// Why this branch cannot be published.
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublishRequest {
+    /// The [`PublishPreview::revision`] the user agreed to.
+    pub revision: String,
+    pub branch: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PublishReceipt {
+    pub branch: String,
+    pub commit: String,
+    /// The pull request's address.
+    pub url: String,
+    /// False when an open pull request was updated instead.
+    pub created: bool,
+}
+
+/// Runs Git and `gh` for one repository.
+#[derive(Debug)]
+pub(crate) struct Publisher {
+    repository: PathBuf,
+    gh: OsString,
+}
+
+/// Where the pull request goes, from what `gh` knows about the remote.
+#[derive(Debug)]
+struct Target {
+    /// `--repo` value; an address, so other GitHub hosts work too.
+    url: String,
+    name: String,
+    base: String,
+    /// Owner of the repository pushed to.
+    head_owner: String,
+    /// The remote is a fork, and the pull request goes to its parent.
+    fork: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepositoryView {
+    name_with_owner: String,
+    url: String,
+    #[serde(default)]
+    is_fork: bool,
+    parent: Option<ParentView>,
+    default_branch_ref: Option<BranchView>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ParentView {
+    name: String,
+    owner: OwnerView,
+}
+
+#[derive(Debug, Deserialize)]
+struct OwnerView {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BranchView {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestView {
+    number: u64,
+    url: String,
+    title: String,
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    status_check_rollup: Option<Vec<CheckView>>,
+    head_repository_owner: Option<OwnerView>,
+}
+
+/// A check run has `status` and `conclusion`; a commit status only `state`.
+#[derive(Debug, Deserialize)]
+struct CheckView {
+    name: Option<String>,
+    context: Option<String>,
+    status: Option<String>,
+    conclusion: Option<String>,
+    state: Option<String>,
+}
+
+const PULL_REQUEST_FIELDS: &str =
+    "number,url,title,state,isDraft,statusCheckRollup,headRepositoryOwner";
+
+impl From<PullRequestView> for PullRequest {
+    fn from(view: PullRequestView) -> Self {
+        let mut checks = Checks::default();
+        for check in view.status_check_rollup.unwrap_or_default() {
+            let waiting = check
+                .status
+                .as_deref()
+                .is_some_and(|status| status != "COMPLETED");
+            let result = check
+                .conclusion
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .or(check.state.as_deref());
+            match result {
+                _ if waiting => checks.pending += 1,
+                None | Some("PENDING" | "EXPECTED") => checks.pending += 1,
+                Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => checks.passed += 1,
+                Some(_) => {
+                    checks.failed += 1;
+                    checks.failures.extend(check.name.or(check.context));
+                }
+            }
+        }
+        Self {
+            number: view.number,
+            url: view.url,
+            title: view.title,
+            state: view.state.to_ascii_lowercase(),
+            draft: view.is_draft,
+            checks,
+        }
+    }
+}
+
+impl Publisher {
+    pub(crate) fn new(repository: &Path) -> Self {
+        Self {
+            repository: repository.to_path_buf(),
+            gh: OsString::from("gh"),
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn with_gh(repository: &Path, gh: &Path) -> Self {
+        Self {
+            repository: repository.to_path_buf(),
+            gh: gh.into(),
+        }
+    }
+
+    /// Where `branch` would go. Asks GitHub about the repository, and sends
+    /// and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`FinishError::Invalid`] without a usable branch or remote, and
+    /// [`FinishError::Git`] with what Git or `gh` said.
+    pub(crate) async fn preview(&self, branch: &str) -> Result<PublishPreview, FinishError> {
+        let commit = self
+            .git_optional(&["rev-parse", "--verify", &format!("refs/heads/{branch}")])
+            .await?
+            .ok_or_else(|| FinishError::Invalid(format!("There is no branch {branch}.")))?;
+        let remote = self.remote(branch).await?;
+        let addresses = run_git_stdout(
+            &self.repository,
+            &["remote", "get-url", "--push", "--all", &remote],
+        )
+        .await?;
+        let mut addresses = addresses.lines();
+        let (Some(address), None) = (addresses.next(), addresses.next()) else {
+            return Err(FinishError::Invalid(format!(
+                "The remote {remote} pushes to several addresses. Push it yourself."
+            )));
+        };
+        let url = without_credentials(address);
+        let target = self.target(&url).await?;
+        let pull_request = self.open_pull_request(&target, branch).await?;
+        let commits = self.commits(&remote, &target.base, &commit).await?;
+        let blocked = if !target.fork && target.base == branch {
+            Some(format!(
+                "{branch} is the default branch. Commit to a new branch to open a pull request."
+            ))
+        } else if commits.is_empty() {
+            Some(format!("{branch} has no commits beyond {}.", target.base))
+        } else {
+            None
+        };
+        let (title, body) = self.describe(&commit, &commits).await?;
+        Ok(PublishPreview {
+            revision: revision_of([
+                Some(branch),
+                Some(&commit),
+                Some(&remote),
+                Some(address),
+                Some(&target.url),
+                Some(&target.base),
+            ]),
+            branch: branch.to_string(),
+            commit,
+            remote,
+            url,
+            repository: target.name,
+            base: target.base,
+            commit_count: commits.len(),
+            commits: commits.into_iter().take(MAX_LISTED_COMMITS).collect(),
+            pull_request,
+            title,
+            body,
+            blocked,
+        })
+    }
+
+    /// Pushes the branch, without force, and opens a draft pull request or
+    /// leaves the push to update the open one. Call only on the user's yes.
+    ///
+    /// # Errors
+    ///
+    /// [`FinishError::Changed`] when the branch or destination is not what the
+    /// user agreed to; nothing was sent then. [`FinishError::Git`] says
+    /// whether the branch was already pushed.
+    pub(crate) async fn publish(
+        &self,
+        request: &PublishRequest,
+    ) -> Result<PublishReceipt, FinishError> {
+        let title = request.title.trim();
+        if title.is_empty() || title.contains(['\n', '\0']) {
+            return Err(FinishError::Invalid("Write a one-line title.".into()));
+        }
+        if title.chars().count() > MAX_TITLE_CHARS || request.body.len() > MAX_BODY_BYTES {
+            return Err(FinishError::Invalid(
+                "The title or description is too long.".into(),
+            ));
+        }
+        let now = self.preview(&request.branch).await?;
+        if now.revision != request.revision {
+            return Err(FinishError::Changed);
+        }
+        if let Some(reason) = now.blocked {
+            return Err(FinishError::Invalid(reason));
+        }
+        // The commit is named, so a later commit on the branch is not sent.
+        let refspec = format!("{}:refs/heads/{}", now.commit, now.branch);
+        let output = git_output_within(
+            PUSH_TIMEOUT,
+            &self.repository,
+            [
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                &now.remote,
+                &refspec,
+            ]
+            .map(OsString::from),
+            // There is no terminal to answer on: fail instead of hanging.
+            &[
+                ("GIT_TERMINAL_PROMPT", OsString::from("0")),
+                ("SSH_ASKPASS_REQUIRE", OsString::from("force")),
+            ],
+            None,
+        )
+        .await?;
+        ensure_git_success(&output)?;
+        let upstream = format!("--set-upstream-to={}/{}", now.remote, now.branch);
+        if let Err(error) = self.git_optional(&["branch", &upstream, &now.branch]).await {
+            tracing::warn!(error = %format!("{error:#}"), "pushed branch has no upstream");
+        }
+        if let Some(open) = now.pull_request {
+            return Ok(PublishReceipt {
+                branch: now.branch,
+                commit: now.commit,
+                url: open.url,
+                created: false,
+            });
+        }
+        let url = self
+            .create_pull_request(&now.branch, &now.url, title, &request.body)
+            .await
+            .with_context(|| {
+                format!(
+                    "{} was pushed to {}, but no pull request was opened",
+                    now.branch, now.remote
+                )
+            })?;
+        Ok(PublishReceipt {
+            branch: now.branch,
+            commit: now.commit,
+            url,
+            created: true,
+        })
+    }
+
+    /// The state and checks of the pull request at `url`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `gh` cannot read it.
+    pub(crate) async fn status(&self, url: &str) -> anyhow::Result<PullRequest> {
+        let view: PullRequestView = self
+            .gh_json(&["pr", "view", url, "--json", PULL_REQUEST_FIELDS])
+            .await?;
+        Ok(view.into())
+    }
+
+    async fn create_pull_request(
+        &self,
+        branch: &str,
+        url: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let target = self.target(url).await?;
+        let head = if target.fork {
+            format!("{}:{branch}", target.head_owner)
+        } else {
+            branch.to_string()
+        };
+        let output = self
+            .gh(
+                &[
+                    "pr",
+                    "create",
+                    "--draft",
+                    "--repo",
+                    &target.url,
+                    "--base",
+                    &target.base,
+                    "--head",
+                    &head,
+                    "--title",
+                    title,
+                    "--body-file",
+                    "-",
+                ],
+                Some(body.as_bytes()),
+            )
+            .await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        stdout
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| line.starts_with("https://"))
+            .map(str::to_string)
+            .context("gh did not return the pull request's address")
+    }
+
+    async fn git_optional(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
+        optional_git_stdout(&self.repository, args).await
+    }
+
+    /// The remote `git push` would use for `branch`.
+    async fn remote(&self, branch: &str) -> Result<String, FinishError> {
+        for key in [
+            format!("branch.{branch}.pushRemote"),
+            "remote.pushDefault".to_string(),
+            format!("branch.{branch}.remote"),
+        ] {
+            if let Some(remote) = self.git_optional(&["config", "--get", &key]).await?
+                && remote != "."
+            {
+                return Ok(remote);
+            }
+        }
+        let remotes = run_git_stdout(&self.repository, &["remote"]).await?;
+        let remotes: Vec<&str> = remotes.lines().collect();
+        match remotes.as_slice() {
+            [] => Err(FinishError::Invalid(
+                "This repository has no remote to push to.".into(),
+            )),
+            [only] => Ok((*only).to_string()),
+            many if many.contains(&"origin") => Ok("origin".to_string()),
+            _ => Err(FinishError::Invalid(
+                "This repository has several remotes. Set remote.pushDefault in Git first.".into(),
+            )),
+        }
+    }
+
+    async fn target(&self, url: &str) -> anyhow::Result<Target> {
+        const FIELDS: &str = "nameWithOwner,url,isFork,parent,defaultBranchRef";
+        let pushed: RepositoryView = self
+            .gh_json(&["repo", "view", url, "--json", FIELDS])
+            .await?;
+        let head_owner = pushed
+            .name_with_owner
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let (view, fork) = match (&pushed.parent, pushed.is_fork) {
+            (Some(parent), true) => {
+                // The same host, with the parent's owner and name.
+                let host = pushed
+                    .url
+                    .strip_suffix(&pushed.name_with_owner)
+                    .context("gh returned an unexpected repository address")?;
+                let url = format!("{host}{}/{}", parent.owner.login, parent.name);
+                let view: RepositoryView = self
+                    .gh_json(&["repo", "view", &url, "--json", FIELDS])
+                    .await?;
+                (view, true)
+            }
+            _ => (pushed, false),
+        };
+        Ok(Target {
+            base: view
+                .default_branch_ref
+                .map(|branch| branch.name)
+                .filter(|name| !name.is_empty())
+                .context("The repository has no default branch yet")?,
+            url: view.url,
+            name: view.name_with_owner,
+            head_owner,
+            fork,
+        })
+    }
+
+    async fn open_pull_request(
+        &self,
+        target: &Target,
+        branch: &str,
+    ) -> anyhow::Result<Option<PullRequest>> {
+        let found: Vec<PullRequestView> = self
+            .gh_json(&[
+                "pr",
+                "list",
+                "--repo",
+                &target.url,
+                "--head",
+                branch,
+                "--state",
+                "open",
+                "--json",
+                PULL_REQUEST_FIELDS,
+            ])
+            .await?;
+        // `--head` matches the name in every fork, so check whose it is.
+        Ok(found
+            .into_iter()
+            .find(|view| {
+                view.head_repository_owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.login.eq_ignore_ascii_case(&target.head_owner))
+            })
+            .map(PullRequest::from))
+    }
+
+    /// Subjects of the commits `commit` adds to `base`, newest first.
+    async fn commits(&self, remote: &str, base: &str, commit: &str) -> anyhow::Result<Vec<String>> {
+        let mut from = None;
+        for reference in [
+            format!("refs/remotes/{remote}/{base}"),
+            format!("refs/heads/{base}"),
+        ] {
+            from = self
+                .git_optional(&["rev-parse", "--verify", "--quiet", &reference])
+                .await?;
+            if from.is_some() {
+                break;
+            }
+        }
+        // Without a copy of the base, only the newest commit is certain.
+        let range = from.map_or_else(
+            || vec!["-n1".to_string(), commit.to_string()],
+            |from| vec![format!("{from}..{commit}")],
+        );
+        let mut args = vec!["log".to_string(), "-z".into(), "--format=%s".into()];
+        args.extend(range);
+        let log =
+            run_git_bytes(&self.repository, args.into_iter().map(OsString::from), &[]).await?;
+        Ok(log
+            .split(|byte| *byte == 0)
+            .filter(|subject| !subject.is_empty())
+            .map(|subject| String::from_utf8_lossy(subject).trim().to_string())
+            .collect())
+    }
+
+    /// A title and description: one commit speaks for itself, several are listed.
+    async fn describe(&self, commit: &str, commits: &[String]) -> anyhow::Result<(String, String)> {
+        let title = commits.last().cloned().unwrap_or_default();
+        let body = if commits.len() > 1 {
+            commits
+                .iter()
+                .rev()
+                .map(|subject| format!("- {subject}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            run_git_stdout(&self.repository, &["log", "-n1", "--format=%b", commit]).await?
+        };
+        Ok((title, body))
+    }
+
+    async fn gh_json<T: serde::de::DeserializeOwned>(&self, args: &[&str]) -> anyhow::Result<T> {
+        let output = self.gh(args, None).await?;
+        serde_json::from_slice(&output.stdout)
+            .with_context(|| format!("gh {} returned unexpected output", args[..2].join(" ")))
+    }
+
+    async fn gh(&self, args: &[&str], input: Option<&[u8]>) -> anyhow::Result<Output> {
+        use tokio::io::AsyncWriteExt;
+        let mut command = tokio::process::Command::new(&self.gh);
+        command
+            .args(args)
+            .current_dir(&self.repository)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("NO_COLOR", "1")
+            .kill_on_drop(true)
+            .stdin(if input.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!("Install the GitHub CLI (gh) to open pull requests from bonsai.")
+            }
+            Err(error) => return Err(error).context("Failed to start gh"),
+        };
+        if let Some(input) = input {
+            let mut stdin = child.stdin.take().context("Failed to open gh stdin")?;
+            stdin
+                .write_all(input)
+                .await
+                .context("Failed to write to gh")?;
+        }
+        let output = tokio::time::timeout(GH_TIMEOUT, child.wait_with_output())
+            .await
+            .context("GitHub did not answer in time")?
+            .context("Failed to wait for gh")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("gh {}: {}", args[..2].join(" "), stderr.trim());
+        }
+        Ok(output)
+    }
+}
+
+/// An address as it may be shown, without a user name or token in it.
+fn without_credentials(address: &str) -> String {
+    match address.split_once("://") {
+        Some((scheme, rest)) if scheme != "ssh" => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("{scheme}://{host}/{path}")
+        }
+        _ => address.to_string(),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

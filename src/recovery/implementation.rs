@@ -2,18 +2,21 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::process::Command;
 
 use crate::storage::{NewRecoveryPoint, RecoveryId, RecoveryPoint, RecoveryState, Storage};
 use crate::tool::ApprovalLevel;
+use crate::util::git::{
+    ensure_git_success, git_output, optional_git_stdout, run_git, run_git_bytes, run_git_stdout,
+    run_git_stdout_os, run_git_with_input,
+};
 use crate::util::time::now_ms;
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+mod finish;
+pub(crate) use finish::{WorktreeAfter, commit_worktree, preview_worktree};
+
 const RECOVERY_REF_ROOT: &str = "refs/bonsai/recovery";
 const RECOVERY_STARTUP_GRACE_MS: i64 = 30_000;
 static RECOVERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -1445,7 +1448,14 @@ fn recovery_identity() -> [(&'static str, OsString); 4] {
     ]
 }
 
-async fn snapshot_tree(repository_path: &Path, index_path: &Path) -> Result<String> {
+/// Every file under `repository_path` that Git does not ignore, as a tree
+/// object. Works through the private index at `index_path`, so the real index,
+/// refs and files stay as they are.
+///
+/// # Errors
+///
+/// Fails when the private index cannot be written or Git fails.
+pub(crate) async fn snapshot_tree(repository_path: &Path, index_path: &Path) -> Result<String> {
     if let Some(parent) = index_path.parent() {
         tokio::fs::create_dir_all(parent).await.with_context(|| {
             format!(
@@ -1536,127 +1546,6 @@ async fn delete_ref(repository_path: &Path, reference: &str) -> Result<()> {
     Ok(())
 }
 
-async fn optional_git_stdout(repository_path: &Path, args: &[&str]) -> Result<Option<String>> {
-    let output = git_output(repository_path, args.iter().map(OsString::from), &[], None).await?;
-    if output.status.success() {
-        Ok(Some(trimmed_stdout(&output)?))
-    } else {
-        Ok(None)
-    }
-}
-
-async fn run_git_stdout(repository_path: &Path, args: &[&str]) -> Result<String> {
-    run_git_stdout_os(repository_path, args.iter().map(OsString::from), &[]).await
-}
-
-async fn run_git_stdout_os<I>(
-    repository_path: &Path,
-    args: I,
-    env: &[(&str, OsString)],
-) -> Result<String>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let output = git_output(repository_path, args, env, None).await?;
-    ensure_git_success(&output)?;
-    trimmed_stdout(&output)
-}
-
-async fn run_git<I>(repository_path: &Path, args: I, env: &[(&str, OsString)]) -> Result<()>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let output = git_output(repository_path, args, env, None).await?;
-    ensure_git_success(&output)
-}
-
-async fn run_git_bytes<I>(
-    repository_path: &Path,
-    args: I,
-    env: &[(&str, OsString)],
-) -> Result<Vec<u8>>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let output = git_output(repository_path, args, env, None).await?;
-    ensure_git_success(&output)?;
-    Ok(output.stdout)
-}
-
-async fn run_git_with_input(repository_path: &Path, args: &[&str], input: &[u8]) -> Result<()> {
-    let output = git_output(
-        repository_path,
-        args.iter().map(OsString::from),
-        &[],
-        Some(input),
-    )
-    .await?;
-    ensure_git_success(&output)
-}
-
-async fn git_output<I>(
-    repository_path: &Path,
-    args: I,
-    env: &[(&str, OsString)],
-    input: Option<&[u8]>,
-) -> Result<Output>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(repository_path)
-        .args(args)
-        .kill_on_drop(true)
-        .stdin(if input.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    let mut child = command.spawn().context("Failed to start git")?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().context("Failed to open git stdin")?;
-        use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(input)
-            .await
-            .context("Failed to write Git patch")?;
-    }
-    tokio::time::timeout(GIT_TIMEOUT, child.wait_with_output())
-        .await
-        .context("Git operation timed out")?
-        .context("Failed to wait for git")
-}
-
-fn ensure_git_success(output: &Output) -> Result<()> {
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let detail = if stderr.is_empty() { stdout } else { stderr };
-    anyhow::bail!(
-        "Git exited with {}{}",
-        output.status,
-        if detail.is_empty() {
-            String::new()
-        } else {
-            format!(": {detail}")
-        }
-    )
-}
-
-fn trimmed_stdout(output: &Output) -> Result<String> {
-    let stdout = std::str::from_utf8(&output.stdout).context("Git returned non-UTF-8 output")?;
-    Ok(stdout.trim().to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1679,7 +1568,7 @@ mod tests {
         );
     }
 
-    async fn recovery_fixture() -> (tempfile::TempDir, Storage, PathBuf) {
+    pub(super) async fn recovery_fixture() -> (tempfile::TempDir, Storage, PathBuf) {
         let root = tempfile::TempDir::new().expect("temp directory should open");
         let repository = root.path().join("project");
         std::fs::create_dir_all(&repository).expect("repository should be created");
@@ -1925,7 +1814,7 @@ mod tests {
         assert!(point.worktree_path.is_none());
     }
 
-    async fn isolated_run(
+    pub(super) async fn isolated_run(
         storage: &Storage,
         repository: &Path,
         edits: &[(&str, &str)],

@@ -48,6 +48,9 @@ pub(crate) enum PoolError {
     /// repository, an untrusted workspace, or a conflicted index).
     #[error("This workspace cannot give the session a worktree")]
     WorktreeUnavailable,
+    /// Nothing was committed.
+    #[error(transparent)]
+    Finish(#[from] crate::finish::FinishError),
     #[error(transparent)]
     Failed(#[from] anyhow::Error),
 }
@@ -148,6 +151,11 @@ pub(crate) struct AgentPool {
     /// Serializes loading, releasing and landing, so placement decisions and
     /// the limit are checked against a stable set of slots.
     admission: tokio::sync::Mutex<()>,
+    /// One commit at a time. Held without `admission`, because commit hooks
+    /// can run for minutes and other agents must keep working meanwhile.
+    finishing: tokio::sync::Mutex<()>,
+    /// The session whose worktree that commit is made in.
+    landing: std::sync::Mutex<Option<SessionId>>,
     pub(super) closed: AtomicBool,
     clock: AtomicU64,
     /// Shared by HTTP mutations and the queue worker: no manual command can
@@ -182,6 +190,8 @@ impl AgentPool {
             limit: limit.clamp(1, MAX_AGENTS),
             slots: std::sync::Mutex::new(HashMap::new()),
             admission: tokio::sync::Mutex::new(()),
+            finishing: tokio::sync::Mutex::new(()),
+            landing: std::sync::Mutex::new(None),
             closed: AtomicBool::new(false),
             clock: AtomicU64::new(0),
             commands: Arc::new(tokio::sync::Mutex::new(())),
@@ -380,6 +390,7 @@ impl AgentPool {
         if self.closed.load(Ordering::Acquire) {
             return Err(anyhow::anyhow!("Server is shutting down").into());
         }
+        self.ensure_not_landing(id)?;
         if let Some(controller) = self.get(id) {
             return Ok(controller.resume(id, selection).await?);
         }
@@ -554,22 +565,13 @@ impl AgentPool {
     /// (a merge conflict applies nothing).
     pub(crate) async fn land(&self, id: SessionId, landing: Landing) -> Result<String, PoolError> {
         let _admission = self.admission.lock().await;
+        self.ensure_not_landing(id)?;
         self.release_locked(id).await?;
         let point = RecoveryWorkspace::session_point(&self.storage, &self.root, id)
             .await?
             .ok_or(PoolError::NoWorktree)?;
         if landing == Landing::Merge {
-            let checkout: Vec<_> = self
-                .slots()
-                .values()
-                .filter(|slot| slot.workspace.is_none())
-                .map(|slot| slot.controller.clone())
-                .collect();
-            for controller in checkout {
-                if controller.is_busy().await {
-                    return Err(PoolError::CheckoutBusy);
-                }
-            }
+            self.ensure_checkout_idle().await?;
         }
         let message = match landing {
             Landing::Merge => crate::recovery::merge(&self.storage, &point.id).await?,
@@ -577,6 +579,196 @@ impl AgentPool {
             Landing::Discard => crate::recovery::discard(&self.storage, &point.id).await?,
         };
         Ok(message)
+    }
+
+    /// Refuses while an agent works in the checkout itself.
+    async fn ensure_checkout_idle(&self) -> Result<(), PoolError> {
+        let checkout: Vec<_> = self
+            .slots()
+            .values()
+            .filter(|slot| slot.workspace.is_none())
+            .map(|slot| slot.controller.clone())
+            .collect();
+        for controller in checkout {
+            if controller.is_busy().await {
+                return Err(PoolError::CheckoutBusy);
+            }
+        }
+        Ok(())
+    }
+
+    /// What `id` can commit: its worktree's whole change, or files from the
+    /// checkout. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::Failed`] when storage or Git fails.
+    pub(crate) async fn finish_preview(
+        &self,
+        id: SessionId,
+        title: &str,
+    ) -> Result<crate::finish::FinishPreview, PoolError> {
+        if let Some(point) = self.point_of(id).await? {
+            return Ok(crate::recovery::preview_worktree(&self.storage, &point.id, title).await?);
+        }
+        let mut owned = self.storage.session_changed_paths(id).await?;
+        // A loaded session may be ahead of what it last saved.
+        if let Some(controller) = self.get(id)
+            && let Ok((_, sink)) = controller.snapshot().await
+        {
+            owned.extend(crate::finish::changed_paths(&sink.transcript()));
+        }
+        Ok(crate::finish::preview(self.storage.home_dir(), &self.root, &owned, title).await?)
+    }
+
+    /// Makes the commit the user decided on. A worktree session is unloaded
+    /// first and its worktree is gone afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::SessionBusy`] while a worktree's own agent runs,
+    /// [`PoolError::CheckoutBusy`] while an agent works in a checkout the
+    /// commit involves or another commit runs, or [`PoolError::Finish`] with
+    /// the reason nothing was committed.
+    pub(crate) async fn finish(
+        &self,
+        id: SessionId,
+        request: &crate::finish::CommitRequest,
+    ) -> Result<crate::finish::CommitReceipt, PoolError> {
+        let _finishing = self
+            .finishing
+            .try_lock()
+            .map_err(|_| PoolError::CheckoutBusy)?;
+        let point = {
+            let _admission = self.admission.lock().await;
+            let point = self.point_of(id).await?;
+            if point.is_some() {
+                self.release_locked(id).await?;
+                self.set_landing(Some(id));
+            }
+            if point.is_none() || request.destination == crate::finish::Destination::CurrentBranch {
+                self.ensure_checkout_idle()
+                    .await
+                    .inspect_err(|_| self.set_landing(None))?;
+            }
+            point
+        };
+        let result = match point {
+            Some(point) => {
+                crate::recovery::commit_worktree(
+                    &self.storage,
+                    &point.id,
+                    request,
+                    crate::recovery::WorktreeAfter::Remove,
+                )
+                .await
+            }
+            None => crate::finish::commit(self.storage.home_dir(), &self.root, request).await,
+        };
+        self.set_landing(None);
+        let receipt = result?;
+        // The commit is made; losing this record only costs a shortcut later.
+        if let Err(error) = self
+            .storage
+            .record_session_commit(id, &receipt.branch, &receipt.commit)
+            .await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "commit not linked to its session");
+        }
+        Ok(receipt)
+    }
+
+    /// Where the branch this session committed to would be pushed. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::Finish`] when it cannot be published from here.
+    pub(crate) async fn publish_preview(
+        &self,
+        id: SessionId,
+    ) -> Result<crate::finish::PublishPreview, PoolError> {
+        let saved =
+            self.storage.session_branch(id).await?.ok_or_else(|| {
+                crate::finish::FinishError::Invalid("Commit this work first.".into())
+            })?;
+        Ok(crate::finish::Publisher::new(&self.root)
+            .preview(&saved.branch)
+            .await?)
+    }
+
+    /// Pushes what the user agreed to and opens a draft pull request.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::Finish`] when the branch or destination moved since, or
+    /// Git or GitHub refused.
+    pub(crate) async fn publish(
+        &self,
+        id: SessionId,
+        request: &crate::finish::PublishRequest,
+    ) -> Result<crate::finish::PublishReceipt, PoolError> {
+        let _finishing = self
+            .finishing
+            .try_lock()
+            .map_err(|_| PoolError::CheckoutBusy)?;
+        let saved = self.storage.session_branch(id).await?;
+        if saved.is_none_or(|saved| saved.branch != request.branch) {
+            return Err(crate::finish::FinishError::Changed.into());
+        }
+        let receipt = crate::finish::Publisher::new(&self.root)
+            .publish(request)
+            .await?;
+        self.storage
+            .record_session_pull_request(id, &receipt.branch, &receipt.commit, &receipt.url)
+            .await?;
+        Ok(receipt)
+    }
+
+    /// The session's pull request and its checks, if one was opened.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::Failed`] when GitHub cannot be read.
+    pub(crate) async fn pull_request(
+        &self,
+        id: SessionId,
+    ) -> Result<Option<crate::finish::PullRequest>, PoolError> {
+        let url = self
+            .storage
+            .session_branch(id)
+            .await?
+            .and_then(|saved| saved.pull_request_url);
+        match url {
+            Some(url) => Ok(Some(
+                crate::finish::Publisher::new(&self.root)
+                    .status(&url)
+                    .await?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    async fn point_of(&self, id: SessionId) -> anyhow::Result<Option<RecoveryPoint>> {
+        RecoveryWorkspace::session_point(&self.storage, &self.root, id).await
+    }
+
+    fn set_landing(&self, id: Option<SessionId>) {
+        *self
+            .landing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+    }
+
+    /// Its worktree is being committed, so it can neither load nor land.
+    fn ensure_not_landing(&self, id: SessionId) -> Result<(), PoolError> {
+        let landing = *self
+            .landing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if landing == Some(id) {
+            return Err(PoolError::SessionBusy);
+        }
+        Ok(())
     }
 
     /// Previews landing the session's worktree: its change and how a merge

@@ -116,8 +116,8 @@ their explicit approval requirements.
 | `/review external` | `[id] [--scope changes\|staged\|last] [--approve CODE] [--question TEXT]` | List ACP reviewers or preview a patch for [Goose](external-review.md#review-with-goose). Repeat with the preview code to launch. | `bonsai review external` |
 | `/security-review` | — | read-only security audit of uncommitted changes | no |
 | `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes (`bonsai -p /test`) |
-| `/commit` | — | create a git commit | no |
-| `/pr` | — | create/update a pull request | no |
+| `/finish`, `/commit` | — | commit finished work: the session's files are ticked and your own edits are not; pick the message and branch, `Enter` commits, `p` also continues to a pull request. Runs Git itself with your name, hooks and signing, without a model call | no |
+| `/pr` | — | show where the session's branch would be pushed, then push it and open a draft pull request (or update the open one) only after `y`. Needs the [GitHub CLI](https://cli.github.com) signed in | no |
 | `/pure` | `[on\|off\|status]` | zero-tool conversational persona: the model gets no tools until you turn it off | yes |
 
 ## Agents, tasks, peers

@@ -122,6 +122,6 @@ build({**base, "theme-init.js": "import './peer.js'"}, "Theme bootstrap cannot i
 build({**base, "peer.js": "export const other = 1"}, "Link UI modules")
 build({name: content for name, content in base.items() if name != "index.html"}, "Missing required UI asset index.html")
 rng = random.Random(0)
-payload = ''.join(rng.choices(string.ascii_letters + string.digits, k=220_000))
-build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": f'export const payload = "{payload}";'}, "budget is below 150000")
+payload = ''.join(rng.choices(string.ascii_letters + string.digits, k=240_000))
+build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": f'export const payload = "{payload}";'}, "budget is below 152000")
 print('ok   build-assets (determinism, import shapes, invalid input and size limit)')

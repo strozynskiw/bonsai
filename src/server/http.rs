@@ -187,7 +187,16 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
             } else if stream {
                 next.run(req).await
             } else {
-                match tokio::time::timeout(Duration::from_secs(30), next.run(req)).await {
+                // A commit or push waits for the repository's hooks, and
+                // reading GitHub can take several requests.
+                let path = req.uri().path();
+                let deadline = Duration::from_secs(match *req.method() {
+                    Method::POST if path.ends_with("/finish") => 660,
+                    Method::POST if path.ends_with("/publish") => 900,
+                    Method::GET if path.ends_with("/publish") => 120,
+                    _ => 30,
+                });
+                match tokio::time::timeout(deadline, next.run(req)).await {
                     Ok(r) => r,
                     Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "request_timeout", &request),
                 }
@@ -882,6 +891,28 @@ struct WorktreeMutation {
     request_id: String,
     action: String,
 }
+/// One commit of chosen files. `branch` creates a new branch for it; without
+/// one it goes to the branch that is checked out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishMutation {
+    request_id: String,
+    revision: String,
+    files: Vec<String>,
+    message: String,
+    branch: Option<String>,
+}
+/// The user's yes to pushing one branch to the destination they were shown.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishMutation {
+    request_id: String,
+    revision: String,
+    branch: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutonomyMutation {
@@ -1093,6 +1124,24 @@ fn request_id(value: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Running Git in the project runs its hooks, so it needs the operator's trust.
+async fn require_trust(api: &Api) -> Result<()> {
+    let project = api
+        .0
+        .storage
+        .api_workspace_summary(&api.0.root)
+        .await
+        .map_err(|_| Failure::internal())?
+        .ok_or_else(Failure::internal)?;
+    let trust =
+        crate::workspace_trust::WorkspaceTrustGate::load(api.0.storage.clone(), project.project_id)
+            .await
+            .map_err(|_| Failure::internal())?;
+    if trust.state() != crate::workspace_trust::WorkspaceTrust::Trusted {
+        return Err(Failure(StatusCode::FORBIDDEN, "workspace_untrusted"));
+    }
+    Ok(())
+}
 /// Called under the API mutation lock, before admitting work or reporting policy.
 async fn refresh_policy(api: &Api) -> Result<crate::tool::ApprovalLevel> {
     let ceiling = api
@@ -1178,6 +1227,7 @@ fn pool_failure(error: PoolError) -> Failure {
             PoolError::SessionBusy => "session_busy",
             PoolError::NoWorktree => "no_worktree",
             PoolError::WorktreeUnavailable => "worktree_unavailable",
+            PoolError::Finish(_) => "finish_failed",
             PoolError::Failed(_) => "resume_conflict",
         },
     )
@@ -1682,6 +1732,84 @@ mod contract_tests {
             serde_json::to_value(answer.answer).unwrap(),
             fixture["requests"]["answer"]["answer"]
         );
+        let finish: FinishMutation =
+            serde_json::from_value(fixture["requests"]["finish"].clone()).unwrap();
+        assert_eq!(finish.files, ["src/parser.rs"]);
+        assert_eq!(finish.revision, fixture["finish_preview"]["revision"]);
+        assert_eq!(finish.branch.as_deref(), Some("fix/parser-input"));
+        let preview = crate::finish::FinishPreview {
+            revision: finish.revision,
+            branch: Some("main".into()),
+            files: vec![crate::finish::FinishFile {
+                path: "src/parser.rs".into(),
+                added: 4,
+                removed: 1,
+                kind: crate::recovery::ChangeKind::Modified,
+                owned: true,
+            }],
+            message: finish.message,
+            suggested_branch: "fix/parser-input".into(),
+            source: crate::finish::FinishSource::Checkout,
+            blocked: None,
+            builds_on: Vec::new(),
+        };
+        let mut preview = serde_json::to_value(preview).unwrap();
+        preview["session_id"] = json!(7);
+        assert_eq!(preview, fixture["finish_preview"]);
+        let mut receipt = serde_json::to_value(crate::finish::CommitReceipt {
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            branch: "fix/parser-input".into(),
+            files: 1,
+        })
+        .unwrap();
+        receipt["session_id"] = json!(7);
+        assert_eq!(receipt, fixture["finish"]);
+        let publish: PublishMutation =
+            serde_json::from_value(fixture["requests"]["publish"].clone()).unwrap();
+        assert_eq!(publish.revision, fixture["publish_preview"]["revision"]);
+        let checks = crate::finish::Checks {
+            passed: 2,
+            failed: 1,
+            pending: 0,
+            failures: vec!["lint".into()],
+        };
+        let mut preview = serde_json::to_value(crate::finish::PublishPreview {
+            revision: publish.revision,
+            branch: publish.branch.clone(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            remote: "origin".into(),
+            url: "https://github.com/ada/project.git".into(),
+            repository: "ada/project".into(),
+            base: "main".into(),
+            commits: vec![publish.title.clone()],
+            commit_count: 1,
+            pull_request: None,
+            title: publish.title.clone(),
+            body: publish.body,
+            blocked: None,
+        })
+        .unwrap();
+        preview["session_id"] = json!(7);
+        assert_eq!(preview, fixture["publish_preview"]);
+        let url = "https://github.com/ada/project/pull/12";
+        let mut receipt = serde_json::to_value(crate::finish::PublishReceipt {
+            branch: publish.branch,
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            url: url.into(),
+            created: true,
+        })
+        .unwrap();
+        receipt["session_id"] = json!(7);
+        assert_eq!(receipt, fixture["publish"]);
+        let pull_request = json!({"session_id": 7, "pull_request": crate::finish::PullRequest {
+            number: 12,
+            url: url.into(),
+            title: publish.title,
+            state: "open".into(),
+            draft: true,
+            checks,
+        }});
+        assert_eq!(pull_request, fixture["pull_request"]);
         let save: SavePlanRequest =
             serde_json::from_value(fixture["requests"]["save_plan"].clone()).unwrap();
         assert_eq!((save.request_id.as_str(), save.revision), ("request-4", 1));
