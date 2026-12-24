@@ -87,7 +87,7 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
     // Stop owned processes before waiting on any extension hook.
     stop_background_work(current_session_id, &mut app, &background_tasks, &terminals).await;
     run_session_end_hooks(current_session_id, &agent).await;
-    let session_end_summary = shutdown_summary(current_session_id, &app, &agent);
+    let session_end_summary = shutdown_summary(current_session_id, &app, &*agent.lock().await);
     // A quitting session can never fire its wake subscriptions again — notify
     // waiters now so none stays parked on a session that cleanly exited (the
     // requester-side sweep would catch it anyway, but only after the liveness
@@ -191,33 +191,20 @@ async fn run_session_end_hooks(current_session_id: SessionId, agent: &Mutex<Agen
     );
 }
 
+/// The exit line only needs the session totals; a context report would count
+/// the whole conversation again.
 fn shutdown_summary(
     current_session_id: SessionId,
     app: &AppState,
-    agent: &Mutex<Agent>,
+    agent: &Agent,
 ) -> Option<String> {
-    let context_started_at = Instant::now();
-    let snapshot = if app.latest_context_report.is_none() {
-        agent.try_lock().ok().map(|agent| agent.context_report())
-    } else {
-        None
-    };
-    let context_report = app.latest_context_report.as_ref().or(snapshot.as_ref());
-    let session_end_summary = context_report.and_then(|report| {
-        session_end_usage_summary(current_session_id, &app.provider, &app.model, report)
-    });
-    tracing::info!(
-        session_id = %current_session_id,
-        elapsed_ms = elapsed_ms(context_started_at),
-        context_entries = context_report.map_or(0, |report| report.entries.len()),
-        prompt_estimate_tokens = context_report.map_or(0, |report| report.prompt_estimate_tokens),
-        summary_sources = context_report.map_or(0, |report| report.summary_sources.len()),
-        compaction_events = context_report.map_or(0, |report| report.compaction_events.len()),
-        usage_turns = context_report.map_or(0, |report| report.usage_turns.len()),
-        "TUI shutdown context snapshot completed"
-    );
-
-    session_end_summary
+    session_end_usage_summary(
+        current_session_id,
+        &app.provider,
+        &app.model,
+        &agent.usage_totals(),
+        agent.session_savings_micros(),
+    )
 }
 
 async fn stop_background_work(

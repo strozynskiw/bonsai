@@ -907,14 +907,7 @@ impl TuiLoop {
                     return Ok(Some(flow));
                 }
             }
-            KeyIntent::Quit => {
-                self.tasks.abort();
-                clear_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt);
-                self.app.reduce(AppAction::Core(CoreAction::SetTaskState(
-                    TaskState::Exiting,
-                )));
-                return Ok(Some(Flow::Exit));
-            }
+            KeyIntent::Quit => return Ok(Some(self.quit())),
             KeyIntent::CancelOrQuit => {
                 if handle_ctrl_c(
                     &mut self.app,
@@ -1041,11 +1034,25 @@ impl TuiLoop {
         self.dispatch_submission(submission).await
     }
 
+    fn quit(&mut self) -> Flow {
+        self.tasks.abort();
+        clear_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt);
+        self.app.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Exiting,
+        )));
+        Flow::Exit
+    }
+
     async fn dispatch_submission(
         &mut self,
         submission: ResolvedSubmission,
     ) -> Result<Option<Flow>> {
         if let SubmissionRoute::Composer(input) = &submission.route {
+            // As a command task, it would first wait for the agent and for a
+            // context report nobody will read.
+            if input.trim() == "/quit" && matches!(self.app.task_state, TaskState::Idle) {
+                return Ok(Some(self.quit()));
+            }
             let mut persistence = PersistenceCommandState {
                 current_session_id: &mut self.current_session_id,
                 signatures: &mut self.persisted_signatures,
