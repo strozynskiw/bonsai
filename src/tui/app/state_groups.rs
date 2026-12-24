@@ -101,6 +101,13 @@ pub(crate) struct PlanRunState {
     pub(crate) resting_todo_phase: Option<usize>,
 }
 
+/// A tab stores only its viewport, never a second copy of the tool output.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ToolTabPosition {
+    pub(crate) scroll: u16,
+    pub(crate) body: Option<ratatui::layout::Rect>,
+}
+
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
@@ -120,6 +127,9 @@ pub(crate) struct ModalUiState {
     pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,
     pub(crate) tool_tab: crate::tui::event::ToolTab,
     pub(crate) tool_paused: bool,
+    pub(crate) tool_positions: [ToolTabPosition; crate::tui::event::ToolTab::ALL.len()],
+    pub(crate) tool_tab_targets:
+        std::cell::Cell<[ratatui::layout::Rect; crate::tui::event::ToolTab::ALL.len()]>,
     pub(crate) modal_scroll: u16,
     pub(crate) usage_offsets: [u16; crate::tui::event::UsageTab::ALL.len()],
     /// Active text selection inside the modal body. `None` when no selection

@@ -1443,8 +1443,8 @@ pub(super) fn map_generic_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent 
         let count = ToolTab::ALL.len();
         let index = match key.code {
             KeyCode::Char(n @ '1'..='4') => Some(n as usize - '1' as usize),
-            KeyCode::Tab => Some((current + 1) % count),
-            KeyCode::BackTab => Some((current + count - 1) % count),
+            KeyCode::Tab | KeyCode::Right => Some((current + 1) % count),
+            KeyCode::BackTab | KeyCode::Left => Some((current + count - 1) % count),
             _ => None,
         };
         if let Some(i) = index {

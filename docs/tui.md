@@ -182,7 +182,10 @@ reports, errors, and blue peer-message cards.
   and cancelled ones. Warnings and partial updates stay in their original form.
   Use `2 Command` for the full shell command or other tool arguments,
   `3 Access` for permission records and the call ID, and `4 Raw` for the
-  retained text with its original framing. Tab and Shift+Tab cycle views.
+  retained text with its original framing. Click a tab, use Left/Right,
+  or cycle with Tab and Shift+Tab. Each tab keeps its reading position
+  until you close the details. Checking Command or Access leaves a paused
+  Results view paused. Press End in Results to follow live output again.
   Press `d` to open an available diff. In `F9` Work, Enter on a completed
   Bash call opens the same details. Esc returns to the selected row.
 - **Completion reports** keep the file list and check summary on separate

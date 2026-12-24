@@ -95,21 +95,44 @@ for dimensions in "76 19" "40 10" "120 32"; do
   forbid "no doubled chat frame at $dimensions" "╭╭Tool"
   forbid "the draft stays covered at $dimensions" "My draft"
 done
-touch more
-tui_keys End
-expect "follows new lines" "test cli::smoke ... ok"
-tui_keys 2
+tui_keys Right
+expect "Right opens Command" "▎ command"
 expect "command tab" "sh check.sh"
 forbid "command tab keeps its full width" "╭ Terminal "
 tui_keys Tab
 expect "access tab" "authorization"
 tui_keys 4
 expect "retained output" "[authorization]"
+tui_keys End
+expect "end of raw output" "Waiting for smoke tests"
+tui_keys 1
+expect "pause survives tab switch" "paused"
+expect "results restored" "case_35 ..."
+tui_keys Left
+expect "Left wraps to Raw" "Waiting for smoke tests"
+forbid "Raw is outside the terminal frame" "╭ Terminal "
+# Click the visible Command tab and resize before returning to Results.
+tx send-keys -t "$E2E_SESSION" -l $'\033[<0;18;4M\033[<0;18;4m'
+expect "click Command" "▎ command"
+resize_terminal 76 19
+tui_keys 1
+expect "return after resizing on another tab" "case_35 ..."
+touch more
+tui_keys End
+expect "follows new lines" "test cli::smoke ... ok"
+tui_keys 4
 tui_keys 1
 expect "resume on results" "test cli::smoke ... ok"
+expect "live follow restored" "live  $ sh check.sh"
+resize_terminal 120 32
+tui_keys 2
+expect "inspect command while running" "▎ command"
+touch finish
+expect "finished while inspecting command" "done"
+tui_keys 1
+expect "following includes final output" "All checks finished"
 tui_keys Escape
 expect_input "draft intact" "My draft"
-touch finish
 expect "completed" "Checks complete."
 forbid "successful command collapses" "Waiting for smoke tests"
 tui_keys F9
@@ -127,6 +150,10 @@ resize_terminal 120 32
 tui_keys 4 Home
 tx send-keys -t "$E2E_SESSION" -N 54 Down
 expect "raw includes the retained middle" "parser::case_66"
+tui_keys 1
+expect "completed Results keeps its place" "All checks finished"
+tui_keys 4
+expect "Raw keeps its own place" "parser::case_66"
 tui_keys Escape
 expect "return to Work" "Work · This session"
 tui_keys Escape

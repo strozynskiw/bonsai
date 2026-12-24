@@ -20,6 +20,9 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
     let (header, body_lines) = tool_page(app, activity, body_width);
     let footer_lines = vec![tool_detail_footer(activity)];
     let regions = split_scrollable_modal_lines(area, &header, &footer_lines);
+    app.modal_ui
+        .tool_tab_targets
+        .set(tool_tab_targets(regions.header, &header));
     if let Some(frame) = terminal_frame(app, activity, regions.body) {
         let inner = frame.inner(regions.body);
         render_modal_chrome(f, area, &title, &regions, &header, &footer_lines);
@@ -439,6 +442,31 @@ fn tool_title(activity: &ToolActivity) -> String {
     }
 }
 
+/// Use the actual header geometry, including any wrapped status text.
+/// A clipped or hidden strip must never intercept body clicks.
+fn tool_tab_targets(area: Rect, header: &[Line<'static>]) -> [Rect; ToolTab::ALL.len()] {
+    let mut targets = [Rect::default(); ToolTab::ALL.len()];
+    let [status, tabs] = header else {
+        return targets;
+    };
+    let y = area
+        .y
+        .saturating_add(wrapped_line_count(status, area.width as usize));
+    if y >= area.bottom() || tabs.width() > usize::from(area.width) {
+        return targets;
+    }
+    let mut x = area.x;
+    for (index, span) in tabs.spans.iter().enumerate() {
+        let width = span.width() as u16;
+        // The labels alternate with unselectable separator spans.
+        if index % 2 == 0 {
+            targets[index / 2] = Rect::new(x, y, width, 1);
+        }
+        x += width;
+    }
+    targets
+}
+
 fn tool_page(
     app: &AppState,
     activity: &ToolActivity,
@@ -447,8 +475,10 @@ fn tool_page(
     let tab = app.modal_ui.tool_tab;
     let labels = if width >= 40 {
         ["1 Results", "2 Command", "3 Access", "4 Raw"]
-    } else {
+    } else if width >= 20 {
         ["1 Out", "2 Cmd", "3 Auth", "4 Raw"]
+    } else {
+        ["1", "2", "3", "4"]
     };
     let mut tabs = Vec::new();
     for (index, label) in labels.into_iter().enumerate() {
@@ -896,9 +926,13 @@ pub(super) fn tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppS
     {
         return max;
     }
-    if let Some(previous) = ui.modal_body_rect.get()
+    // The last frame belongs to the current tab only after its first draw.
+    // On return, rewrap at the previous tab width even if the terminal
+    // changed size while another tab was visible.
+    let drawn = ui.modal_body_rect.get();
+    if let Some(previous) = drawn.or(ui.tool_positions[ui.tool_tab as usize].body)
         && previous != inner
-        && *ui.modal_body_lines.borrow() == lines
+        && (drawn.is_none() || *ui.modal_body_lines.borrow() == lines)
     {
         return reflow_scroll(&lines, previous, inner, ui.modal_scroll, max);
     }

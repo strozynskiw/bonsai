@@ -9408,6 +9408,61 @@ fn paused_tool_output_tracks_the_frame_after_backend_resize() {
 }
 
 #[test]
+fn finishing_bash_preserves_pause_or_follows_the_last_line_while_away() {
+    use crate::tui::event::{ToolTab, TranscriptAction};
+    let select = |tab| AppAction::Transcript(TranscriptAction::SelectToolTab(tab));
+    let area = Rect::new(0, 0, 80, 20);
+    for pause in [false, true] {
+        let mut app = app();
+        let mut tool = ToolActivity::new(
+            "checks".into(),
+            "bash".into(),
+            r#"{"command":"make test"}"#.into(),
+            Instant::now(),
+        );
+        tool.result = Some("running\n".repeat(50));
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+        let open = || AppAction::Transcript(TranscriptAction::OpenToolDetail("checks".into()));
+        app.reduce(open());
+        clamp_scrolls(&mut app, area);
+        if pause {
+            app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(-8)));
+        }
+        let reading = app.modal_ui.modal_scroll;
+        assert!(reading > 0);
+        app.reduce(select(ToolTab::Command));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(if pause {
+            i16::MAX
+        } else {
+            -1
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
+            id: "checks".into(),
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "running\n".repeat(80),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: Instant::now(),
+            observed_at_ms: crate::util::time::now_ms(),
+        })));
+        app.reduce(select(ToolTab::Results));
+        clamp_scrolls(&mut app, area);
+        let last = crate::tui::widgets::modal::max_modal_scroll(&app, area).unwrap();
+        assert!(last > reading);
+        assert_eq!(
+            app.modal_ui.modal_scroll,
+            if pause { reading } else { last }
+        );
+        app.reduce(select(ToolTab::Raw));
+        app.dismiss_modal();
+        app.reduce(open());
+        clamp_scrolls(&mut app, area);
+        assert_eq!(app.modal_ui.modal_scroll, 0);
+        assert!(!app.modal_ui.tool_paused);
+    }
+}
+
+#[test]
 fn tool_detail_modal_scroll_is_clamped_to_rendered_content() {
     let mut app = app();
     let now = Instant::now();

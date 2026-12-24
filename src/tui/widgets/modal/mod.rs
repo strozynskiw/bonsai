@@ -154,6 +154,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     // body behind, and clicks would resolve against invisible text.
     app.modal_ui.modal_body_lines.borrow_mut().clear();
     app.modal_ui.modal_body_rect.set(None);
+    app.modal_ui.tool_tab_targets.set(Default::default());
 
     if decision_obscured(app, area) {
         let escape = if app.modal_ui.confirmation.is_some() {

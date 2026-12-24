@@ -49,12 +49,18 @@ pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
         TranscriptAction::CyclePlanFinding(delta) => cycle_plan_finding(app, delta),
         TranscriptAction::OpenFindingEvidence => open_finding_evidence(app),
         TranscriptAction::SelectToolTab(tab) => {
-            if app.modal_ui.tool_tab != tab {
-                app.modal_ui.tool_tab = tab;
-                app.modal_ui.tool_paused = false;
-                app.modal_ui.modal_scroll = 0;
-                app.modal_ui.modal_selection = None;
-                app.modal_ui.modal_body_rect.set(None);
+            let ui = &mut app.modal_ui;
+            if ui.tool_tab != tab {
+                let position = &mut ui.tool_positions[ui.tool_tab as usize];
+                position.scroll = ui.modal_scroll;
+                // Two key presses can arrive between draws. Keep the last
+                // known width until this tab has actually rendered again.
+                if let Some(body) = ui.modal_body_rect.take() {
+                    position.body = Some(body);
+                }
+                ui.tool_tab = tab;
+                ui.modal_scroll = ui.tool_positions[tab as usize].scroll;
+                ui.modal_selection = None;
             }
         }
         TranscriptAction::OpenToolDetail(tool_id) => open_tool_detail(app, tool_id),

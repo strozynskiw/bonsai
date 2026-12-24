@@ -267,6 +267,7 @@ impl AppState {
             {
                 return;
             }
+            let live_bash = activity.name == "bash" && activity.status == ToolStatus::Running;
             activity.status = ToolStatus::from_execution_status(result.status);
             activity.result = Some(merge_authorization_output(
                 activity.result.as_deref(),
@@ -279,6 +280,21 @@ impl AppState {
             activity.finished_at.get_or_insert(finished_at);
             activity.timing.finish(finished_at_ms);
             self.activity.phase = Some(format!("Finished {}", activity.name));
+            // The final result can include lines absent from the last stream
+            // update. Honor live follow once, even if Results is offscreen.
+            if live_bash
+                && !self.modal_ui.tool_paused
+                && matches!(&self.modal, Some(ModalKind::Detail(
+                    crate::tui::event::DetailModal::ToolDetail { tool_id }
+                )) if tool_id == id)
+            {
+                use crate::tui::event::ToolTab;
+                if self.modal_ui.tool_tab != ToolTab::Results {
+                    self.modal_ui.tool_positions[ToolTab::Results as usize].scroll = u16::MAX;
+                } else if self.modal_ui.modal_selection.is_none() {
+                    self.modal_ui.modal_scroll = u16::MAX;
+                }
+            }
             return;
         }
         self.push_transcript_item(TranscriptItem::CommandOutput {
