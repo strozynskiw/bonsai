@@ -46,24 +46,7 @@ for (const order of ['event-first', 'answer-first']) {
 }
 console.log('view checks passed');
 
-const { commandDetails } = await import(`${dir}/view.js`);
-const { commandOutputPreview } = await import(`${dir}/view.js`);
-assert.deepEqual(commandOutputPreview(''), { preview: '', remaining: '', lines: 0 });
-assert.deepEqual(commandOutputPreview('one\ntwo\n'), { preview: 'one\ntwo', remaining: '', lines: 2 });
-const output = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`);
-const folded = commandOutputPreview(output.join('\n') + '\n');
-assert.equal(folded.preview.split('\n').length, 20);
-assert.equal(folded.remaining, output.slice(20).join('\n'));
-assert.equal(folded.lines, 25);
-assert.deepEqual(commandOutputPreview(output.slice(0, 20).join('\n')), { preview: output.slice(0, 20).join('\n'), remaining: '', lines: 20 });
-assert.deepEqual(commandDetails({ args: '{"command":"git status --short"}', content: {
-  rendered: ' M calc.py\nexit 0', stdout: ' M calc.py', stderr: '', exit_code: 0,
-} }), { command: 'git status --short', output: ' M calc.py', meta: 'exit 0 · duration unavailable' });
-assert.deepEqual(commandDetails({ args: '{partial', content: {
-  rendered: 'untrusted output', stdout: '<script>inert</script>', stderr: 'error',
-  exit_code: null, timed_out: true, truncation: { original_bytes: 100 },
-} }), { command: '', output: '<script>inert</script>\nerror', meta: 'exit ? · duration unavailable · timed out · output truncated' });
-
+// Command previews and metadata are checked on actual cards in console.mjs.
 const { commandDuration } = await import(`${dir}/view.js`);
 assert.equal(commandDuration({legacy_duration_ms:0}), '0 ms');
 assert.equal(commandDuration({legacy_duration_ms:42}), '42 ms');
@@ -76,8 +59,6 @@ for (const timing of [null, {}, {started_at_ms:1000}, {started_at_ms:1400,finish
   {legacy_duration_ms:-1}, {legacy_duration_ms:'250'}, {legacy_duration_ms:Infinity}, {legacy_duration_ms:Number.MAX_SAFE_INTEGER+1}]) {
   assert.equal(commandDuration(timing), null, JSON.stringify(timing));
 }
-assert.equal(commandDetails({args:'{}',timing:{legacy_duration_ms:1250},content:{exit_code:1,timed_out:true}}).meta,
-  'exit 1 · 1.3 s · timed out');
 
 const { formatCost } = await import(`${dir}/view.js`);
 assert.equal(formatCost(-1), 'cost unknown');

@@ -399,6 +399,54 @@ const streaming = render({kind:'tool',name:'bash',status:'running',output:'begin
 assert.ok(labels(streaming.all('span')).includes('1\n2\n3\n4'));
 assert.deepEqual(labels(streaming.all('pre')), ['begin\n1\n2\n3\n4']);
 
+// Expanding a terminal should keep the latest status in view. Find and
+// selection should see each retained row exactly once, in reading order.
+{
+  const log = {kind:'tool', name:'bash', status:'running', args:'{"command":"git status --short"}'};
+  const output = Array.from({length:25}, (_,i) => 'line ' + (i + 1));
+  for (const n of [0, 2, 8, 9, 25]) {
+    const rows = output.slice(0,n);
+    const card = render({...log,output:rows.join('\r\n') + (n ? '\r\n' : '')});
+    assert.equal(card.all('pre')[0].textContent, '$ git status --short');
+    const more = card.querySelector('.command-overflow');
+    assert.equal(!!more, n > 8);
+    if (!n) assert.ok(labels(card.all('div')).includes('Waiting for output…'));
+    else assert.equal(card.all('pre').at(-1).textContent, rows.slice(-8).join('\n'));
+    if (more) {
+      assert.equal(more.firstChild.textContent, n === 9 ? '1 earlier line' : '17 earlier lines');
+      more.open = true;
+      more.toggle();
+      assert.equal(labels(card.all('pre')).slice(1).join('\n'), rows.join('\n'));
+    }
+  }
+  const progress = render({...log,output:'building\rtesting\rdone\r\n'});
+  assert.equal(progress.all('span').at(-1).textContent, 'done');
+  assert.equal(progress.all('pre').at(-1).textContent, 'building\ntesting\ndone');
+  const content = {type:'command',stdout:' M calc.py\n',stderr:'',exit_code:0,rendered:'ignored'};
+  const done = render({...log,status:'succeeded',content});
+  assert.deepEqual(labels(done.all('pre')), ['$ git status --short',' M calc.py']);
+  assert.ok(labels(done.all('div')).includes('exit 0'));
+  const failed = render({...log,status:'failed',args:'{partial',timing:{legacy_duration_ms:1250},
+    content:{...content,stdout:'<script>inert</script>',stderr:'error',exit_code:null,timed_out:true,
+      truncation:{original_bytes:100}}});
+  assert.deepEqual(labels(failed.all('pre')), ['<script>inert</script>','error']);
+  assert.ok(labels(failed.all('div')).includes('exit ? · timed out · output truncated'));
+  assert.ok(labels(failed.all('span')).includes('1.3 s'));
+  const truncated = { ...content, truncation:{path:'log.txt'},
+    rendered:'head\n[Command summary]\ncommand: test\nsaved_output: log.txt\nlast_output:\nAll checks finished' };
+  const last = render({...log,status:'succeeded',content:truncated});
+  assert.ok(labels(last.all('div')).includes('exit 0 · output truncated\nlog.txt'));
+  assert.equal(last.all('pre').at(-1).textContent, 'All checks finished');
+  const more = last.querySelector('.command-overflow');
+  more.open = true;
+  more.toggle();
+  assert.deepEqual(labels(last.all('pre')).slice(1), [' M calc.py','All checks finished']);
+  for (const truncation of [null,{path:'different.txt'}]) {
+    const other = render({...log,status:'succeeded',content:{...truncated,truncation}});
+    assert.deepEqual(labels(other.all('pre')).slice(1), [' M calc.py']);
+  }
+}
+
 // A local batch decorates only the exact, unambiguous user message. The full
 // prompt remains available. A private note can never turn into a chat link.
 const { reviewRequests, composeMessage } = await import(`${dir}/review.js`);
@@ -593,7 +641,7 @@ assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one
       assert.equal(details.childElementCount, 2, 'reopening a preview never duplicates its contents');
     }
   }
-  assert.equal(more.firstChild.textContent, 'Show fewer lines');
+  assert.equal(more.firstChild.textContent, '18 earlier lines');
   assert.equal(extra.firstChild.textContent, 'Preview other');
 }
 

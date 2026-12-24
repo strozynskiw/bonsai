@@ -11,6 +11,7 @@ class Element {
   classList = { toggle() {} };
   setAttribute(name, value) { this[name] = value; }
   addEventListener(type, handler) { this[type] = handler; }
+  get childElementCount() { return this.children.length; }
   get firstChild() { return this.children[0] ?? null; }
   get nextSibling() {
     const siblings = this.parentElement.children;
@@ -115,6 +116,31 @@ render([first, second, interrupted, glob]);
 assert.equal(transcript.children.length, 3);
 assert.equal(document.activeElement, cache.get('c').node.firstChild);
 assert.equal(document.activeElement.children.at(-1).textContent, 'Interrupted · Untrusted');
+
+// The same disclosure helpers serve the Activity drawer and chat snapshots.
+{
+  const tool = {...read('check'), name:'bash', status:'running', args:'{"command":"make"}', output:'line\n'.repeat(12)};
+  render([tool]);
+  const card = cache.get(tool.key).node;
+  const more = card.querySelector('.command-overflow');
+  card.open = more.open = true;
+  more.firstChild.focus();
+  const next = {...tool,output:tool.output+'new batch',version:2};
+  render([next]);
+  const verify = key => {
+    const details = cache.get(key).node;
+    const history = details.querySelector('.command-overflow');
+    assert.ok(details.open && history.open);
+    assert.equal(history.childElementCount, 2);
+    assert.equal(document.activeElement, history.firstChild);
+  };
+  verify(tool.key);
+  const completed = {...next,key:'recorded',status:'succeeded'};
+  reconnect([next],[completed]);
+  verify(completed.key);
+  reconnect([completed],[{...completed,key:'other',timing:{started_at_ms:99}}]);
+  assert.equal(cache.get('other').node.open,false,'a reused call ID cannot inherit the prior disclosure');
+}
 
 // Replay a long session through the reducer, renderer and unread counter.
 // Count history accesses, not milliseconds, so slower CI machines can run it.

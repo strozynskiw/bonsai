@@ -142,6 +142,14 @@ to manage its history. Choose a session or **All project history** and
 check the folder and session count before confirming. Deletion permanently
 removes the selected history and keeps project files, settings and saved plans.
 
+### Terminal output
+
+Open a **Terminal** card in chat or in **Run details → Activity** to see
+the command and its latest output. Expand the earlier lines to read the
+retained log. The card stays open as new output arrives. If Bonsai saved
+a longer log to disk, the card shows the saved path and the recorded
+ending when available. It never opens that file automatically.
+
 ### Approvals and context
 
 A request from the open chat appears in one card above the message box.

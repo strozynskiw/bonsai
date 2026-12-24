@@ -66,12 +66,14 @@ export function createConsole({
     const tools = [...reportTools(report, s.items)].reverse();
     const label = pinned ? 'Selected turn' : 'Latest turn';
     const rows = new Map();
+    const saved = previous?.id === s.id && captureToolDisclosures(previous.tools, previous.rows);
     const add = (key, make) => {
-      const row = previous?.rows.get(key);
+      const id = key.key ?? key;
+      const row = previous?.rows.get(id);
       const node = row && row.version === key.version ? row.node : make();
       const position = details.children[rows.size];
       if (node !== position) details.insertBefore(node, position ?? null);
-      rows.set(key, {node, version:key.version});
+      rows.set(id, {node, version:key.version});
     };
     add(label, () => el('div', 'meta', label));
     if (section === 'Checks' && report) {
@@ -97,7 +99,8 @@ export function createConsole({
     if (rows.size === 1) add('empty', () => el('div', 'meta',
       section === 'Checks' ? 'No verification report yet.' : 'No ' + section.toLowerCase() + ' recorded for this turn.'));
     while (details.children.length > rows.size) details.lastChild.remove();
-    previous = {items:s.items, length:s.items.length, version:s.historyVersion, rows};
+    if (saved) restoreToolDisclosures(tools, rows, saved);
+    previous = {id:s.id, items:s.items, length:s.items.length, version:s.historyVersion, rows, tools};
   }
   tabs.addEventListener('click', event => {
     if (event.target.matches('button')) showSection(event.target.textContent);

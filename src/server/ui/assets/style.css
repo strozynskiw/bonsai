@@ -593,7 +593,7 @@ option { background: var(--surface); color: var(--text); }
 .tool[open]:has(> .todos) > summary .subject { display: none; }
 .tool.command[open] .command-tail { display: none; }
 .command-tail { grid-column: 2 / -1; overflow: hidden; white-space: pre; font: var(--type-code)/1.5 var(--mono); color: var(--text-2); background: var(--surface); padding: 8px 12px; border-left: 2px solid var(--terminal); text-overflow: ellipsis; }
-.command-channel, .command-empty { padding: 8px 12px 0; font-size: var(--type-meta); color: var(--meta); }
+.command-channel, .command-empty, .command-meta { padding: 8px 12px 0; font-size: var(--type-meta); color: var(--meta); }
 .command-channel { font-weight: 600; }
 .tool.command .command-output { padding-top: 4px; }
 .tool.command.failed :is(.command-channel, .command-meta) { color: var(--error); }
@@ -615,7 +615,7 @@ option { background: var(--surface); color: var(--text); }
 .command-overflow > summary { padding: 6px 12px; color: var(--muted); border-top: 1px solid var(--hairline); }
 .command-overflow > summary::before { content: '›'; display: inline-block; font-size: 1rem; }
 .command-overflow[open] > summary::before { transform: rotate(90deg); }
-.command-meta { padding: 6px 12px 10px; color: var(--meta); font: var(--type-meta) var(--mono); }
+.command-meta { white-space: pre-line; overflow-wrap: anywhere; padding-bottom: 10px; }
 .tool.failed > summary { font-weight: 600; }
 .tool.failed summary { color: var(--error); }
 .tool pre { white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; color: var(--text-2); }

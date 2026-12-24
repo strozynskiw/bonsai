@@ -19,12 +19,16 @@ export function toolDisclosureKey(item, forReview = false) {
   return JSON.stringify(forReview ? [item.id, item.name, start] : [item.id, item.name, item.args, start]);
 }
 
+function addUnique(map, key, value) {
+  map.set(key, map.has(key) ? null : value);
+}
+
 function uniqueTools(items, forReview = false) {
   const candidates = new Map();
   for (const item of items) {
     if (forReview && !item.diff) continue;
     const key = toolDisclosureKey(item, forReview);
-    if (key) candidates.set(key, candidates.has(key) ? null : item.key);
+    if (key) addUnique(candidates, key, item.key);
   }
   return candidates;
 }
@@ -42,7 +46,7 @@ export function editAnchors(items) {
 /** Ambiguous legacy identities must not transfer disclosure or keyboard focus. */
 export function matchToolDisclosures(items, saved) {
   const candidates = uniqueTools(items), previous = new Map();
-  for (const row of saved) previous.set(row.identity, previous.has(row.identity) ? null : row);
+  for (const row of saved) addUnique(previous, row.identity, row);
   const matches = new Map();
   for (const [identity,row] of previous) {
     const key = candidates.get(identity);
@@ -51,16 +55,31 @@ export function matchToolDisclosures(items, saved) {
   return matches;
 }
 
+function disclosure(node, focused = document.activeElement) {
+  const output = node.querySelector('.command-overflow');
+  return {open:node.open, outputOpen:output?.open,
+    focus:focused === output?.firstChild ? 'output' : focused === node.firstChild ? 'summary' : null};
+}
+
+function restoreDisclosure(node, row) {
+  node.open = row.open;
+  const output = node.querySelector('.command-overflow');
+  if (output && row.outputOpen && !output.open) {
+    output.open = true;
+    detailLoaders.get(output)?.();
+  }
+  if (row.focus === 'output') return output?.firstChild ?? node.firstChild;
+  if (row.focus === 'summary') return node.firstChild;
+}
+
 export function captureToolDisclosures(items, cache) {
   const saved = [];
   for (const item of items) {
     const identity = toolDisclosureKey(item), {node, group} = cache.get(item.key) ?? {};
     if (!identity || !(node instanceof HTMLDetailsElement)) continue;
-    const output = node.querySelector('.command-overflow');
-    saved.push({identity,open:node.open,groupOpen:group?.open,outputOpen:!!output?.open,
-      focus:document.activeElement === output?.querySelector(':scope > summary') ? 'output'
-        : document.activeElement === node.querySelector(':scope > summary') ? 'summary'
-        : group && node === node.parentElement.firstChild && document.activeElement === group.firstChild ? 'group' : null});
+    const row = disclosure(node);
+    if (group && node === node.parentElement.firstChild && document.activeElement === group.firstChild) row.focus = 'group';
+    saved.push({identity, groupOpen:group?.open, ...row});
   }
   return saved;
 }
@@ -70,13 +89,8 @@ export function restoreToolDisclosures(items, cache, saved) {
     const {node, group} = cache.get(key) ?? {};
     if (!(node instanceof HTMLDetailsElement)) continue;
     if (group && (row.groupOpen ?? (row.open || row.focus))) group.open = true;
-    node.open = row.open;
-    const output = node.querySelector('.command-overflow');
-    if (output && row.outputOpen) { output.open = true; detailLoaders.get(output)?.(); }
-    const target = row.focus === 'output' ? output?.querySelector(':scope > summary')
-      : row.focus === 'group' ? (group ?? node).firstChild
-      : row.focus === 'summary' ? node.querySelector(':scope > summary') : null;
-    target?.focus({preventScroll:true});
+    const target = restoreDisclosure(node, row);
+    (row.focus === 'group' ? (group ?? node).firstChild : target)?.focus({preventScroll:true});
   }
 }
 
@@ -86,7 +100,7 @@ export function uniqueReviewRequests(items, requests) {
   if (requests?.size) {
     for (const item of items) {
       if (item.kind === 'user' && !item.images?.length && requests.has(item.text)) {
-        unique.set(item.text, unique.has(item.text) ? null : requests.get(item.text));
+        addUnique(unique, item.text, requests.get(item.text));
       }
     }
   }
@@ -194,14 +208,8 @@ export function renderTranscript(container, session, cache, inspect, images, req
       } else {
         const node = renderItem(item, inspect, images, request, items);
         if (entry) {
-          // A rebuilt card stays open if the reader had opened it.
-          if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
-          const previousOutput = entry.node.querySelector('.command-overflow');
-          const nextOutput = node.querySelector('.command-overflow');
-          if (previousOutput && nextOutput) {
-            nextOutput.open = previousOutput.open;
-            // Restored output needs real geometry before the app follows it.
-            if (nextOutput.open) detailLoaders.get(nextOutput)?.();
+          if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) {
+            focused = restoreDisclosure(node, disclosure(entry.node, focused)) ?? focused;
           }
           for (const previous of entry.node.querySelectorAll('.edit-extra, .edit-primary')) {
             const next = [...node.querySelectorAll('.edit-extra, .edit-primary')].find(row => row.dataset.path === previous.dataset.path);
@@ -211,10 +219,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
             }
           }
           const editFocus = focused?.closest?.('[data-review-path], .edit-extra > summary, .edit-primary > summary');
-          const focusSelector = previousOutput?.querySelector('summary') === focused ? '.command-overflow > summary'
-            : entry.node.querySelector(':scope > summary') === focused ? ':scope > summary' : null;
           entry.node.replaceWith(node);
-          if (focusSelector) focused = node.querySelector(focusSelector) ?? node.querySelector(':scope > summary');
           if (editFocus && entry.node.contains(editFocus)) {
             const candidates = node.querySelectorAll(editFocus.matches('[data-review-path]') ? '[data-review-path]' : '.edit-extra > summary, .edit-primary > summary');
             const path = editFocus.dataset.reviewPath ?? editFocus.parentElement.dataset.path;
@@ -571,40 +576,45 @@ export function deliveryLabel(state) {
 
 const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
 
+function toolCard(style, title, description, state, duration) {
+  const details = el('details', 'item tool ' + style);
+  const summary = el('summary');
+  const subject = el('span', 'subject', description);
+  subject.title = subject.textContent;
+  const status = el('span', 'tool-state', state);
+  if (duration) status.append(el('span', 'tool-duration', duration));
+  summary.append(el('span', 'name', title), subject, status);
+  details.append(summary);
+  return {details, summary, status};
+}
+
 export function renderTool(item, inspect, expanded = false) {
   if (item.diff) return renderEdit(item, expanded);
   const activity = activityDetails(item);
   if (activity) return renderActivity(item, activity, inspect);
   const failed = item.status === 'failed' || item.status === 'interrupted';
   const command = item.content?.type === 'command' || item.name === 'bash';
-  const details = el('details', `item tool ${item.status}${command ? ' command' : ''}${failed ? ' failed' : ''}`);
-  const summary = el('summary');
-  const subject = el('span', 'subject', taskNotice(item) || summarizeArgs(item));
-  subject.title = subject.textContent;
-  const duration = commandDuration(item.timing, taskTool(item) ? 100 : 0);
-  const name = el('span', 'name', command ? 'Terminal' : taskTool(item) ? 'Tasks' : item.name);
-  const state = el('span', 'tool-state', TOOL_STATUS[item.status] ?? item.status);
-  if (duration) state.append(el('span', 'tool-duration', duration));
-  summary.append(name, subject, state);
-  details.append(summary);
+  const {details, summary} = toolCard(
+    item.status + (command ? ' command' : '') + (failed ? ' failed' : ''),
+    command ? 'Terminal' : taskTool(item) ? 'Tasks' : item.name,
+    taskNotice(item) || summarizeArgs(item), TOOL_STATUS[item.status] ?? item.status,
+    commandDuration(item.timing, taskTool(item) ? 100 : 0));
   const text = item.output || item.preview;
   if (command) {
     const recorded = item.content?.type === 'command';
-    const { command: script, meta } = commandDetails(item, false);
+    const {command: script} = toolArgs(item);
     const live = item.status === 'running';
     if (live && text?.trim()) {
       // Keep the latest output visible without auto-opening a disclosure.
-      const tail = text.trimEnd().split('\n').slice(-4).map(line => line.slice(0, 320)).join('\n');
+      const tail = text.trimEnd().split(/\r?\n/).slice(-4)
+        .map(line => line.split('\r').at(-1).slice(0, 320)).join('\n');
       summary.append(el('span', 'command-tail', tail));
     }
-    if (script) details.append(el('pre', 'command-line', '$ ' + script));
-    if (recorded) {
-      const {stdout, stderr} = item.content;
-      appendCommandOutput(details, stdout, stderr);
-      if (!stdout && !stderr) details.append(el('div', 'command-empty', 'No output'));
-      details.append(el('div', 'command-meta', meta));
-    } else if (text) appendCommandOutput(details, text);
-    else if (live) details.append(el('div', 'command-empty', 'Waiting for output…'));
+    if (typeof script === 'string' && script) details.append(el('pre', 'command-line', '$ ' + script));
+    const result = recorded ? item.content : {stdout:text};
+    if (result.stdout || result.stderr) appendCommandOutput(details, result, recordedEnding(result));
+    else if (recorded || live) details.append(el('div', 'command-empty', live ? 'Waiting for output…' : 'No output'));
+    if (recorded) details.append(el('div', 'command-meta mono', commandMeta(item.content)));
   } else if (text) {
     if (taskTool(item) && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
     details.append(el('pre', 'tool-output', text));
@@ -667,16 +677,13 @@ function renderActivity(item, activity, inspect) {
     row.append(marker, el('span', '', activity.text));
     return row;
   }
-  const details = el('details', `item tool activity-card ${activity.kind === 'context' ? 'context-result' : activity.kind}`);
-  const summary = el('summary');
-  const read = activity.kind === 'context' && Object.hasOwn(READ_ONLY, item.name);
-  const subject = el('span', 'subject', (read && summarizeArgs(item)) || activity.subject);
-  subject.title = subject.textContent;
-  const outcome = activity.kind === 'context' && item.status !== 'succeeded' && TOOL_STATUS[item.status];
-  const status = el('span', 'tool-state', outcome ? `${outcome} · ${activity.state}` : activity.state);
-  summary.append(el('span', 'name', read ? item.name : activity.title), subject, status);
-  details.append(summary);
-  if (activity.kind === 'context') {
+  const context = activity.kind === 'context';
+  const read = context && Object.hasOwn(READ_ONLY, item.name);
+  const outcome = context && item.status !== 'succeeded' && TOOL_STATUS[item.status];
+  const {details, status} = toolCard('activity-card ' + (context ? 'context-result' : activity.kind),
+    read ? item.name : activity.title, (read && summarizeArgs(item)) || activity.subject,
+    outcome ? outcome + ' · ' + activity.state : activity.state);
+  if (context) {
     details.dataset.trust = activity.untrusted ? 'untrusted' : 'trusted';
     if (read && activity.untrusted) details.append(el('p', 'activity-note', activity.subject));
     details.append(el('p', 'activity-note', activity.untrusted
@@ -747,54 +754,55 @@ function renderActivity(item, activity, inspect) {
   return details;
 }
 
-/** A terminal's first 20 lines stay readable without expanding the full log. */
-export function commandOutputPreview(output, limit = 20) {
-  const lines = output.split('\n');
-  if (lines.at(-1) === '') lines.pop();
-  return { preview: lines.slice(0, limit).join('\n'), remaining: lines.slice(limit).join('\n'), lines: lines.length };
+// The retained channels can end mid-line when a command spools to disk.
+// Only use an ending from a matching capture record. Never fetch the file.
+function recordedEnding({rendered, truncation}) {
+  if (!truncation?.path) return;
+  const footer = rendered?.split('\n[Command summary]\n').slice(1).at(-1);
+  if (footer?.includes('\nsaved_output: ' + truncation.path + '\n')) {
+    return footer.match(/\nlast_output:\n(?!\(no output\)$)(.+)/s)?.[1];
+  }
 }
 
 // Search and disclosure restoration can request content before the first
 // toggle. Never duplicate the preview when the browser later fires it.
-function lazyDetails(style, label, render, expanded = label) {
+function lazyDetails(style, label, render) {
   const details = el('details', style);
-  const summary = el('summary', '', label);
-  details.append(summary);
+  details.append(el('summary', '', label));
   const load = () => {
     if (details.childElementCount === 1) details.append(render());
-    // A redundant textContent write would keep retriggering Find's observer.
-    if (details.open && summary.textContent !== expanded) summary.textContent = expanded;
   };
   detailLoaders.set(details, load);
-  details.addEventListener('toggle', () => {
-    if (details.open) load();
-    else summary.textContent = label;
-  });
+  details.addEventListener('toggle', () => { if (details.open) load(); });
   return details;
 }
 
-function appendCommandOutput(container, stdout, stderr) {
-  // One disclosure per command, even when both streams are long.
-  const streams = [];
-  if (stdout) streams.push(['Output', stdout]);
-  if (stderr) streams.push(['Standard error', stderr]);
-  const limit = streams.length === 2 ? 10 : 20;
-  const parts = streams.map(([label, text]) => ({
-    label, ...commandOutputPreview(text, limit),
-  }));
-  function appendPart(parent, part, value) {
-    parent.append(el('div', 'command-channel', part.label),
-      el('pre', 'command-output', value));
+// Fold earlier lines above the latest output, in reading order for Find.
+function appendCommandOutput(container, {stdout, stderr}, ending) {
+  const earlier = [], latest = [];
+  let hidden = 0;
+  const limit = ending ? 0 : stdout && stderr ? 4 : 8;
+  function split(label, text) {
+    if (!text) return;
+    const lines = text.split(/\r\n?|\n/);
+    if (lines.at(-1) === '') lines.pop();
+    const head = lines.splice(0, lines.length - limit);
+    hidden += head.length;
+    if (head.length) earlier.push([label, head]);
+    if (lines.length) latest.push([label, lines]);
   }
-  for (const part of parts) appendPart(container, part, part.preview);
-  if (parts.some(part => part.lines > limit)) {
-    const lines = parts.reduce((n, part) => n + part.lines, 0);
-    container.append(lazyDetails('command-overflow', 'Show all ' + lines + ' lines', () => {
-      const rest = el('div', 'command-rest');
-      for (const part of parts) if (part.lines > limit) appendPart(rest, part, part.remaining);
-      return rest;
-    }, 'Show fewer lines'));
+  split('Output', stdout);
+  split('Standard error', stderr);
+  if (ending) latest.push(['Last output', [ending]]);
+  function append(parent, parts) {
+    for (const [label, rows] of parts) {
+      parent.append(el('div', 'command-channel', label), el('pre', 'command-output', rows.join('\n')));
+    }
+    return parent;
   }
+  if (hidden) container.append(lazyDetails('command-overflow', plural(hidden, 'earlier line'),
+    () => append(el('div'), earlier)));
+  append(container, latest);
 }
 
 // Materialize retained text for search without expanding unrelated cards
@@ -813,19 +821,9 @@ function toolArgs(item) {
   return {};
 }
 
-/** `rendered` is model-visible output, never the command that was executed. */
-export function commandDetails(item, includeDuration = true) {
-  const { command } = toolArgs(item);
-  const content = item.content ?? {};
-  const notes = [`exit ${content.exit_code ?? '?'}`];
-  if (includeDuration) notes.push(commandDuration(item.timing) ?? 'duration unavailable');
-  if (content.timed_out) notes.push('timed out');
-  if (content.truncation) notes.push('output truncated');
-  return {
-    command: typeof command === 'string' ? command : '',
-    output: [content.stdout, content.stderr].filter(Boolean).join('\n'),
-    meta: notes.join(' · '),
-  };
+function commandMeta({exit_code, timed_out, truncation}) {
+  return ['exit ' + (exit_code ?? '?'), timed_out && 'timed out', truncation && 'output truncated']
+    .filter(Boolean).join(' · ') + (truncation?.path ? '\n' + truncation.path : '');
 }
 
 /** Use the recorded monotonic duration; wall chronology is a legacy fallback. */
@@ -1198,7 +1196,7 @@ export function reportVerification(report, items = []) {
   const tools = new Map();
   if (checks.length) {
     for (const item of reportTools(report, items)) {
-      if (item.id) tools.set(item.id, tools.has(item.id) ? null : item);
+      if (item.id) addUnique(tools, item.id, item);
     }
   }
   return { ...summary, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
@@ -1206,9 +1204,9 @@ export function reportVerification(report, items = []) {
       const { name, command, status, exit_code, attempt_count, tool_call_id } = check;
       // Shared jobs may have run in a different process with the same call ID.
       const item = !report.verification.shared_job_key && !check.shared_job_key && tools.get(tool_call_id);
-      const terminal = item?.content?.type === 'command' && commandDetails(item);
-      const target = terminal && terminal.command === command && terminal.output &&
-        item.content.exit_code === exit_code ? item.key : null;
+      const content = item?.content;
+      const target = content?.type === 'command' && (content.stdout || content.stderr) &&
+        command && toolArgs(item).command === command && content.exit_code === exit_code ? item.key : null;
       const result = [status === 'pending' ? 'not run' : status?.replaceAll('_', ' ') || 'unknown',
         exit_code != null && 'exit ' + exit_code, attempt_count > 1 && attempt_count + ' attempts',
         status !== 'passed' && check.terminal_reason_kind?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
