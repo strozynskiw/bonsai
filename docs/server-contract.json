@@ -32,6 +32,7 @@
   },
   "checkpoints": {"session_id":7,"revision":"runtime-1:42","ready":true,"reason":null,"checkpoints":[{"id":1,"prompt":"Fix the parser","transcript_position":0,"code_state":"check_on_restore"}]},
   "finish_preview": {"session_id":7,"source":"checkout","builds_on":[],"revision":"5d41402abc4b2a76b9719d911017c592","branch":"main","files":[{"path":"src/parser.rs","added":4,"removed":1,"kind":"modified","owned":true}],"message":"fix: validate parser input","suggested_branch":"fix/parser-input","blocked":null},
+  "search": {"matches":[{"session_id":7,"position":0,"role":"user","hits":1,"before":"Where do we ","match":"parse dates","after":"?"}]},
   "finish": {"session_id":7,"commit":"0123456789abcdef0123456789abcdef01234567","branch":"fix/parser-input","files":1},
   "publish_preview": {"session_id":7,"revision":"7d793037a0760186574b0282f2f435e7","branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","remote":"origin","url":"https://github.com/ada/project.git","repository":"ada/project","base":"main","commits":["fix: validate parser input"],"commit_count":1,"pull_request":null,"title":"fix: validate parser input","body":"Rejects empty input.","blocked":null},
   "publish": {"session_id":7,"branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","url":"https://github.com/ada/project/pull/12","created":true},

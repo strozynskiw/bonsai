@@ -49,11 +49,15 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
   const earlier = $('find-earlier');
   const trigger = $('find-open');
   const highlights = globalThis.CSS?.highlights;
-  let session, origin, timer, range, hits = [], index = -1;
+  let session, origin, timer, range, hits = [], index = -1, landing = null;
   const observer = new MutationObserver(() => {
     // A replacement discards the highlight. Rebind it before the next paint.
     if (hits[index]?.block.isConnected === false) refresh(false);
-    else if (!timer && field.value) timer = setTimeout(() => refresh(false), 150);
+    else if (!timer && field.value) timer = setTimeout(() => {
+      timer = null;
+      if (landing) land();
+      else refresh(false);
+    }, 150);
   });
 
   function show(position, scroll, matches = hits) {
@@ -105,6 +109,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     const active = hits[index];
     if (field.value) prepareSearch(dom.transcript, tools.checked);
     const matches = findMatches(dom.transcript.querySelectorAll(tools.checked ? WITH_TOOLS : CHAT), field.value);
+    if (matches.length) landing = null;
     const locate = target => target ? matches.findIndex(hit => hit.block === target.block && hit.start === target.start) : -1;
     // Appending output rebuilds the command card but keeps earlier offsets.
     const same = active?.block.isConnected === false && matches[index]?.start === active.start ? index : locate(active);
@@ -123,6 +128,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     clearTimeout(timer);
     timer = null;
     field.value = '';
+    landing = null;
     show(-1, false, []);
     bar.hidden = true;
     state.finding = false;
@@ -159,6 +165,35 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     field.select();
   }
 
+  /** Open the chat at a message found by the sidebar's search. */
+  async function openAt(id, { match, position }) {
+    if (state.session?.id !== id) return;
+    sync();
+    open();
+    if (bar.hidden) return;
+    // The message holds Markdown; the chat shows it without the markers.
+    field.value = match.split(/\*\*|`/).reduce((a, b) => b.length > a.length ? b : a).trim();
+    landing = { position };
+    await land();
+  }
+
+  // The chat may still be loading. Until the message is on the page, every
+  // change to the transcript tries again.
+  async function land() {
+    const target = landing;
+    if (target.loading) return;
+    target.loading = true;
+    while (landing === target && state.session.offset > target.position) {
+      const before = state.session.offset;
+      await loadEarlier();
+      if (landing === target && state.session.offset >= before) break;
+    }
+    target.loading = false;
+    if (landing !== target) return;
+    if (state.session.paging === 'failed') landing = null;
+    refresh(true);
+  }
+
   trigger.addEventListener('click', () => bar.hidden ? open() : close());
   $('find-close').addEventListener('click', () => close());
   prev.addEventListener('click', () => move(-1));
@@ -176,7 +211,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
       if (earlier.hidden) field.focus();
     }
   });
-  field.addEventListener('input', () => refresh(true));
+  field.addEventListener('input', () => { landing = null; refresh(true); });
   tools.addEventListener('change', () => refresh(true));
   bar.addEventListener('keydown', event => {
     if (event.isComposing) return;
@@ -185,5 +220,5 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     else return;
     event.preventDefault();
   });
-  return { open, sync };
+  return { open, openAt, sync };
 }

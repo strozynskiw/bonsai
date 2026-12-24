@@ -130,6 +130,8 @@ continue with existing changes.
 
 Use the magnifying glass to search across projects by name, chat title,
 model or session number. Type `#2` to find session 2 in each project.
+In the open project it also finds text inside messages: the matching line
+appears under the chat, and selecting it opens the chat there.
 **Needs you** and **Running** narrow the results to live work. **All**
 includes saved history. Press ↑ or ↓ to move between matching chats
 across projects, then Enter to open one. Use Tab to reach project actions.

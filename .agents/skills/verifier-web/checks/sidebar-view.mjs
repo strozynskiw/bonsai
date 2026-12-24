@@ -8,7 +8,7 @@ class Element {
   dataset = {};
   children = [];
   append(...nodes) { this.children.push(...nodes); }
-  contains(node) { return node === this || this.children.some(n => n.contains(node)); }
+  contains(node) { return node === this || this.children.some(n => n.contains?.(node)); }
   replaceChildren(...nodes) {
     if (this.contains(document.activeElement) && this !== document.activeElement) document.activeElement = null;
     this.children = nodes;
@@ -135,3 +135,48 @@ buttons[1].click();assert.equal(controlled.scope,'needs');assert.deepEqual(contr
 assert.equal(buttons[1]['aria-pressed'],'true');assert.equal(buttons[0]['aria-pressed'],'false');
 new SessionSidebar({project:new Element(),sessions:new Element(),filter:new Element(),sessionScopes:controls,scopesEnabled:false},assert.fail);
 assert.equal(controls.hidden,true,'older desktop bridges cannot offer a local-only peer filter');
+
+// Text from inside a chat finds it, a moment after typing stops.
+{
+  const asked = [], answers = [];
+  const shown = [];
+  const input = new Element(), rows = new Element();
+  const messages = new SessionSidebar({ project: new Element(), sessions: rows, filter: input,
+    searchChats: (query, signal) => { asked.push({ query, signal }); return new Promise((resolve, reject) => answers.push({ resolve, reject })); },
+  }, (id, match) => shown.push([id, match]));
+  messages.render([{ id: 1, title: 'Fix dates' }, { id: 2, title: 'Other' }], [], workspace, null, null, 60000);
+  const type = query => { input.value = query; input.input(); };
+  const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const listed = () => [...messages.rows.keys()];
+  type('d'); type('#2'); await settle(260);
+  assert.equal(asked.length, 0, 'one letter and a chat number stay local');
+  type('dat'); type('dates');
+  assert.deepEqual(listed(), [1], 'titles match at once');
+  await settle(260);
+  assert.deepEqual(asked.map(a => a.query), ['dates']);
+  type('lifetime');
+  assert.equal(asked[0].signal.aborted, true);
+  assert.equal(rows.children[0].textContent, 'Searching messages…');
+  answers[0].resolve({ matches: [{ session_id: 1, match: 'dates', before: '', after: '' }] });
+  await settle(260);
+  assert.deepEqual(listed(), [], 'an old answer is not a result for the new text');
+  const match = { session_id: 2, position: 4, before: 'the ', match: 'lifetime', after: ' of it' };
+  answers[1].resolve({ matches: [match, { session_id: 99, match: 'lifetime', before: '', after: '' }] });
+  await settle(0);
+  assert.deepEqual(listed(), [2], 'chats missing from the list have no row');
+  const line = messages.rows.get(2).children.at(-1);
+  assert.equal(line.className, 'match-line');
+  assert.deepEqual(line.children.map(n => n.textContent ?? n), ['the ', 'lifetime', ' of it']);
+  input.keydown({ key: 'Enter', target: input, preventDefault() {} });
+  messages.rows.get(2).click();
+  assert.deepEqual(shown, [[2, match], [2, match]], 'open the chat at the message');
+  type('secret'); await settle(260);
+  answers[2].resolve({ matches: [{ session_id: 2, match: null, before: '', after: '' }] });
+  await settle(0);
+  assert.deepEqual(messages.rows.get(2).children.at(-1).children, ['In a hidden credential']);
+  type('nothing'); await settle(260);
+  answers[3].reject(new Error('offline')); await settle(0);
+  assert.match(rows.children[0].textContent, /could not be searched/);
+  type('');
+  assert.equal(messages.rows.get(2).children.length, 3, 'clearing removes the lines');
+}

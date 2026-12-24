@@ -1247,7 +1247,7 @@ export function createConsole({
     recover: retryFailedRun, recoverRow,
     flush: queuedReplies.flush, forget: ids => drafts.forget(ids),
     get draftIds() { return drafts.ids; },
-    render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
+    render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open, findAt: find.openAt,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
     checkActions, runChecks,

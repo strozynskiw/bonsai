@@ -399,12 +399,13 @@ export function createWorkspace({ state, dom, $ }) {
 
   const sidebar = new SessionSidebar({
     ...dom, projects, scopesEnabled: !notifier.native || typeof projects?.scope === 'function',
-  }, id => {
+    searchChats: (query, signal) => state.api.searchChats(query, signal),
+  }, (id, match) => {
     if (sidebar.mode) sidebar.show();
     panels.close(false);
-    if (state.session?.id !== id || state.settings || state.library) {
-      select(id).catch(e => setConn(`Could not open session: ${e.code ?? e.message}`));
-    }
+    const opened = state.session?.id !== id || state.settings || state.library ? select(id) : Promise.resolve();
+    opened.then(() => { if (match?.match) chat.findAt(id, match); },
+      e => setConn(`Could not open session: ${e.code ?? e.message}`));
     chat.focusConsole(() => dom.conversation.focus({ preventScroll: true }));
   }, scope => projects?.scope(scope));
 

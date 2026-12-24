@@ -40,7 +40,7 @@ export function matchesSessionScope(summary, scope = 'all') {
 
 export class SessionSidebar {
   constructor(dom, open, scopeChanged = () => {}) {
-    const { project, sessions, filter, sessionScopes, projects, scopesEnabled = true } = dom;
+    const { project, sessions, filter, sessionScopes, projects, scopesEnabled = true, searchChats } = dom;
     this.projects = projects;
     this.dom = dom;
     this.mode = '';
@@ -51,6 +51,8 @@ export class SessionSidebar {
     this.rows = new Map();
     this.ids = [];
     this.query = '';
+    this.found = new Map();
+    this.searchChats = searchChats;
     this.scope = 'all';
     this.scopeChanged = scopeChanged;
     this.scopesEnabled = scopesEnabled;
@@ -99,6 +101,7 @@ export class SessionSidebar {
     this.mode = view;
     this.foldSearch = false;
     this.filter.value = this.query = '';
+    this.lookup();
     this.filter.placeholder = view === 'projects' ? 'Find a project' : 'Search chats';
     d.sideTools.hidden = !!view;
     d.sidebarBack.hidden = !view;
@@ -126,8 +129,31 @@ export class SessionSidebar {
     if (!this.query) this.scroll = tree?.scrollTop;
     this.query = this.filter.value.trim().toLowerCase();
     this.foldSearch = false;
+    this.lookup();
     this.draw();
     if (tree) requestAnimationFrame(() => { tree.scrollTop = this.query ? 0 : this.scroll ?? 0; });
+  }
+
+  /** Messages are searched on the server, a moment after the last key. */
+  lookup() {
+    clearTimeout(this.timer);
+    this.request?.abort();
+    this.found = new Map();
+    const { query } = this;
+    this.looking = !!this.searchChats && query.length > 1 && !query.startsWith('#');
+    this.lookupFailed = false;
+    if (!this.looking) return;
+    this.timer = setTimeout(async () => {
+      const request = this.request = new AbortController();
+      let matches = [], failed = false;
+      try { ({ matches } = await this.searchChats(query, request.signal)); }
+      catch { failed = true; }
+      if (request !== this.request || request.signal.aborted || query !== this.query) return;
+      this.found = new Map(matches.map(match => [match.session_id, match]));
+      this.looking = false;
+      this.lookupFailed = failed;
+      this.draw();
+    }, 200);
   }
 
   setScope(scope) {
@@ -166,7 +192,7 @@ export class SessionSidebar {
     if (this.list.hidden) return;
     if (input && e.key === 'Enter' && (this.query || this.scope !== 'all') && this.ids.length) {
       e.preventDefault();
-      if (!e.repeat) this.open(this.ids[0]);
+      if (!e.repeat) this.open(this.ids[0], this.found.get(this.ids[0]));
       return;
     }
     if (!delta || (!input && !e.target.dataset.id)) return;
@@ -263,7 +289,7 @@ export class SessionSidebar {
     const matching = !query || (!query.startsWith('#') && name.toLowerCase().includes(query))
       ? scoped : scoped.filter(s =>
         (this.drafts.has(s.id) && 'draft'.startsWith(query)) ||
-        matchesSession(s, queued.get(s.id)?.text ?? s.goal_objective ?? briefs[s.id], query));
+        this.found.has(s.id) || matchesSession(s, queued.get(s.id)?.text ?? s.goal_objective ?? briefs[s.id], query));
     this.ids = matching.map(s => s.id);
     const focused = document.activeElement;
     const focusId = !toggledOlder && list.contains(focused) && focused.dataset.id ? Number(focused.dataset.id) : null;
@@ -305,7 +331,14 @@ export class SessionSidebar {
       const field = el('span', `meta-field ${meta.tone}`, showStatus ? status : '');
       if (draft) field.append(el('span', 'draft', 'Draft'));
       button.append(el('span', `dot ${meta.dot}`), el('span', 'title', this.mode === 'search' ? '#' + s.id + ' · ' + title : title), field);
-      button.addEventListener('click', () => this.open(s.id));
+      const match = this.found.get(s.id);
+      if (match) {
+        const line = el('span', 'match-line');
+        if (match.match == null) line.append('In a hidden credential');
+        else line.append(match.before, el('mark', '', match.match), match.after);
+        button.append(line);
+      }
+      button.addEventListener('click', () => this.open(s.id, match));
       this.rows.set(s.id, button);
       const li = el('li');
       li.append(button);
@@ -325,7 +358,7 @@ export class SessionSidebar {
       nodes.push(li);
     }
     if (!nodes.length) {
-      const empty = el('li', 'meta empty-list', query ? 'No matching sessions.' : this.scope === 'needs'
+      const empty = el('li', 'meta empty-list', query ? this.looking ? 'Searching messages…' : this.lookupFailed ? 'No matching titles. Messages could not be searched.' : 'No matching chats.' : this.scope === 'needs'
         ? 'No sessions need you.' : this.scope === 'running' ? 'Nothing running.' : 'No sessions yet.');
       empty.setAttribute('aria-live', 'polite');
       nodes.push(empty);

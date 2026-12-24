@@ -130,6 +130,11 @@ export class Api {
     return this.#call('GET', `/sessions/${session}/inspections/${encodeURIComponent(id)}`);
   }
 
+  /** Chats whose messages hold the text. @param {string} query */
+  searchChats(query, signal) {
+    return this.#call('GET', '/sessions/search?q=' + encodeURIComponent(query), null, signal);
+  }
+
   mentions(id, query, signal) {
     return this.#call('GET', '/sessions/' + id + '/mentions?q=' + encodeURIComponent(query), null, signal);
   }

@@ -49,7 +49,7 @@ function $(id) {
   }));
   return controls.get(id);
 }
-const conversation = { scrollTop: 0, scrollHeight: 50000, clientHeight: 320, getBoundingClientRect: () => ({ top: 0 }) };
+const conversation = { focus() {}, scrollTop: 0, scrollHeight: 50000, clientHeight: 320, getBoundingClientRect: () => ({ top: 0 }) };
 const transcript = {
   closest: () => null,
   isConnected: true,
@@ -151,3 +151,37 @@ $('find-tools').checked = true;
 $('find-tools').dispatchEvent(new Event('change'));
 assert.equal($('find-count').textContent, '1 of 1');
 assert.ok(card.open && group.open);
+
+// A result from the chat list loads back to its message, then shows it. The
+// rows can reach the page after the chat itself is open.
+{
+  $('find-close').dispatchEvent(new Event('click'));
+  const pages = [];
+  const chat = { id: 9, offset: 230 };
+  const later = { session: chat, followTail: true, reviewing: false };
+  let rows = [];
+  const page = { ...transcript, querySelectorAll: selector => selector.includes('.user') ? rows : [] };
+  const block = { ...blocks[1], parentElement: page, textContent: 'the lifetime of it', length: 18, scrolled: 0, scrollIntoView() { this.scrolled++; } };
+  const jump = chatFind({ $, state: later, dom: { ...dom, transcript: page }, pin, schedule,
+    loadEarlier: async () => { pages.push(chat.offset); chat.offset = Math.max(0, chat.offset - 100); } });
+  await jump.openAt(8, { match: 'lifetime', position: 0 });
+  assert.equal($('chat-find').hidden, true, 'another chat was opened meanwhile');
+  // A chat that is still loading says later how much of it is missing.
+  chat.offset = 0;
+  await jump.openAt(9, { match: '**lifetime** of', position: 60 });
+  assert.deepEqual(pages, []);
+  chat.offset = 230;
+  mutate();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.deepEqual(pages, [230, 130], 'load only as far back as the message');
+  assert.equal($('find-text').value, 'lifetime', 'search what the page shows, without Markdown');
+  assert.equal($('find-count').textContent, 'No matches');
+  rows = [block];
+  mutate();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal($('find-count').textContent, '1 of 1');
+  assert.equal(block.scrolled, 1, 'the message comes into view once it exists');
+  mutate();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(block.scrolled, 1, 'later updates leave the reader alone');
+}

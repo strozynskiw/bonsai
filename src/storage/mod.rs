@@ -67,6 +67,7 @@ mod server_commands;
 mod session_branches;
 mod session_kind;
 mod session_owner;
+mod session_search;
 pub(crate) use garbage_collection::collect_garbage;
 pub(crate) use server_commands::ServerCommand;
 pub(crate) use session_owner::SessionOwnerGuard;

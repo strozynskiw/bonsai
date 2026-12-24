@@ -22,6 +22,7 @@ mod resume_tests;
 #[cfg(unix)]
 mod rewind_tests;
 mod router_tests;
+mod search_tests;
 
 #[tokio::test]
 async fn embedded_ui_negotiates_gzip_without_compressing_the_api() {

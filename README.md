@@ -333,6 +333,10 @@ and waiting sessions in view. Select **Show older** to see the rest.
 Click the workspace name to collapse the list. Searching reveals matching
 sessions even when the workspace is collapsed.
 
+**Search chats** also looks inside the messages of this project. The matching
+line appears under the chat title; select it to open the chat at that message.
+Thinking and tool output are left out, and credentials are masked.
+
 Use **All**, **Needs you** or **Running** above the tree to narrow navigation.
 Search and keyboard stepping use the same filtered results. **Running** excludes
 sessions waiting for an answer; queued and idle sessions remain in **All**.

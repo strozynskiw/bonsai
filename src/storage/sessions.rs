@@ -1497,7 +1497,7 @@ fn session_summary_from_row(row: sqlx::sqlite::SqliteRow) -> Result<SessionSumma
         )
     })
 }
-fn fts_literal_query(query: &str) -> String {
+pub(super) fn fts_literal_query(query: &str) -> String {
     let escaped = query.trim().replace('"', "\"\"");
     format!("\"{escaped}\"")
 }

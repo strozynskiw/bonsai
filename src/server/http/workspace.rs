@@ -32,6 +32,43 @@ pub(super) async fn about(context: ApiRequest) -> Result<Response> {
     })))
 }
 
+/// `GET /sessions/search?q=`: chats whose messages hold the text, newest first,
+/// with the line it is on.
+pub(super) async fn search_sessions(context: ApiRequest, req: Request) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    if !id.token.scopes.iter().any(|s| s == "read") {
+        return Err(Failure(StatusCode::FORBIDDEN, "scope_denied"));
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Search {
+        q: String,
+    }
+    let axum::extract::Query(Search { q }) = axum::extract::Query::try_from_uri(req.uri())
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_search"))?;
+    if q.trim().is_empty() || q.len() > 256 || q.contains(char::is_control) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_search"));
+    }
+    // A delegated token searches only the sessions it may read.
+    if id.token.sessions.is_empty() {
+        authorize(api, id, "read", None).await?;
+    }
+    for &session in &id.token.sessions {
+        authorize(api, id, "read", Some(session)).await?;
+    }
+    let matches = api
+        .0
+        .storage
+        .search_project_sessions(&api.0.root, &q, SEARCH_RESULTS, &id.token.sessions)
+        .await
+        .map_err(|_| Failure::internal())?;
+    Ok(response(json!({"matches": matches})))
+}
+
+/// Enough to recognize a chat; a longer word narrows the list.
+const SEARCH_RESULTS: i64 = 50;
+
 /// The newest notes in this build, for reopening them.
 pub(super) async fn whats_new(context: ApiRequest) -> Result<Response> {
     authorize(&context.api, &context.id, "read", None).await?;
