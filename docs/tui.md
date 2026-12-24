@@ -107,7 +107,10 @@ show up to two changed lines in the transcript.
 - Select a diff line and press `Enter` or `a` to ask a question. Press `r`
   to request a fix. You can also click **Ask** or **Fix** in the footer.
   Type your comment and use `Tab` to switch intent without losing the text.
-  `Enter` prepares a chat draft with the file, line and nearby diff.
+  `Esc` keeps a nonempty comment in memory on its original diff line, marked
+  with `*`. Return to that line and press `Enter` to resume at the same caret.
+  `Ctrl+U` clears the comment. Press `Esc` after clearing to discard it.
+  `Enter` in the comment prepares a chat draft with the file, line and nearby diff.
   Review it and press `Enter` in chat to send it under your current permissions.
   Ask requests an explanation without edits. If the composer already has a
   draft, `Ctrl+Y` copies the review instead of replacing that draft.

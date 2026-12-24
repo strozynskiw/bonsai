@@ -134,6 +134,7 @@ pub(crate) struct ModalUiState {
     /// Only the rendered split view navigates aligned rows. Narrow windows
     /// and screen readers show the unified patch even when split is preferred.
     pub(crate) split_patch_visible: std::cell::Cell<bool>,
+    pub(crate) review_drafts: crate::tui::inspect::ReviewDrafts,
     pub(crate) last_patch: Option<crate::tui::inspect::Bookmark>,
     pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
     pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,

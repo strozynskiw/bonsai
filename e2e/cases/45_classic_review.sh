@@ -176,8 +176,19 @@ expect "enter asks about the selected line" "Ask Bonsai"
 tui_keys "Why not use trim()?" Tab
 expect "tab switches to a fix" "Request a fix"
 expect "switching preserves the comment" "Why not use trim()?"
+tui_keys Left
 tui_keys Escape
-expect "cancel returns to the selected line" "Line 3/5"
+expect "back returns to the selected line" "Line 3/5"
+expect "unfinished comment stays on this line" "Enter resume Fix"
+tui_keys w
+expect "consult the reason" "Why"
+tui_keys Escape
+tui_keys Enter
+expect "return to the same intent" "Request a fix"
+tui_keys " here"
+expect "typing continues at the saved caret" "Why not use trim() here▏?"
+tui_keys C-u Escape
+forbid "cleared comment is gone" "Enter resume Fix"
 tui_keys w q
 expect "prepare a question with an empty composer" "i insert draft"
 tx resize-window -t "$E2E_SESSION" -x 40 -y 10

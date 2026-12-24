@@ -19,6 +19,7 @@ use ratatui::layout::Rect;
 pub(crate) use records::change_note;
 use records::{Catalog, Document, Kind};
 pub(crate) use render::render;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -223,6 +224,35 @@ struct EditId {
     file_index: usize,
 }
 
+// A recorded patch is immutable. Use its invocation and file index, never
+// a path or a transient document number, so another edit cannot inherit text.
+type LineComments = BTreeMap<usize, (ReviewIntent, filter::Filter)>;
+
+#[derive(Default)]
+pub(crate) struct ReviewDrafts(BTreeMap<EditId, LineComments>);
+
+impl ReviewDrafts {
+    fn save(&mut self, edit: &EditId, line: usize, intent: ReviewIntent, field: filter::Filter) {
+        if field.text.trim().is_empty() {
+            self.remove(edit, line);
+        } else {
+            self.0
+                .entry(edit.clone())
+                .or_default()
+                .insert(line, (intent, field));
+        }
+    }
+
+    fn remove(&mut self, edit: &EditId, line: usize) {
+        if let Some(lines) = self.0.get_mut(edit) {
+            lines.remove(&line);
+            if lines.is_empty() {
+                self.0.remove(edit);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Position {
     line: usize,
@@ -380,6 +410,13 @@ impl Inspection {
     fn patch(&self) -> bool {
         matches!(self.page.view, View::Read(_))
             && self.current().is_some_and(|doc| doc.kind == Kind::Patch)
+    }
+
+    fn patch_edit(&self) -> Option<&EditId> {
+        let View::Read(doc) = self.page.view else {
+            return None;
+        };
+        self.data.edits.get(&doc)
     }
 
     fn can_comment(&self) -> bool {
@@ -814,7 +851,6 @@ impl Inspection {
             End if plain => A::Move(isize::MAX),
             Left if plain => A::Pan(-8),
             Right if plain => A::Pan(8),
-            Enter if plain && press && self.can_comment() => A::Comment(ReviewIntent::Ask),
             Enter if plain && press => A::Enter,
             Char(ch @ ('n' | 'N'))
                 if press
@@ -957,16 +993,41 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
         state.page.column = render::reader_column(state, body.width as usize, state.page.cursor);
     }
     let split = state.split && state.patch() && app.modal_ui.split_patch_visible.get();
+    let current = state.session == app.session.id && state.generation == app.command_generation;
+    let drafts = &mut app.modal_ui.review_drafts;
     match action {
         Action::Move(delta) if split => state.move_split(delta, false),
         Action::SwitchSide if split => state.move_split(0, true),
+        Action::Enter | Action::Comment(_) if state.can_comment() => {
+            let saved = state
+                .patch_edit()
+                .filter(|_| current)
+                .and_then(|edit| drafts.0.get(edit))
+                .and_then(|lines| lines.get(&state.page.cursor));
+            let intent = match action {
+                Action::Comment(explicit) => explicit,
+                _ => saved.map_or(ReviewIntent::Ask, |(intent, _)| *intent),
+            };
+            state.update(Action::Comment(intent));
+            if state.page.intent.is_some()
+                && let Some((_, field)) = saved
+            {
+                state.page.filter.clone_from(field);
+            }
+        }
         Action::Back => {
             if let Some(bookmark) = state.remember() {
                 app.modal_ui.last_patch = Some(bookmark);
             }
             state.pending = None;
             if let Some(prev) = state.parents.pop() {
-                state.page = prev;
+                let leaving = std::mem::replace(&mut state.page, prev);
+                if current
+                    && let Some(intent) = leaving.intent
+                    && let Some(edit) = state.patch_edit()
+                {
+                    drafts.save(edit, state.page.cursor, intent, leaving.filter);
+                }
             } else {
                 app.dismiss_modal();
             }
@@ -989,6 +1050,9 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
                     },
                 })
             }) {
+                if state.page.intent.is_some() {
+                    drafts.remove(&bookmark.edit, bookmark.position.line);
+                }
                 app.modal_ui.last_patch = Some(bookmark);
             }
             let has_comment = state.page.intent.is_some();

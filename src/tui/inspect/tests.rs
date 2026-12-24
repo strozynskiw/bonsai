@@ -1005,6 +1005,79 @@ fn comment_never_overwrites_a_draft_or_turns_typing_into_shortcuts() {
 }
 
 #[test]
+fn review_drafts_resume_by_patch_line_with_intent_and_caret() {
+    let mut app = session();
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char('r'));
+    type_filter(&mut app, "Keep 👩‍💻?");
+    key(&mut app, KeyCode::Left);
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('v'));
+    let split = screen(&app, 126, 28);
+    assert!(
+        split.contains("Enter resume Fix") && split.contains(">*"),
+        "{split}"
+    );
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert!(inspection(&app).page.filter.text.is_empty());
+    type_filter(&mut app, "New side");
+    key(&mut app, KeyCode::Esc);
+    let view = screen(&app, 126, 28);
+    assert!(
+        view.contains("Enter resume Ask") && !view.contains("Keep 👩‍💻"),
+        "{view}"
+    );
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Char('w'));
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(inspection(&app).page.intent, Some(ReviewIntent::Fix));
+    assert_eq!(inspection(&app).page.filter.parts(), ("Keep 👩‍💻", "?"));
+    type_filter(&mut app, " here");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.input().contains("Keep 👩‍💻 here?"));
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Enter);
+    assert!(inspection(&app).page.filter.text.is_empty());
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(inspection(&app).page.filter.text, "New side");
+    assert_eq!(inspection(&app).page.intent, Some(ReviewIntent::Fix));
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal_ui.review_drafts.0.is_empty());
+    assert!(app.input().contains("Keep 👩‍💻 here?"));
+}
+
+#[test]
+fn review_drafts_do_not_cross_invocations_or_session_boundaries() {
+    let mut app = session();
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Enter);
+    type_filter(&mut app, "Older patch");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::ToolActivity(edit(
+        "edit-1",
+        "src/parser.rs",
+    )));
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Enter);
+    assert!(inspection(&app).page.filter.text.is_empty());
+    type_filter(&mut app, "Stale");
+    app.invalidate_pending_commands();
+    key(&mut app, KeyCode::Esc);
+    assert!(app.modal_ui.review_drafts.0.is_empty());
+}
+
+#[test]
 fn find_keys_wrap_across_sources_and_return_to_the_last_selected_result() {
     let mut app = session();
     app.transcript.push(TranscriptItem::AssistantMessage {

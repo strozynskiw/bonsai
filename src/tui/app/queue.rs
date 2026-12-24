@@ -57,6 +57,7 @@ impl AppState {
         if self.session.id.is_some_and(|id| id != session_id) {
             self.activity.checks.clear();
             self.modal_ui.last_patch = None;
+            self.modal_ui.review_drafts = Default::default();
         }
         self.session.id = Some(session_id);
         self.notices.session_toast = None;
@@ -90,6 +91,7 @@ impl AppState {
         self.queue.cancelled_followups.clear();
         self.activity.checks.clear();
         self.modal_ui.last_patch = None;
+        self.modal_ui.review_drafts = Default::default();
         self.session.id = None;
         self.session_goal = None;
         self.activity.goal_elapsed = std::time::Duration::ZERO;

@@ -571,6 +571,7 @@ impl AppState {
     /// result after the fact. Called on the command-cancel path.
     pub(crate) fn invalidate_pending_commands(&mut self) {
         self.modal_ui.last_patch = None;
+        self.modal_ui.review_drafts = Default::default();
         self.modal_ui.workspace_scan = None;
         self.command_generation = self.command_generation.wrapping_add(1);
     }
