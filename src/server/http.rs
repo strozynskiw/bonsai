@@ -891,6 +891,15 @@ struct WorktreeMutation {
     request_id: String,
     action: String,
 }
+/// Runs the project's checks. Without a kind: the tests, or the build when the
+/// project has no tests.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChecksMutation {
+    request_id: String,
+    kind: Option<crate::verification::VerificationKind>,
+}
+
 /// One commit of chosen files. `branch` creates a new branch for it; without
 /// one it goes to the branch that is checked out.
 #[derive(Deserialize)]
@@ -1722,6 +1731,15 @@ mod contract_tests {
         assert_eq!(
             (message.request_id.as_str(), message.text.as_str()),
             ("request-2", "Hello")
+        );
+        let checks: ChecksMutation =
+            serde_json::from_value(fixture["requests"]["checks"].clone()).unwrap();
+        assert_eq!(
+            (checks.request_id.as_str(), checks.kind),
+            (
+                "checks-1",
+                Some(crate::verification::VerificationKind::Test)
+            )
         );
         let answer: Answer = serde_json::from_value(fixture["requests"]["answer"].clone()).unwrap();
         assert_eq!(

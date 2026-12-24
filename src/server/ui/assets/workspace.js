@@ -816,6 +816,7 @@ export function createWorkspace({ state, dom, $ }) {
         toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => showInbox(),
         review: () => views.openReview(null),
         finish: () => views.openFinish(),
+        checks: kind => chat.runChecks(kind),
         context: chat.toggleContext, compact: chat.compact,
         rewind: chat.openRewind,
         fork: chat.openFork,

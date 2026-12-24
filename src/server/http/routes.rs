@@ -85,6 +85,10 @@ pub(super) fn router() -> Router<Api> {
                 .post(session_mutations::land_worktree),
         )
         .route(
+            "/sessions/{session}/checks",
+            post(session_mutations::run_checks),
+        )
+        .route(
             "/sessions/{session}/finish",
             get(session_read::finish_preview)
                 .head(method_not_allowed)

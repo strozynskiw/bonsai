@@ -32,7 +32,7 @@ for (const focused of [true, false]) {
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'context', 'compact', 'finish', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'context', 'compact', 'test', 'build', 'finish', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -162,6 +162,11 @@ console.log('palette checks passed');
   assert.deepEqual(ids(slash('/mode', running)), []);
   assert.deepEqual(ids(slash('/review', running)), []);
   assert.deepEqual(ids(slash('/', [])), []);
+  const checks = ['test', 'finish'].map(id => ({ id, label: id, run: () => calls.push([id]) }));
+  slash('/test', checks)[0].run();
+  assert.deepEqual(calls.at(-1), ['test']);
+  slash('/commit', checks)[0].run();
+  assert.deepEqual(calls.at(-1), ['finish'], 'the commit form, never a message to the model');
   slash('/mode')[0].run();
   slash('/model')[0].run();
   slash('/goal')[0].run();

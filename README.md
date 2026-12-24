@@ -412,6 +412,12 @@ log in chat when Bonsai can identify it in the loaded conversation.
 Opening a log never reruns a command. **Verified** requires every check
 to pass against the delivered workspace.
 
+When nothing was checked, or a check failed, select **Run checks** on the
+result or in Review. Bonsai runs the project's own test command, or its build
+if it finds no tests, without a model call and under the chat's permissions.
+If a check fails, **Fix** asks the agent to repair it. You can also
+type `/test` or `/build`, or find both in the command palette.
+
 To stop a run, select **Stop**, press **⌘.** on macOS or **Ctrl+.** on
 Linux, or choose **Stop the run** in the command palette. If a file change
 is in progress, choose **Stop run** to confirm or press **Esc** to keep

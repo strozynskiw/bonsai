@@ -3,6 +3,7 @@ use crate::goal::GoalAdmission;
 use crate::util::tool_args::normalize_tool_call_arguments_json;
 use futures::FutureExt;
 
+mod checks;
 mod context;
 mod coordinator;
 mod deferred_output;

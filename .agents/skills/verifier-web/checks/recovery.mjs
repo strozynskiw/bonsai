@@ -79,3 +79,7 @@ assert.equal(retryTarget(reportOnly).summary, 'Retry continues from the current 
 archived.items[1].text = '429 rate limit';
 assert.match(retryTarget(archived).summary, /Rate limited/);
 assert.equal(retryTarget(reportOnly).key,undefined);
+
+// Failing project checks are a result, not a broken run to retry.
+reportOnly.items.at(-1).report.verification = { status: 'failed', checks: [] };
+assert.equal(retryTarget(reportOnly), null);

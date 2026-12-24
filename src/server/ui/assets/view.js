@@ -1177,7 +1177,9 @@ export function renderCompletion(result, verification, review = false) {
   node.hidden = !review && complete && !files && !caveats?.length &&
     !report.verification && !report.verification_evidence;
   node.dataset.status = status;
-  node.append(el('h3', !review && files && complete ? 'visually-hidden' : '', complete ? 'Run complete' : `Run ${status}`));
+  // The agent finished; it is the project's own check that did not pass.
+  const heading = complete ? 'Run complete' : status === 'failed' && report.verification?.status === 'failed' ? 'Checks failed' : `Run ${status}`;
+  node.append(el('h3', !review && files && complete ? 'visually-hidden' : '', heading));
   const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {
     const paths = el('details', 'reply-checks');
@@ -1279,13 +1281,13 @@ export function verificationPanel({ tone, label, detail, checks, reason }) {
 /** A completed run alone never proves that its delivered work was verified. */
 export function verificationSummary(evidence) {
   const { status, freshness, passed = 0, total = 0 } = evidence ?? {};
-  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'No checks recorded';
+  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'Checks not run';
   if (status === 'failed') return { label: 'Verification failed', tone: 'error', detail };
   if (freshness === 'stale' || status === 'stale') return { label: 'Verification stale', tone: 'attention', detail };
   if (status === 'blocked' || freshness === 'blocked') return { label: status === 'blocked' && total > 0 && passed === total ? 'Final files unverified' : 'Verification blocked', tone: 'attention', detail };
   if (status === 'passed' && freshness === 'fresh' && total > 0 && passed === total) return { label: 'Verified', tone: 'verified', detail };
   if (total > 0 && passed > 0 && ['passed', 'unstable', 'incomplete', 'interrupted'].includes(status)) return { label: 'Partially verified', tone: 'attention', detail };
-  return { label: 'Not verified', tone: 'muted', detail };
+  return { label: total > 0 ? 'Checks not finished' : 'Checks not run', tone: 'muted', detail };
 }
 
 /** Preserve keyboard focus, expanded rules and multiple-choice selections

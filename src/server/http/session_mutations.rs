@@ -509,6 +509,53 @@ pub(super) async fn respond(context: SessionRequest, req: Request) -> Result<Res
     Ok(response(result))
 }
 
+/// `POST /sessions/{id}/checks`: the project's own test or build commands, run
+/// once with the session's permissions and reported without a model turn.
+pub(super) async fn run_checks(context: SessionRequest, req: Request) -> Result<Response> {
+    use crate::server::controller::{ChecksRefused, SessionBusy};
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: ChecksMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    require_trust(api).await?;
+    refresh_policy(api).await?;
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            Some(session),
+            None,
+            &id.request,
+            "checks",
+            "admit",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    authorize(api, id, "control", Some(session)).await?;
+    let command = loaded(api, sid)?
+        .run_checks(sid, &input.request_id, input.kind)
+        .await
+        .map_err(|error| {
+            Failure(
+                StatusCode::CONFLICT,
+                match error.downcast_ref::<ChecksRefused>() {
+                    Some(ChecksRefused::Unavailable) => "checks_unavailable",
+                    Some(ChecksRefused::PlanMode) => "checks_need_coding_agent",
+                    None if error.is::<SessionBusy>() => "session_busy",
+                    None => "message_conflict",
+                },
+            )
+        })?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"run_id":command.run_id, "state":command.state})),
+    )
+        .into_response())
+}
+
 /// `POST /sessions/{id}/finish`: one commit of exactly the files the user chose.
 pub(super) async fn finish_commit(context: SessionRequest, req: Request) -> Result<Response> {
     use crate::finish::{CommitRequest, Destination};

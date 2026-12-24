@@ -116,6 +116,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
       if (state.session?.id === s.id) flashHint('Queued on Mission control');
       return true;
     },
+    checks: result => chat.checkActions(result),
     preview: (id) => state.api.worktree(id),
     land: (id, action) => landWorktree(id, action),
     finish: { load: (id) => state.api.finish(id), commit: commitWork, pullRequests,

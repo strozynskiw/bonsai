@@ -1048,6 +1048,9 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .files .review-link button, .link-button { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font: var(--type-small) var(--sans); }
 .link-button:hover { text-decoration: underline; }
 .completion > .open-review { margin-left: auto; }
+.check-actions { display: inline-flex; gap: 8px; }
+.completion > .check-actions { order: 1; }
+.merge-verification .check-actions { margin-top: 6px; }
 .review-results { order: 2; flex: 1 0 100%; min-width: 0; color: var(--text-2); font-size: var(--type-small); }
 .review-results summary { cursor: pointer; padding: 8px 0; }
 .review-results summary::marker { color: var(--accent); }

@@ -335,12 +335,22 @@ pub(crate) use persona::{ActivePersona, PersonaView, next_persona};
 #[derive(Debug)]
 pub(crate) struct ActiveVerificationRun {
     record_index: usize,
+    on_failure: CheckFailurePolicy,
     last_check_snapshot: Option<WorktreeSnapshot>,
     last_failure_signature: Option<String>,
     flaky_rerun_used: bool,
     unstable_observed: bool,
     reasoning_override: Option<ReasoningSelection>,
     pending_blocker: Option<String>,
+}
+
+/// What a failed check of the active run leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckFailurePolicy {
+    /// The model makes a bounded, focused repair and reruns the check.
+    Repair,
+    /// The failure is recorded and the remaining checks still run.
+    Report,
 }
 
 /// The tool registries built once at construction, from which

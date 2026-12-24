@@ -12,7 +12,7 @@ export function resultFacts(row) {
   const checks = seen?.tone === 'verified' || (row.verified && total && passed === total)
     ? count(passed, 'check') + ' passed'
     : total ? [seen?.label ?? 'Unconfirmed', passed + '/' + total + ' passed'].join(' · ')
-    : seen?.label && seen.label !== 'Not verified' ? seen.label : evidence ? 'No checks recorded' : null;
+    : seen?.label ?? null;
   const done = row.todos?.completed ?? row.progress_done;
   const tasks = row.todos?.total ?? row.progress_total;
   const left = tasks - done - (row.todos?.cancelled ?? row.progress_cancelled ?? 0);

@@ -438,6 +438,34 @@ impl VerificationProfile {
         ))
     }
 
+    /// The commands a "Run checks" request runs: `kind`, or the tests with the
+    /// build as fallback. `None` when the project has no such command.
+    pub(crate) fn check_run(&self, kind: Option<VerificationKind>) -> Option<VerificationWorkflow> {
+        let kind = kind.unwrap_or(if self.tests.is_empty() {
+            VerificationKind::Build
+        } else {
+            VerificationKind::Test
+        });
+        let checks = self.checks(kind);
+        if checks.is_empty() {
+            return None;
+        }
+        let commands = checks
+            .iter()
+            .map(|check| format!("`{}`", check.command))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let subject = match kind {
+            VerificationKind::Test => "tests",
+            VerificationKind::Build => "build",
+        };
+        Some(VerificationWorkflow {
+            kind,
+            checks: checks.to_vec(),
+            prompt: format!("Run the {subject}: {commands}"),
+        })
+    }
+
     fn detect(project_root: &Path) -> Self {
         let mut profile = Self::default();
         if project_root.join("Cargo.toml").is_file() {
@@ -709,6 +737,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["pnpm build", "go build ./...", "python -m build"]
         );
+    }
+
+    #[test]
+    fn a_check_run_prefers_tests_and_falls_back_to_the_build() {
+        let check = |command: &str| VerificationCheck {
+            name: command.into(),
+            command: command.into(),
+        };
+        let mut profile = VerificationProfile::default();
+        assert!(profile.check_run(None).is_none());
+
+        profile.builds.push(check("make"));
+        let build = profile.check_run(None).unwrap();
+        assert_eq!(build.kind, VerificationKind::Build);
+        assert_eq!(build.prompt, "Run the build: `make`");
+        assert!(profile.check_run(Some(VerificationKind::Test)).is_none());
+
+        profile
+            .tests
+            .extend([check("make unit"), check("make e2e")]);
+        let tests = profile.check_run(None).unwrap();
+        assert_eq!(tests.kind, VerificationKind::Test);
+        assert_eq!(tests.prompt, "Run the tests: `make unit`, `make e2e`");
     }
 
     #[test]

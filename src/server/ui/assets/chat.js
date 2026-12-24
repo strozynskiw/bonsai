@@ -34,6 +34,8 @@ export function retryTarget(session) {
   }
   if (report?.status !== 'failed') return null;
   const error = tail.findLast(item => item.kind === 'error');
+  // The run itself worked. Its result offers Fix and Run again instead.
+  if (!error && report.verification?.status === 'failed') return null;
   const runId = session.runId ?? null;
   const summary = [failureHint(error?.text) || 'Retry continues from the current workspace', remaining].filter(Boolean).join(' · ');
   return { key: error?.key, summary, runId, token: JSON.stringify([runId, request]) };

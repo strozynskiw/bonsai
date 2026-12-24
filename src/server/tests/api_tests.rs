@@ -8,6 +8,7 @@ use crate::server::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+mod checks_tests;
 mod context_tests;
 mod finish_tests;
 #[cfg(unix)]

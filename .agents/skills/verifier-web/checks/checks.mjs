@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.className = ''; this.listeners = {}; }
+  append(...nodes) { this.children.push(...nodes); }
+  addEventListener(name, run) { this.listeners[name] = run; }
+  setAttribute() {}
+  click() { return this.listeners.click?.({ currentTarget: this, preventDefault() {} }); }
+}
+globalThis.document = { createElement: tag => new Element(tag) };
+const { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } = await import(`${dir}/checks.js`);
+const { Api, ApiError } = await import(`${dir}/api.js`);
+
+// A plain answer has nothing to check, and a verified result needs nothing.
+const file = { path: 'a.rs' };
+assert.equal(checkOffer(null), null);
+assert.equal(checkOffer({ status: 'completed' }), null);
+assert.deepEqual(checkOffer({ changed_files: [file] }), { kind: null, again: false, failed: [] });
+const run = (status, checks, freshness = 'fresh') => ({ changed_files: [file],
+  verification: { kind: 'build', status, checks }, verification_evidence: { freshness } });
+assert.equal(checkOffer(run('passed', [{ status: 'passed' }])), null);
+assert.equal(checkOffer(run('passed', [{ status: 'passed' }], 'stale')).again, true, 'later edits make a result old');
+const failed = [{ command: 'make', status: 'failed', exit_code: 2 }, { command: 'make e2e', status: 'timed_out' }];
+const offer = checkOffer({ ...run('failed', [{ command: 'lint', status: 'passed' }, ...failed]), changed_files: [] });
+assert.equal(offer.kind, 'build', 'run the same lane again');
+assert.deepEqual(offer.failed, failed);
+assert.equal(fixMessage(offer.failed), 'Fix what makes these checks fail, then run them again:\n- `make` (exit code 2)\n- `make e2e` (timed out)');
+
+// Only the newest result has buttons, and only while nothing follows it.
+const old = { kind: 'completion' }, latest = { kind: 'completion' };
+assert.equal(latestResult({ items: [old, { kind: 'user' }, latest] }), latest);
+assert.equal(latestResult({ items: [old, { kind: 'user' }] }), null);
+assert.equal(latestResult(null), null);
+const session = { mode: 'coding', pending: [] };
+assert.equal(canRunChecks(session), true);
+for (const state of [{ readOnly: true }, { offline: true }, { busy: true }]) assert.equal(canRunChecks(session, state), false);
+for (const change of [{ mode: 'planning' }, { pending: [{}] }, { goal: { state: 'active' } }]) {
+  assert.equal(canRunChecks({ ...session, ...change }), false, JSON.stringify(change));
+}
+
+const calls = [];
+const actions = { run: kind => calls.push(['run', kind]), fix: checks => calls.push(['fix', checks]) };
+const first = checkButtons(checkOffer({ changed_files: [file] }), actions);
+assert.deepEqual(first.children.map(b => b.textContent), ['Run checks']);
+const again = checkButtons(offer, actions);
+assert.deepEqual(again.children.map(b => b.textContent), ['Fix', 'Run again']);
+for (const button of again.children) button.click();
+assert.deepEqual(calls, [['fix', failed], ['run', 'build']]);
+
+// A refusal is an answer: the next click is a new request. A lost response is not.
+const requests = [];
+const replies = [() => { throw new TypeError('lost'); }, () => [409, { error: { code: 'checks_unavailable' } }], () => [202, { run_id: 'r' }]];
+globalThis.fetch = async (url, options) => {
+  requests.push({ url: String(url), body: JSON.parse(options.body) });
+  const [status, body] = replies.shift()();
+  return new Response(JSON.stringify(body), { status, headers: { 'bonsai-api-version': 'experimental-v0' } });
+};
+const api = new Api('test-only-token');
+await assert.rejects(api.runChecks(4));
+await assert.rejects(api.runChecks(4), e => e instanceof ApiError && /\.bonsai\/config\.toml/.test(checksError(e)));
+await api.runChecks(4);
+assert.match(requests[0].url, /\/sessions\/4\/checks$/);
+assert.deepEqual(Object.keys(requests[0].body), ['request_id'], 'the server picks the lane');
+assert.equal(requests[0].body.request_id, requests[1].body.request_id);
+assert.notEqual(requests[1].body.request_id, requests[2].body.request_id);
+console.log('running and fixing checks passed');

@@ -54,6 +54,11 @@ impl TurnExecution<'_> {
                 input.checkpoint_position = Some(checkpoint);
                 ExecutionInput::ReviewReply { input, files }
             }
+            TurnInput::Checks(workflow) => {
+                let mut input = crate::agent::UserInput::from_text(prompt);
+                input.checkpoint_position = Some(checkpoint);
+                ExecutionInput::Checks { input, workflow }
+            }
             TurnInput::PlanComment { .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint);

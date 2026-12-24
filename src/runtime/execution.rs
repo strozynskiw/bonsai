@@ -24,6 +24,11 @@ pub(crate) enum ExecutionInput {
         contract: TaskCompletionContract,
     },
     Verification(VerificationWorkflow),
+    /// Run the workflow's commands and report, without a model turn.
+    Checks {
+        input: UserInput,
+        workflow: VerificationWorkflow,
+    },
     Plan {
         plan: Box<PlanDoc>,
         phase: Option<usize>,
@@ -115,6 +120,16 @@ impl ExecutionRequest {
                     return Ok(AgentRunResult::Completed(String::new()));
                 }
                 None
+            }
+            ExecutionInput::Checks { input, workflow } => {
+                context.update_context(agent);
+                return Box::pin(agent.run_checks(
+                    input,
+                    &workflow,
+                    context.cancellation.foreground_token(),
+                    context.sink,
+                ))
+                .await;
             }
             ExecutionInput::ReviewReply { input, files } => {
                 // Review replies use the agent's temporary file-scoped registry

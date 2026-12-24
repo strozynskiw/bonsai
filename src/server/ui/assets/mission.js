@@ -207,7 +207,7 @@ export function cardActivity(card) {
       // Fall through to the run outcome when there is no paused goal.
     default:
       if (summary.completion_status && summary.completion_status !== 'completed') return ({
-        failed: 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
+        failed: summary.completion_verification?.status === 'failed' ? 'Checks failed' : 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
         unverified: 'Verification not confirmed', budget_exhausted: 'Budget exhausted',
       })[summary.completion_status] ?? 'Run ended';
       return summary.goal_state === 'complete' ? '✓ goal complete' : summary.completion_status === 'completed' ? 'Run finished' : '';
@@ -219,7 +219,7 @@ export function cardVerification(summary) {
   if (summary.working || !summary.completion_status) return null;
   const evidence = verificationSummary(summary.completion_verification);
   const label = evidence.tone === 'verified' ? 'Checks passed'
-    : evidence.label === 'Not verified' && !(summary.completion_verification?.total > 0) ? 'No checks recorded' : evidence.label;
+    : evidence.label;
   return { ...evidence, label };
 }
 

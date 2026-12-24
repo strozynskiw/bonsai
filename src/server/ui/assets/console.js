@@ -14,6 +14,7 @@ import { replyQueue } from './replies.js';
 import { RewindDialog } from './rewind.js';
 import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
+import { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } from './checks.js';
 import { activityText, plural, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
@@ -222,6 +223,7 @@ export function createConsole({
     }
     const pending = s?.pending ?? [];
     renderRecovery(s);
+    renderChecks(s);
     const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
     dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
@@ -806,6 +808,62 @@ export function createConsole({
     if (note.textContent !== message) note.textContent = message;
   }
 
+  function checksReady(s) {
+    return canRunChecks(s, { readOnly: state.readOnly || rewind.flow.blocked(s?.id), offline: state.link === 'reconnecting',
+      busy: isRunning(s) || isCompacting(s) || state.sending.has(s?.id) || replies.has(s?.id) });
+  }
+
+  /** Buttons for one result, when it is the latest and the chat is free. */
+  function checkActions(result) {
+    const s = state.session;
+    const offer = result && result === latestResult(s) && checksReady(s) && checkOffer(result.report);
+    return offer ? checkButtons(offer, { run: runChecks, fix: fixChecks }) : null;
+  }
+
+  /** Only the latest result has actions; older cards stay a record. */
+  function renderChecks(s) {
+    const result = latestResult(s);
+    const card = result && state.cache.get(result.key)?.node;
+    const shown = card && !card.hidden && checksReady(s) ? card : null;
+    if (state.checkActions?.parentNode && state.checkActions.parentNode === shown) return;
+    state.checkActions?.remove();
+    state.checkActions = shown && checkActions(result);
+    if (state.checkActions) shown.append(state.checkActions);
+  }
+
+  async function runChecks(kind) {
+    await startFromResult(id => state.api.runChecks(id, kind), checksError);
+  }
+
+  async function fixChecks(failed) {
+    if (await startFromResult(id => state.api.message(id, fixMessage(failed)),
+      e => e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${e.code ?? e.message}`)) {
+      focusConsole(() => dom.conversation.focus({ preventScroll: true }));
+    }
+  }
+
+  /** Starts a run without touching the message the user is writing. */
+  async function startFromResult(start, explain) {
+    const s = state.session;
+    if (!checksReady(s)) return false;
+    state.sending.add(s.id);
+    schedule();
+    try {
+      if (!(await ensureLive()) || state.session?.id !== s.id) return false;
+      await start(s.id);
+      if (state.session?.id === s.id) state.followTail = true;
+      return true;
+    } catch (e) {
+      // Review covers the message box, where hints normally show.
+      if (state.session?.id === s.id && !state.reviewing) flashHint(explain(e));
+      else setConn(explain(e));
+      return false;
+    } finally {
+      state.sending.delete(s.id);
+      schedule();
+    }
+  }
+
   // The inbox may be looking at a different chat. Use its own snapshot and
   // request identity, without selecting the chat or replacing its draft.
   async function recoverRow(row) {
@@ -1192,6 +1250,7 @@ export function createConsole({
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
+    checkActions, runChecks,
     toggleContext, compact: () => compactChat(), showPrompt: card => deck.show(card),
     rewindBlocked: (id) => rewind.flow.blocked(id),
   };

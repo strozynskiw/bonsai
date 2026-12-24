@@ -1667,6 +1667,8 @@ export class ReviewView {
         const actions = landingPanel.querySelector('.land-actions');
         if (actions) actions.parentElement.insertBefore(evidence, actions);
         else landingPanel.append(evidence);
+        const checks = this.idle && !this.locked && this.actions.checks?.(result);
+        if (checks) evidence.append(checks);
       } else if (verification && !node.contains(verification)) node.append(verification);
       section.append(node, el('p', 'meta fine', 'Recorded by bonsai.'));
       if (this.actions.chat) section.append(textButton('View in chat', () => this.actions.chat(result.key)));

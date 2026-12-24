@@ -24,6 +24,7 @@
     "queue_cancel": {"request_id":"remove-start","queue_id":"start-1"},
     "queue_release": {"request_id":"confirm-start","queue_id":"start-1","max_autonomy":"balanced"},
     "answer": {"request_id": "request-3", "run_id": "run-1", "answer": {"kind": "permission", "decision": "deny"}},
+    "checks": {"request_id":"checks-1","kind":"test"},
     "finish": {"request_id":"finish-1","revision":"5d41402abc4b2a76b9719d911017c592","files":["src/parser.rs"],"message":"fix: validate parser input","branch":"fix/parser-input"},
     "publish": {"request_id":"publish-1","revision":"7d793037a0760186574b0282f2f435e7","branch":"fix/parser-input","title":"fix: validate parser input","body":"Rejects empty input."},
     "save_plan": {"request_id": "request-4", "revision": 1},

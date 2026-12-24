@@ -31,7 +31,7 @@ const PAGE_SIZE = 12;
  *   exportSession?: (format: 'markdown'|'json') => void,
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
- *   context?: () => void, compact?: () => void,
+ *   context?: () => void, compact?: () => void, checks?: (kind: 'test'|'build') => void,
  *   startPlan?: (phase: number|null) => void,
  *   authorize?: () => void, settings?: () => void, toggleFocus?: () => void, find?: () => void, inbox?: () => void,
  *   library?: () => void, savePlan?: () => void,
@@ -72,6 +72,12 @@ export function buildCommands(ctx, act) {
   if (s && act.context) commands.push({ id: 'context', group: 'View', label: 'Show context', detail: 'what the next message sends', keywords: 'ctx tokens window size pin usage', run: act.context });
   if (s && !s.readOnly && !s.running && act.compact) {
     commands.push({ id: 'compact', group: 'Run', label: 'Compact now', detail: 'shorten older messages', keywords: 'context ctx summarize shrink tokens', run: act.compact });
+  }
+  if (s && !s.readOnly && !s.running && s.mode !== 'planning' && act.checks) {
+    commands.push(
+      { id: 'test', group: 'Run', label: 'Run tests', detail: '/test', keywords: 'checks verify test suite', run: () => act.checks('test') },
+      { id: 'build', group: 'Run', label: 'Run build', detail: '/build', keywords: 'checks verify compile', run: () => act.checks('build') },
+    );
   }
   // The commit form in Review, never a message to the model.
   if (s && !s.running && act.finish) {
@@ -399,8 +405,9 @@ class CommandList {
   }
 }
 
-// Only navigation and editors are available directly. Changes to a run,
-// model or permission level still require an explicit palette choice.
+// Navigation, editors and the project's own checks are available directly.
+// Changes to a run, model or permission level still require an explicit
+// palette choice.
 const shortcuts = [
   ['commands', '', 'All commands'],
   ['inbox', 'inbox'],
@@ -408,6 +415,8 @@ const shortcuts = [
   ['context', 'context'],
   ['compact', 'compact'],
   ['goal', 'goal-', 'Manage goal'],
+  ['test', 'test'],
+  ['build', 'build'],
   ['commit', 'finish'],
   ['finish', 'finish'],
   ['plan', 'plan-open'],

@@ -1101,7 +1101,11 @@ impl Tool for ScriptedVerificationBashTool {
         serde_json::json!({
             "type": "object",
             "required": ["command"],
-            "properties": {"command": {"type": "string"}},
+            "properties": {
+                "command": {"type": "string"},
+                "workdir": {"type": "string"},
+                "timeout": {"type": "integer"}
+            },
             "additionalProperties": false
         })
     }
@@ -2484,4 +2488,167 @@ async fn coding_run_finishes_review_repairs_before_starting_one_final_gate() {
         agent.verification_runs()[0].status,
         VerificationRunStatus::Passed
     );
+}
+
+fn check_workflow(commands: &[&str]) -> crate::verification::VerificationWorkflow {
+    crate::verification::VerificationWorkflow {
+        kind: VerificationKind::Test,
+        checks: commands
+            .iter()
+            .map(|command| VerificationCheck {
+                name: (*command).to_string(),
+                command: (*command).to_string(),
+            })
+            .collect(),
+        prompt: format!("Run the tests: {}", commands.join(", ")),
+    }
+}
+
+fn check_agent(fixture: &TestFixture, results: Vec<ToolOutput>) -> Agent {
+    init_repo(&fixture.project_root);
+    commit_file(
+        &fixture.project_root,
+        "Cargo.toml",
+        "[workspace]\n",
+        "baseline",
+    );
+    // A provider without a script fails on any call: checks must make none.
+    Agent::builder(
+        MockProvider::empty(),
+        scripted_verification_registry(results),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .build()
+    .unwrap()
+}
+
+async fn run_check_workflow(
+    agent: &mut Agent,
+    workflow: &crate::verification::VerificationWorkflow,
+) -> AgentRunResult {
+    agent
+        .run_checks(
+            crate::agent::UserInput::from_text(workflow.prompt.clone()),
+            workflow,
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_check_run_reports_a_failure_and_still_runs_the_rest() {
+    let fixture = TestFixture::new();
+    let mut agent = check_agent(
+        &fixture,
+        vec![command_failure("error: expected alpha"), command_result(0)],
+    );
+    let earlier = agent.messages.len();
+    let workflow = check_workflow(&["cargo test unit", "npm test @scope/e2e"]);
+
+    let result = run_check_workflow(&mut agent, &workflow).await;
+
+    let AgentRunResult::Completed(text) = result else {
+        panic!("{result:?}");
+    };
+    assert!(text.starts_with("Tests failed."), "{text}");
+    assert!(text.contains("`cargo test unit`: failed"), "{text}");
+    assert!(text.contains("`npm test @scope/e2e`: passed"), "{text}");
+    let run = agent.verification_runs().last().unwrap();
+    assert_eq!(run.status, VerificationRunStatus::Failed);
+    assert_eq!(run.checks[0].status, VerificationCheckStatus::Failed);
+    assert!(run.checks[0].last_failure_signature.is_some());
+    assert_eq!(run.checks[1].status, VerificationCheckStatus::Passed);
+    assert_eq!(run.repair_attempts, 0);
+
+    // The chat keeps its history and gains one closed tool exchange.
+    let added = &agent.messages[earlier..];
+    let shape = added
+        .iter()
+        .filter_map(|message| match message {
+            ChatCompletionRequestMessage::User(_) => Some("user"),
+            ChatCompletionRequestMessage::Assistant(_) => Some("assistant"),
+            ChatCompletionRequestMessage::Tool(_) => Some("tool"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(shape, ["user", "assistant", "tool", "tool", "assistant"]);
+    assert!(!format!("{added:?}").contains("recovery event"));
+}
+
+#[tokio::test]
+async fn an_asked_for_check_reruns_unchanged_failures_without_blocking() {
+    let fixture = TestFixture::new();
+    let mut agent = check_agent(
+        &fixture,
+        vec![
+            command_failure("error: expected alpha"),
+            command_failure("error: expected alpha"),
+            command_failure("error: expected alpha"),
+            command_result(0),
+        ],
+    );
+    let workflow = check_workflow(&["cargo test"]);
+    for _ in 0..3 {
+        run_check_workflow(&mut agent, &workflow).await;
+        let run = agent.verification_runs().last().unwrap();
+        assert_eq!(run.status, VerificationRunStatus::Failed);
+        assert_eq!(run.checks[0].attempt_count, 1, "every request runs it");
+    }
+    run_check_workflow(&mut agent, &workflow).await;
+    let run = agent.verification_runs().last().unwrap();
+    assert_eq!(run.status, VerificationRunStatus::Passed);
+}
+
+#[tokio::test]
+async fn a_stopped_check_run_leaves_a_valid_conversation() {
+    let fixture = TestFixture::new();
+    let mut agent = check_agent(&fixture, vec![command_result(0)]);
+    let workflow = check_workflow(&["cargo test"]);
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+
+    let result = agent
+        .run_checks(
+            crate::agent::UserInput::from_text(workflow.prompt.clone()),
+            &workflow,
+            cancelled,
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(result, AgentRunResult::Interrupted(_)));
+    assert!(matches!(
+        agent.messages.last(),
+        Some(ChatCompletionRequestMessage::Assistant(_))
+    ));
+    assert_ne!(
+        agent.verification_runs().last().unwrap().status,
+        VerificationRunStatus::Passed
+    );
+}
+
+#[tokio::test]
+async fn the_plan_agent_cannot_run_checks() {
+    let fixture = TestFixture::new();
+    let mut agent = check_agent(&fixture, vec![command_result(0)]);
+    let _ = agent.set_mode(AgentMode::Planning);
+    let workflow = check_workflow(&["cargo test"]);
+
+    let refused = agent
+        .run_checks(
+            crate::agent::UserInput::from_text(workflow.prompt.clone()),
+            &workflow,
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await;
+
+    assert!(refused.is_err());
+    assert!(agent.verification_runs().is_empty());
 }

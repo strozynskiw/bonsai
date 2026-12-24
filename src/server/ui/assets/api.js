@@ -270,6 +270,15 @@ export class Api {
     return this.#planMutation(`finish:${id}:${JSON.stringify(request)}`, `/sessions/${id}/finish`, request, true);
   }
 
+  /**
+   * Runs the project's own test or build commands once and reports them.
+   * @param {number} id
+   * @param {'test'|'build'|null} kind null: the tests, or the build without tests
+   */
+  runChecks(id, kind = null) {
+    return this.#planMutation(`checks:${id}:${kind}`, `/sessions/${id}/checks`, kind ? { kind } : {}, true);
+  }
+
   /** Where the session's branch would be pushed. Sends nothing. @param {number} id */
   destination(id) {
     return this.#call('GET', `/sessions/${id}/publish`);

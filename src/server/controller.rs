@@ -70,6 +70,17 @@ pub(crate) enum AutonomyScope {
 #[error("Session is busy")]
 pub(crate) struct SessionBusy;
 
+/// Why a "Run checks" request started nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ChecksRefused {
+    /// The project has no configured or detected command of the wanted kind.
+    #[error("No check command was detected or configured")]
+    Unavailable,
+    /// The plan agent cannot run project commands.
+    #[error("Checks require the coding agent")]
+    PlanMode,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MessageIntent<'a> {
     Prompt,
@@ -297,6 +308,8 @@ enum TurnInput {
         plan: Box<crate::plan::PlanDoc>,
         phase: Option<usize>,
     },
+    /// Run the project's checks and report, without a model turn.
+    Checks(crate::verification::VerificationWorkflow),
 }
 
 /// How a plan start request ended.
@@ -409,6 +422,7 @@ struct Loaded {
     goal: crate::goal::GoalService,
     goal_clock: SharedGoalClock,
     run_budget: crate::run_budget::RunBudget,
+    verification: crate::config::VerificationConfig,
     worker: Option<tokio::task::JoinHandle<()>>,
     followups: Option<ServerFollowups>,
     busy: crate::storage::SharedBusyFlag,
@@ -657,6 +671,7 @@ impl Controller {
         let todo_store = core.todo_store.clone();
         let plan_store = core.plan_store.clone();
         let run_budget = core.run_budget;
+        let verification = core.agent.verification_config().clone();
         let autonomy = core.agent.yolo_mode();
         let goal_clock = Arc::new(std::sync::Mutex::new(None));
         Ok(Loaded {
@@ -675,6 +690,7 @@ impl Controller {
             goal,
             goal_clock,
             run_budget,
+            verification,
             worker: None,
             followups: None,
             busy,
@@ -1081,6 +1097,50 @@ impl Controller {
         }
         Ok(None)
     }
+    /// Run the project's own checks in an idle coding session.
+    ///
+    /// # Errors
+    /// [`ChecksRefused`] when no command fits or the session plans,
+    /// [`SessionBusy`] while anything runs, otherwise a storage failure.
+    pub(crate) async fn run_checks(
+        &self,
+        id: SessionId,
+        request: &str,
+        kind: Option<crate::verification::VerificationKind>,
+    ) -> Result<crate::storage::ServerCommand> {
+        let mut state = self.state.lock().await;
+        anyhow::ensure!(!state.closed, "Controller is shut down");
+        let loaded = state.loaded.as_mut().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        let workflow = crate::verification::VerificationProfile::resolve(
+            &self.execution_root,
+            &loaded.verification,
+        )
+        .check_run(kind)
+        .ok_or(ChecksRefused::Unavailable)?;
+        if let Some(command) = self
+            .storage
+            .server_command_with_images(id, request, &workflow.prompt, &[])
+            .await?
+        {
+            return Ok(command);
+        }
+        if loaded
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+            || loaded.goal.active_run_lease().await.is_some()
+        {
+            return Err(SessionBusy.into());
+        }
+        if loaded.control.lock().await.mode != SessionMode::Coding {
+            return Err(ChecksRefused::PlanMode.into());
+        }
+        let prompt = workflow.prompt.clone();
+        self.spawn_run(loaded, id, request, &prompt, TurnInput::Checks(workflow))
+            .await
+    }
+
     async fn admit_review(
         &self,
         loaded: &mut Loaded,

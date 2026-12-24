@@ -106,6 +106,15 @@ impl Agent {
         self.verification.active_verification.is_some()
     }
 
+    /// The user asked for this run, so an earlier identical failure does not
+    /// stop it: the cause may be outside the files Bonsai compares.
+    fn reports_check_failures(&self) -> bool {
+        self.verification
+            .active_verification
+            .as_ref()
+            .is_some_and(|active| active.on_failure == CheckFailurePolicy::Report)
+    }
+
     pub(super) fn verification_reasoning_for_request(&self) -> Option<ReasoningSelection> {
         let active = self.verification.active_verification.as_ref()?;
         active.reasoning_override.or_else(|| {
@@ -246,7 +255,8 @@ impl Agent {
             self.verification
                 .pending_verification_bindings
                 .insert(call.id.clone(), binding.clone());
-            if self.has_deterministic_failure(&command, &binding) {
+            if !self.reports_check_failures() && self.has_deterministic_failure(&command, &binding)
+            {
                 self.verification
                     .suppressed_verification_calls
                     .insert(call.id.clone());
@@ -271,10 +281,24 @@ impl Agent {
         self.begin_verification_observation_window();
         self.begin_focused_coding_run(prompt, TaskCompletionContract::verification_action())
             .await;
-        self.arm_verification_record(kind, checks);
+        self.arm_verification_record(kind, checks, CheckFailurePolicy::Repair);
     }
 
-    fn arm_verification_record(&mut self, kind: VerificationKind, checks: &[VerificationCheck]) {
+    /// Arm evidence for a run that only reports: no repair, rerun or blocker.
+    pub(super) fn arm_check_report(
+        &mut self,
+        kind: VerificationKind,
+        checks: &[VerificationCheck],
+    ) {
+        self.arm_verification_record(kind, checks, CheckFailurePolicy::Report);
+    }
+
+    fn arm_verification_record(
+        &mut self,
+        kind: VerificationKind,
+        checks: &[VerificationCheck],
+        on_failure: CheckFailurePolicy,
+    ) {
         if let Some(active) = self.verification.active_verification.take()
             && let Some(record) = self
                 .verification
@@ -290,6 +314,7 @@ impl Agent {
             .push(VerificationRunRecord::running(kind, checks));
         self.verification.active_verification = Some(ActiveVerificationRun {
             record_index,
+            on_failure,
             last_check_snapshot: None,
             last_failure_signature: None,
             flaky_rerun_used: false,
@@ -494,7 +519,7 @@ impl Agent {
             "{label}: running the configured {} profile…",
             kind.label()
         ));
-        self.arm_verification_record(kind, &workflow.checks);
+        self.arm_verification_record(kind, &workflow.checks, CheckFailurePolicy::Repair);
         self.push_harness_note(&format!(
             "Post-edit verification gate. The coding work is complete; now execute this bounded verification-only workflow before finishing.\n\n{}",
             workflow.prompt
@@ -595,6 +620,10 @@ impl Agent {
                 Err(VerificationTerminalReason::Cancelled)
             }
         }
+    }
+
+    pub(crate) fn verification_config(&self) -> &crate::config::VerificationConfig {
+        &self.config.verification
     }
 
     pub(crate) fn verification_runs(&self) -> &[VerificationRunRecord] {
@@ -1090,6 +1119,9 @@ impl Agent {
             } else if check_status == VerificationCheckStatus::Passed {
                 recovery_event =
                     Self::record_passing_check(&mut active, command, workspace_changed);
+            } else if active.on_failure == CheckFailurePolicy::Report {
+                check.failure_signatures.extend(failure_signature.clone());
+                check.last_failure_signature = failure_signature;
             } else if let Some(signature) = failure_signature {
                 recovery_event = Self::recover_failed_check(
                     record,
