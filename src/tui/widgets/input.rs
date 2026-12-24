@@ -909,10 +909,6 @@ fn fill(text: &str, width: usize) -> String {
     value
 }
 
-fn truncate(text: &str, width: usize) -> String {
-    text.chars().take(width).collect()
-}
-
 /// The popover frame title, extended with a `cursor/total` position when the
 /// candidate list is longer than the visible window so scrolling is evident.
 /// A capped list keeps a trailing `+` so the counter never reads as the whole
@@ -985,7 +981,9 @@ fn render_completion_popover(app: &AppState, width: usize, height: u16) -> Vec<L
             (idx, label, detail)
         })
         .collect();
-    let inner_width = width.saturating_sub(2);
+    let inner_width = theme::frame("", false)
+        .inner(Rect::new(0, 0, width as u16, 3))
+        .width as usize;
     let marker_width = 2usize;
     let gap_width = 2usize;
     let max_label_width = inner_width.saturating_sub(marker_width + gap_width + 8);
@@ -995,18 +993,20 @@ fn render_completion_popover(app: &AppState, width: usize, height: u16) -> Vec<L
         .max()
         .unwrap_or(0)
         .min(max_label_width);
-    let detail_width = inner_width.saturating_sub(marker_width + label_width + gap_width);
 
     for (idx, label, detail) in rows {
         let marker = if idx == cursor { "> " } else { "  " };
         let label_text = fill(&label, label_width);
-        let detail_text = truncate(&detail, detail_width);
-        lines.push(Line::from(vec![
+        let mut row = vec![
             Span::styled(marker, theme::muted()),
             Span::styled(label_text, theme::body(theme::palette().text)),
             Span::styled("  ", theme::dim()),
-            Span::styled(detail_text, theme::dim()),
-        ]));
+            Span::styled(detail, theme::dim()),
+        ];
+        // One row per candidate: a wrapped description would push the last
+        // candidates out of the list.
+        truncate_spans(&mut row, inner_width);
+        lines.push(Line::from(row));
     }
     lines
 }
@@ -1119,6 +1119,16 @@ mod tests {
             texts[0].contains("file_03"),
             "window slides down to keep the cursor visible: {texts:?}"
         );
+
+        // A long description is cut inside the frame, never wrapped.
+        app.completion.candidates[7] = crate::tui::app::CompletionCandidate::Command {
+            label: "/autonomy".into(),
+            description: "Set how much runs without asking [ask|yolo]".into(),
+        };
+        let inner = theme::frame("", false).inner(popover_area).width as usize;
+        let text = line_text(&render_completion_popover(&app, 40, COMPLETION_HEIGHT)[4]);
+        assert!(text.ends_with('…'), "{text}");
+        assert!(UnicodeWidthStr::width(text.as_str()) <= inner, "{text}");
 
         app.completion.candidates.truncate(3);
         app.completion.cursor = 0;
