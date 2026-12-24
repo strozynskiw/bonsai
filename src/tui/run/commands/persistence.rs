@@ -236,10 +236,17 @@ async fn resume_command(
     state: &mut PersistenceCommandState<'_>,
 ) -> Result<()> {
     if value.trim().is_empty() {
-        resume_latest_prior_session(app, deps, state, "No prior sessions for this project.").await
+        resume_latest_prior_session(
+            app,
+            deps,
+            state,
+            "No prior sessions for this project.",
+            OtherCheckout::Reopen,
+        )
+        .await
     } else {
         let session_id = parse_session_id(value, "/resume <id>")?;
-        resume_session(session_id, app, deps, state).await
+        resume_session_or_reopen(session_id, app, deps, state, OtherCheckout::Reopen).await
     }
 }
 

@@ -145,7 +145,11 @@ pub(crate) fn decision_obscured(app: &AppState, area: Rect) -> bool {
         )
         || app.modal_ui.confirmation.is_some();
     #[cfg(unix)]
-    let decision = decision || matches!(kind, ModalKind::Picker(PickerModal::RewindPicker { .. }));
+    let decision = decision
+        || matches!(
+            kind,
+            ModalKind::Picker(PickerModal::RewindPicker { .. } | PickerModal::ForkPicker { .. })
+        );
     decision && (area.width < 40 || area.height < 10)
 }
 
@@ -407,6 +411,16 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
                     layout
                 };
             render_decision_popup(f, modal, app, "Rewind", layout);
+        }
+        #[cfg(unix)]
+        PickerModal::ForkPicker {
+            checkpoints,
+            cursor,
+            isolated,
+        } => {
+            let width = decision_inner_width(modal);
+            let layout = fork_layout(checkpoints, *cursor, *isolated, width);
+            render_decision_popup(f, modal, app, "Fork", layout);
         }
         PickerModal::ThemePicker { cursor, .. } => render_theme_picker(f, modal, *cursor),
         PickerModal::ModePicker { rows, cursor } => render_mode_picker(f, modal, rows, *cursor),

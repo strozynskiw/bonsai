@@ -179,7 +179,7 @@ pub(super) fn fixture_kinds() -> Vec<ModalKind> {
             plan: saved_plan(1, "Ship the modal system", Some("main"), "started"),
         }),
         ModalKind::Confirm(ConfirmModal::SessionDelete {
-            session: session_summary(1, "work", "codex", "gpt-5", "active", 3),
+            session: Box::new(session_summary(1, "work", "codex", "gpt-5", "active", 3)),
         }),
         ModalKind::Confirm(ConfirmModal::PlanDiscard {
             saved_plan_id: crate::storage::SavedPlanId::from_raw(1),

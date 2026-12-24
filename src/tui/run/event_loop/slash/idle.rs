@@ -36,6 +36,8 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::Episodes => episodes(context),
         IdleAction::ExternalReview => external_review(context),
         IdleAction::Finish => finish(context),
+        #[cfg(unix)]
+        IdleAction::Fork => fork(context),
         IdleAction::Init => init(context),
         IdleAction::InitWithArgs => init_with_args(context),
         IdleAction::Mode => mode(context),
@@ -267,6 +269,33 @@ fn external_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
 #[cfg(unix)]
 /// Execute the registered rewind command.
 fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+    open_checkpoints(context, |checkpoints, _| {
+        crate::tui::event::PickerModal::RewindPicker {
+            checkpoints,
+            cursor: 0,
+        }
+    })
+}
+
+#[cfg(unix)]
+/// Execute the registered fork command.
+fn fork<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+    open_checkpoints(context, |checkpoints, isolated| {
+        crate::tui::event::PickerModal::ForkPicker {
+            checkpoints,
+            cursor: 0,
+            isolated,
+        }
+    })
+}
+
+/// List this session's saved prompts. `picker` also learns whether the session
+/// works in its own worktree.
+#[cfg(unix)]
+fn open_checkpoints<'a, 'state>(
+    context: IdleContext<'a, 'state>,
+    picker: fn(Vec<(i64, String)>, bool) -> crate::tui::event::PickerModal,
+) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             app,
@@ -281,11 +310,9 @@ fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
             .await
         {
             Ok(checkpoints) if !checkpoints.is_empty() => {
+                let isolated = deps.project_root != deps.session_project_root;
                 app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-                    crate::tui::event::PickerModal::RewindPicker {
-                        checkpoints,
-                        cursor: 0,
-                    },
+                    picker(checkpoints, isolated),
                 ))));
             }
             Ok(_) => push_command_message(

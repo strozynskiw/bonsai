@@ -1506,7 +1506,7 @@ fn confirmation_pages_keep_the_consequence_and_keys_visible() {
     for (item, impact) in [
         (
             ConfirmModal::SessionDelete {
-                session: session_summary(21, &long, "codex", "m", "completed", 2),
+                session: Box::new(session_summary(21, &long, "codex", "m", "completed", 2)),
             },
             "Permanently deletes",
         ),

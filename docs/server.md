@@ -109,7 +109,7 @@ context and the command palette. The picker requires an explicit checkpoint
 selection and explains conversation, files and combined restoration. Browsing
 checkpoints never loads an agent; an archived session offers an explicit Load
 session action. Recovery uses the existing workspace/trust and conflicting-edit
-guards. Isolated forks remain tracked in UI backlog task 16.
+guards. A [fork](#recovery) starts a separate session from a checkpoint.
 
 ## Parallel agents
 

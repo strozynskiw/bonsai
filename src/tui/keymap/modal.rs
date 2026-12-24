@@ -1402,8 +1402,8 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
 pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
     use crate::recovery::rewind::RewindMode;
     let action = match key.code {
-        KeyCode::Up => AppAction::Effect(EffectAction::RewindMove(-1)),
-        KeyCode::Down => AppAction::Effect(EffectAction::RewindMove(1)),
+        KeyCode::Up => AppAction::Effect(EffectAction::CheckpointMove(-1)),
+        KeyCode::Down => AppAction::Effect(EffectAction::CheckpointMove(1)),
         KeyCode::Esc => AppAction::Modal(ModalAction::CloseModal),
         _ if !action_press(key) => return KeyIntent::Noop,
         KeyCode::Enter => AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Both)),
@@ -1413,6 +1413,18 @@ pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
         KeyCode::Char('v') if key.modifiers.is_empty() => {
             AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Conversation))
         }
+        _ => return KeyIntent::Noop,
+    };
+    KeyIntent::Action(action)
+}
+
+#[cfg(unix)]
+pub(super) fn map_fork_picker_key(key: KeyEvent) -> KeyIntent {
+    let action = match key.code {
+        KeyCode::Up => AppAction::Effect(EffectAction::CheckpointMove(-1)),
+        KeyCode::Down => AppAction::Effect(EffectAction::CheckpointMove(1)),
+        KeyCode::Esc => AppAction::Modal(ModalAction::CloseModal),
+        KeyCode::Enter if action_press(key) => AppAction::Effect(EffectAction::ForkSubmit),
         _ => return KeyIntent::Noop,
     };
     KeyIntent::Action(action)

@@ -62,7 +62,7 @@ mod recovery;
 #[cfg(unix)]
 mod rewind;
 #[cfg(unix)]
-pub(crate) use rewind::CheckpointEpisodes;
+pub(crate) use rewind::{CheckpointEpisodes, ForkAdmission, fork_receipt};
 mod self_review;
 pub(crate) mod server_api;
 mod server_commands;
@@ -151,6 +151,7 @@ const SESSION_SUMMARY_PROJECTION: &str = r#"
               sessions.cost_micros,
               sessions.no_cache_cost_micros,
               sessions.source_plan_id,
+              (SELECT parent_id FROM session_forks WHERE session_id = sessions.id) AS forked_from,
               latest_task.id AS latest_task_id,
               latest_task.episode_seq AS latest_task_episode_seq,
               latest_task.goal_id AS latest_task_goal_id,
@@ -285,6 +286,8 @@ pub struct SessionSummary {
     pub cost_micros: i64,
     pub no_cache_cost_micros: i64,
     pub source_plan_id: Option<SavedPlanId>,
+    /// The session this one was forked from, while that session still exists.
+    pub forked_from: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

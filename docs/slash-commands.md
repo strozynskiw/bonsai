@@ -28,6 +28,7 @@ is not sent to the model in the TUI; the error names the closest match.
 | `/new`, `/clear` | — | rotate to a fresh session (new cache key; episodes/plan cleared) | yes |
 | `/resume` | `[id]` | resume a saved session (bare = latest prior) | no |
 | `/rewind` | — | restore code, conversation, or both to before a prompt on macOS and Linux | [yes](sessions.md#rewind-a-prompt) |
+| `/fork` | — | continue from before a prompt in a new session with its own worktree, on macOS and Linux ([details](sessions.md#fork-a-session)) | no |
 | `/sessions` | `[all]` | list task sessions; `all` shows diagnostic identities | no |
 | `/forget` | `<id>` | delete a saved session | no |
 | `/search` | `<query>` | full-text search across saved messages | no |

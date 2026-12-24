@@ -274,6 +274,16 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let (header, body, footer) = rewind_layout(checkpoints, *cursor, width);
             ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
         }
+        #[cfg(unix)]
+        PickerModal::ForkPicker {
+            checkpoints,
+            cursor,
+            isolated,
+        } => {
+            let width = decision_inner_width(area);
+            let (header, body, footer) = fork_layout(checkpoints, *cursor, *isolated, width);
+            ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
+        }
         PickerModal::ThemePicker { .. } => {
             let rows_height =
                 (theme::theme_count().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
@@ -545,6 +555,16 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
             cursor,
         } => {
             let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        #[cfg(unix)]
+        PickerModal::ForkPicker {
+            checkpoints,
+            cursor,
+            isolated,
+        } => {
+            let width = decision_inner_width(modal);
+            let layout = fork_layout(checkpoints, *cursor, *isolated, width);
             Some(decision_max_scroll(modal, layout))
         }
         // The picker windows each pane against its own body height, so its modal

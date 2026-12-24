@@ -48,6 +48,29 @@ keeps the conversation and its episodes. Older checkpoints without a ledger
 can retain archives through matching markers in the saved conversation.
 Rewind requires the session and its background work to be idle.
 
+## Fork a session
+
+`/fork` tries another approach without losing this one. It lists the same
+recent prompts as `/rewind`. Pick one with **↑/↓** and press **Enter**.
+Bonsai closes and reopens in a new session that keeps everything before that
+prompt. Its files are a separate Git worktree copied from the project checkout,
+including uncommitted changes. An older prompt copies less conversation; it
+does not roll back files.
+
+- `/resume <id>` or `/sessions` moves between a fork and its parent. Bonsai
+  reopens itself when the other session works in a different folder. Stop
+  background work first.
+- `/sessions` labels each fork with its parent, such as `fork of #12`.
+- A fork starts with fresh usage and no goal, plan or todos. It keeps the
+  parent's cache key, so a provider may reuse the shared history from its
+  cache. That is up to the provider.
+- Changes in the fork's worktree reach your project only when you apply them;
+  see [Recovery](recovery.md). Changes in another session's worktree are not
+  copied into a fork.
+
+Forking needs macOS or Linux, a trusted Git project and an idle session. The
+[web UI](server.md#recovery) has the same feature.
+
 ## Lifecycle
 
 - **Start** — a session row is created per project with a fresh
@@ -138,6 +161,9 @@ a session to keep it. Project files and saved plans are never touched.
   prepared before any durable mutation, so an invalid resume has no side
   effects; the switch itself is one atomic transaction that also re-attaches
   any active recovery workspace.
+- `/resume` and `/sessions` close and reopen Bonsai when the chosen session
+  works in a different folder, such as a [fork](#fork-a-session). On Windows
+  they show the command to run instead.
 - Interactive PTYs and background tasks are process-local: a resumed session
   marks previously running ones as lost rather than pretending to reattach.
 
@@ -235,6 +261,7 @@ counted separately.
 | --- | --- |
 | Database, migrations, backups | `src/storage/mod.rs`, `migrations/` |
 | Session rows & resume | `src/storage/sessions.rs`, `src/tui/run/persistence/restore.rs` |
+| Forks | `src/recovery/fork.rs`, `src/storage/rewind.rs`, `src/tui/reopen.rs` |
 | Snapshot writer & flush ordering | `src/persistence/writer.rs`, `src/persistence/flush.rs` |
 | Peers & workspace leases | `src/peer.rs`, `src/storage/peers.rs`, `src/storage/workspace_locks.rs` |
 | Budgets | `src/run_budget.rs` |

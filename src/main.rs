@@ -124,7 +124,10 @@ fn main() -> anyhow::Result<()> {
             accessibility,
         } => {
             logging::init_tui_tracing();
-            block_on_with_shutdown(recovery::run_tui(resume, isolation, accessibility))?
+            match block_on_with_shutdown(recovery::run_tui(resume, isolation, accessibility))?? {
+                Some(session) => tui::reopen::reopen(session, accessibility),
+                None => Ok(()),
+            }
         }
         CliMode::Print { config } => {
             logging::init_headless_tracing();

@@ -266,6 +266,8 @@ pub(crate) struct SessionInfo {
     pub(crate) name: String,
     pub(crate) summary: String,
     pub(crate) saved_plan_id: Option<SavedPlanId>,
+    /// Open this session in a fresh launch once this one has shut down.
+    pub(crate) reopen: Option<SessionId>,
 }
 
 /// Transcript/plan selections, focused transcript item and pointer gesture state.
@@ -525,6 +527,7 @@ impl Default for SessionInfo {
             name: String::new(),
             summary: String::new(),
             saved_plan_id: None,
+            reopen: None,
         }
     }
 }

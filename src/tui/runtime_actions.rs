@@ -44,7 +44,7 @@ use crate::tui::run::{
     delete_saved_plan_from_picker, implement_plan, implement_plan_with_context,
     mark_started_saved_plan, non_empty_trimmed, open_background_task_list,
     open_context_modal_with_preview, open_saved_plan, persist_current_theme, push_command_message,
-    resume_session, review_changes, start_delete_selected_background_task, switch_model_selection,
+    review_changes, start_delete_selected_background_task, switch_model_selection,
 };
 use crate::tui::task::{CommandTaskDeps, TaskController};
 

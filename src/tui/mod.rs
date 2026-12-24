@@ -18,6 +18,7 @@ pub mod path_search;
 pub(crate) mod permissions_manager;
 pub(crate) mod pickers;
 pub(crate) mod provider_manager;
+pub(crate) mod reopen;
 pub mod run;
 pub(crate) mod runtime_actions;
 pub(crate) mod session_picker;

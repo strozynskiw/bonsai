@@ -658,6 +658,7 @@ Forks require an idle session in a trusted Git project on macOS or Linux.
 The new worktree copies the **current project checkout**, including local
 changes. It excludes unmerged changes in other worktrees. Choosing an older
 message changes how much conversation you copy, without rolling back files.
+In the terminal, use [`/fork`](docs/sessions.md#fork-a-session).
 
 To undo a turn, open **Rewind…** in **Review**, the chat's run context, or
 the command palette. Choose a saved message to return to the point just

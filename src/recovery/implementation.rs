@@ -485,11 +485,17 @@ pub(crate) async fn execute(command: RecoveryCommand) -> Result<()> {
     result
 }
 
+/// Run the interactive UI in the checkout its session belongs to. Returns the
+/// session to open next when the user moved to one in another checkout.
+///
+/// # Errors
+///
+/// Fails when storage, the checkout, the UI or the final capture fails.
 pub(crate) async fn run_tui(
     resume: Option<crate::cli::ResumeTarget>,
     mode: RecoveryMode,
     accessibility: crate::tui::accessibility::TuiAccessibility,
-) -> Result<()> {
+) -> Result<Option<crate::storage::SessionId>> {
     let mut startup = crate::startup::StartupTimer::new("interactive");
     let storage = Storage::open().await?;
     startup.record("storage");
@@ -529,10 +535,10 @@ pub(crate) async fn run_tui(
     result
 }
 
-async fn finish_interactive_recovery(
+async fn finish_interactive_recovery<T>(
     recovery: Option<&mut RecoveryWorkspace>,
-    run_result: Result<()>,
-) -> Result<()> {
+    run_result: Result<T>,
+) -> Result<T> {
     if let Some(workspace) = recovery {
         if let Err(finalize_err) = workspace.finalize().await {
             if run_result.is_ok() {

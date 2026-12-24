@@ -98,6 +98,13 @@ pub enum PickerModal {
         checkpoints: Vec<(i64, String)>,
         cursor: usize,
     },
+    #[cfg(unix)]
+    ForkPicker {
+        checkpoints: Vec<(i64, String)>,
+        cursor: usize,
+        /// This session has its own worktree, whose changes a fork leaves out.
+        isolated: bool,
+    },
     ThemePicker {
         cursor: usize,
         original_theme: String,
@@ -193,7 +200,7 @@ pub enum ConfirmModal {
         plan: crate::storage::SavedPlanSummary,
     },
     SessionDelete {
-        session: crate::storage::SessionSummary,
+        session: Box<crate::storage::SessionSummary>,
     },
     PlanDiscard {
         saved_plan_id: crate::storage::SavedPlanId,
@@ -1736,9 +1743,12 @@ pub enum EffectAction {
     PlanDiscardConfirmSubmit,
     Finish(crate::tui::finish::FinishInput),
     #[cfg(unix)]
-    RewindMove(i16),
+    /// Move in the rewind or the fork list.
+    CheckpointMove(i16),
     #[cfg(unix)]
     RewindSubmit(crate::recovery::rewind::RewindMode),
+    #[cfg(unix)]
+    ForkSubmit,
     AgentBrowserAdd,
     AgentBrowserEdit,
     AgentBrowserDelete,

@@ -723,6 +723,7 @@ pub(super) fn session_summary(
         cost_micros: 0,
         no_cache_cost_micros: 0,
         source_plan_id: None,
+        forked_from: None,
     }
 }
 

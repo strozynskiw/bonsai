@@ -3,11 +3,21 @@
 use super::*;
 use crate::tui::event::ScrollAction;
 
+/// What to do about a session that works in another checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tui) enum OtherCheckout {
+    /// Startup already chose the checkout, so only say how to open the session.
+    Refuse,
+    /// Close, and open the session where it works.
+    Reopen,
+}
+
 pub(in crate::tui::run) async fn resume_latest_prior_session(
     app: &mut AppState,
     deps: PersistenceCommandDeps<'_>,
     state: &mut PersistenceCommandState<'_>,
     empty_message: &str,
+    other_checkout: OtherCheckout,
 ) -> Result<()> {
     let Some(summary) = deps
         .storage
@@ -18,7 +28,7 @@ pub(in crate::tui::run) async fn resume_latest_prior_session(
         push_command_message(app, CommandOutputKind::Status, empty_message);
         return Ok(());
     };
-    resume_session(summary.id, app, deps, state).await
+    resume_session_or_reopen(summary.id, app, deps, state, other_checkout).await
 }
 
 struct PreparedProvider {
@@ -52,6 +62,16 @@ pub(in crate::tui) async fn resume_session(
     deps: PersistenceCommandDeps<'_>,
     state: &mut PersistenceCommandState<'_>,
 ) -> Result<()> {
+    resume_session_or_reopen(session_id, app, deps, state, OtherCheckout::Refuse).await
+}
+
+pub(in crate::tui) async fn resume_session_or_reopen(
+    session_id: SessionId,
+    app: &mut AppState,
+    deps: PersistenceCommandDeps<'_>,
+    state: &mut PersistenceCommandState<'_>,
+    other_checkout: OtherCheckout,
+) -> Result<()> {
     if session_id == *state.current_session_id {
         push_command_message(
             app,
@@ -61,14 +81,37 @@ pub(in crate::tui) async fn resume_session(
         return Ok(());
     }
     let outgoing_status = terminal_session_status(&app.session.status);
-    let Some(snapshot) =
-        load_resumable_snapshot(session_id, app, &deps, *state.current_session_id).await?
-    else {
+    let Some(snapshot) = load_resumable_snapshot(session_id, app, &deps).await? else {
         return Ok(());
     };
+    let elsewhere = uses_other_checkout(session_id, app, &deps, *state.current_session_id).await?;
+    if elsewhere && (other_checkout == OtherCheckout::Refuse || !cfg!(unix)) {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!(
+                "Session #{session_id} uses a different checkout. Run bonsai --continue {session_id} from the project directory."
+            ),
+        );
+        return Ok(());
+    }
     let Some(provider) = prepare_resume_provider(&snapshot.summary, app, &deps).await? else {
         return Ok(());
     };
+    if elsewhere {
+        if deps.agent.lock().await.rewind_is_idle().await {
+            app.reopen_in(session_id);
+        } else {
+            push_command_message(
+                app,
+                CommandOutputKind::Error,
+                &format!(
+                    "Session #{session_id} uses a different checkout. Finish or stop background work before switching to it."
+                ),
+            );
+        }
+        return Ok(());
+    }
     let prepared = PreparedResume::prepare(snapshot, provider, &deps).await?;
     // Invalid, unauthorized or live requests must not flush the outgoing session.
     persist_changed_snapshots(
@@ -98,7 +141,6 @@ async fn load_resumable_snapshot(
     session_id: SessionId,
     app: &mut AppState,
     deps: &PersistenceCommandDeps<'_>,
-    current_session_id: SessionId,
 ) -> Result<Option<crate::storage::SessionSnapshot>> {
     let Some(snapshot) = deps
         .storage
@@ -129,9 +171,6 @@ async fn load_resumable_snapshot(
         );
         return Ok(None);
     }
-    if !validate_resume_checkout(session_id, app, deps, current_session_id).await? {
-        return Ok(None);
-    }
     if deps.storage.is_session_live(session_id).await? {
         push_command_message(
             app,
@@ -144,9 +183,10 @@ async fn load_resumable_snapshot(
     Ok(Some(snapshot))
 }
 
-async fn validate_resume_checkout(
+/// Whether the target session works in another folder than this launch.
+async fn uses_other_checkout(
     session_id: SessionId,
-    app: &mut AppState,
+    app: &AppState,
     deps: &PersistenceCommandDeps<'_>,
     current_session_id: SessionId,
 ) -> Result<bool> {
@@ -164,27 +204,17 @@ async fn validate_resume_checkout(
         point.worktree_path.as_ref().map(|path| path.join(relative))
     });
     let execution_root = expected_worktree.as_deref().unwrap_or(deps.project_root);
-    if (expected_worktree.is_some()
+    let isolated = expected_worktree.is_some()
         || crate::recovery::RecoveryWorkspace::session_point(
             deps.storage,
             deps.project_root,
             current_session_id,
         )
         .await?
-        .is_some())
+        .is_some();
+    Ok(isolated
         && crate::storage::canonical_project_path(execution_root)
-            != crate::storage::canonical_project_path(&app.workspace.project_root)
-    {
-        push_command_message(
-            app,
-            CommandOutputKind::Error,
-            &format!(
-                "Session #{session_id} uses a different checkout. Run bonsai --continue {session_id} from the project directory."
-            ),
-        );
-        return Ok(false);
-    }
-    Ok(true)
+            != crate::storage::canonical_project_path(&app.workspace.project_root))
 }
 
 async fn prepare_resume_provider(
@@ -309,7 +339,12 @@ impl PreparedResume {
             summary.source_plan_id,
         );
         app.notices.session_hint = None;
-        app.set_session_toast(format!("Resumed session #{session_id}."));
+        app.set_session_toast(match summary.forked_from {
+            Some(parent) => {
+                format!("Fork of session #{parent}. /resume {parent} goes back.")
+            }
+            None => format!("Resumed session #{session_id}."),
+        });
         *state.current_session_id = session_id;
         // The switch stamped the heartbeat and attached recovery in its transaction.
         *deps.active_session_id.lock().await = Some(session_id);

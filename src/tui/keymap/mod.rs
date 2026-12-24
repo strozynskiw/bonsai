@@ -264,6 +264,8 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::Finish(form) => map_finish_key(key, form),
             #[cfg(unix)]
             PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
+            #[cfg(unix)]
+            PickerModal::ForkPicker { .. } => map_fork_picker_key(key),
             PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),
             PickerModal::History(state) => map_history_key(key, state),
             PickerModal::SessionPicker(picker) => map_session_picker_key(key, picker.editing()),
@@ -1724,6 +1726,7 @@ mod tests {
             cost_micros: 0,
             no_cache_cost_micros: 0,
             source_plan_id: None,
+            forked_from: None,
         }
     }
 
@@ -3018,7 +3021,7 @@ mod tests {
         let mut app = app();
         for modal in [
             ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete {
-                session: session_summary(1, "Test session"),
+                session: Box::new(session_summary(1, "Test session")),
             }),
             ModalKind::Picker(PickerModal::History(crate::tui::event::HistoryPicker {
                 confirming: true,
@@ -3069,7 +3072,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Confirm(
             crate::tui::event::ConfirmModal::SessionDelete {
-                session: session_summary(1, "Test session"),
+                session: Box::new(session_summary(1, "Test session")),
             },
         ));
 

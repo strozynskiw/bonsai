@@ -18,7 +18,7 @@ pub(crate) async fn run_tui(
     storage: Storage,
     approval_level: crate::tool::ApprovalLevel,
     accessibility: crate::tui::accessibility::TuiAccessibility,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::storage::SessionId>> {
     let mut startup = crate::startup::StartupTimer::new("tui");
     let run_budget = storage.run_budget().await?;
     let project_root = run_context.workspace_root().to_path_buf();

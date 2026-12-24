@@ -332,6 +332,7 @@ fn control_bytes_are_stripped_before_redaction() {
         cost_micros: 0,
         no_cache_cost_micros: 0,
         source_plan_id: None,
+        forked_from: None,
     };
     let token = github_token();
     // A NUL run from binary output, and an escape splitting a token.
