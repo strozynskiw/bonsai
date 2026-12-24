@@ -52,7 +52,7 @@ class Element {
     }
     return Promise.all(results);
   }
-  click() { return this.disabled ? Promise.resolve([]) : this.fire('click'); }
+  click(detail = 1) { return this.disabled ? Promise.resolve([]) : this.fire('click', { detail }); }
 }
 globalThis.document = { createElement: tag => new Element(tag), createTextNode: text => text };
 document.body = new Element('body');
@@ -73,7 +73,7 @@ const responses = new PromptResponses();
 const show = (requests, session = 5, run = 'run') =>
   deck.render(requests, async (request, value) => { await deliver(); answers.push([request.request_id, value.decision]); }, session, run, responses);
 const front = () => cards.children.filter(card => !card.hidden);
-const press = text => front()[0].querySelectorAll('button').find(b => b.textContent === text).click();
+const press = (text, detail) => front()[0].querySelectorAll('button').find(b => b.textContent === text).click(detail);
 const rows = () => list.children.map(item => item.children[0].children.map(n => n.textContent));
 const settle = () => { clock += SETTLE_MS; };
 
@@ -131,8 +131,11 @@ show([b]);
 assert.equal(rows()[2][2], 'Closed');
 assert.equal(front().length, 1);
 assert.equal(document.activeElement, front()[0]);
-settle();
+// A late mouse click is dropped, but a keyboard or screen reader press names
+// its button and must not be lost.
 await press('Deny');
+assert.equal(answers.length, 1);
+await press('Deny', 0);
 assert.deepEqual(answers.at(-1), [2, 'deny']);
 show([]);
 assert.equal(box.hidden, true);

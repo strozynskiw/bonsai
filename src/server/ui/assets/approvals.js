@@ -19,9 +19,10 @@ export class ApprovalDeck {
     this.rows = [];
     this.current = null;
     this.changedAt = -Infinity;
-    // Capture: no button inside the card may see an early click.
+    // Capture: no button inside the card may see an early click. Keyboard and
+    // screen reader presses (detail 0) name their button, so they always count.
     box.addEventListener('click', event => {
-      if (this.now() - this.changedAt >= SETTLE_MS || list.contains(event.target)) return;
+      if (event.detail === 0 || this.now() - this.changedAt >= SETTLE_MS || list.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
     }, true);
