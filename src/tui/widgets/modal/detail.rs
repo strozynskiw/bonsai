@@ -511,7 +511,7 @@ fn tool_page(
         ToolTab::Command => command_lines(activity),
         ToolTab::Access => access_lines(activity),
         ToolTab::Raw => {
-            let raw = command::clean(activity.result.as_deref().unwrap_or_default());
+            let raw = command::retained_result(activity);
             if raw.is_empty() {
                 vec![Line::from("(empty result)")]
             } else {
@@ -596,7 +596,7 @@ pub(super) fn tool_detail_lines(
     let result_body = activity
         .result
         .as_deref()
-        .map(|raw| split_authorization_result(&command::clean(raw)).1);
+        .map(|_| split_authorization_result(&command::retained_result(activity)).1);
     let mut lines = Vec::new();
     if let Some(model) = subagent_model {
         lines.push(kv("model", model, theme::palette().text));

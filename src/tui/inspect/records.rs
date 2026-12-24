@@ -400,7 +400,7 @@ impl Catalog {
                     let mut doc = Document::text(
                         kind,
                         &tool.name,
-                        tool.result.as_deref().unwrap_or(""),
+                        &crate::tui::widgets::command::retained_result(tool),
                         &status,
                     );
                     if tool.name == "bash"

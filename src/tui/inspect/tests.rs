@@ -107,6 +107,38 @@ fn failures_stay_in_work_without_creating_a_sidebar() {
 }
 
 #[test]
+fn find_reaches_retained_command_output_beyond_the_short_preview() {
+    let mut app = session();
+    let mut tool = ToolActivity::new(
+        "build".into(),
+        "bash".into(),
+        r#"{"command":"make"}"#.into(),
+        std::time::Instant::now(),
+    );
+    let mut report = ToolResult::legacy("start…".into(), ToolExecutionStatus::Succeeded);
+    report.content = crate::protocol::ToolResultContent::Command {
+        rendered: "start\n\u{1b}[32mfinished stage three\u{1b}[0m".into(),
+        stdout: "start\nfinished stage three".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        timed_out: false,
+        truncation: None,
+    };
+    tool.result = Some(format!("[authorization] allow\n\n{}", report.preview));
+    tool.status = ToolStatus::Succeeded;
+    tool.tool_result = Some(Box::new(report));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "stage three");
+    let state = inspection(&app);
+    let hit = state.target(0).expect("recorded command result");
+    assert_eq!(
+        state.data.docs[hit.doc].rows[hit.line].text,
+        "finished stage three"
+    );
+}
+
+#[test]
 fn permission_preempts_search_and_resumes_at_the_original_line() {
     let mut app = session();
     let mut bash = ToolActivity::new(

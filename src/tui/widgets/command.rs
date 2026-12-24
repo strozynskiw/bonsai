@@ -12,6 +12,30 @@ pub(crate) fn command(activity: &ToolActivity) -> Option<String> {
     Some(clean(args.get("command")?.as_str()?))
 }
 
+/// Tool rows use a short preview. Readers and Find can use the retained
+/// command body, including diagnostics and capture limits, without opening
+/// spool files. Keep permission records attached to the original preview.
+pub(crate) fn retained_result(activity: &ToolActivity) -> String {
+    use crate::protocol::ToolResultContent;
+    let displayed = activity.result.as_deref().unwrap_or_default();
+    if activity.name == "bash"
+        && let Some(result) = activity.tool_result.as_deref()
+        && result.denied_request_id.is_none()
+        && let ToolResultContent::Command { rendered, .. } = &result.content
+        && !rendered.is_empty()
+        && let Some(prefix) = displayed.strip_suffix(&result.preview)
+        && prefix
+            .lines()
+            .all(|line| line.is_empty() || line.starts_with("[authorization]"))
+    {
+        if prefix.is_empty() {
+            return clean(rendered);
+        }
+        return clean(&format!("{prefix}{rendered}"));
+    }
+    clean(displayed)
+}
+
 /// Remove the model's duplicate diagnostic excerpt only on failed runs.
 /// Raw always keeps the original framing and the full retained transcript.
 pub(crate) fn output(text: &str, failed: bool) -> &str {
@@ -99,6 +123,38 @@ pub(crate) fn results(command: &str, body: &str, limit: usize) -> Vec<Line<'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readers_expand_only_the_matching_preview_and_keep_access_records() {
+        use crate::protocol::{ToolExecutionStatus, ToolResult, ToolResultContent};
+        let mut tool = ToolActivity::new(
+            "call".into(),
+            "bash".into(),
+            "{}".into(),
+            std::time::Instant::now(),
+        );
+        let mut report = ToolResult::legacy("short".into(), ToolExecutionStatus::Failed);
+        report.content = ToolResultContent::Command {
+            rendered: "start\n\u{1b}[31merror\u{1b}[0m\nlast line".into(),
+            stdout: "start".into(),
+            stderr: "error\nlast line".into(),
+            exit_code: Some(1),
+            timed_out: false,
+            truncation: None,
+        };
+        tool.result = Some("[authorization] allow\n\nshort".into());
+        tool.status = crate::tui::app::ToolStatus::Failed;
+        tool.tool_result = Some(Box::new(report));
+        assert_eq!(
+            retained_result(&tool),
+            "[authorization] allow\n\nstart\nerror\nlast line"
+        );
+        tool.result = Some("newer notice: short".into());
+        assert_eq!(retained_result(&tool), "newer notice: short");
+        tool.result = Some("short".into());
+        tool.tool_result.as_mut().unwrap().denied_request_id = Some(42);
+        assert_eq!(retained_result(&tool), "short");
+    }
 
     #[test]
     fn search_groups_consecutive_locations_without_losing_code_or_diagnostics() {
