@@ -85,6 +85,9 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
                 }
                 if app.modal_ui.tool_tab == crate::tui::event::ToolTab::Results {
                     app.modal_ui.tool_paused = delta != i16::MAX;
+                    if !app.modal_ui.tool_paused {
+                        app.modal_ui.paused_output = None;
+                    }
                 }
                 app.modal_ui.modal_selection = None;
                 if let Some(view) = app.inspector_mut() {

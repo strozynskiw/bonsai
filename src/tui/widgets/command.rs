@@ -7,6 +7,32 @@ pub(crate) fn clean(text: &str) -> String {
     crate::redact::redact(&plain).into_owned()
 }
 
+/// Preserve progress redraws as separate records and give tabs visible
+/// columns before Ratatui drops control characters.
+pub(crate) fn clean_output(text: &str) -> String {
+    let text = if text.contains('\r') {
+        clean(&text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        clean(text)
+    };
+    if !text.contains('\t') {
+        return text;
+    }
+    const TAB: &str = "        ";
+    let mut expanded = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while let Some((field, remaining)) = rest.split_once('\t') {
+            expanded.push_str(field);
+            let spaces = TAB.len() - unicode_width::UnicodeWidthStr::width(field) % TAB.len();
+            expanded.push_str(&TAB[..spaces]);
+            rest = remaining;
+        }
+        expanded.push_str(rest);
+    }
+    expanded
+}
+
 pub(crate) fn command(activity: &ToolActivity) -> Option<String> {
     let args: serde_json::Value = serde_json::from_str(&activity.arguments).ok()?;
     Some(clean(args.get("command")?.as_str()?))
@@ -29,23 +55,32 @@ pub(crate) fn retained_result(activity: &ToolActivity) -> String {
             .all(|line| line.is_empty() || line.starts_with("[authorization]"))
     {
         if prefix.is_empty() {
-            return clean(rendered);
+            return clean_output(rendered);
         }
-        return clean(&format!("{prefix}{rendered}"));
+        return clean_output(&format!("{prefix}{rendered}"));
     }
-    clean(displayed)
+    if activity.name == "bash" {
+        clean_output(displayed)
+    } else {
+        clean(displayed)
+    }
+}
+
+pub(crate) fn live_body(text: &str) -> &str {
+    let mut body = text.trim_matches('\n');
+    while body.starts_with("[authorization]") {
+        body = body
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest.trim_start_matches('\n'));
+    }
+    body
 }
 
 /// Remove the model's duplicate diagnostic excerpt only on failed runs.
 /// Raw always keeps the original framing and the full retained transcript.
 pub(crate) fn output(text: &str, failed: bool) -> &str {
     let end = crate::tool::command_summary_footer_start(text).unwrap_or(text.len());
-    let mut body = text[..end].trim_matches('\n');
-    while body.starts_with("[authorization]") {
-        body = body
-            .split_once('\n')
-            .map_or("", |(_, rest)| rest.trim_start_matches('\n'));
-    }
+    let body = live_body(&text[..end]);
     if failed && body.starts_with("[Command failure summary]\ncommand: ") {
         let (header, rest) = body.split_once("\n\n").unwrap_or((body, ""));
         if header.contains("\nexit_code: ") && header.contains("\ntimed_out: ") {
@@ -123,6 +158,14 @@ pub(crate) fn results(command: &str, body: &str, limit: usize) -> Vec<Line<'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_preserves_redraws_and_aligns_tabs_by_cell_width() {
+        assert_eq!(
+            clean_output("ok\t界\t2\r\n\u{1b}[32mabcd\u{1b}[0m\t\t3\n10%\r90%\rdone"),
+            "ok      界      2\nabcd            3\n10%\n90%\ndone"
+        );
+    }
 
     #[test]
     fn readers_expand_only_the_matching_preview_and_keep_access_records() {

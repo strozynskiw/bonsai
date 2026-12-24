@@ -26,10 +26,9 @@ while [ $i -le 80 ]; do
 done
 echo 'Checking workspace dependencies'
 echo 'Compiling grove v0.2.1'
-echo 'Running integration tests'
+printf 'name\\tage\\tscope\\nSam\\t25\\tlocal\\n'
 echo 'test cli::preserves_tabs ... ok'
 echo 'test cli::keeps_comments ... ok'
-sleep 0.4
 echo 'Waiting for smoke tests'
 while [ ! -f more ]; do sleep 0.1; done
 sleep 0.3
@@ -68,6 +67,7 @@ tui_keys a
 expect "live output" "Waiting for smoke tests"
 expect "live output has a chat rail" "┃   Waiting for smoke tests"
 expect "multiple lines" "test cli::preserves_tabs"
+expect "chat aligns tabbed output" "Sam     25      local"
 forbid "bounded tail" "case_80"
 tui_keys "My draft"
 
@@ -82,6 +82,8 @@ tx send-keys -t "$E2E_SESSION" -l $'\033[<0;10;'"$row"$'M\033[<0;10;'"$row"'m'
 expect "opens on output" "1 Results"
 expect "output sits inside the terminal frame" "╭ Terminal "
 expect "follows latest output" "test parser::case_80"
+expect "console aligns tabbed header" "name    age     scope"
+expect "console aligns tabbed values" "Sam     25      local"
 forbid "initial rows scrolled off" "case_1 ..."
 tui_keys Home
 expect "follow paused" "paused"

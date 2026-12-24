@@ -4,7 +4,7 @@ use super::*;
 use crate::tui::event::{CommandOutputKind, DetailModal, Focus, ToolTab};
 
 /// A prompt can cover a tool opened from chat or from Work. Keep only the
-/// reader controls here. Output is always read from the same invocation.
+/// reader controls and any displaced preview from that invocation.
 pub(super) struct SuspendedTool {
     session: Option<crate::storage::SessionId>,
     generation: u64,
@@ -13,6 +13,7 @@ pub(super) struct SuspendedTool {
     tab: ToolTab,
     positions: [state_groups::ToolTabPosition; ToolTab::ALL.len()],
     paused: bool,
+    paused_output: Option<String>,
     find: Option<crate::tui::tool_find::ToolFind>,
 }
 
@@ -37,6 +38,7 @@ impl AppState {
             tab: ui.tool_tab,
             positions: ui.tool_positions,
             paused: ui.tool_paused,
+            paused_output: ui.paused_output.take(),
             find: ui.tool_find.take(),
         }));
     }
@@ -62,6 +64,7 @@ impl AppState {
         ui.tool_positions = saved.positions;
         ui.modal_scroll = saved.positions[saved.tab as usize].scroll;
         ui.tool_paused = saved.paused;
+        ui.paused_output = saved.paused_output;
         ui.tool_find = saved.find;
         true
     }
@@ -305,6 +308,51 @@ impl AppState {
         true
     }
 
+    /// The live preview is a fixed head and a rolling tail. A scroll offset
+    /// alone would silently move to unrelated text when that tail rolls over
+    /// or the final receipt replaces it. Ordinary appends stay searchable.
+    fn keep_paused_output(&mut self, id: &str, incoming: &str) {
+        let ui = &self.modal_ui;
+        let suspended = ui.suspended_tool.as_ref().is_some_and(|reader| {
+            reader.id == id && reader.paused && reader.paused_output.is_none()
+        });
+        let active = ui.tool_paused
+            && ui.paused_output.is_none()
+            && matches!(&self.modal, Some(ModalKind::Detail(
+                DetailModal::ToolDetail { tool_id }
+            )) if tool_id == id);
+        if !(active || suspended) || incoming.starts_with("[authorization]") {
+            return;
+        }
+        let Some(tool) = self
+            .tool_activity(id)
+            .filter(|tool| tool.name == "bash" && tool.status == ToolStatus::Running)
+        else {
+            return;
+        };
+        let Some(previous) = tool.result.as_deref() else {
+            return;
+        };
+        let body = crate::tui::widgets::command::live_body(previous);
+        if body.is_empty()
+            || incoming.starts_with(body)
+            || crate::tui::widgets::command::output(incoming, true).starts_with(body)
+        {
+            return;
+        }
+        let snapshot = Some(crate::tui::widgets::command::clean_output(body));
+        if let Some(reader) = self
+            .modal_ui
+            .suspended_tool
+            .as_mut()
+            .filter(|reader| reader.id == id)
+        {
+            reader.paused_output = snapshot;
+        } else {
+            self.modal_ui.paused_output = snapshot;
+        }
+    }
+
     pub(super) fn finish_tool(
         &mut self,
         id: &str,
@@ -312,6 +360,11 @@ impl AppState {
         finished_at: Instant,
         finished_at_ms: i64,
     ) {
+        let body = match &result.content {
+            crate::protocol::ToolResultContent::Command { rendered, .. } => rendered.as_str(),
+            _ => &result.preview,
+        };
+        self.keep_paused_output(id, body);
         if let Some(activity) = self.tool_activity_mut(id) {
             // The dispatch and the background completion can share a call
             // ID. Only a start may be superseded by a terminal result.
@@ -358,6 +411,7 @@ impl AppState {
     }
 
     pub(super) fn update_tool_output(&mut self, id: &str, output: String, _updated_at: Instant) {
+        self.keep_paused_output(id, &output);
         if let Some(activity) = self.tool_activity_mut(id) {
             if activity.status != ToolStatus::Running {
                 return;

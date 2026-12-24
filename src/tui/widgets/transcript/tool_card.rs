@@ -744,7 +744,7 @@ fn console_tail(output: &str) -> Vec<String> {
                 && !s.starts_with("[Live output truncated:")
         })
         .take(5)
-        .map(|s| command::clean(s.rsplit('\r').find(|s| !s.is_empty()).unwrap_or_default()))
+        .map(|s| command::clean_output(s.rsplit('\r').find(|s| !s.is_empty()).unwrap_or_default()))
         .collect();
     lines.reverse();
     lines

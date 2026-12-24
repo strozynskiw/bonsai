@@ -143,6 +143,8 @@ pub(crate) struct ModalUiState {
     pub(crate) tool_tab: crate::tui::event::ToolTab,
     pub(crate) tool_find: Option<crate::tui::tool_find::ToolFind>,
     pub(crate) tool_paused: bool,
+    /// Only the bounded preview displaced while the user was reading it.
+    pub(crate) paused_output: Option<String>,
     pub(crate) tool_positions: [ToolTabPosition; crate::tui::event::ToolTab::ALL.len()],
     pub(crate) tool_tab_targets:
         std::cell::Cell<[ratatui::layout::Rect; crate::tui::event::ToolTab::ALL.len()]>,

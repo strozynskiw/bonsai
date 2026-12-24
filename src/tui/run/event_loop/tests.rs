@@ -9591,6 +9591,81 @@ fn tool_find_follows_the_selected_occurrence_not_the_stream_or_the_composer() {
 }
 
 #[test]
+fn paused_results_survive_tail_rotation_until_end_reveals_the_saved_ending() {
+    use crate::protocol::{OutputTruncation, ToolExecutionStatus, ToolResult, ToolResultContent};
+    use crate::tui::event::ToolTab;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = app();
+    let mut tool = ToolActivity::new(
+        "checks".into(),
+        "bash".into(),
+        r#"{"command":"make test"}"#.into(),
+        Instant::now(),
+    );
+    tool.result = Some("[authorization] allow\n\nhead\nreading here".into());
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+        "checks".into(),
+    )));
+    let draw = |app: &mut AppState| -> String {
+        let mut term = Terminal::new(TestBackend::new(76, 19)).unwrap();
+        term.draw(|frame| draw_app_frame(frame, app))
+            .unwrap()
+            .buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    };
+    let select = |tab| AppAction::Transcript(TranscriptAction::SelectToolTab(tab));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN)));
+    app.reduce(select(ToolTab::Raw));
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
+        id: "checks".into(),
+        output: "head\nnew tail".into(),
+        updated_at: Instant::now(),
+    })));
+    assert!(draw(&mut app).contains("new tail"));
+    app.reduce(select(ToolTab::Results));
+    let paused = draw(&mut app);
+    assert!(paused.contains("reading here") && !paused.contains("[authorization]"));
+
+    let mut result = ToolResult::legacy("short".into(), ToolExecutionStatus::Succeeded);
+    result.content = ToolResultContent::Command {
+        rendered: concat!(
+            "head\nFull output saved to: log.txt\n\n[Command summary]\n",
+            "command: make test\nexit_code: 0\ntimed_out: false\nduration: 1s\n",
+            "stdout_bytes: 42000\nstderr_bytes: 0\ncombined_output_chars: 42000\n",
+            "saved_output: log.txt\nlast_output:\nAll tests passed"
+        )
+        .into(),
+        stdout: "head".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        timed_out: false,
+        truncation: Some(OutputTruncation {
+            path: "log.txt".into(),
+            total_chars: 42000,
+            preview_chars: 4,
+        }),
+    };
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
+        id: "checks".into(),
+        result: Box::new(result),
+        observed_at: Instant::now(),
+        observed_at_ms: crate::util::time::now_ms(),
+    })));
+    let paused = draw(&mut app);
+    assert!(paused.contains("reading here") && paused.contains("End latest"));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX)));
+    let latest = draw(&mut app);
+    assert!(latest.contains("Full output saved to: log.txt"));
+    assert!(latest.contains("All tests passed") && !latest.contains("stdout_bytes"));
+    assert!(!latest.contains("reading here"));
+}
+
+#[test]
 fn finishing_bash_preserves_pause_or_follows_the_last_line_while_away() {
     use crate::tui::event::{ToolTab, TranscriptAction};
     let select = |tab| AppAction::Transcript(TranscriptAction::SelectToolTab(tab));

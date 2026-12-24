@@ -200,7 +200,10 @@ reports, errors, and blue peer-message cards.
   retained text with its original framing. Click a tab, use Left/Right,
   or cycle with Tab and Shift+Tab. Each tab keeps its reading position
   until you close the details. Checking Command or Access leaves a paused
-  Results view paused. Press End in Results to follow live output again.
+  Results view paused. If the live preview rolls past the text you were
+  reading, Results keeps that preview even after the command finishes.
+  Press End in Results to follow again or jump to the finished output.
+  Truncated commands show the recorded last lines below the saved file path.
   Press `F7` or `/` to find text within the current tab. The search treats
   punctuation literally and ignores case. Use `Enter` or `↓` for the next
   match and `Shift+Enter` or `↑` for the previous one. `Esc` leaves Find

@@ -534,10 +534,14 @@ fn tool_page(
             theme::muted(),
         ),
     ];
-    if activity.name == "bash" && activity.status == ToolStatus::Running && tab == ToolTab::Results
+    if activity.name == "bash"
+        && (activity.status == ToolStatus::Running || app.modal_ui.paused_output.is_some())
+        && tab == ToolTab::Results
     {
         info.push(Span::styled(
-            if app.modal_ui.tool_paused {
+            if activity.status != ToolStatus::Running {
+                "  paused · End latest"
+            } else if app.modal_ui.tool_paused {
                 "  paused · End follow"
             } else {
                 "  live"
@@ -561,6 +565,11 @@ fn tool_page(
     }
     let header = vec![Line::from(info), Line::from(tabs)];
     let body = match tab {
+        ToolTab::Results if let Some(snapshot) = &app.modal_ui.paused_output => command::results(
+            &command::command(activity).unwrap_or_default(),
+            snapshot,
+            usize::MAX,
+        ),
         ToolTab::Results => tool_detail_lines(
             activity,
             app.subagent_model_for(&activity.id),
@@ -669,11 +678,24 @@ pub(super) fn tool_detail_lines(
             command::output(retained, activity.status == ToolStatus::Failed)
         };
         if !body.trim().is_empty() {
-            return command::results(
-                &command::command(activity).unwrap_or_default(),
-                body,
-                usize::MAX,
-            );
+            let cmd = command::command(activity).unwrap_or_default();
+            let mut rows = command::results(&cmd, body, usize::MAX);
+            // The retained head ends at the spool notice. Only a truncated
+            // command needs the final lines recorded in its summary.
+            if let Some(crate::protocol::ToolResultContent::Command {
+                truncation: Some(_),
+                ..
+            }) = activity.tool_result.as_ref().map(|report| &report.content)
+                && let Some(start) = crate::tool::command_summary_footer_start(retained)
+                && let Some((_, tail)) = retained[start..].split_once("\nlast_output:\n")
+                && !tail.trim().is_empty()
+                && tail.trim() != "(no output)"
+            {
+                rows.push(Line::default());
+                rows.push(section_header("Last output"));
+                rows.extend(command::results(&cmd, tail, usize::MAX));
+            }
+            return rows;
         }
         return vec![Line::styled(
             if activity.status == ToolStatus::Running {
