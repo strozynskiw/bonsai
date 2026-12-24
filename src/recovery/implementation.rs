@@ -963,20 +963,18 @@ async fn merge_tree(
     result_tree: &str,
 ) -> Result<MergeTree> {
     let repository = &point.repository_path;
-    let baseline_tree = run_git_stdout(
-        repository,
-        &["rev-parse", &format!("{}^{{tree}}", point.baseline_ref)],
-    )
-    .await?;
+    // Git before 2.45 merges commits only, so the trees get unreferenced ones.
+    let current = commit_of_tree(repository, current_tree).await?;
+    let result = commit_of_tree(repository, result_tree).await?;
     let output = git_output(
         repository,
         [
             "merge-tree",
             "--write-tree",
             "--name-only",
-            &format!("--merge-base={baseline_tree}"),
-            current_tree,
-            result_tree,
+            &format!("--merge-base={}", point.baseline_ref),
+            &current,
+            &result,
         ]
         .into_iter()
         .map(OsString::from),
@@ -984,22 +982,39 @@ async fn merge_tree(
         None,
     )
     .await?;
+    read_merge_tree(point, &output)
+}
+
+/// Reads what `git merge-tree` printed and how it exited.
+fn read_merge_tree(point: &RecoveryPoint, output: &std::process::Output) -> Result<MergeTree> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut lines = stdout.lines();
     let merged_tree = lines.next().unwrap_or_default().trim().to_string();
     match output.status.code() {
         Some(0) if !merged_tree.is_empty() => Ok(MergeTree::Merged(merged_tree)),
-        Some(1) => Ok(MergeTree::Conflicts(
+        // Git also exits with 1 when it cannot merge at all, but then prints no tree.
+        Some(1) if !merged_tree.is_empty() => Ok(MergeTree::Conflicts(
             lines
                 .take_while(|line| !line.is_empty())
                 .map(str::to_string)
                 .collect(),
         )),
         _ => {
-            ensure_git_success(&output)?;
+            ensure_git_success(output)?;
             anyhow::bail!("git merge-tree returned no tree for recovery {}", point.id)
         }
     }
+}
+
+/// An unreferenced commit of `tree`. Its fixed dates make a repeated call
+/// name the same object instead of adding another.
+async fn commit_of_tree(repository: &Path, tree: &str) -> Result<String> {
+    const EPOCH: &str = "@0 +0000";
+    let mut env = recovery_identity().to_vec();
+    env.push(("GIT_AUTHOR_DATE", OsString::from(EPOCH)));
+    env.push(("GIT_COMMITTER_DATE", OsString::from(EPOCH)));
+    let args = ["commit-tree", tree, "-m", "Bonsai recovery: merge input"];
+    run_git_stdout_os(repository, args.map(OsString::from), &env).await
 }
 
 /// How a merge of a worktree's result would land on the source right now.
@@ -1403,16 +1418,7 @@ async fn snapshot_commit(
     }
     args.push(OsString::from("-m"));
     args.push(OsString::from(message));
-    let identity = [
-        ("GIT_AUTHOR_NAME", OsString::from("Bonsai Recovery")),
-        ("GIT_AUTHOR_EMAIL", OsString::from("recovery@bonsai.local")),
-        ("GIT_COMMITTER_NAME", OsString::from("Bonsai Recovery")),
-        (
-            "GIT_COMMITTER_EMAIL",
-            OsString::from("recovery@bonsai.local"),
-        ),
-    ];
-    let commit = run_git_stdout_os(repository_path, args, &identity).await?;
+    let commit = run_git_stdout_os(repository_path, args, &recovery_identity()).await?;
     run_git(
         repository_path,
         [
@@ -1424,6 +1430,19 @@ async fn snapshot_commit(
     )
     .await?;
     Ok(commit)
+}
+
+/// Who Bonsai's own bookkeeping commits are by, never the user's work.
+fn recovery_identity() -> [(&'static str, OsString); 4] {
+    [
+        ("GIT_AUTHOR_NAME", OsString::from("Bonsai Recovery")),
+        ("GIT_AUTHOR_EMAIL", OsString::from("recovery@bonsai.local")),
+        ("GIT_COMMITTER_NAME", OsString::from("Bonsai Recovery")),
+        (
+            "GIT_COMMITTER_EMAIL",
+            OsString::from("recovery@bonsai.local"),
+        ),
+    ]
 }
 
 async fn snapshot_tree(repository_path: &Path, index_path: &Path) -> Result<String> {
@@ -2011,6 +2030,38 @@ mod tests {
         discard(&storage, &id)
             .await
             .expect("blocked recovery should still be discardable");
+    }
+
+    #[tokio::test]
+    async fn a_git_error_is_not_reported_as_a_conflict() {
+        let (_root, storage, repository) = recovery_fixture().await;
+        let id = isolated_run(&storage, &repository, &[("a.txt", "a\n")]).await;
+        let point = storage
+            .recovery_point(&id)
+            .await
+            .expect("point should load");
+        // Git 2.43 rejects a side it cannot merge with exit 1, the conflict
+        // status, and only stderr. An alias reproduces that on every version.
+        let alias = "alias.reject=!echo 'main - not something we can merge' >&2; exit 1";
+        let output = git_output(
+            &repository,
+            ["-c", alias, "reject"].map(OsString::from),
+            &[],
+            None,
+        )
+        .await
+        .expect("git should run");
+        assert_eq!(output.status.code(), Some(1));
+
+        let Err(error) = read_merge_tree(&point, &output) else {
+            panic!("a Git error must not read as a merge outcome");
+        };
+
+        let message = error.to_string();
+        assert!(
+            message.contains("not something we can merge"),
+            "the error keeps Git's stderr: {message}"
+        );
     }
 
     #[tokio::test]
