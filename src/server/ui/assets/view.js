@@ -385,17 +385,22 @@ export function summarizeReads(tools) {
   return `${parts.join(', ')}${running ? '…' : ''}`;
 }
 
+const taskTool = item => item.name === 'todowrite' || item.name === 'todo_write';
+
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
   const edits = tools.flatMap(t => editFiles(t.diff));
   const files = new Set(edits.map(file => file.path));
   const commands = tools.filter(t => t.name === 'bash' || t.content?.type === 'command').length;
   const reads = tools.filter(isRead);
-  const other = tools.filter(t => !t.diff && !isRead(t) && t.name !== 'bash' && t.content?.type !== 'command').length;
+  const extra = tools.filter(t => !t.diff && !isRead(t) && t.name !== 'bash' && t.content?.type !== 'command');
+  const tasks = extra.filter(taskTool).length;
+  const other = extra.length - tasks;
   const label = [
     reads.length && summarizeReads(reads),
     commands && 'Ran ' + plural(commands, 'command'),
     files.size && 'Edited ' + plural(files.size, 'file'),
+    tasks && plural(tasks, 'task update'),
     other && plural(other, 'tool call'),
   ].filter(Boolean).join(' · ');
   summary.dataset.kind = files.size ? 'edit' : commands ? 'command' : 'read';
@@ -563,7 +568,7 @@ export function renderTool(item, inspect, expanded = false) {
   const subject = el('span', 'subject', summarizeArgs(item));
   subject.title = subject.textContent;
   const duration = commandDuration(item.timing);
-  const name = el('span', 'name', command ? 'Terminal' : item.name);
+  const name = el('span', 'name', command ? 'Terminal' : taskTool(item) ? 'Tasks' : item.name);
   const state = el('span', 'tool-state', TOOL_STATUS[item.status] ?? item.status);
   if (duration) state.append(el('span', 'tool-duration', duration));
   summary.append(name, subject, state);
@@ -799,6 +804,10 @@ export function commandDuration(timing) {
 
 function summarizeArgs(item) {
   const args = toolArgs(item);
+  if (taskTool(item) && Array.isArray(args.todos)) {
+    const active = args.todos.find(t => t?.status === 'in_progress')?.content;
+    return typeof active === 'string' && active.trim() ? active : plural(args.todos.length, 'task');
+  }
   if ((item.name === 'grep' || item.name === 'glob') && typeof args.pattern === 'string') {
     const scope = typeof args.path === 'string' && args.path && args.path !== '.' ? ` in ${args.path}` : '';
     return `${JSON.stringify(args.pattern)}${scope}`;
@@ -1639,7 +1648,7 @@ export function runSummary(session, { dormant, readOnly } = {}, queued = null) {
   const done = todos.filter((todo) => todo.status === 'completed').length;
   const cancelled = todos.filter(todo => todo.status === 'cancelled').length;
   return { status: state + elapsed,
-    detail: [todos.length && `todos ${done}/${todos.length}`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ') };
+    detail: [todos.length && `${done}/${todos.length} tasks`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ') };
 }
 
 /** A session's sidebar title: its `set_session_title` text, else its number. */

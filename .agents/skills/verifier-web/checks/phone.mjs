@@ -36,7 +36,7 @@ assert.ok(missionSections({ needs: [], running: [], paused: [], done: [] }, true
 
 assert.deepEqual(runSummary({ state: 'running', goal: { state: 'active' }, goalElapsedMs: 842000,
   todos: [{ status: 'completed' }, { status: 'in_progress' }], usage: { cost_micros: 410000 } }),
-  { status: 'goal active 14:02', detail: 'todos 1/2' });
+  { status: 'goal active 14:02', detail: '1/2 tasks' });
 assert.deepEqual(runSummary({ state: 'idle', usage: { cost_micros: null } }), { status: 'idle', detail: '' });
 const saved = { state: 'unloaded', usage: { cost_micros: 410000 } };
 assert.equal(runSummary(saved).status, 'Loading…');
@@ -49,5 +49,5 @@ assert.equal(runSummary({ ...saved, goal: { state: 'paused' } }, { dormant: true
 assert.deepEqual(runSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), { status: 'goal blocked', detail: '' });
 
 assert.deepEqual(runSummary({ state: 'idle', todos: [{ status: 'completed' }, { status: 'cancelled' }], usage: { cost_micros: 0 } }),
-  { status: 'idle', detail: 'todos 1/2 · 1 cancelled' });
+  { status: 'idle', detail: '1/2 tasks · 1 cancelled' });
 console.log('phone checks passed');

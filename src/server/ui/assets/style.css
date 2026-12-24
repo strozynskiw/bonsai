@@ -776,7 +776,7 @@ option { background: var(--surface); color: var(--text); }
 .reads-list .activity-card { border: 0; padding: 0; }
 
 .reads > summary { width: fit-content; max-width: 100%; flex-wrap: wrap; column-gap: 10px; row-gap: 2px; padding-block: 5px; }
-.reads > summary .group-action { font-weight: 600; color: var(--link); }
+.reads > summary .group-action { max-width: calc(100% - 24px); text-wrap: balance; font-weight: 600; color: var(--link); }
 .reads > summary[data-kind="edit"] .group-action { color: var(--accent); }
 .reads > summary[data-kind="command"] .group-action { color: var(--terminal); }
 .reads > summary .mono { white-space: nowrap; }
@@ -1547,8 +1547,8 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   #needs-you { order: 4; margin-left: auto; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
   .palette-open::after { content: '⋯'; font: 1.25rem var(--sans); }
-  .shell:not(.reviewing) .run-summary { display: block; order: 3; flex: 1 1 50%; padding-left: 8px; overflow-wrap: anywhere; }
-  #run-state:has(+ :not(:empty))::after { content: ' · '; }
+  .shell:not(.reviewing) .run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; flex: 1 1 50%; padding-left: 8px; white-space: normal; overflow-wrap: anywhere; }
+  #run-progress { text-wrap: balance; }
   .shell.home #needs-you { display: none; }
   .main, .mission, .review, .plan, .settings, .plan-library { grid-column: 1; grid-row: 2; min-width: 0; }
   .plan-library { grid-template-columns: minmax(0, 1fr); }

@@ -339,6 +339,20 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
     [{...tool,id:'unrelated'}],
   ]) assert.equal(review(...history).all('button').length, 0, 'only link unambiguous output from the same run');
 }
+{
+  const update = {kind:'tool', name:'todowrite', status:'succeeded', args:JSON.stringify({todos:[
+    {content:'Run tests', status:'completed'}, {content:'Review changes', status:'in_progress'},
+  ]})};
+  assert.deepEqual(labels(render(update).all('span')), ['Tasks', 'Review changes', 'Done']);
+  assert.deepEqual(labels(render({...update, name:'todo_write', status:'failed', args:'{"todos":[null]}'}).all('span')), ['Tasks', '1 task', 'Failed']);
+  const transcript = new Element('div');
+  renderTranscript(transcript, { items: [update, {...update, name:'other'}, {...update, status:'failed'}]
+    .map((item, key) => ({...item, key:String(key), version:1})) }, new Map());
+  assert.equal(transcript.children.length, 2);
+  assert.ok(labels(transcript.children[0].all('span')).includes('1 task update · 1 tool call'));
+  assert.ok(labels(transcript.children[1].all('span')).includes('Failed'));
+}
+
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
 assert.deepEqual(labels(command.all('span')), ['Terminal', 'cargo test', 'Done']);
 
