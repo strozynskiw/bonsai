@@ -9408,6 +9408,92 @@ fn paused_tool_output_tracks_the_frame_after_backend_resize() {
 }
 
 #[test]
+fn tool_find_follows_the_selected_occurrence_not_the_stream_or_the_composer() {
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+    let mut app = crate::tui::test_utils::input_app_with_text("draft");
+    let mut tool = ToolActivity::new(
+        "checks".into(),
+        "bash".into(),
+        r#"{"command":"make test"}"#.into(),
+        Instant::now(),
+    );
+    let prefix = format!("{}{} ", "warmup\n".repeat(12), "界".repeat(152));
+    let output = format!("{prefix}Q1.[4] Q1.[4]\n{}", "tail\n".repeat(35));
+    tool.result = Some(output.clone());
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+        "checks".into(),
+    )));
+    let press = |app: &mut AppState, key, mods| {
+        let KeyIntent::Action(action) = map_key(KeyEvent::new(key, mods), app) else {
+            panic!("unbound {key:?}")
+        };
+        app.reduce(action);
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    let mut draw = |app: &mut AppState, width, height| {
+        terminal.backend_mut().resize(width, height);
+        let frame = terminal.draw(|frame| draw_app_frame(frame, app)).unwrap();
+        let text: String = frame.buffer.content().iter().map(|c| c.symbol()).collect();
+        let marked: String = frame
+            .buffer
+            .content()
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::UNDERLINED))
+            .map(|cell| cell.symbol())
+            .collect();
+        (text, marked)
+    };
+    let plain = KeyModifiers::NONE;
+    draw(&mut app, 120, 32);
+    press(&mut app, KeyCode::F(7), plain);
+    for c in "q1.[4]".chars() {
+        press(&mut app, KeyCode::Char(c), plain);
+    }
+    for (width, height) in [(120, 32), (76, 19), (40, 10)] {
+        let (text, marked) = draw(&mut app, width, height);
+        assert!(text.contains("1/2"), "{text}");
+        assert!(marked.contains("Q1.[4]"), "{marked}");
+    }
+    press(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    assert!(draw(&mut app, 76, 19).0.contains("2/2"));
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
+        id: "checks".into(),
+        result: Box::new(crate::protocol::ToolResult::legacy(
+            format!("{output}Q1.[4]"),
+            crate::output::ToolExecutionStatus::Succeeded,
+        )),
+        observed_at: Instant::now(),
+        observed_at_ms: crate::util::time::now_ms(),
+    })));
+    let (text, marked) = draw(&mut app, 76, 19);
+    assert!(text.contains("2/3") && marked.contains("Q1.[4]"));
+    press(&mut app, KeyCode::Home, plain);
+    assert!(draw(&mut app, 76, 19).0.contains("warmup"));
+    press(&mut app, KeyCode::Enter, plain);
+    assert!(draw(&mut app, 76, 19).0.contains("3/3"));
+    press(&mut app, KeyCode::Down, plain);
+    assert!(draw(&mut app, 76, 19).0.contains("1/3"));
+    press(&mut app, KeyCode::Esc, plain);
+    assert!(draw(&mut app, 76, 19).0.contains("Q1.[4]"));
+    assert!(app.modal_ui.tool_find.is_none());
+    press(&mut app, KeyCode::Char('/'), plain);
+    app.reduce(
+        crate::tui::tool_find::Action::Edit(crate::tui::filter::Edit::Paste("tail\n/exit".into()))
+            .into(),
+    );
+    assert!(draw(&mut app, 76, 19).0.contains("1/35"));
+    press(&mut app, KeyCode::Tab, plain);
+    assert!(app.modal_ui.tool_find.is_none());
+    assert!(draw(&mut app, 76, 19).0.contains("make test"));
+    press(&mut app, KeyCode::Esc, plain);
+    assert!(app.modal.is_none());
+    assert_eq!(app.input(), "draft");
+}
+
+#[test]
 fn finishing_bash_preserves_pause_or_follows_the_last_line_while_away() {
     use crate::tui::event::{ToolTab, TranscriptAction};
     let select = |tab| AppAction::Transcript(TranscriptAction::SelectToolTab(tab));

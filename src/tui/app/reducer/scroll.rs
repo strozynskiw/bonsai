@@ -67,6 +67,9 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
         ScrollAction::ScrollModal(delta) => {
             app.modal_ui.modal_scroll = clamped_scroll(app.modal_ui.modal_scroll, delta);
             if delta != 0 {
+                if let Some(find) = &mut app.modal_ui.tool_find {
+                    find.manual_scroll = true;
+                }
                 if app.modal_ui.tool_tab == crate::tui::event::ToolTab::Results {
                     app.modal_ui.tool_paused = delta != i16::MAX;
                 }

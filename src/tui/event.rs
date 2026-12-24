@@ -1540,6 +1540,7 @@ pub enum TranscriptAction {
     OpenFocusedDetail,
     OpenToolDetail(String),
     SelectToolTab(ToolTab),
+    ToolFind(crate::tui::tool_find::Action),
     /// Open the findings detail modal at the most-severe finding.
     OpenPlanFindings,
     /// Move between findings within the open findings modal (clamped).

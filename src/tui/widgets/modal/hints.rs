@@ -440,9 +440,26 @@ pub(super) const SCROLL_COPY: &[(&str, &str)] = &[
     ("d-click", "copy word"),
     ("Esc", "close"),
 ];
+pub(super) fn tool_hints(
+    activity: Option<&ToolActivity>,
+) -> &'static [(&'static str, &'static str)] {
+    if activity.is_some_and(|tool| tool.diff.is_some()) {
+        SCROLL_DIFF_COPY
+    } else {
+        TOOL_HINTS
+    }
+}
+
+const TOOL_HINTS: &[(&str, &str)] = &[
+    ("↑↓", "scroll"),
+    ("F7", "find"),
+    ("d-click", "copy word"),
+    ("Esc", "close"),
+];
 /// The same, plus the diff shortcut a tool card offers when it has a diff.
 pub(super) const SCROLL_DIFF_COPY: &[(&str, &str)] = &[
-    ("Up/Down", "scroll"),
+    ("↑↓", "scroll"),
+    ("F7", "find"),
     ("d", "diff"),
     ("d-click", "copy word"),
     ("Esc", "close"),
@@ -572,16 +589,7 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         DetailModal::Help => HELP_KEYS_HINTS,
         DetailModal::CommandHelp => COMMAND_HELP_HINTS,
         DetailModal::PlainText { .. } | DetailModal::PerfReport { .. } => SCROLL_CLOSE,
-        DetailModal::ToolDetail { tool_id } => {
-            if app
-                .tool_activity(tool_id)
-                .is_some_and(|activity| activity.diff.is_some())
-            {
-                SCROLL_DIFF_COPY
-            } else {
-                SCROLL_COPY
-            }
-        }
+        DetailModal::ToolDetail { tool_id } => tool_hints(app.tool_activity(tool_id)),
         DetailModal::Inspect(_) => &[("Esc", "back")],
         DetailModal::BlockDetail { .. } | DetailModal::DiffPreview { .. } => SCROLL_COPY,
         DetailModal::PlanFindingDetail { .. } => {

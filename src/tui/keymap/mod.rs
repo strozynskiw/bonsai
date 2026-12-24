@@ -204,6 +204,8 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
     }
     match modal {
         ModalKind::Detail(detail) => match detail {
+            DetailModal::ToolDetail { .. } => crate::tui::tool_find::key(key, app)
+                .unwrap_or_else(|| map_generic_modal_key(key, app)),
             DetailModal::Inspect(state) => state.key(key, app.modal_ui.modal_body_rect.get()),
             DetailModal::CommandHelp => {
                 let action = match key.code {

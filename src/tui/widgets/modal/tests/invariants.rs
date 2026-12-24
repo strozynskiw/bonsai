@@ -291,6 +291,7 @@ fn hint_key_events(token: &str) -> Vec<ratatui::crossterm::event::KeyEvent> {
             "Down" | "↓" => KeyCode::Down,
             "Left" | "←" => KeyCode::Left,
             "Right" | "→" => KeyCode::Right,
+            "F7" => KeyCode::F(7),
             "Esc" => KeyCode::Esc,
             "Enter" => KeyCode::Enter,
             "Tab" => KeyCode::Tab,

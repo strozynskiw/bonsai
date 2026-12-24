@@ -27,6 +27,7 @@ pub mod task;
 pub(crate) mod test_utils;
 pub(crate) mod text_bounds;
 pub mod theme;
+pub(crate) mod tool_find;
 pub(crate) mod transcript;
 pub mod view;
 pub mod widgets;

@@ -2,7 +2,7 @@ use super::common::*;
 use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::context::*;
 use super::*;
-use crate::tui::{event::ToolTab, widgets::command};
+use crate::tui::{event::ToolTab, tool_find::Matches, widgets::command};
 
 pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool_id: &str) {
     let Some(activity) = app.tool_activity(tool_id) else {
@@ -17,57 +17,86 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
 
     let title = tool_title(activity);
     let body_width = area.width.saturating_sub(6) as usize;
-    let (header, body_lines) = tool_page(app, activity, body_width);
-    let footer_lines = vec![tool_detail_footer(activity)];
+    let (header, mut body_lines) = tool_page(app, activity, body_width);
+    let ui = &app.modal_ui;
+    let hits = ui
+        .tool_find
+        .as_ref()
+        .map(|find| find.matches(&body_lines))
+        .unwrap_or_default();
+    let footer_lines = [tool_detail_footer(app, activity, body_width, &hits)];
     let regions = split_scrollable_modal_lines(area, &header, &footer_lines);
-    app.modal_ui
-        .tool_tab_targets
+    ui.tool_tab_targets
         .set(tool_tab_targets(regions.header, &header));
-    if let Some(frame) = terminal_frame(app, activity, regions.body) {
-        let inner = frame.inner(regions.body);
-        render_modal_chrome(f, area, &title, &regions, &header, &footer_lines);
+    render_modal_chrome(f, area, &title, &regions, &header, &footer_lines);
+    let mut body = regions.body;
+    if let Some(frame) = terminal_frame(app, activity, body) {
+        body = frame.inner(body);
         f.render_widget(frame, regions.body);
-        render_scroll_body(
-            f,
-            inner,
-            &body_lines,
-            app.modal_ui.modal_selection.map(|s| s.range()),
-            app.modal_ui.modal_scroll,
-        );
-        app.modal_ui.modal_body_rect.set(Some(inner));
-        *app.modal_ui.modal_body_lines.borrow_mut() = body_lines;
-        return;
     }
-    render_scrollable_modal(
+
+    // Keep the original line in the mouse and resize cache. Otherwise
+    // changing a highlight looks like a change to the command output.
+    let original = hits.hit.map(|(i, bytes)| {
+        use crate::tui::text_bounds::grapheme_index_after_byte;
+        let text = body_lines[i].to_string();
+        let start = grapheme_index_after_byte(&text, bytes.start + 1).saturating_sub(1);
+        let end = grapheme_index_after_byte(&text, bytes.end);
+        let style = Style::default()
+            .bg(theme::palette().selection_bg)
+            .add_modifier(Modifier::UNDERLINED);
+        let marked =
+            crate::tui::widgets::text::style_grapheme_range(&body_lines[i], start..end, style);
+        (i, std::mem::replace(&mut body_lines[i], marked))
+    });
+    render_scroll_body(
         f,
-        area,
-        &title,
-        ModalLines {
-            header: &header,
-            body: &body_lines,
-            footer: &footer_lines,
-        },
-        ModalScrollView {
-            scroll: app.modal_ui.modal_scroll,
-            selection: app.modal_ui.modal_selection.map(|s| s.range()),
-        },
-        ModalCaches {
-            body: &app.modal_ui.modal_body_lines,
-            body_rect: &app.modal_ui.modal_body_rect,
-        },
+        body,
+        &body_lines,
+        ui.modal_selection.map(|s| s.range()),
+        ui.modal_scroll,
     );
+    if let Some((i, line)) = original {
+        body_lines[i] = line;
+    }
+    ui.modal_body_rect.set(Some(body));
+    *ui.modal_body_lines.borrow_mut() = body_lines;
 }
 
-/// The one footer line the tool-detail modal both renders and measures. The
-/// diff shortcut is advertised only when this tool carries a diff (the action
-/// no-ops otherwise), and sharing the builder keeps the measured body height
-/// equal to the drawn one when the hints wrap on a narrow modal.
-pub(super) fn tool_detail_footer(activity: &ToolActivity) -> Line<'static> {
-    footer_hint_line(if activity.diff.is_some() {
-        SCROLL_DIFF_COPY
+fn tool_detail_footer(
+    app: &AppState,
+    activity: &ToolActivity,
+    width: usize,
+    hits: &Matches,
+) -> Line<'static> {
+    let Some(find) = &app.modal_ui.tool_find else {
+        return footer_hint_line(tool_hints(Some(activity)));
+    };
+    let count = if find.filter.text.is_empty() {
+        String::new()
+    } else if hits.count == 0 {
+        "No matches".to_owned()
     } else {
-        SCROLL_COPY
-    })
+        format!("{}/{}", hits.current, hits.count)
+    };
+    use unicode_width::UnicodeWidthStr;
+    let hints = match width {
+        86.. => "  ↑↓ move  Enter next  Shift+Enter prev  Esc done",
+        54.. => "  ↑↓ move  Enter next  Esc done",
+        40.. => "  ↑↓ move  Esc done",
+        _ => "  Esc",
+    };
+    let field = crate::tui::widgets::text::filter_field(
+        find.filter.parts(),
+        width.saturating_sub(7 + count.len() + hints.width()),
+    );
+    let p = theme::palette();
+    Line::from(vec![
+        Span::styled("Find ", theme::label(p.tool)),
+        Span::styled(field, theme::body(p.text)),
+        Span::styled(format!("  {count}"), theme::label(p.todo)),
+        Span::styled(hints, theme::muted()),
+    ])
 }
 
 fn block_detail_lines(item: &TranscriptItem, area: Rect) -> Vec<Line<'static>> {
@@ -902,8 +931,15 @@ fn terminal_frame(
 }
 
 fn tool_body(area: Rect, activity: &ToolActivity, app: &AppState) -> (Rect, Vec<Line<'static>>) {
-    let (header, body_lines) = tool_page(app, activity, area.width.saturating_sub(6) as usize);
-    let footer_lines = vec![tool_detail_footer(activity)];
+    let width = area.width.saturating_sub(6) as usize;
+    let (header, body_lines) = tool_page(app, activity, width);
+    // The Find field occupies one row regardless of the total hit count.
+    let footer_lines = [tool_detail_footer(
+        app,
+        activity,
+        width,
+        &Matches::default(),
+    )];
     let body = split_scrollable_modal_lines(area, &header, &footer_lines).body;
     let inner = terminal_frame(app, activity, body).map_or(body, |frame| frame.inner(body));
     (inner, body_lines)
@@ -918,6 +954,13 @@ pub(super) fn tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppS
     let (inner, lines) = tool_body(area, activity, app);
     let max = detail_max_scroll(inner, &lines);
     let ui = &app.modal_ui;
+    if let Some(find) = &ui.tool_find
+        && !find.manual_scroll
+        && ui.modal_selection.is_none()
+        && let Some((line, bytes)) = find.matches(&lines).hit
+    {
+        return match_scroll(inner, &lines, line, bytes.start, max);
+    }
     if activity.name == "bash"
         && activity.status == ToolStatus::Running
         && ui.tool_tab == ToolTab::Results

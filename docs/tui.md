@@ -188,6 +188,10 @@ reports, errors, and blue peer-message cards.
   or cycle with Tab and Shift+Tab. Each tab keeps its reading position
   until you close the details. Checking Command or Access leaves a paused
   Results view paused. Press End in Results to follow live output again.
+  Press `F7` or `/` to find text within the current tab. The search treats
+  punctuation literally and ignores case. Use `Enter` or `↓` for the next
+  match and `Shift+Enter` or `↑` for the previous one. `Esc` leaves Find
+  at the selected line. Switching tabs closes the search.
   Press `d` to open an available diff. In `F9` Work, Enter on a completed
   Bash call opens the same details. Esc returns to the selected row.
 - **Completion reports** keep the file list and check summary on separate

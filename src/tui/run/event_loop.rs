@@ -732,6 +732,11 @@ fn handle_paste_event(
         }
         match modal {
             ModalKind::Detail(DetailModal::Inspect(state)) => state.paste(&text),
+            ModalKind::Detail(DetailModal::ToolDetail { .. })
+                if app.modal_ui.tool_find.is_some() =>
+            {
+                app.reduce(crate::tui::tool_find::Action::Edit(Edit::Paste(text)).into());
+            }
             ModalKind::Detail(DetailModal::CommandHelp) => {
                 app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
             }

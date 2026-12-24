@@ -95,12 +95,35 @@ for dimensions in "76 19" "40 10" "120 32"; do
   forbid "no doubled chat frame at $dimensions" "╭╭Tool"
   forbid "the draft stays covered at $dimensions" "My draft"
 done
+# Search this tab without leaving the running call or sending a draft.
+tui_keys F7 "case_65"
+expect "find in live results" "parser::case_65"
+expect "one matching result" "1/1"
+tui_keys C-u "CASE_7" Up
+expect "previous wraps to last occurrence" "11/11"
+resize_terminal 40 10
+expect "find survives wrapping" "parser::case_79"
+tui_keys Enter
+expect "next wraps to first occurrence" "parser::case_7 ..."
+resize_terminal 120 32
+tui_keys C-u "case_35"
+tui_keys Escape
+expect "Esc leaves the current result visible" "parser::case_35"
+# Restore the top row for the per-tab position checks below.
+tui_keys Home
+tx send-keys -t "$E2E_SESSION" -N 34 Down
+expect "return to paused line" "case_35 ..."
 tui_keys Right
 expect "Right opens Command" "▎ command"
 expect "command tab" "sh check.sh"
+tui_keys /
+tx send-keys -t "$E2E_SESSION" -l $'\033[200~check.sh\n/exit\033[201~'
+expect "paste stays in command search" "Find check.sh"
+expect "command match" "1/1"
 forbid "command tab keeps its full width" "╭ Terminal "
 tui_keys Tab
 expect "access tab" "authorization"
+forbid "changing tabs ends search" "Find check.sh"
 tui_keys 4
 expect "retained output" "[authorization]"
 tui_keys End

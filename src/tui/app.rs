@@ -450,6 +450,7 @@ impl AppState {
         self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
         self.modal_ui.tool_tab = Default::default();
+        self.modal_ui.tool_find = None;
         self.modal_ui.tool_paused = false;
         self.modal_ui.tool_positions = Default::default();
         self.modal_ui.tool_tab_targets.set(Default::default());
@@ -487,6 +488,7 @@ impl AppState {
         self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
         self.modal = None;
+        self.modal_ui.tool_find = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_selection = None;
         self.modal_ui.modal_body_lines.borrow_mut().clear();

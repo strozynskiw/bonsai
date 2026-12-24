@@ -48,9 +48,11 @@ pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
         TranscriptAction::OpenPlanFindings => open_plan_findings(app),
         TranscriptAction::CyclePlanFinding(delta) => cycle_plan_finding(app, delta),
         TranscriptAction::OpenFindingEvidence => open_finding_evidence(app),
+        TranscriptAction::ToolFind(action) => crate::tui::tool_find::handle(app, action),
         TranscriptAction::SelectToolTab(tab) => {
             let ui = &mut app.modal_ui;
             if ui.tool_tab != tab {
+                ui.tool_find = None;
                 let position = &mut ui.tool_positions[ui.tool_tab as usize];
                 position.scroll = ui.modal_scroll;
                 // Two key presses can arrive between draws. Keep the last

@@ -126,6 +126,7 @@ pub(crate) struct ModalUiState {
     pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
     pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,
     pub(crate) tool_tab: crate::tui::event::ToolTab,
+    pub(crate) tool_find: Option<crate::tui::tool_find::ToolFind>,
     pub(crate) tool_paused: bool,
     pub(crate) tool_positions: [ToolTabPosition; crate::tui::event::ToolTab::ALL.len()],
     pub(crate) tool_tab_targets:

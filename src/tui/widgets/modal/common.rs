@@ -858,6 +858,31 @@ pub(super) fn reflow_scroll(
     max
 }
 
+/// Map a logical line and a byte within it to the same soft-wrapped
+/// row that the tool reader draws, including the scrollbar gutter.
+pub(super) fn match_scroll(
+    body: Rect,
+    lines: &[Line<'static>],
+    line: usize,
+    mut byte: usize,
+    max: u16,
+) -> u16 {
+    let width = usize::from(scroll_text_area(body, lines).width.max(1));
+    let mut row = selectable_rows(&lines[..line], width);
+    if lines[line].width() > width {
+        for part in wrap_selectable(&lines[line], width) {
+            let len = part.spans.iter().map(|s| s.content.len()).sum::<usize>();
+            if byte < len {
+                break;
+            }
+            byte -= len;
+            row += 1;
+        }
+    }
+    row.saturating_sub(usize::from(body.height / 2))
+        .min(usize::from(max)) as u16
+}
+
 /// Number of rows after soft wrapping.
 fn selectable_rows(lines: &[Line<'static>], width: usize) -> usize {
     lines
@@ -1224,11 +1249,12 @@ fn wrap_selectable(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     // A token that cannot fit even on its own row must be split anyway.
     // Use the available columns beside its line number or diff prefix.
-    if line.spans.iter().any(|span| {
-        span.content
-            .split_whitespace()
-            .any(|word| word.width() > width)
-    }) {
+    // Highlighting may split a long token into several styled spans.
+    if line
+        .to_string()
+        .split_whitespace()
+        .any(|word| word.width() > width)
+    {
         super::super::text::wrap_styled_cells(line, width)
     } else {
         super::super::text::wrap_styled_line(line, width)

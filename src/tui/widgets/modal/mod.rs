@@ -127,7 +127,10 @@ pub(crate) fn decision_obscured(app: &AppState, area: Rect) -> bool {
     let Some(kind) = &app.modal else {
         return false;
     };
-    if matches!(kind, ModalKind::Detail(DetailModal::Inspect(_))) {
+    if matches!(kind, ModalKind::Detail(DetailModal::Inspect(_)))
+        || (matches!(kind, ModalKind::Detail(DetailModal::ToolDetail { .. }))
+            && app.modal_ui.tool_find.is_some())
+    {
         return area.width < 40 || area.height < 10;
     }
     let decision = crate::tui::event::PromptFamily::of_modal(kind).is_some()
