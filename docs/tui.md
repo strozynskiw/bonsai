@@ -22,7 +22,9 @@ moves the status to the header and pauses input until the composer fits.
 - **Agent** can show a sidebar starting at 104 columns. After the welcome
   screen, the transcript expands when there is no work to show. The sidebar
   brings together tasks, recorded file changes,
-  active background jobs and queued messages. A check summary comes from
+  active background jobs and queued messages. The original tree uses
+  spare rows below short checklists and disappears when space is tight
+  or screen-reader mode is on. A check summary comes from
   the last verification report and disappears when the transcript changes.
 - **Plan** shows the canvas beside chat. Below 96 columns the two share a
   single pane. Press `Tab` to cycle from the composer to chat, the canvas

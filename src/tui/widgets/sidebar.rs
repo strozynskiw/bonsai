@@ -113,16 +113,6 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     let track = task_track(area, facts_height);
     let task_rows = track.height;
     let facts_top = if tasks.is_empty() {
-        // Keep links at fixed addresses. The tree only occupies unused rows
-        // below them and never schedules welcome-screen animation frames.
-        if !app.modes.screen_reader_mode && facts_height > 0 {
-            let tree = Rect {
-                y: inner.y + facts_height,
-                height: task_rows,
-                ..inner
-            };
-            app.sidebar_bonsai.render(tree, f.buffer_mut(), 1.0);
-        }
         inner.y
     } else {
         inner.y + task_rows
@@ -143,10 +133,33 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     let viewport = content.height as usize;
     let max_scroll = lines.len().saturating_sub(viewport) as u16;
     let scroll = app.scroll.sidebar_scroll.min(max_scroll);
+    let used = lines.len().min(viewport) as u16;
     f.render_widget(
         Paragraph::new(lines).style(style).scroll((scroll, 0)),
         content,
     );
+
+    // Draw only in spare rows, after wrapping tasks and reserving the
+    // clickable facts. A static tree needs no animation frames.
+    if !app.modes.screen_reader_mode && (!tasks.is_empty() || facts_height > 0) {
+        let tree = if tasks.is_empty() {
+            Rect {
+                y: inner.y + facts_height,
+                height: task_rows,
+                ..inner
+            }
+        } else {
+            // Keep a gap on each side and anchor above the shortcuts so
+            // adding short tasks doesn't move or resize the tree.
+            let height = task_rows.saturating_sub(used).saturating_sub(2).min(18);
+            Rect {
+                y: facts_top.saturating_sub(height + 1),
+                height,
+                ..inner
+            }
+        };
+        app.sidebar_bonsai.render(tree, f.buffer_mut(), 1.0);
+    }
 
     if max_scroll > 0 {
         let mut state = ScrollbarState::new(max_scroll as usize + 1)
@@ -698,6 +711,43 @@ mod tests {
             assert_eq!(text.contains(['▀', '▄']), tree);
             assert_eq!(work_hit(&app, area, 2), Some(Open(Start::Work)));
             assert_eq!(work_hit(&app, area, 5), None);
+        }
+    }
+
+    #[test]
+    fn checklist_tree_yields_to_wrapped_tasks_and_keeps_shortcuts_clickable() {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        let area = Rect::new(0, 0, 40, 28);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        for (reader, rows, tree) in [
+            (false, 1, true),
+            (true, 1, false),
+            (false, 12, false),
+            (false, 40, false),
+        ] {
+            app.modes.screen_reader_mode = reader;
+            app.todo = vec![TodoItem {
+                content: format!("Run checks{}", "\nmore detail".repeat(rows - 1)),
+                status: TodoStatus::InProgress,
+            }];
+            terminal.draw(|frame| render(frame, area, &app)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(text.contains("Run checks") && text.contains("Draft next step"));
+            assert_eq!(text.contains(['▀', '▄']), tree);
+            assert!(!text.contains("[ /bonsai ]"));
+            assert_eq!(work_hit(&app, area, 25), Some(Link::DraftNextStep));
+            assert_eq!(work_hit(&app, area, 26), Some(Open(Start::Work)));
+            assert_eq!(work_hit(&app, area, 20), None);
+            assert_eq!(
+                task_scroll(&app, area).max,
+                (rows as u16).saturating_sub(24)
+            );
         }
     }
 
