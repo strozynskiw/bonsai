@@ -27,16 +27,17 @@ pub(super) fn render_mcp_servers(
         return;
     }
 
-    let (list_area, detail_area) = mcp_panes(shell.body);
     if rows.is_empty() {
+        // Nothing to split: the panes need rows the empty popup does not have.
         f.render_widget(
-            Paragraph::new(modal_empty_body("No MCP servers detected."))
+            Paragraph::new(mcp_empty_lines())
                 .style(theme::panel())
                 .wrap(Wrap { trim: false }),
-            list_area,
+            shell.body,
         );
         return;
     }
+    let (list_area, detail_area) = mcp_panes(shell.body);
 
     let cursor = cursor.min(rows.len().saturating_sub(1));
     f.render_widget(
@@ -79,6 +80,14 @@ pub(super) fn mcp_detail_max_scroll(area: Rect, rows: &[McpServerRow], cursor: u
     detail_max_scroll(detail_pane_inner(detail_area), &mcp_detail_lines(row))
 }
 
+fn mcp_empty_lines() -> Vec<Line<'static>> {
+    let mut lines = modal_empty_body("No MCP servers detected.");
+    lines.extend(modal_empty_body(
+        "Ask bonsai to add one, or add [mcp.servers.<name>] to .bonsai/config.toml.",
+    ));
+    lines
+}
+
 fn mcp_header(rows: &[McpServerRow]) -> Vec<Line<'static>> {
     vec![modal_subtitle(mcp_status_summary(rows))]
 }
@@ -98,7 +107,8 @@ pub(super) fn mcp_servers_rows(area: Rect, rows: &[McpServerRow], cursor: usize)
     let header_rows = wrapped_lines_height(&header, width) as u16;
     let footer_rows = wrapped_lines_height(&footer, width) as u16;
     if rows.is_empty() {
-        return shell_modal_rows(header_rows, 1, footer_rows);
+        let body_rows = wrapped_lines_height(&mcp_empty_lines(), width) as u16;
+        return shell_modal_rows(header_rows, body_rows, footer_rows);
     }
     let (_, detail_area) = mcp_panes(Rect::new(0, 0, inner_width, 1));
     let detail_width = detail_pane_inner(detail_area).width.max(1) as usize;
@@ -404,5 +414,11 @@ mod tests {
         let text = render(&app, area, &[]);
         assert!(text.contains("No MCP servers detected."), "{text}");
         assert_eq!(mcp_detail_max_scroll(area, &[], 0), 0);
+
+        // The popup is sized to its content, so check it at that height too.
+        let popup = Rect::new(0, 0, 80, mcp_servers_rows(area, &[], 0));
+        let text = render(&app, popup, &[]);
+        assert!(text.contains("No MCP servers detected."), "{text}");
+        assert!(text.contains("config.toml"), "{text}");
     }
 }
