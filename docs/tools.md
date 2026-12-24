@@ -155,6 +155,9 @@ non-empty file is classified as a truncation effect. Replayed elision markers
 Exact-string replacement: single `old_string`/`new_string`, an `edits` array
 applied atomically, or `replace_all`. Empty `new_string` deletes text. Rich
 recovery paths repair near-miss matches and common argument mistakes.
+A failed edit can suggest a nearby file or matching lines. Check the target
+before retrying a deletion. When an array fails, the error identifies the
+zero-based index and none of its changes are written.
 Targeted changes preserve partial coverage until the whole file is read.
 
 ### `apply_patch`

@@ -102,7 +102,8 @@ pub(crate) fn nearest_match_hint(content: &str, old_string: &str) -> Option<Stri
     let read_last = (top.start_line + window_len + 1).min(total);
     let _ = write!(
         out,
-        "\nRe-read line{plural} {} and copy the exact text, or retry with the block above.",
+        "\nRe-read line{} {} to verify the target.",
+        if read_first == read_last { "" } else { "s" },
         fmt_range(read_first, read_last)
     );
     Some(out)
