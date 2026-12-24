@@ -26,7 +26,7 @@ const peer = {id:'peer-project-7', sessionId:7, group:'Agent', label:'Build', ke
 assert.deepEqual(filterCommands([peer], 'peach #7'), [peer]);
 assert.deepEqual(filterCommands([peer], '#71'), []);
 
-const a = {text:'A',level:'ask',images:[{key:'one'}]}, b = {text:'B',level:'balanced',images:[]};
+const a = {text:'A',images:[{key:'one'}]}, b = {text:'B',images:[]};
 const queue = {items:[a,b], run:'start'};
 assert.ok(moveReply(queue, b, 0));
 assert.equal(moveReply(queue, {}, 1), false);
@@ -46,7 +46,8 @@ flush([row]); flush([row]);
 assert.equal(moveReply(queue,a,0),false);
 await Promise.resolve();
 assert.equal(sent.length,1);
-assert.deepEqual(sent[0].slice(0,4), [1,'B','balanced',[]]);
+// Like any message, a reply runs at the chat's level when it goes out.
+assert.deepEqual(sent[0].slice(0,4), [1,'B',null,[]]);
 assert.equal(sent[0][4].after, 'start');
 assert.ok(sent[0][4].request);
 assert.deepEqual(queue.items,[a]);
@@ -57,10 +58,25 @@ queue.paused = false;
 queue.interrupt = true;
 flush([stopped]);
 await Promise.resolve();
-assert.deepEqual(sent[1].slice(0,4),[1,'A','ask',a.images]);
+assert.deepEqual(sent[1].slice(0,4),[1,'A',null,a.images]);
 assert.equal(sent[1][4].after, 'next');
 assert.notEqual(sent[0][4].request, sent[1][4].request);
 assert.equal(drafts.replies.size,0);
+// A finished run without passing checks still lets the next reply go out. Only
+// a failure or a stop holds it, and a chat missing from one poll just waits.
+for (const [status, goes] of [['completed',1],['unverified',1],['blocked',1],['failed',0],['interrupted',0],['budget_exhausted',0]]) {
+  const next = {items:[{text:status,images:[]}], run:'start'};
+  drafts.replies.set(1, next);
+  const before = sent.length;
+  flush([]);
+  assert.ok(!next.paused);
+  flush([{id:1,last_finished:{run_id:'start',status}}]);
+  await Promise.resolve();
+  assert.equal(sent.length - before, goes, status);
+  assert.equal(!!next.paused, !goes, status);
+  drafts.replies.clear();
+  state.sending.clear();
+}
 console.log('Inbox scope, activity, peer search and reply delivery checks passed');
 
 const { resultFacts, resultDetails } = await import(dir + '/outcomes.js');

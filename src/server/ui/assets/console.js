@@ -724,7 +724,7 @@ export function createConsole({
         const q = replies.get(s.id) ?? {run:s.runId, items:[]};
         if (q.paused) return flashHint('Send or remove paused replies first');
         if (q.items.length >= 10) return flashHint('Queue full');
-        q.items.push({text, images, level:state.sessionAutonomy?.level ?? "ask"});
+        q.items.push({text, images});
         replies.set(s.id, q);
         receipt = {state:'queued'};
       } else {

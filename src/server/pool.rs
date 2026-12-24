@@ -299,6 +299,8 @@ impl AgentPool {
             .collect();
         let mut agents = Vec::with_capacity(controllers.len());
         for (id, controller) in controllers {
+            // Read before the snapshot: an idle row must carry its latest end.
+            let working = controller.is_busy().await;
             let (pending, (activity, quiet_ms), cost_micros, last_finished) = controller
                 .snapshot()
                 .await
@@ -330,7 +332,7 @@ impl AgentPool {
                 id,
                 pending,
                 autonomy: controller.autonomy_level().await.unwrap_or_default(),
-                working: controller.is_busy().await,
+                working,
                 last_finished,
                 todos: controller.todo_progress().await,
                 activity,

@@ -32,7 +32,7 @@ export function replyQueue({ state, list, drafts, blocked, schedule, confirm, re
       // If the server admitted the turn but its response was lost, replay
       // the original receipt even if that turn has since finished.
       item.delivery ??= {after, request:requestId()};
-      const receipt = await state.api.message(id, item.text, item.level, item.images, item.delivery);
+      const receipt = await state.api.message(id, item.text, null, item.images, item.delivery);
       item.delivery = null;
       if (!receipt.run_id || receipt.state === 'interrupted') { q.paused = true; return; }
       q.run = receipt.run_id;
@@ -51,10 +51,11 @@ export function replyQueue({ state, list, drafts, blocked, schedule, confirm, re
   function flush(all) {
     for (const [id, q] of replies) {
       const row = all.find(x => x.id === id);
-      if (q.busy || q.editing || q.paused || state.sending.has(id) || row?.working || row?.pending_interactions || blocked(id)) continue;
-      const end = row?.last_finished;
+      if (!row || q.busy || q.editing || q.paused || state.sending.has(id) || row.working || row.pending_interactions || blocked(id)) continue;
+      const end = row.last_finished;
       if (q.items[0].delivery || !q.run || end?.run_id !== q.run || row.goal_state === 'active' ||
-          (end.status !== 'completed' && !(q.interrupt && end.status === 'interrupted'))) {
+          // A finished answer without passing checks still ends the turn.
+          !['completed', 'unverified', 'blocked', q.interrupt && 'interrupted'].includes(end.status)) {
         q.paused = true;
         q.interrupt = false;
         continue;
