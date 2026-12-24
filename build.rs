@@ -302,6 +302,9 @@ fn minify(text: &str, unused: CompressOptionsUnused) -> Result<(String, BTreeSet
     let result = Minifier::new(MinifierOptions {
         compress: Some(CompressOptions {
             unused,
+            // Local function and class names are already mangled below.
+            // Allow the compressor to fold such bindings as well.
+            keep_names: CompressOptions::smallest().keep_names,
             ..CompressOptions::safest()
         }),
         mangle: Some(Default::default()),
