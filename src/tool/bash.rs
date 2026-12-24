@@ -618,7 +618,9 @@ impl Tool for BashTool {
         match self.capability {
             BashCapability::Coding => {
                 "Run a shell command from the persistent project cwd. Use workdir instead of a repo `cd`; \
-                 supports bounded foreground, background task, PTY, parallel, and approved sandbox-escape modes."
+                 supports bounded foreground, background task, PTY, parallel, and approved sandbox-escape modes. \
+                 Prefer the built-in grep tool (mode=content, limit caps files) for code search. \
+                 Shell pipelines use pipefail where supported. Piping checks to head can interrupt them."
             }
             BashCapability::Planning => {
                 "Run a restricted planning command: safe local inspection or approved gh/glab issue and pull/merge-request collaboration. gh/glab resolve from fixed trusted directories or validated collaboration-only PATH entries; local tools never resolve from PATH. Foreground only; shell syntax, redirects, project mutation, and sandbox escape requests are unavailable. Commands follow the session's current sandbox setting."
@@ -668,9 +670,11 @@ impl Tool for BashTool {
             ),
             (
                 "escape_sandbox",
-                boolean_property(
-                    "Request approval to run outside the sandbox; foreground non-PTY only",
-                ),
+                boolean_property(if self.interaction.is_noninteractive() {
+                    "Foreground non-PTY only. This session cannot prompt for new sandbox approvals."
+                } else {
+                    "Request approval to run outside the sandbox; foreground non-PTY only"
+                }),
             ),
         ];
         if self.capability == BashCapability::Planning {
@@ -731,7 +735,15 @@ struct Confinement {
     confined: bool,
     network_denied: bool,
     escape: EscapeApproval,
-    escape_auto_declined: bool,
+    guidance: EscapeGuidance,
+}
+
+/// Guidance only. The permission gate still decides whether a command may run.
+#[derive(Debug)]
+enum EscapeGuidance {
+    NoPrompt,
+    Ask,
+    RetryAfterDecline,
 }
 
 impl BashTool {
@@ -1196,7 +1208,15 @@ impl BashTool {
                 confined,
                 network_denied,
                 escape,
-                escape_auto_declined,
+                guidance: if self.interaction.is_noninteractive()
+                    || self.capability == BashCapability::Planning
+                {
+                    EscapeGuidance::NoPrompt
+                } else if escape_auto_declined {
+                    EscapeGuidance::RetryAfterDecline
+                } else {
+                    EscapeGuidance::Ask
+                },
             },
             &summary,
         );
@@ -1446,7 +1466,7 @@ impl BashTool {
                 format!("{failure}\n\n{rendered}")
             };
         }
-        if let Some(hint) = missing_command_hint(body, exit_code) {
+        if !timed_out && let Some(hint) = shell_failure_hint(command, body, exit_code) {
             Self::push_paragraph(&mut rendered, hint);
         }
         Self::append_confinement_guidance(
@@ -1481,7 +1501,7 @@ impl BashTool {
             escape,
             confined,
             network_denied,
-            escape_auto_declined,
+            guidance,
         } = confinement;
         match escape {
             EscapeApproval::None | EscapeApproval::Similar(SandboxAccess::Network) => {
@@ -1509,14 +1529,16 @@ impl BashTool {
                     && matches!(exit_code, Some(code) if code != 0)
                     && failure_looks_sandbox_related(body, network_denied)
                 {
-                    // Two variants so the guidance is never a dead end: when the
-                    // escape request was auto-declined (workspace-only git), say
-                    // so and promise the retry reaches the prompt — the failure
-                    // was recorded, which lifts the decline shortcut.
-                    let nudge = if escape_auto_declined {
-                        "This failed while confined to the sandbox — the error looks like a blocked write or network access. Your escape_sandbox request was declined because the command looked workspace-only, but this failure lifts that shortcut: retry with escape_sandbox=true and it will reach the approval prompt."
-                    } else {
-                        "This failed while confined to the sandbox — the error looks like a blocked write or network access. If it legitimately must write outside the project root or use the network, retry with escape_sandbox=true."
+                    let nudge = match guidance {
+                        EscapeGuidance::NoPrompt => {
+                            "The sandbox may have blocked this operation. This session cannot request new sandbox approvals. Use a permitted alternative or report the blocked step and continue independent checks."
+                        }
+                        EscapeGuidance::RetryAfterDecline => {
+                            "The sandbox may have blocked this operation. The previous request was declined as workspace-only. If needed, retry with escape_sandbox=true to reach the approval prompt."
+                        }
+                        EscapeGuidance::Ask => {
+                            "The sandbox may have blocked this operation. If it legitimately needs writes outside the project root or network access, retry with escape_sandbox=true."
+                        }
                     };
                     Self::push_paragraph(rendered, nudge);
                 }
@@ -1534,26 +1556,60 @@ impl BashTool {
     }
 }
 
-fn missing_command_hint(body: &str, exit_code: Option<i32>) -> Option<&'static str> {
-    let body = body.to_ascii_lowercase();
-    if exit_code != Some(127)
-        && !body.contains("command not found")
-        && !body.contains("not recognized as")
+fn shell_failure_hint(command: &str, body: &str, exit_code: Option<i32>) -> Option<&'static str> {
+    let code = exit_code.filter(|code| *code != 0)?;
+    // With pipefail, a short reader can terminate a producer before it finishes.
+    // Keep the actual exit status. Never assume a partial check passed.
+    if code == 141 {
+        let segments = command::verification_shell_segments(command)?;
+        return segments.iter().any(|part| {
+            part.piped_input && part.arguments.first().is_some_and(|name| name == "head")
+        }).then_some("Exit 141 may mean head closed the pipe early (SIGPIPE). For checks, inspect saved output or use a filter that reads to the end, such as sed -n '1,40p'.");
+    }
+    if code == 1
+        && body.trim().is_empty()
+        && let Some(parts) = command::verification_shell_segments(command)
+        && let [first, rest @ ..] = parts.as_slice()
+        && first
+            .arguments
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "grep" | "rg"))
+        && rest
+            .iter()
+            .all(|part| part.piped_input && part.arguments.first().is_some_and(|s| s == "head"))
     {
+        return Some(
+            "Search exit 1 can mean no matches. Check the pattern and path before retrying. The built-in grep tool reports empty searches explicitly.",
+        );
+    }
+    let body = body.to_ascii_lowercase();
+    if code != 127 && !body.contains("command not found") && !body.contains("not recognized as") {
         return None;
     }
-    if body.contains("rg") || body.contains("ripgrep") {
-        return Some("`rg` is unavailable; retry the search with `grep -R`.");
+    let missing = |name: &str| {
+        body.lines().any(|line| {
+            (line.contains("command not found")
+                || line.contains("not recognized as")
+                || (code == 127 && line.contains("not found")))
+                && line
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+                    .any(|word| word == name)
+        })
+    };
+    if missing("rg") || missing("ripgrep") {
+        return Some(
+            "`rg` is unavailable. Use the built-in grep tool with pattern, path and mode=content. It accepts a file limit and returns empty searches normally.",
+        );
     }
-    if body.contains("fd") {
-        return Some("`fd` is unavailable; retry the path search with `find`.");
+    if missing("fd") {
+        return Some("`fd` is unavailable. Use the built-in glob tool for path searches.");
     }
-    if body.contains("sqlite3") {
+    if missing("sqlite3") {
         return Some(
             "`sqlite3` is unavailable. The project-context data-surfaces note lists the Bonsai database path and key tables; use an installed SQLite-capable project tool instead of guessing columns.",
         );
     }
-    if body.contains("jq") {
+    if missing("jq") {
         return Some(
             "`jq` is unavailable; narrow the producer output or use a project-native parser.",
         );
@@ -2342,7 +2398,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2367,7 +2423,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2384,7 +2440,7 @@ mod tests {
                 confined: false,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2405,7 +2461,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2424,7 +2480,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2444,7 +2500,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &summary_with_exit(Some(0)),
         );
@@ -2459,7 +2515,7 @@ mod tests {
                 confined: false,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2474,7 +2530,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::Once,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &failed,
         );
@@ -2497,7 +2553,7 @@ mod tests {
                 confined: true,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: true,
+                guidance: EscapeGuidance::RetryAfterDecline,
             },
             &failed,
         );
@@ -2517,14 +2573,53 @@ mod tests {
                 confined: false,
                 network_denied: true,
                 escape: EscapeApproval::None,
-                escape_auto_declined: false,
+                guidance: EscapeGuidance::Ask,
             },
             &summary_with_exit(Some(127)),
         );
 
+        assert!(rendered.contains("built-in grep tool"), "{rendered}");
+    }
+
+    #[test]
+    fn search_exit_hint_is_limited_to_empty_searches() {
+        for cmd in ["grep -n needle file", "rg needle src | head -40"] {
+            assert!(
+                shell_failure_hint(cmd, "", Some(1))
+                    .unwrap()
+                    .contains("no matches")
+            );
+            assert!(shell_failure_hint(cmd, "No such file", Some(1)).is_none());
+        }
+        for cmd in [
+            "cargo test | grep failed",
+            "grep x f && false",
+            "grep x f | head; false",
+        ] {
+            assert!(shell_failure_hint(cmd, "", Some(1)).is_none());
+        }
+    }
+
+    #[test]
+    fn shell_hints_preserve_real_failures_and_ignore_unrelated_output() {
         assert!(
-            rendered.contains("retry the search with `grep -R`"),
-            "{rendered}"
+            shell_failure_hint("cargo test | head -40", "", Some(141))
+                .unwrap()
+                .contains("SIGPIPE")
+        );
+        assert!(shell_failure_hint("cargo test | head", "", Some(101)).is_none());
+        assert!(shell_failure_hint("echo 'test | head'", "", Some(141)).is_none());
+        assert!(
+            shell_failure_hint("rg foo", "sh: rg: not found", Some(127))
+                .unwrap()
+                .contains("mode=content")
+        );
+        assert!(shell_failure_hint("cargo test", "cargo: command not found", Some(127)).is_none());
+        assert!(shell_failure_hint("cat log", "rg: command not found", Some(0)).is_none());
+        assert!(
+            shell_failure_hint("jq .", "rg results\nsh: jq: command not found", Some(127))
+                .unwrap()
+                .contains("`jq`")
         );
     }
 
@@ -3117,11 +3212,11 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn confined_write_denial_nudges_toward_escape() {
+    async fn confined_write_denial_respects_noninteractive_session() {
         // Real confinement (macOS Seatbelt) so the command is actually
         // `confined`. A write outside the project root is blocked with
-        // "Operation not permitted", which is a genuine sandbox denial, so the
-        // retry nudge is appended.
+        // "Operation not permitted", which is a genuine sandbox denial, but this
+        // session cannot open an approval prompt.
         let fixture = TestFixture::new();
         let service = Arc::new(InteractionService::noninteractive());
         let tool = escape_tool(&fixture, service, active_sandbox(&fixture.project_root));
@@ -3130,7 +3225,12 @@ mod tests {
             .execute(json!({"command": "touch /etc/bonsai-sandbox-denial-test"}))
             .await
             .expect("a non-zero exit is not a tool error");
-        assert!(rendered_command_output(output).contains("escape_sandbox=true"));
+        let rendered = rendered_command_output(output);
+        assert!(
+            rendered.contains("cannot request new sandbox approvals"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("escape_sandbox=true"), "{rendered}");
     }
 
     // The escape-only-on-sandbox-signature behaviour is covered by the unit
