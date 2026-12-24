@@ -14,6 +14,8 @@ use crate::tui::view;
 
 pub(crate) const PROMPT_WIDTH: u16 = 3;
 const PROMPT: &str = " > ";
+/// Replaces [`PROMPT`] while the draft is a `!` shell command.
+const SHELL_PROMPT: &str = " $ ";
 const CONTINUATION_PROMPT: &str = "   ";
 const COMPLETION_VISIBLE_ROWS: u16 = 5;
 pub(crate) const COMPLETION_HEIGHT: u16 = COMPLETION_VISIBLE_ROWS + 2;
@@ -23,7 +25,9 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
         return;
     }
 
-    let block = theme::frame("Input", matches!(app.focus, Focus::Input));
+    let shell = crate::tui::shell_draft::command(app.input()).is_some();
+    let title = if shell { "Shell command" } else { "Input" };
+    let block = theme::frame(title, matches!(app.focus, Focus::Input));
     let inner = block.inner(area);
 
     let body_width = inner.width as usize;
@@ -69,7 +73,7 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
             ""
         };
         theme::frame(
-            format!("Input · {}–{end}/{total}{hint}", start + 1),
+            format!("{title} · {}–{end}/{total}{hint}", start + 1),
             matches!(app.focus, Focus::Input),
         )
     } else {
@@ -80,7 +84,7 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
     if let Some(line) = visible.first_mut()
         && let Some(prompt) = line.spans.first_mut()
     {
-        prompt.content = PROMPT.into();
+        prompt.content = if shell { SHELL_PROMPT } else { PROMPT }.into();
     }
 
     let input = Paragraph::new(visible).style(theme::input());
@@ -761,12 +765,15 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.
     let steer;
+    let shell_draft = crate::tui::shell_draft::command(app.input()).is_some();
+    // A `!` draft waits for the current work; it is never queued.
+    let queues = app.focus == Focus::Input && !shell_draft;
     let hints: Vec<(&str, &str)> = if app.has_copyable_selection() {
         vec![("/copy", " row  "), ("Esc", " clear")]
     } else if matches!(app.task_state, crate::tui::event::TaskState::Running) {
         // Ctrl+C was the one way to stop a run with no on-screen hint.
         let mut hints = vec![("Ctrl+C", " stop  ")];
-        if app.focus == Focus::Input {
+        if queues {
             hints.push(("Enter", " queue  "));
         }
         if app.focus == Focus::Input && !app.composer.chips.is_empty() {
@@ -785,6 +792,19 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
             hints.push(("Esc", &steer));
         }
         hints
+    } else if matches!(app.task_state, crate::tui::event::TaskState::Shell) {
+        let mut hints = Vec::new();
+        if matches!(app.focus, Focus::Input | Focus::Transcript) {
+            hints.push(("Esc", " stop command  "));
+        } else {
+            hints.push(("Ctrl+C", " stop command  "));
+        }
+        if queues {
+            hints.push(("Enter", " queue"));
+        }
+        hints
+    } else if shell_draft {
+        vec![("Enter", " run in shell")]
     } else if !app.composer.chips.is_empty() {
         vec![("F2", " preview")]
     } else if app.activity.rejected.is_some() {
@@ -1675,6 +1695,41 @@ mod tests {
             title.contains("3–4/4") && title.contains("Esc clear draft"),
             "{title}"
         );
+    }
+
+    #[test]
+    fn a_shell_draft_changes_the_title_prompt_and_hint() {
+        use crate::tui::event::TaskState;
+        let screen = |draft: &str, state: TaskState| {
+            let mut terminal = Terminal::new(TestBackend::new(72, 5)).unwrap();
+            let mut app = AppState::new("codex", "model".into(), "workspace".into(), None);
+            app.composer.set_text(draft.into());
+            app.task_state = state;
+            terminal
+                .draw(|frame| render(frame, area(72, 4), Rect::new(0, 4, 72, 1), &app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..5)
+                .map(|y| (0..72).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+
+        for draft in ["!", "!ls"] {
+            let rows = screen(draft, TaskState::Idle);
+            assert!(rows[0].contains("Shell command"), "{}", rows[0]);
+            assert!(rows[1].contains(&format!("$ {draft}")), "{}", rows[1]);
+            assert!(rows[4].contains("run in shell"), "{}", rows[4]);
+        }
+        let rows = screen(" !ls", TaskState::Idle);
+        assert!(rows[0].contains("Input"), "{}", rows[0]);
+        assert!(rows[1].contains(">  !ls"), "{}", rows[1]);
+
+        for state in [TaskState::Running, TaskState::Shell] {
+            assert!(screen("next", state)[4].contains("queue"));
+            let footer = &screen("!ls", state)[4];
+            assert!(!footer.contains("queue"), "{footer}");
+        }
+        assert!(screen("", TaskState::Shell)[4].contains("Esc stop command"));
     }
 
     #[test]

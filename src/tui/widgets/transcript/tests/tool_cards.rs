@@ -1207,6 +1207,45 @@ fn finished_successful_bash_row_shows_command_summary() {
 }
 
 #[test]
+fn a_user_command_keeps_its_output_after_success() {
+    let now = std::time::Instant::now();
+    let output = (1..=25)
+        .map(|n| format!("line-{n:02}"))
+        .chain(["warning: odd".to_string()])
+        .collect::<Vec<_>>()
+        .join("\n");
+    let card = |id: &str| {
+        let activity = ToolActivity {
+            id: id.to_string(),
+            name: "bash".to_string(),
+            arguments: r#"{"command":"ls"}"#.to_string(),
+            delegated_model: None,
+            tool_result: None,
+            status: ToolStatus::Succeeded,
+            result: Some(bash_result_with_summary(
+                &output, "0", false, "1.2s", 200, 0, None,
+            )),
+            diff: None,
+            started_at: now,
+            finished_at: Some(now),
+            timing: Default::default(),
+        };
+        rendered_text(transcript_lines_for_activity(&activity, 100)).join("\n")
+    };
+
+    let typed = card(&format!("{}1", crate::agent::USER_COMMAND_ID_PREFIX));
+    assert!(
+        typed.contains("line-25") && typed.contains("line-07"),
+        "{typed}"
+    );
+    assert!(!typed.contains("line-06"), "{typed}");
+    assert!(typed.contains("earlier output hidden"), "{typed}");
+    assert_eq!(typed.matches("warning: odd").count(), 1, "{typed}");
+    assert!(!typed.contains("bytes"), "no summary footer: {typed}");
+    assert!(!card("call_1").contains("line-25"));
+}
+
+#[test]
 fn cargo_fmt_bash_row_shows_format_workflow() {
     let now = std::time::Instant::now();
     let command = "cargo fmt --all -- --check";

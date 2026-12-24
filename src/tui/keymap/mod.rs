@@ -28,6 +28,8 @@ pub enum KeyIntent {
     Submit,
     SubmitReplacement(String),
     Steer,
+    /// Stop the running `!` command; the draft stays.
+    StopShell,
     CancelOrQuit,
     Quit,
     Insert(char),
@@ -458,6 +460,13 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
             }
         }
         return KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection));
+    }
+    if key.code == KeyCode::Esc
+        && key.kind == KeyEventKind::Press
+        && matches!(app.focus, Focus::Input | Focus::Transcript)
+        && matches!(app.task_state, TaskState::Shell)
+    {
+        return KeyIntent::StopShell;
     }
     // In the task sidebar and plan canvas Esc returns to the composer.
     // It must never interrupt a run just because a message is waiting.
@@ -3955,6 +3964,19 @@ mod tests {
         assert!(!app.has_copyable_selection());
         assert!(app.last_queued_input().is_some());
         assert!(matches!(map_key(esc, &app), KeyIntent::Steer));
+    }
+
+    #[test]
+    fn esc_stops_a_shell_command_before_clearing_the_draft() {
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let mut app = input_app_with_text("next message");
+        app.task_state = crate::tui::event::TaskState::Shell;
+        assert!(matches!(map_key(esc, &app), KeyIntent::StopShell));
+        app.focus = Focus::Transcript;
+        assert!(matches!(map_key(esc, &app), KeyIntent::StopShell));
+        // The sidebar keeps its own Esc.
+        app.focus = Focus::Todo;
+        assert!(!matches!(map_key(esc, &app), KeyIntent::StopShell));
     }
 
     #[test]

@@ -21,6 +21,10 @@ pub struct Completion {
 
 pub fn compute_completion(app: &AppState) -> Option<Completion> {
     let buffer = app.input();
+    // `@` is plain text to a shell, and the popup would take Enter.
+    if crate::tui::shell_draft::command(buffer).is_some() {
+        return None;
+    }
     if let Some(token) = mention_token_at(buffer, app.composer.cursor)
         && let Some(hub) = &app.resources.mcp_hub
     {
@@ -837,6 +841,15 @@ mod tests {
         assert!(compute_completion(&app).unwrap().candidates.iter().any(|candidate| {
             matches!(candidate, CompletionCandidate::Command { label, .. } if label == "/mcp:fixture:review")
         }));
+    }
+
+    #[tokio::test]
+    async fn a_shell_draft_opens_no_mention_popup() {
+        let mut app = app_with_provider_choices("git show @fixture:data://r");
+        app.resources.mcp_hub = Some(crate::mcp::surface_tests::fixture_hub().await);
+        assert!(compute_completion(&app).is_some());
+        app.composer.set_text("!git show @fixture:data://r".into());
+        assert!(compute_completion(&app).is_none());
     }
 
     #[test]

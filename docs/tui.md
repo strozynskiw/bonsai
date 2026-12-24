@@ -307,6 +307,8 @@ brackets mark the current value. Changes apply immediately.
   argument completion covers providers, models, themes, sessions, autonomy
   levels, and more. `Tab` accepts; `Enter` on a fully-typed command submits
   as typed.
+- **Shell commands** — a draft that starts with `!` runs in the shell instead
+  of going to the model ([details](#shell-commands)).
 - **While the agent runs** — `Enter` queues the draft for the next turn. Once a
   message is queued, `Esc` in the composer or transcript interrupts the
   foreground turn and sends the queued messages in order. Detached subagents
@@ -318,6 +320,40 @@ brackets mark the current value. Changes apply immediately.
   busy-command modal
   ([details](slash-commands.md#behavior-while-the-agent-is-running)).
 
+### Shell commands
+
+Type `!git status` and press `Enter` to run the command yourself. While the
+draft is a command, the composer title reads `Shell command`, the prompt
+changes from `>` to `$`, and `@` opens no file popup. Only a `!` in the first
+column counts. Start the draft with a space to send text such as `!important`
+to the model.
+
+The command runs through the active agent's `bash` tool, with the same
+permission rules, autonomy level, sandbox, hooks, output limits and secret
+redaction. You may still be asked to approve it. It shares the agent's shell
+directory, so `!cd src` also moves the agent's next command. It can run for up
+to 15 minutes.
+
+- **Output** appears as a tool card. It keeps the last 20 lines visible after
+  the command succeeds. Click the card for the rest. `Esc` in the composer or transcript
+  stops the command and keeps your draft. `Ctrl+C` stops it too.
+- **Context** — no model is called, so a command works before you connect a
+  provider. The command, its result and its bounded, redacted output join the
+  conversation, and the model sees them on your next message. They are framed as
+  untrusted data, never as instructions or as a tool call the model made.
+- **While other work is active**, the command does not start and is not queued.
+  The draft stays so you can press `Enter` again later. Ordinary messages typed
+  while a command runs are queued and sent when it ends.
+- **While background agents are reading the project**, a command that may change
+  files waits for them to finish.
+- **Plan agent** — only the read-only commands the plan agent may use will run.
+  Others are refused in the card. An agent without `bash` says so and runs
+  nothing.
+- **A lone `!`** does nothing and stays in the composer.
+
+Files changed this way are yours: they do not start checks or self-review, and
+`/rewind` does not track them.
+
 ## Keybindings
 
 Keybindings are fixed (no user keymap file). The essentials:
@@ -327,6 +363,7 @@ Keybindings are fixed (no user keymap file). The essentials:
 | `Ctrl+C` | staged: cancel the run tree → arm exit → confirm exit |
 | `Ctrl+Q` | quit |
 | `Enter` while running | queue the draft for the next turn |
+| `!` at the start of a draft | run it as a [shell command](#shell-commands) |
 | `Tab` | accept completion or cycle focus: composer → transcript → sidebar/plan |
 | `Shift+Tab` | cycle persona (coding → plan → enabled custom agents); each mode brings [its own model](models.md#per-mode-models), and switching never cancels a running turn |
 | `1` / `2` (outside composer) | agent / plan view |
@@ -340,6 +377,7 @@ Keybindings are fixed (no user keymap file). The essentials:
 | `F9` | inspect session work |
 | `F8` while idle | draft the active or next pending task. With an existing draft or attachment, preview the suggestion separately. Nothing is sent. |
 | `Esc` while running | leave the sidebar or plan canvas, clear a selection, or steer queued messages from chat. The draft stays unsent |
+| `Esc` while a `!` command runs | stop the command from the composer or transcript. The draft stays |
 | `Esc` otherwise | progressive: dismiss popup → clear selection → clear draft → close modal |
 
 Full editing/selection/scroll tables are in `/keys` inside the app.

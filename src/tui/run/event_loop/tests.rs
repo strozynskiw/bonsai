@@ -1738,6 +1738,15 @@ fn ctrl_c_command_aborts_and_arms() {
 }
 
 #[test]
+fn ctrl_c_stops_a_shell_command_and_arms() {
+    let now = Instant::now();
+    assert_eq!(
+        next_ctrl_c_action(TaskState::Shell, false, None, now),
+        CtrlCAction::CancelShellAndArm
+    );
+}
+
+#[test]
 fn ctrl_c_cancelling_arms_exit() {
     let now = Instant::now();
     assert_eq!(

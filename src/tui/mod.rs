@@ -22,6 +22,7 @@ pub mod run;
 pub(crate) mod runtime_actions;
 pub(crate) mod session_picker;
 pub(crate) mod settings;
+pub(crate) mod shell_draft;
 pub(crate) mod skill_manager;
 pub mod task;
 #[cfg(test)]

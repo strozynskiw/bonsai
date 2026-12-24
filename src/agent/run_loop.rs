@@ -17,6 +17,7 @@ mod model_call;
 use model_call::ModelCallOutcome;
 pub(super) mod recovery;
 mod settlement;
+mod shell;
 mod tools;
 use tools::ToolCallEnv;
 mod verification;

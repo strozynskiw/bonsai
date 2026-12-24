@@ -45,6 +45,8 @@ use crate::tui::run::{ReviewCanvasPreflightDeps, protect_canvas_before_review};
 pub enum TaskKind {
     AgentRun,
     Command,
+    /// A `!` command from the composer: real tool work, but no agent run.
+    Shell,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,6 +811,51 @@ impl TaskController {
             runtime: self.session_runtime_budget.clone(),
         };
         self.spawn_command(job.run(self.sender.clone()))
+    }
+
+    /// Run a `!` command from the composer. It has no task row, completion
+    /// report or goal: those describe model work.
+    pub(in crate::tui) fn start_shell_command(
+        &mut self,
+        agent: Arc<tokio::sync::Mutex<Agent>>,
+        command: String,
+        sink: SharedSink,
+        persona: crate::agent::ActivePersona,
+    ) -> Result<(), UiError> {
+        if self.active.is_some() {
+            return Err(UiError::new(
+                "Task already running",
+                "Wait for the current task to finish before starting another one.",
+            ));
+        }
+        let cancellation = RunCancellation::split();
+        let token = cancellation.foreground_token();
+        let sender = self.sender.clone();
+        let handle = tokio::spawn(async move {
+            let mut agent = agent.lock().await;
+            // Re-applying a custom persona would announce a switch.
+            if agent.active_persona() != &persona {
+                agent.set_persona(persona);
+            }
+            let result = agent.run_user_command(&command, token, sink).await;
+            drop(agent);
+            let result = result
+                .map(|_| ())
+                .map_err(|err| UiError::new("Command did not run", format!("{err:#}")));
+            if let Err(err) = sender.send(RuntimeEvent::Run(RunEvent::ShellFinished(result))) {
+                tracing::warn!(%err, "failed to deliver shell-finished event");
+            }
+        });
+        self.active = Some(ActiveTask {
+            started_at: Instant::now(),
+            kind: TaskKind::Shell,
+            handle,
+            cancellation: Some(cancellation),
+            queued_messages: None,
+            agent_persona: None,
+            task_run_id: None,
+        });
+        Ok(())
     }
 
     fn spawn_command(

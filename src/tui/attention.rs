@@ -112,7 +112,10 @@ pub(crate) fn needs_input(modal: Option<&ModalKind>) -> bool {
 }
 
 pub(crate) fn is_running(state: TaskState) -> bool {
-    matches!(state, TaskState::Running | TaskState::Cancelling)
+    matches!(
+        state,
+        TaskState::Running | TaskState::Cancelling | TaskState::Shell
+    )
 }
 
 /// Bell + title (and optionally a desktop notification) for `event`, or a

@@ -982,6 +982,9 @@ pub enum RunEvent {
     Started,
     CompletionReport(Box<crate::completion_report::CompletionReport>),
     Finished(Result<AgentRunOutcome, UiError>),
+    /// A `!` command ended. Its card already shows the outcome; an error means
+    /// the command never started.
+    ShellFinished(Result<(), UiError>),
     /// A run dispatch applied the persona's own model (per-mode `/model` entry
     /// or a custom agent's `model:`); update the provider/model/reasoning
     /// mirrors so the composer meta line names the model actually serving the
@@ -1828,6 +1831,8 @@ pub enum TaskState {
     Running,
     Cancelling,
     Command,
+    /// A `!` command from the composer is running.
+    Shell,
     Exiting,
 }
 
@@ -1838,6 +1843,7 @@ impl TaskState {
             Self::Running => "running",
             Self::Cancelling => "cancelling",
             Self::Command => "command",
+            Self::Shell => "shell",
             Self::Exiting => "exiting",
         }
     }

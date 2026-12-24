@@ -43,6 +43,7 @@ mod inspection_reuse;
 mod mocks;
 mod read_efficiency_replay;
 mod read_persistence;
+mod user_command;
 mod verification;
 
 use git::*;

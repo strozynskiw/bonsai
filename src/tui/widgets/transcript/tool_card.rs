@@ -657,6 +657,9 @@ fn shell_rows(
 ) -> Vec<Line<'static>> {
     let p = theme::palette();
     let pending = tool_waits_for_permission(activity, permission);
+    let user_command = activity
+        .id
+        .starts_with(crate::agent::USER_COMMAND_ID_PREFIX);
     let status = activity.status;
     let (accent, _) = tool_status_style(status);
     let glyph = match status {
@@ -719,11 +722,31 @@ fn shell_rows(
                 .take_while(|line| *line != "last_output:")
                 .find_map(|line| line.strip_prefix("shell_error_before_success: "))
         });
-        if let Some(warning) = warning.or_else(|| first_warning_line(command::output(raw, false))) {
+        if let Some(warning) = warning.or_else(|| {
+            // A `!` card shows the output itself, warnings included.
+            (!user_command)
+                .then(|| first_warning_line(command::output(raw, false)))
+                .flatten()
+        }) {
             rows.push(Line::styled(
                 excerpt(&format!("    {}", command::clean(warning)), 0, width),
                 theme::body(p.todo),
             ));
+        }
+        // The user ran this to read the answer. An agent's command only
+        // needs its outcome.
+        if user_command {
+            let (tail, cut) = console_tail(command::output(raw, false), USER_OUTPUT_ROWS);
+            if cut {
+                rows.push(Line::styled(
+                    excerpt("    … earlier output hidden, click to open", 0, width),
+                    theme::muted(),
+                ));
+            }
+            rows.extend(tail.iter().map(|line| {
+                let text = excerpt(&format!("    {line}"), 0, width);
+                Line::styled(fill(&text, width), theme::body(p.text).bg(p.result_block))
+            }));
         }
         return rows;
     }
@@ -732,7 +755,12 @@ fn shell_rows(
     } else {
         command::output(raw, status == ToolStatus::Failed)
     };
-    let tail = console_tail(output);
+    let limit = if user_command {
+        USER_OUTPUT_ROWS
+    } else {
+        OUTPUT_ROWS
+    };
+    let (tail, _) = console_tail(output, limit);
     if tail.is_empty() && status == ToolStatus::Running {
         rows.push(Line::styled(
             excerpt("    Waiting for output…", 0, width),
@@ -761,8 +789,14 @@ fn shell_rows(
     rows
 }
 
-fn console_tail(output: &str) -> Vec<String> {
-    let mut lines: Vec<_> = output
+/// Output rows under a command the agent ran.
+const OUTPUT_ROWS: usize = 5;
+/// Output rows under a `!` command.
+const USER_OUTPUT_ROWS: usize = 20;
+
+/// The last `limit` lines with text, and whether earlier ones were cut.
+fn console_tail(output: &str, limit: usize) -> (Vec<String>, bool) {
+    let mut recent = output
         .lines()
         .rev()
         .filter(|s| {
@@ -770,11 +804,11 @@ fn console_tail(output: &str) -> Vec<String> {
                 && !s.starts_with("[authorization]")
                 && !s.starts_with("[Live output truncated:")
         })
-        .take(5)
-        .map(|s| command::clean_output(s.rsplit('\r').find(|s| !s.is_empty()).unwrap_or_default()))
-        .collect();
+        .map(|s| command::clean_output(s.rsplit('\r').find(|s| !s.is_empty()).unwrap_or_default()));
+    let mut lines: Vec<_> = recent.by_ref().take(limit).collect();
+    let cut = recent.next().is_some();
     lines.reverse();
-    lines
+    (lines, cut)
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -1515,6 +1549,6 @@ mod edit_row_tests {
     #[test]
     fn live_output_ignores_authorization_markers() {
         let text = "partial output\n[authorization] allow · high · x";
-        assert_eq!(console_tail(text), ["partial output"]);
+        assert_eq!(console_tail(text, OUTPUT_ROWS).0, ["partial output"]);
     }
 }

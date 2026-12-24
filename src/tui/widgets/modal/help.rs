@@ -278,6 +278,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "send; queue while a run is active"),
             (
+                "! at the start",
+                "run the draft as a shell command; Esc stops it",
+            ),
+            (
                 "Esc",
                 "return from sidebar or plan, steer queued messages in chat",
             ),

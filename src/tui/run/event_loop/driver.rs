@@ -931,6 +931,10 @@ impl TuiLoop {
             KeyIntent::Steer => {
                 steer_active_run(&mut self.app, &self.tasks);
             }
+            KeyIntent::StopShell => {
+                self.tasks.interrupt_foreground();
+                self.app.activity.phase = Some("Stopping command".to_string());
+            }
             intent @ (KeyIntent::Submit | KeyIntent::SubmitReplacement(_)) => {
                 if let Some(flow) = self.on_submit(intent).await? {
                     return Ok(Some(flow));
@@ -997,6 +1001,15 @@ impl TuiLoop {
                 .reduce(AppAction::Input(InputAction::CompleteInputTo(
                     replacement.clone(),
                 )));
+        }
+        // Before the provider and budget checks: no model is called.
+        if submit_shell_draft(
+            &mut self.app,
+            &mut self.tasks,
+            &self.agent,
+            &self.action_deps.sink,
+        ) {
+            return Ok(Some(Flow::Continue));
         }
         // Snapshot the composer once: `input` is the
         // placeholder display text used for slash-command

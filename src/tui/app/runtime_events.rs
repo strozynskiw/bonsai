@@ -62,6 +62,7 @@ impl AppState {
                     .map(|(run, evidence)| (run.status, check_summary(run, evidence.freshness)));
             }
             RunEvent::Finished(result) => self.apply_agent_finish(result),
+            RunEvent::ShellFinished(result) => self.apply_shell_finish(result),
             RunEvent::ModelCommitted { session_id, .. } if self.session.id != Some(session_id) => {}
             RunEvent::ModelCommitted { selection, .. }
             | RunEvent::PersonaModelApplied(selection) => {
@@ -200,6 +201,18 @@ impl AppState {
             self.plan_run.phase_advance = Some(advance);
         }
     }
+
+    /// A `!` command is not a run: the session status, plan phases and pending
+    /// waits keep describing the last agent turn.
+    fn apply_shell_finish(&mut self, result: Result<(), UiError>) {
+        self.task_state = TaskState::Idle;
+        self.finish_activity(Instant::now(), None);
+        if let Err(error) = result {
+            self.push_transcript_item(TranscriptItem::Error { error });
+            self.maybe_scroll_to_bottom_current();
+        }
+    }
+
     fn update_wait_targets(&mut self, result: &RunResult) -> Option<String> {
         self.queue.waiting_for_peer = None;
         self.queue.waiting_for_background_work = None;

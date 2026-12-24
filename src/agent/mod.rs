@@ -98,6 +98,10 @@ pub enum PlanContextMode {
     Keep,
 }
 
+/// Starts the call id of a command the user typed. Model calls use `call_`.
+/// The id is saved with the card, so a resumed session still tells them apart.
+pub(crate) const USER_COMMAND_ID_PREFIX: &str = "shell_";
+
 /// Cancellation channels for one foreground run and its detached subagents.
 ///
 /// Most non-interactive callers couple both channels through [`From`]. The TUI

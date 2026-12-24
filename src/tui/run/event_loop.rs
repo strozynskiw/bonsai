@@ -836,7 +836,7 @@ async fn handle_ctrl_c(
             )));
             return true;
         }
-        CtrlCAction::CancelRunAndArm => {
+        action @ (CtrlCAction::CancelRunAndArm | CtrlCAction::CancelShellAndArm) => {
             let queued_ids = app.queued_input_ids();
             if !queued_ids.is_empty() {
                 push_command_message(
@@ -854,9 +854,13 @@ async fn handle_ctrl_c(
             app.interrupt_queued_input();
             tasks.cancel();
             tracing::info!("ctrl+c: cancelling running task; exit armed");
-            app.reduce(AppAction::Core(CoreAction::SetTaskState(
-                TaskState::Cancelling,
-            )));
+            // A shell command keeps its state until it reports back, so it
+            // never marks the session's last agent run as interrupted.
+            if action == CtrlCAction::CancelRunAndArm {
+                app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                    TaskState::Cancelling,
+                )));
+            }
             set_ctrl_c_prompt(app, ctrl_c_prompt, CtrlCExitPromptKind::Cancelling, now);
         }
         CtrlCAction::CancelSubagentsAndArm => {
@@ -2143,6 +2147,10 @@ async fn drain_runtime_events_for_frame(
             }
             // Fall through: AgentFinished still drives the normal reducer path.
         }
+        if matches!(event, RuntimeEvent::Run(RunEvent::ShellFinished(_))) {
+            // Same channel order as a run: show the result, then go idle.
+            flush_finished_run_output(app, state.ui_receiver, state.deferred_ui_event);
+        }
         let refresh_after_task_removal = matches!(
             event,
             RuntimeEvent::Command(CommandEvent::BackgroundTaskRemovalFinished { .. })
@@ -2195,7 +2203,7 @@ async fn drain_runtime_events_for_frame(
         let sync_mirrors = matches!(
             event,
             RuntimeEvent::Command(CommandEvent::Finished(_))
-                | RuntimeEvent::Run(RunEvent::Finished(_))
+                | RuntimeEvent::Run(RunEvent::Finished(_) | RunEvent::ShellFinished(_))
         );
         app.reduce(AppAction::Core(CoreAction::Runtime(event)));
         if sync_mirrors {
@@ -3753,9 +3761,11 @@ pub(in crate::tui) async fn local_model_wizard_state_for_input(
 mod background;
 mod driver;
 mod scroll;
+mod shell;
 mod shutdown;
 mod slash;
 
+use shell::submit_shell_draft;
 #[cfg(test)]
 use shutdown::drain_background_spawns;
 use shutdown::{install_termination_signal_handler, prepare_termination_shutdown, shutdown_tui};

@@ -42,7 +42,7 @@ pub(super) async fn handle_toplevel_submit_command(
         .await;
         return true;
     }
-    if matches!(app.task_state, TaskState::Running) {
+    if matches!(app.task_state, TaskState::Running | TaskState::Shell) {
         if input.starts_with('/')
             && handle_running_slash_command(
                 input,

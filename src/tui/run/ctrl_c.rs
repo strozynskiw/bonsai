@@ -34,6 +34,7 @@ pub(super) enum CtrlCAction {
     CancelRunAndArm,
     CancelSubagentsAndArm,
     CancelCommandAndArm,
+    CancelShellAndArm,
     ConfirmExit,
 }
 
@@ -50,6 +51,7 @@ pub(super) fn next_ctrl_c_action(
     match task_state {
         TaskState::Running => CtrlCAction::CancelRunAndArm,
         TaskState::Command => CtrlCAction::CancelCommandAndArm,
+        TaskState::Shell => CtrlCAction::CancelShellAndArm,
         TaskState::Idle | TaskState::Cancelling if has_running_subagents => {
             CtrlCAction::CancelSubagentsAndArm
         }
