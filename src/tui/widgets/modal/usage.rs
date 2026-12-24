@@ -375,8 +375,9 @@ fn append_heatmap(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboard, in
     lines.push(Line::from(legend));
     lines.push(Line::from(Span::styled(
         format!(
-            " {} active days · {} model turns · heatmap counts direct turns only (nested subagents show in totals)",
+            " {} active day{} · {} model turns · heatmap counts direct turns only (nested subagents show in totals)",
             dashboard.days.len(),
+            if dashboard.days.len() == 1 { "" } else { "s" },
             dashboard.days.iter().map(|day| day.turns).sum::<i64>(),
         ),
         theme::dim(),

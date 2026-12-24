@@ -377,29 +377,16 @@ pub(super) fn model_picker_footer_rows(body_rows: u16, width: u16) -> (u16, bool
     }
 }
 
-/// Orientation above the summary: what the three panes are, which keys move between
-/// them, and what a bare letter does where it is pressed.
+/// Orientation above the summary: what a bare letter does where it is pressed.
+/// The hint row below already names the keys that move and select.
 fn model_picker_help_lines() -> Vec<Line<'static>> {
     let key = |text: &'static str| Span::styled(text, theme::body(theme::palette().text));
     let dim = |text: &'static str| Span::styled(text, theme::dim());
-    vec![
-        Line::from(vec![
-            Span::styled("Panes ", theme::muted()),
-            dim("Provider → Model → Reasoning  ·  "),
-            key("←/→/Tab"),
-            dim(" switch  ·  "),
-            key("↑/↓"),
-            dim(" move  ·  "),
-            key("Enter"),
-            dim(" select"),
-        ]),
-        Line::from(vec![
-            Span::styled("Keys  ", theme::muted()),
-            dim("type to filter  ·  in Reasoning a letter binds "),
-            key("/<key>"),
-            dim(" to model + effort"),
-        ]),
-    ]
+    vec![Line::from(vec![
+        dim("Type to filter  ·  in Reasoning a letter binds "),
+        key("/<key>"),
+        dim(" to model + effort"),
+    ])]
 }
 
 /// Provider, model and reasoning pane indices, in the order [`ModelPickerLayout`]
@@ -588,7 +575,17 @@ fn model_row_line(selected: bool, entry: &ModelOption, width: usize) -> Line<'st
     const MODEL_ROW_MIN_WIDTH_FOR_METADATA: usize = 24;
     const MODEL_NAME_RESERVED_WIDTH: usize = 16;
     const MODEL_METADATA_MIN_WIDTH: usize = 4;
-    let metadata = model_picker_metadata(entry);
+    let label = entry.picker_model_label();
+    // The footer spells the selected model out, so details leave the row
+    // before the name is cut.
+    let room = width.saturating_sub(
+        UnicodeWidthStr::width(marker)
+            + UnicodeWidthStr::width(label)
+            + 2
+            + shortcut_prefix_width
+            + shortcut_width,
+    );
+    let metadata = model_picker_metadata(entry, room);
     let metadata_full_width = UnicodeWidthStr::width(metadata.as_str());
     let marker_width = UnicodeWidthStr::width(marker);
     let available_width = width.saturating_sub(marker_width);
@@ -617,10 +614,7 @@ fn model_row_line(selected: bool, entry: &ModelOption, width: usize) -> Line<'st
 
     let mut spans = vec![
         Span::styled(marker, theme::muted()),
-        Span::styled(
-            compact_identifier(entry.picker_model_label(), name_width),
-            label_style,
-        ),
+        Span::styled(compact_identifier(label, name_width), label_style),
     ];
     if !metadata.is_empty() {
         spans.push(Span::styled("  ", theme::dim()));
@@ -637,7 +631,11 @@ fn model_row_line(selected: bool, entry: &ModelOption, width: usize) -> Line<'st
     Line::from(spans)
 }
 
-fn model_picker_metadata(entry: &ModelOption) -> String {
+/// Context window, icons and the unverified mark, dropping from the end what
+/// does not fit `room`. The context window always stays.
+fn model_picker_metadata(entry: &ModelOption, room: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+
     let mut parts = vec![entry.context_window_label()];
     let icons = entry.feature_icons();
     if !icons.is_empty() {
@@ -645,6 +643,9 @@ fn model_picker_metadata(entry: &ModelOption) -> String {
     }
     if entry.unverified {
         parts.push("unverified".to_string());
+    }
+    while parts.len() > 1 && UnicodeWidthStr::width(parts.join("  ").as_str()) > room {
+        parts.pop();
     }
     parts.join("  ")
 }
@@ -891,10 +892,10 @@ mod tests {
             );
             assert_eq!(pane.bottom(), pane_bottom, "every pane ends on one row");
         }
-        // The band carries the orientation lines here, because 30 rows leave the panes
-        // plenty: two help rows, the summary and the hint row.
-        assert!(layout.help, "a roomy terminal shows the orientation lines");
-        assert_eq!(layout.footer.height, 4, "help, summary and hints");
+        // The band carries the orientation line here, because 30 rows leave the panes
+        // plenty: one help row, the summary and the hint row.
+        assert!(layout.help, "a roomy terminal shows the orientation line");
+        assert_eq!(layout.footer.height, 3, "help, summary and hints");
         assert!(
             layout.footer.y >= pane_bottom,
             "the footer starts below the panes"
@@ -940,15 +941,15 @@ mod tests {
         // The band reads top-down: orientation, then the selected model, then the keys.
         let help_row = row_text(buffer, area.width, layout.footer.y);
         assert!(
-            help_row.contains("Provider → Model → Reasoning") && help_row.contains("switch"),
-            "the orientation lines name the panes and their keys: {help_row:?}"
+            help_row.contains("binds") && help_row.contains("/<key>"),
+            "the first line explains the letter shortcut: {help_row:?}"
         );
-        let keys_row = row_text(buffer, area.width, layout.footer.y + 1);
+        let hint_row = row_text(buffer, area.width, layout.footer.y + 2);
         assert!(
-            keys_row.contains("binds") && keys_row.contains("/<key>"),
-            "the second line explains the letter shortcut: {keys_row:?}"
+            hint_row.contains("pane") && hint_row.contains("move"),
+            "the hint row names the keys the first line leaves out: {hint_row:?}"
         );
-        let summary_row = row_text(buffer, area.width, layout.footer.y + 2);
+        let summary_row = row_text(buffer, area.width, layout.footer.y + 1);
         assert!(
             summary_row.contains("price:"),
             "the price draws on the summary row: {summary_row:?}"

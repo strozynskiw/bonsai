@@ -193,13 +193,22 @@ fn edit_preview(request: &str) -> Vec<Line<'static>> {
         lines.push(modal_subtitle(summary));
     }
     while let Some(line) = diff.next() {
-        if let Some(path) = line.strip_prefix("diff --bonsai modified ") {
+        let header = line.strip_prefix("diff --bonsai ").and_then(|rest| {
+            let (change, path) = rest.split_once(' ')?;
+            match change {
+                "modified" => Some((path, path, path.to_owned())),
+                "created" => Some(("/dev/null", path, format!("{path} · new file"))),
+                "deleted" => Some((path, "/dev/null", format!("{path} · deleted"))),
+                _ => None,
+            }
+        });
+        if let Some((old, new, heading)) = header {
             let mut probe = diff.clone();
-            if probe.next().and_then(|l| l.strip_prefix("--- ")) == Some(path)
-                && probe.next().and_then(|l| l.strip_prefix("+++ ")) == Some(path)
+            if probe.next().and_then(|l| l.strip_prefix("--- ")) == Some(old)
+                && probe.next().and_then(|l| l.strip_prefix("+++ ")) == Some(new)
             {
                 diff = probe;
-                lines.push(modal_heading(path.to_owned()));
+                lines.push(modal_heading(heading));
                 continue;
             }
         }

@@ -943,27 +943,9 @@ pub(super) fn tool_waits_for_permission(
     activity: &ToolActivity,
     permission_command: Option<&str>,
 ) -> bool {
-    if !matches!(activity.status, ToolStatus::Running) {
-        return false;
-    }
-    let Some(permission_command) = permission_command else {
-        return false;
-    };
-    // The argument carrying the prompted-on value differs by tool: bash prompts
-    // on `command`, WebFetch on `url`. WebSearch authorizes its configured
-    // endpoint, which is not a model argument.
-    let arg_key = match activity.name.as_str() {
-        "bash" => "command",
-        "webfetch" => "url",
-        "websearch" => return true,
-        _ => return false,
-    };
-    let Ok(serde_json::Value::Object(map)) =
-        serde_json::from_str::<serde_json::Value>(&activity.arguments)
-    else {
-        return false;
-    };
-    map.get(arg_key).and_then(serde_json::Value::as_str) == Some(permission_command)
+    permission_command.is_some_and(|command| {
+        crate::tui::app::tool_waits_for_permission_command(activity, command)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

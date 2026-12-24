@@ -287,7 +287,9 @@ brackets mark the current value. Changes apply immediately.
 - **Multi-line** editing with wrapping; `Enter` submits, `Alt+Enter` /
   `Shift+Enter` insert a newline. Undo/redo (`Ctrl+Z` / `Ctrl+Y`), word
   navigation and deletion, `Ctrl+A` select-all, history (`Alt+↑/↓` or
-  `Ctrl+P/N`, 200 entries).
+  `Ctrl+P/N`, 200 entries). The input grows with the draft, up to 12 lines or
+  a third of the terminal, then scrolls. Sent messages keep their line breaks
+  and indentation in the chat.
 - **Composer shortcuts** — `Ctrl+B` / `Ctrl+F` move one character backward /
   forward, `Ctrl+E` moves to the end of the current line, and `Ctrl+D` deletes
   forward (or deletes the selection). `Ctrl+A` keeps select-all; `Home` moves

@@ -1022,3 +1022,22 @@ fn plan_welcome_shows_plan_commands_not_agent_quick_start() {
         );
     }
 }
+
+#[test]
+fn user_messages_keep_their_lines_and_indentation() {
+    let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
+    app.transcript.push(TranscriptItem::UserMessage {
+        text: "fix this:\n  - first\n    nested\n\n# not a heading\n```\nlet x = 1;\n```".into(),
+    });
+    let text = rendered_text(transcript_lines(&app, 80)).join("\n");
+    for line in [
+        "fix this:",
+        "  - first",
+        "    nested",
+        "# not a heading",
+        "let x = 1;",
+    ] {
+        assert!(text.contains(line), "missing {line:?}: {text}");
+    }
+    assert!(!text.contains("fix this: - first"), "{text}");
+}

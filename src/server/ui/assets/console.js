@@ -9,6 +9,7 @@ import { chatFind } from './find.js';
 import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
 import { holdReason, modelLabel, sendKey } from './mission.js';
 import { effortLabel, sessionSelection } from './models.js';
+import { strayCommand } from './palette.js';
 import { testConnection } from './providers.js';
 import { replyQueue } from './replies.js';
 import { RewindDialog } from './rewind.js';
@@ -21,7 +22,7 @@ export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced:
 
 export function createConsole({
   state, dom, $, schedule, renderWorkspace, setConn, panels, mission, MAC,
-  refreshSessions, confirmInPage, reconnect, pickModel, openReview,
+  refreshSessions, confirmInPage, reconnect, pickModel, openReview, commands,
 }) {
   const imageDrafts = new ImageDrafts(() => { drafts.update(); schedule(); });
   const drafts = new ChatDrafts(dom.message, imageDrafts);
@@ -697,6 +698,9 @@ export function createConsole({
     }
   }
 
+  // A mistyped command would reach the model as a paid message.
+  let heldCommand = null;
+
   async function send() {
     const s = state.session;
     const text = dom.message.value.trim();
@@ -704,6 +708,12 @@ export function createConsole({
     if (!canSendMessage({ selected: !!s, text, images: images.length,
       imagesReady: !attachmentPolicy(images, s?.supportsImages), readOnly: state.readOnly || rewind.flow.blocked(s?.id),
       offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: s?.stopping })) return;
+    const stray = images.length ? null : strayCommand(text, commands());
+    if (stray && heldCommand !== s.id + text) {
+      heldCommand = s.id + text;
+      return flashHint(stray);
+    }
+    heldCommand = null;
     const submitted = drafts.capture(s.id);
     state.sending.add(s.id);
     dom.send.disabled = true;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
+const { previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
 const { PromptResponses, entryKey } = await import(`${dir}/responses.js`);
 const { InboxView } = await import(`${dir}/inbox.js`);
 
@@ -35,6 +35,16 @@ class Element {
 }
 globalThis.document = { createElement: tag => new Element(tag), body: new Element('body') };
 const labels = nodes => nodes.map(n => n.textContent);
+{
+  const edit = path => ({ name: 'edit', status: 'running', args: JSON.stringify({ path }) });
+  const prompt = { kind: 'permission', command: 'edit: src/a.rs [workspace-write]\n\n[Diff preview] +1 -0\n+src/b.rs' };
+  assert.equal(waitsFor(edit('src/a.rs'), prompt), true);
+  assert.equal(waitsFor(edit('src/b.rs'), prompt), false);
+  assert.equal(waitsFor({ ...edit('src/a.rs'), status: 'succeeded' }, prompt), false);
+  const bash = { name: 'bash', status: 'running', args: '{"command":"npm test"}' };
+  assert.equal(waitsFor(bash, { kind: 'permission', command: 'npm test' }), true);
+  assert.equal(waitsFor(bash, { kind: 'question', command: 'npm test' }), false);
+}
 const request = {
   kind: 'permission', command: 'cargo test', request_id: 7,
   decisions: ['allow_once', 'allow_matching', 'allow_for_project', 'deny_for_project', 'deny'],
@@ -112,7 +122,14 @@ for (const [kind, scope, access, recommended, expected] of [
   const command = 'edit: "file.txt" [workspace-write]\n\n[Diff preview] +1 -0\n+hello';
   const files = renderPrompt({ ...request, scope: 'files', command }, assert.fail);
   assert.match(files.querySelector('.head').querySelector('.detail').textContent, /listed targets and effects/);
-  assert.equal(files.querySelector('.target').textContent, command);
+  const shown = files.querySelector('.target').children;
+  assert.deepEqual(labels(shown), ['edit: "file.txt" [workspace-write]', '+1 -0', '+hello']);
+  assert.equal(shown[2].className, 'added');
+  // Only a complete, matching file header is reworded.
+  const header = (change, before, after) => labels(renderTarget(
+    `write: a\n\n[Diff preview] +1 -0\ndiff --bonsai ${change} a\n--- ${before}\n+++ ${after}\n@@ -0 +1 @@\n+x\n`).children).slice(2);
+  assert.deepEqual(header('created', '/dev/null', 'a'), ['New file · a', '@@ -0 +1 @@', '+x']);
+  assert.equal(header('modified', 'a', 'other').length, 5);
   const once = renderPrompt({ ...request, scope: 'once', decisions: ['allow_once', 'deny'] }, assert.fail);
   assert.match(once.querySelector('.head').querySelector('.detail').textContent, /Confirmation required every time/);
   assert.deepEqual(labels(once.all('button')), ['Allow once', 'Deny']);

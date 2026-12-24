@@ -755,6 +755,9 @@ button.file-count:hover { color: var(--link); }
 .prompt .detail { color: var(--meta); font-size: var(--type-meta); }
 .prompt .question { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .prompt .target { margin: 0; font-family: var(--mono); font-size: var(--type-small); color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 190px; overflow-y: auto; }
+.prompt .target :is(.stats, .file) { color: var(--meta); }
+.prompt .target .added { color: var(--added); background: var(--added-bg); }
+.prompt .target .removed { color: var(--removed); background: var(--removed-bg); }
 .prompt .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prompt .error { color: var(--error); font-size: var(--type-meta); }
 .prompt .response-status { color: var(--meta); font-size: var(--type-meta); margin-left: auto; }
@@ -1603,6 +1606,9 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .composer { margin: 4px 8px max(8px, env(safe-area-inset-bottom)); }
   .composer, .spawn { padding: 10px; }
   .composer textarea, .spawn textarea { min-height: 44px; max-height: 20dvh; }
+  /* Beside the controls there is room for one word, and Send wraps. */
+  #composer-hint { order: -1; flex: 1 0 100%; text-align: left; -webkit-line-clamp: 3; }
+  #composer-hint:not(:empty) ~ :is(#stop, #send) { margin-left: auto; }
   .completion { gap: 4px 12px; }
   .composer #stop { font-size: 0; width: 48px; height: 48px; border: 1px solid var(--error); border-radius: 50%; color: var(--error); padding: 0; }
   .composer #stop::before { content: ''; display: block; width: 14px; height: 14px; margin: auto; border-radius: 3px; background: currentColor; }

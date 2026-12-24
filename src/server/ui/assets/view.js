@@ -202,11 +202,12 @@ export function renderTranscript(container, session, cache, inspect, images, req
     const oldGroup = entry?.group ?? null;
     const turn = turns.get(item);
     const request = item.kind === 'user' && !item.images?.length ? unique.get(item.text) : turn?.batch;
-    if (!entry || entry.version !== item.version || entry.request !== request) {
-      if (entry && updateItem(entry.node, item)) {
+    const waiting = item.kind === 'tool' && !!pending?.some(prompt => waitsFor(item, prompt));
+    if (!entry || entry.version !== item.version || entry.request !== request || entry.waiting !== waiting) {
+      if (entry?.waiting === waiting && updateItem(entry.node, item)) {
         entry.version = item.version;
       } else {
-        const node = renderItem(item, inspect, images, request, items);
+        const node = renderItem(item, inspect, images, request, items, waiting);
         if (entry) {
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) {
             focused = restoreDisclosure(node, disclosure(entry.node, focused)) ?? focused;
@@ -227,7 +228,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
             focused = sameFile.find(button => button.dataset.reviewTarget === editFocus.dataset.reviewTarget) ?? sameFile[0];
           }
         }
-        entry = { node, version: item.version, request };
+        entry = { node, version: item.version, request, waiting };
         if (turn) entry.updateReview = reviewResults(node, request);
         cache.set(item.key, entry);
       }
@@ -456,7 +457,7 @@ export function earlierButton({ offset, paging }) {
   return button;
 }
 
-function renderItem(item, inspect, images, request, items) {
+function renderItem(item, inspect, images, request, items, waiting) {
   switch (item.kind) {
     case 'earlier':
       return earlierButton(item);
@@ -514,7 +515,7 @@ function renderItem(item, inspect, images, request, items) {
       return node;
     }
     case 'tool':
-      return renderTool(item, inspect);
+      return renderTool(item, inspect, false, waiting);
     case 'completion':
       return renderCompletion(item, reportVerification(item.report, items));
     case 'error':
@@ -594,7 +595,19 @@ function toolCard(style, title, description, state, duration) {
   return {details, summary, status};
 }
 
-export function renderTool(item, inspect, expanded = false) {
+/** Whether a running call is the one held up by this request. */
+export function waitsFor(item, request) {
+  if (item.status !== 'running' || !['permission', 'sandbox'].includes(request.kind)) return false;
+  const args = toolArgs(item);
+  if (item.name === 'bash') return !!args.command && request.command === args.command;
+  const action = toolAction(request.command?.split('\n')[0]);
+  if (action?.tool !== item.name) return false;
+  // Parallel edits wait one at a time; the request names the file.
+  const path = args.path ?? args.file_path;
+  return typeof path !== 'string' || action.target.includes(path.split('/').at(-1));
+}
+
+export function renderTool(item, inspect, expanded = false, waiting = false) {
   if (item.diff) return renderEdit(item, expanded);
   const activity = activityDetails(item);
   if (activity) return renderActivity(item, activity, inspect);
@@ -602,9 +615,9 @@ export function renderTool(item, inspect, expanded = false) {
   const command = recorded || item.name === 'bash';
   const tasks = taskTool(item);
   const {details, summary} = toolCard(
-    item.status + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
+    item.status + (waiting ? ' waiting' : '') + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
     command ? 'Terminal' : tasks ? 'Tasks' : item.name,
-    taskNotice(item) || summarizeArgs(item), TOOL_STATUS[item.status] ?? item.status,
+    taskNotice(item) || summarizeArgs(item), waiting ? 'Waiting for you' : TOOL_STATUS[item.status] ?? item.status,
     commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
   if (command) {
@@ -619,7 +632,7 @@ export function renderTool(item, inspect, expanded = false) {
     if (typeof script === 'string' && script) details.append(el('pre', 'command-line', '$ ' + script));
     const result = recorded ? item.content : {stdout:text};
     if (result.stdout || result.stderr) appendCommandOutput(details, result, recordedEnding(result));
-    else if (recorded || live) details.append(el('div', 'command-empty', live ? 'Waiting for output…' : 'No output'));
+    else if (recorded || live) details.append(el('div', 'command-empty', waiting ? 'Not started yet' : live ? 'Waiting for output…' : 'No output'));
     if (recorded) details.append(el('div', 'command-meta mono', commandMeta(item.content)));
   } else if (text) {
     if (tasks && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
@@ -1438,7 +1451,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
     actions.append(button('Dismiss', 'quiet', () => answer({ kind: 'question', choices: null })));
   } else {
     const target = promptTarget(request);
-    if (target) card.append(el('pre', 'target', target));
+    if (target) card.append(renderTarget(target));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
     const decisions = request.decisions ?? [];
     // Keep lasting permissions separate from a one-off answer. Without
@@ -1578,6 +1591,30 @@ function promptDetail(request) {
     }
   }
   return parts.filter(Boolean).join(' · ');
+}
+
+const FILE_CHANGE = {created: 'New file', deleted: 'Deleted file', modified: 'Changed file'};
+
+/** The request verbatim, with its change preview shown as a diff. Only the
+ * file headers are reworded; every changed line stays. */
+export function renderTarget(text) {
+  const at = text.indexOf('\n\n[Diff preview]');
+  if (at < 0) return el('pre', 'target', text);
+  const box = el('div', 'target');
+  const [stats, ...lines] = text.slice(at + '\n\n[Diff preview]'.length).split('\n');
+  box.append(el('div', '', text.slice(0, at)), el('div', 'stats', stats.trim()));
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const [, change, path] = /^diff --bonsai (created|deleted|modified) (.+)$/.exec(line) ?? [];
+    if (path && lines[i + 1] === '--- ' + (change === 'created' ? '/dev/null' : path)
+        && lines[i + 2] === '+++ ' + (change === 'deleted' ? '/dev/null' : path)) {
+      box.append(el('div', 'file', FILE_CHANGE[change] + ' · ' + path));
+      i += 2;
+    } else if (line || i < lines.length - 1) {
+      box.append(el('div', line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : '', line));
+    }
+  }
+  return box;
 }
 
 function promptTarget(request) {

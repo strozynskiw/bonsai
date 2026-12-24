@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { Palette, buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken } = await import(`${dir}/palette.js`);
+const { Palette, buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken, strayCommand } = await import(`${dir}/palette.js`);
 
 const calls = [];
 const act = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
@@ -401,4 +401,12 @@ for (const session of [null, { id: 2, running: true, readOnly: true }]) {
   const commands = buildCommands(ctx(session), act);
   slashCommands('/authorize', commands)[0].run();
   assert.deepEqual(calls.at(-1), ['authorize']);
+}
+{
+  const available = [{ id: 'compact', label: 'Compact', run() {} }, { id: 'model-a', label: 'A', run() {} }, { id: 'mode-planning', label: 'Plan', run() {} }];
+  assert.match(strayCommand('/modle', available), /No \/modle command here\. Did you mean \/model\?/);
+  assert.match(strayCommand('/compact', available), /Choose \/compact from the list/);
+  assert.doesNotMatch(strayCommand('/doctor', available), /Did you mean/);
+  assert.match(strayCommand('/model', null), /once a chat is open/);
+  for (const text of ['/etc/hosts', '/modle please', 'model', '/']) assert.equal(strayCommand(text, available), null, text);
 }

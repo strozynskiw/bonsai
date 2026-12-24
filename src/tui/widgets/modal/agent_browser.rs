@@ -40,16 +40,20 @@ pub(super) fn render_agent_browser(
                         row.enabled,
                     );
                 }
-                let mut tag = format!("({} · {}", row.origin.label(), row.definition_kind.label());
+                let mut tag = format!("{} · {}", row.origin.label(), row.definition_kind.label());
                 if let Some(model) = &row.model {
                     tag.push_str(" · ");
                     tag.push_str(crate::tui::pickers::short_model_label(model));
                 }
-                tag.push(')');
                 if !row.enabled {
-                    tag.push_str(" disabled");
+                    tag.push_str(" · disabled");
                 }
-                row_line(idx == cursor, row.name.clone(), Some(tag), row.enabled)
+                row_line(
+                    idx == cursor,
+                    pad_ascii(&row.name, name_width),
+                    Some(tag),
+                    row.enabled,
+                )
             })
             .collect::<Vec<_>>();
         let heights = lines

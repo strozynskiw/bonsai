@@ -149,25 +149,49 @@ fn check_lines(check: &DoctorCheck, selected: bool, width: usize) -> Vec<Line<'s
         Span::styled(" ", theme::dim()),
         Span::styled(check.label, theme::body(palette.text)),
     ];
-    if summary_budget >= 8 {
+    // A passed check stays on one line. The reason for a problem is what the
+    // user came to read, so it moves below the label when it does not fit.
+    let wraps = check.status != DoctorStatus::Pass
+        && UnicodeWidthStr::width(check.summary.as_str()) > summary_budget;
+    if summary_budget >= 8 && !wraps {
         spans.push(Span::styled(separator, theme::dim()));
-        // Check summary (metadata): this is a one-line list row, and the check's
-        // own `next_action` line below carries the detail.
         spans.push(Span::styled(
             truncate_ascii(&check.summary, summary_budget),
             theme::dim(),
         ));
     }
     let mut lines = vec![Line::from(spans)];
-
+    if wraps {
+        lines.extend(hanging_lines("    ", &check.summary, theme::dim(), width));
+    }
     if let Some(action) = &check.next_action {
-        let action_line = Line::from(vec![
-            Span::styled("    ↳ ", theme::dim()),
-            Span::styled(action.clone(), theme::body(palette.muted)),
-        ]);
-        lines.extend(wrap_line(&action_line, width));
+        let style = theme::body(palette.muted);
+        lines.extend(hanging_lines("    ↳ ", action, style, width));
     }
     lines
+}
+
+/// `text` wrapped after `lead`, with later rows aligned to the first.
+fn hanging_lines(
+    lead: &'static str,
+    text: &str,
+    style: ratatui::style::Style,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let indent = unicode_width::UnicodeWidthStr::width(lead);
+    let body = Line::from(Span::styled(text.to_owned(), style));
+    wrap_line(&body, width.saturating_sub(indent).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(row, line)| {
+            let lead = if row == 0 {
+                Span::styled(lead, theme::dim())
+            } else {
+                Span::raw(" ".repeat(indent))
+            };
+            Line::from([vec![lead], line.spans].concat())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -261,5 +285,19 @@ mod tests {
         assert!(text.contains("Provider"), "{text}");
         assert!(text.contains("/config validate"), "{text}");
         assert!(text.contains("/authorize opencode"), "{text}");
+    }
+
+    #[test]
+    fn a_long_problem_wraps_instead_of_being_cut() {
+        let mut check = report().checks.remove(2);
+        assert_ne!(check.status, DoctorStatus::Pass);
+        check.summary = "no temporary location outside the writable roots ".repeat(3) + "END";
+        let lines = check_lines(&check, false, 60);
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert!(text.join(" ").contains("END"), "{text:#?}");
+        assert!(
+            text.iter().skip(1).all(|line| line.starts_with("    ")),
+            "{text:#?}"
+        );
     }
 }

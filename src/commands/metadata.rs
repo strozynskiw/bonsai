@@ -49,6 +49,42 @@ fn command_metadata(name: &str) -> Option<&'static CommandMetadata> {
     super::registry::metadata_spec(name)
 }
 
+/// The advertised command a mistyped `name` most likely meant.
+pub(crate) fn closest_command(name: &str) -> Option<&'static str> {
+    let typed = name.to_ascii_lowercase();
+    // Two slips are only a typo in a longer name; `/xy` is just unknown.
+    let allowed = if typed.chars().count() >= 6 { 2 } else { 1 };
+    COMMANDS
+        .iter()
+        .map(|spec| (typo_distance(&typed, spec.name), spec.name))
+        .filter(|(distance, _)| *distance <= allowed)
+        // `/modle` is one slip from both `/mode` and `/model`; swapped letters
+        // are likelier than an extra one.
+        .min_by_key(|(distance, name)| (*distance, name.len().abs_diff(typed.len())))
+        .map(|(_, name)| name)
+}
+
+/// Edits that turn `left` into `right`: insert, delete, replace, or swap two
+/// neighbors.
+fn typo_distance(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    let mut two_back = vec![0; right.len() + 1];
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    for i in 1..=left.len() {
+        let mut current = vec![i; right.len() + 1];
+        for j in 1..=right.len() {
+            let replaced = previous[j - 1] + usize::from(left[i - 1] != right[j - 1]);
+            current[j] = replaced.min(previous[j] + 1).min(current[j - 1] + 1);
+            if i > 1 && j > 1 && left[i - 1] == right[j - 2] && left[i - 2] == right[j - 1] {
+                current[j] = current[j].min(two_back[j - 2] + 1);
+            }
+        }
+        two_back = std::mem::replace(&mut previous, current);
+    }
+    previous[right.len()]
+}
+
 pub fn complete_command(prefix: &str) -> Option<String> {
     if !prefix.starts_with('/') {
         return None;
@@ -113,4 +149,18 @@ fn longest_common_prefix_owned(strings: &[String]) -> String {
         }
     }
     first.chars().take(len).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closest_command;
+
+    #[test]
+    fn typos_name_the_closest_command() {
+        assert_eq!(closest_command("/modle"), Some("/model"));
+        assert_eq!(closest_command("/HELP"), Some("/help"));
+        assert_eq!(closest_command("/autnomy"), Some("/autonomy"));
+        assert_eq!(closest_command("/zzz"), None);
+        assert_eq!(closest_command("/deploy-staging"), None);
+    }
 }

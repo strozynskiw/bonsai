@@ -1966,3 +1966,27 @@ fn live_console_reserves_elapsed_time_and_never_wraps_wide_text() {
         1
     );
 }
+
+#[test]
+fn a_file_prompt_marks_only_the_edit_it_names() {
+    let edit = |path: &str| ToolActivity {
+        id: path.to_string(),
+        name: "edit".to_string(),
+        arguments: format!(r#"{{"path":"{path}"}}"#),
+        delegated_model: None,
+        tool_result: None,
+        status: ToolStatus::Running,
+        result: None,
+        diff: None,
+        started_at: std::time::Instant::now(),
+        finished_at: None,
+        timing: Default::default(),
+    };
+    let prompt = Some("edit: src/a.rs [workspace-write]\n\n[Diff preview] +1 -0\n+src/b.rs");
+    assert!(tool_waits_for_permission(&edit("src/a.rs"), prompt));
+    assert!(!tool_waits_for_permission(&edit("src/b.rs"), prompt));
+    assert!(!tool_waits_for_permission(
+        &edit("src/a.rs"),
+        Some("cargo test")
+    ));
+}

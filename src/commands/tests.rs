@@ -948,7 +948,7 @@ async fn shared_dispatch_preserves_canonical_case_and_legacy_alias_case() {
             .messages
             .iter()
             .any(|message| message.kind == CommandMessageKind::Error
-                && message.text == "Unknown command: /HELP")
+                && message.text == "Unknown command: /HELP. Did you mean /help?")
     );
     let canonical = handle_command("/help", &mut agent, &mut store, dir.path(), registry())
         .await
@@ -1671,7 +1671,8 @@ async fn removed_provider_commands_are_unknown() {
     .unwrap();
 
     assert!(outcome.messages.iter().any(|message| {
-        message.kind == CommandMessageKind::Error && message.text == "Unknown command: /provider"
+        message.kind == CommandMessageKind::Error
+            && message.text == "Unknown command: /provider. Did you mean /providers?"
     }));
 
     // `/providers` is a registered command again (the provider manager); only
@@ -1831,7 +1832,7 @@ fn command_metadata_builds_completion_preview() {
     );
     assert_eq!(
         command_completion_preview("/cost").as_deref(),
-        Some("Alias of /perf: performance and usage")
+        Some("Show cost and usage, then performance")
     );
     assert_eq!(
         command_completion_preview("/yolo").as_deref(),

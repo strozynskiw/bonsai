@@ -454,6 +454,34 @@ export function slashCommands(value, commands, open) {
   return matches;
 }
 
+function typoDistance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i), above;
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j - 1] + Number(a[i - 1] !== b[j - 1]), row[j] + 1, next[j - 1] + 1);
+      // Swapped neighbors are one slip.
+      if (above && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) next[j] = Math.min(next[j], above[j - 2] + 1);
+    }
+    [above, row] = [row, next];
+  }
+  return row[b.length];
+}
+
+/** What to tell someone about to send a lone `/word` to the model as text.
+ * Null when the message is not one. Without `commands`, no chat is open. */
+export function strayCommand(text, commands) {
+  const word = /^\/([a-z][a-z-]*)$/i.exec(text)?.[1].toLowerCase();
+  if (!word) return null;
+  const again = 'Press Send again to send it as text.';
+  if (!commands) return `Commands work once a chat is open. ${again}`;
+  const names = shortcuts.map(([name]) => name).filter(name => slashCommands('/' + name, commands, () => {}).some(row => row.id === name));
+  if (names.includes(word)) return `Choose /${word} from the list to run it. ${again}`;
+  const [near] = names.map(name => [typoDistance(word, name), name])
+    .filter(([distance]) => distance <= (word.length > 4 ? 2 : 1)).sort((a, b) => a[0] - b[0] || Math.abs(a[1].length - word.length) - Math.abs(b[1].length - word.length));
+  return `No /${word} command here.${near ? ` Did you mean /${near[1]}?` : ''} ${again}`;
+}
+
 // Match the agent's word boundaries. Never search an email address, MCP
 // reference or a partial selection in the middle of a path.
 export function mentionAt(text, caret) {

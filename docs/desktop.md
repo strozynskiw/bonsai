@@ -158,7 +158,13 @@ A request from the open chat appears in one card above the message box.
 Several requests show as a list under it, and answered ones stay listed, so
 the buttons don't move. For 0.4 seconds after the card changes, mouse clicks
 and taps on its buttons are ignored, so a late one can't answer the next
-request. Keyboard and screen reader presses always count.
+request. Keyboard and screen reader presses always count. File requests show
+the change as a colored diff, and the call that is held up reads
+**Waiting for you** in the chat.
+
+A message that is only an unknown `/command` is held back with a suggestion.
+Press **Send** again to send it as text. This also covers the **New chat** box,
+where commands do not run yet.
 
 The **Context** meter at the top of the chat shows how full the model's
 context window is. Select it to see what takes the space. When the chat is

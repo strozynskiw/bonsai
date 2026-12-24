@@ -31,6 +31,7 @@ mod reducer;
 mod runtime_events;
 mod state_groups;
 mod tool_activity;
+pub(in crate::tui) use tool_activity::tool_waits_for_permission_command;
 mod transcript_selection;
 pub use crate::tui::transcript::{
     ExecutionGroup, InlineToolSelection, ItemSelection, SelectionKind, ToolActivity, ToolStatus,

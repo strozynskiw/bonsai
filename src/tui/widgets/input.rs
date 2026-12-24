@@ -470,12 +470,17 @@ pub(crate) fn body_content_width(area: Rect) -> u16 {
 /// page keys over it page the draft rather than the transcript. Counts rows
 /// against the chip-expanded display text, like the renderer.
 pub(crate) fn composer_overflows(app: &AppState, area: Rect) -> bool {
+    draft_rows(app, area) > body_visible_rows(area) as usize
+}
+
+/// Visual rows the whole draft takes at the width of `area`.
+pub(crate) fn draft_rows(app: &AppState, area: Rect) -> usize {
     let display = app.composer.display();
     composer_visual_row_count(
         &display.text,
         display.to_display(app.composer.cursor),
         body_content_width(area) as usize,
-    ) > body_visible_rows(area) as usize
+    )
 }
 
 fn push_sep(spans: &mut Vec<Span<'static>>, sep: &'static str) {
@@ -658,12 +663,16 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
             view::UNAUTHORIZED_MODEL_LABEL,
             theme::body(theme::palette().todo),
         ));
-        push_sep(left, " · ");
     }
-    left.push(Span::styled(
-        crate::tui::pickers::short_model_label(&app.model).to_string(),
-        theme::composer_meta().add_modifier(Modifier::BOLD),
-    ));
+    if !app.model.is_empty() {
+        if app.active_provider_needs_authorization() {
+            push_sep(left, " · ");
+        }
+        left.push(Span::styled(
+            crate::tui::pickers::short_model_label(&app.model).to_string(),
+            theme::composer_meta().add_modifier(Modifier::BOLD),
+        ));
+    }
     if app.resources.mcp_loading > 0 {
         left.push(view::mcp_loading_span(app));
     }
@@ -1860,5 +1869,14 @@ mod tests {
         // Outer width 60 → 56 inside the padded block → 53 after the prompt.
         assert_eq!(body_content_width(area(60, 10)), 53);
         assert_eq!(body_content_width(area(0, 10)), 1, "saturates to 1");
+    }
+
+    #[test]
+    fn unauthorized_status_without_a_model_has_no_empty_segment() {
+        let mut app = crate::tui::test_utils::input_app_with_provider_choices("");
+        app.model.clear();
+        let line = meta_line(&app, 110).to_string();
+        assert!(line.contains(view::UNAUTHORIZED_MODEL_LABEL), "{line}");
+        assert!(!line.contains("·  ·"), "{line}");
     }
 }

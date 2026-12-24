@@ -3,7 +3,8 @@
 Complete reference for the `/command` surface. **Headless** marks whether
 the command also works in `bonsai -p "/command"`; TUI-only commands print an
 explanatory message there. Typing `/` in the composer opens the command
-completion popup; `Tab` completes names and arguments.
+completion popup; `Tab` completes names and arguments. A mistyped command
+is not sent to the model in the TUI; the error names the closest match.
 
 ## Help and reports
 
@@ -13,7 +14,7 @@ completion popup; `Tab` completes names and arguments.
 | `/keys` | — | keyboard-shortcut popup | yes |
 | `/ctx` | — | context-window breakdown (see [Context](context.md#ctx)) | yes |
 | `/episodes` | — | inspect task history and outcomes, press **r** on an archive to draft a recall request | no |
-| `/perf` (alias `/cost`) | — | session performance/usage report | yes |
+| `/perf`, `/cost` | — | session performance and usage report; `/cost` puts usage and cost first | yes |
 | `/usage` | — | cross-project usage dashboard (6 tabs + heatmap) | no |
 | `/doctor` | `[json] [online]` | runtime diagnostics ([Troubleshooting](troubleshooting.md)) | yes |
 | `/bug` | `<description>` | build a local, user-reviewed support bundle | yes |

@@ -21,6 +21,12 @@ pub(super) fn render_theme_picker(f: &mut Frame, area: Rect, cursor: usize) {
         let themes = theme::theme_overview();
         let cursor = cursor.min(themes.len().saturating_sub(1));
         let current = theme::current_theme_index();
+        let name_width = column_width(
+            &themes,
+            "",
+            body_area.width.saturating_sub(23) as usize,
+            |theme| theme.name.to_string(),
+        );
         let rows = themes
             .iter()
             .enumerate()
@@ -30,7 +36,12 @@ pub(super) fn render_theme_picker(f: &mut Frame, area: Rect, cursor: usize) {
                 if idx == current {
                     detail.push_str(" · current");
                 }
-                row_line(idx == cursor, option.name.to_string(), Some(detail), true)
+                row_line(
+                    idx == cursor,
+                    pad_ascii(option.name, name_width),
+                    Some(detail),
+                    true,
+                )
             })
             .collect::<Vec<_>>();
         let heights = rows

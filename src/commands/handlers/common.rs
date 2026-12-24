@@ -137,9 +137,14 @@ pub(in crate::commands) fn fallback<'a>(context: SharedCommandContext<'a>) -> Co
                         .push(unsupported_tui_feature(headless_message));
                 }
             }
-            _ => outcome
-                .messages
-                .push(error(format!("Unknown command: {command}"))),
+            _ => {
+                let hint = crate::commands::metadata::closest_command(command)
+                    .map(|name| format!(". Did you mean {name}?"))
+                    .unwrap_or_default();
+                outcome
+                    .messages
+                    .push(error(format!("Unknown command: {command}{hint}")));
+            }
         }
         Ok(outcome)
     })

@@ -34,9 +34,14 @@ pub(in crate::commands) fn ctx<'a>(context: SharedCommandContext<'a>) -> Command
 
 pub(in crate::commands) fn perf<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let SharedCommandContext { agent, .. } = context;
+        let SharedCommandContext { agent, parsed, .. } = context;
         let mut outcome = CommandOutcome::default();
-        outcome.messages.push(status(agent.perf_report_text()));
+        let report = if parsed.parts.first() == Some(&"/cost") {
+            agent.cost_report_text()
+        } else {
+            agent.perf_report_text()
+        };
+        outcome.messages.push(status(report));
         Ok(outcome)
     })
 }

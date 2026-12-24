@@ -71,6 +71,8 @@ pub(crate) struct PreparedSelection {
     candidate: SessionStore,
     runtime: PreparedProvider,
     pub(crate) warnings: Vec<String>,
+    /// Set when the new window is smaller. Only a conversation can outgrow it.
+    pub(crate) context_warning: Option<String>,
 }
 
 impl std::fmt::Debug for PreparedSelection {
@@ -109,14 +111,12 @@ impl PreparedSelection {
             ));
         }
         let old_window = context_window_for_current_model_with_catalog(registry, current, catalog);
-        warnings.extend(context_window_downgrade_warning(
-            old_window as usize,
-            runtime.window,
-        ));
+        let context_warning = context_window_downgrade_warning(old_window as usize, runtime.window);
         Ok(Self {
             candidate,
             runtime,
             warnings,
+            context_warning,
         })
     }
 
@@ -290,6 +290,9 @@ impl<'a> ModelCommand<'a> {
         outcome
             .messages
             .extend(prepared.warnings.drain(..).map(status));
+        outcome
+            .messages
+            .extend(prepared.context_warning.take().map(status));
         Ok((outcome, Some(prepared)))
     }
 }

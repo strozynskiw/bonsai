@@ -239,7 +239,7 @@ export function createWorkspace({ state, dom, $ }) {
   const confirmInPage = createConfirmation(dom, $);
   const chat = createConsole({
     state, dom, $, schedule, renderWorkspace: render, setConn, panels, mission, MAC,
-    refreshSessions, confirmInPage, reconnect, pickModel: () => pickModel(false), openReview: (...args) => views.openReview(...args),
+    refreshSessions, confirmInPage, reconnect, pickModel: () => pickModel(false), openReview: (...args) => views.openReview(...args), commands,
   });
   const { select, refreshModels, refreshAutonomy } = chat;
   const { landWorktree, commitWorktree } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });

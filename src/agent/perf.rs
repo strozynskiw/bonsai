@@ -408,6 +408,11 @@ impl Agent {
             })
     }
 
+    /// The `/perf` report with session usage and cost first.
+    pub(crate) fn cost_report_text(&self) -> String {
+        usage_first(&self.perf_report_text())
+    }
+
     pub(crate) fn perf_report_text(&self) -> String {
         let mut report = format_perf_report(
             self.caches.last_perf_report.as_ref(),
@@ -476,6 +481,16 @@ fn delegation_width_summary(turns: &[UsageTurn]) -> Option<(usize, usize, usize,
     Some((widths.len(), median, singles, maximum))
 }
 
+const USAGE_HEADING: &str = "Usage: session";
+
+/// Moves everything from the usage heading on to the front.
+fn usage_first(report: &str) -> String {
+    match report.split_once(&format!("\n\n{USAGE_HEADING}\n")) {
+        Some((performance, usage)) => format!("{USAGE_HEADING}\n{usage}\n\n{performance}"),
+        None => report.to_owned(),
+    }
+}
+
 fn format_perf_report(report: Option<&PerfReport>, context: &ContextReport) -> String {
     let mut lines = Vec::with_capacity(14);
     if let Some(report) = report {
@@ -513,7 +528,7 @@ fn format_perf_report(report: Option<&PerfReport>, context: &ContextReport) -> S
         );
     }
     lines.push(String::new());
-    lines.push("Usage: session".to_string());
+    lines.push(USAGE_HEADING.to_string());
     lines.extend(
         crate::context_view::telemetry::CostTelemetry::from_report(context).usage_lines(context),
     );
@@ -789,5 +804,15 @@ mod tests {
         assert!(text.contains("estimator        tiktoken | high confidence"));
         assert!(text.contains("cache prefix     18,900 tok cacheable | 23,280 tok volatile"));
         assert!(text.contains("Usage: session"));
+    }
+
+    #[test]
+    fn cost_report_leads_with_usage_and_keeps_everything() {
+        let report = "Performance: last model call\n- a\n\nUsage: session\n- cost: $1";
+        assert_eq!(
+            super::usage_first(report),
+            "Usage: session\n- cost: $1\n\nPerformance: last model call\n- a"
+        );
+        assert_eq!(super::usage_first("No calls yet"), "No calls yet");
     }
 }

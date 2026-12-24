@@ -8,6 +8,7 @@
 
 import { axis, track } from './run-timeline.js';
 import { button, leaveGuard } from './dom.js';
+import { strayCommand } from './palette.js';
 import { resizeMessageInput } from './chat.js';
 import { effortLabel, isOffered } from './models.js';
 import { el, formatCost, sessionMeta, sessionTitle, verificationSummary } from './view.js';
@@ -414,10 +415,17 @@ export class MissionView {
       if (!this.edited.has('model')) this.selection = values.model;
       this.setModels(models);
     };
+    let heldCommand = null;
     const submit = async () => {
       const value = text.value.trim();
       if (value && this.models?.groups.length === 0) return model.click();
       if (!value || start.disabled || !autonomy.value) return;
+      const stray = heldCommand === value ? null : strayCommand(value, null);
+      heldCommand = stray && value;
+      if (stray) {
+        error.textContent = stray;
+        return;
+      }
       start.disabled = true;
       this.starting = true;
       error.textContent = '';

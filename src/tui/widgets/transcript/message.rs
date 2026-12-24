@@ -20,7 +20,21 @@ pub(super) fn render_transcript_item(
     let card = |title: &str, text: &str, accent: Color, bg: Color| {
         standard_card(title, text, accent, bg, width, options)
     };
-    let user = |title: &str, text: &str| card(title, text, palette.user, palette.user_block);
+    let user = |title: &str, text: &str| {
+        render_block_lines(
+            title,
+            user_text_lines(text, width.saturating_sub(4).max(8)),
+            BlockStyle {
+                accent: palette.user,
+                body_style: theme::block(palette.user, palette.user_block),
+                block_bg: palette.user_block,
+            },
+            width,
+            options.selected,
+            true,
+            options.focused,
+        )
+    };
     match item {
         TranscriptItem::FollowUpMessage(message) => user(
             &format!("❯ you · {}", follow_up_label(message)),
@@ -146,6 +160,46 @@ fn standard_card(
         options.focused,
     )
 }
+
+/// What the user typed, line for line. Markdown would join the lines of a
+/// pasted log or snippet and drop their indentation. Closed code fences still
+/// render as code.
+fn user_text_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+    let source: Vec<&str> = text.lines().collect();
+    let mut lines = Vec::with_capacity(source.len());
+    let mut index = 0;
+    while index < source.len() {
+        if let Some(length) = closed_fence_length(&source[index..]) {
+            let block = source[index..index + length].join("\n");
+            lines.extend(render_markdown(&block, width));
+            index += length;
+        } else {
+            lines.push(Line::from(Span::styled(
+                source[index].to_owned(),
+                super::markdown::md(theme::palette().text),
+            )));
+            index += 1;
+        }
+    }
+    lines
+}
+
+/// Lines in the fenced block that starts `lines`, when it is also closed.
+fn closed_fence_length(lines: &[&str]) -> Option<usize> {
+    let opening = lines.first()?.trim_start();
+    let marker = opening.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let length = opening.chars().take_while(|c| *c == marker).count();
+    // Backticks later on the line make it an inline code span.
+    if length < 3 || (marker == '`' && opening[length..].contains('`')) {
+        return None;
+    }
+    let closing = lines.iter().skip(1).position(|line| {
+        let line = line.trim();
+        line.len() >= length && line.chars().all(|c| c == marker)
+    })?;
+    Some(closing + 2)
+}
+
 fn follow_up_label(message: &crate::protocol::FollowUpMessage) -> &'static str {
     let state = message.state;
     if message.recovery == Some(crate::protocol::FollowUpRecovery::Resent) {
@@ -339,21 +393,21 @@ fn render_linear_transcript_item(
 ) -> Vec<Line<'static>> {
     match item {
         TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
-            linear_block("You", text, width, options)
+            linear_user_block("You", text, width, options)
         }
-        TranscriptItem::UserImageMessage { text, images } => linear_block(
+        TranscriptItem::UserImageMessage { text, images } => linear_user_block(
             "You",
             &crate::protocol::image_message_text(text, images),
             width,
             options,
         ),
-        TranscriptItem::FollowUpMessage(message) => linear_block(
+        TranscriptItem::FollowUpMessage(message) => linear_user_block(
             &format!("You · {}", follow_up_label(message)),
             &crate::protocol::image_message_text(&message.text, &message.images),
             width,
             options,
         ),
-        TranscriptItem::QueuedUserMessage { text, delivery, .. } => linear_block(
+        TranscriptItem::QueuedUserMessage { text, delivery, .. } => linear_user_block(
             match delivery {
                 crate::tui::app::FollowUpDelivery::Steer => "Steering message",
                 crate::tui::app::FollowUpDelivery::Queue => "Queued message",
@@ -489,6 +543,15 @@ fn linear_block(
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
     linear_block_lines(label, render_markdown(body, width), width, options)
+}
+
+fn linear_user_block(
+    label: &str,
+    text: &str,
+    width: usize,
+    options: TranscriptRenderOptions<'_>,
+) -> Vec<Line<'static>> {
+    linear_block_lines(label, user_text_lines(text, width), width, options)
 }
 
 fn linear_block_lines(
@@ -769,7 +832,7 @@ pub(super) fn render_queued_user_message(
         card_line(&title, inner_width, title_style, body_bg, accent, focused),
     ];
 
-    let body_lines = render_markdown(body, inner_width);
+    let body_lines = user_text_lines(body, inner_width);
     lines.extend(render_block_lines(
         "",
         body_lines,

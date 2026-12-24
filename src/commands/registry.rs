@@ -302,7 +302,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/cost",
-        description: "Alias of /perf: performance and usage",
+        description: "Show cost and usage, then performance",
         usage_hint: None,
         surface: both(),
         submit: None,
@@ -650,7 +650,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         description: "Switch runtime posture (autonomy, sandbox)",
         usage_hint: None,
         surface: tui_only(
-            "/mode is a TUI picker — type /mode inside the bonsai TUI to switch runtime posture.",
+            "/mode opens a picker in the TUI and takes no arguments. To set a level directly, use /autonomy <level>.",
         ),
         submit: None,
         idle: &[IdleRoute {

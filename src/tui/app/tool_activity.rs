@@ -477,7 +477,11 @@ fn merge_authorization_output(existing: Option<&str>, incoming: &str) -> String 
     }
 }
 
-fn tool_waits_for_permission_command(activity: &ToolActivity, command: &str) -> bool {
+/// Whether this running call is the one held up by a prompt for `command`.
+pub(in crate::tui) fn tool_waits_for_permission_command(
+    activity: &ToolActivity,
+    command: &str,
+) -> bool {
     if !matches!(activity.status, ToolStatus::Running) {
         return false;
     }
@@ -491,6 +495,7 @@ fn tool_waits_for_permission_command(activity: &ToolActivity, command: &str) -> 
         "bash" => "command",
         "webfetch" => "url",
         "websearch" => return true,
+        "write" | "edit" | "apply_patch" => "path",
         _ => return false,
     };
     let Ok(serde_json::Value::Object(map)) =
@@ -498,7 +503,25 @@ fn tool_waits_for_permission_command(activity: &ToolActivity, command: &str) -> 
     else {
         return false;
     };
+    if arg_key == "path" {
+        return file_prompt_names(command, &activity.name, map.get(arg_key));
+    }
     map.get(arg_key).and_then(serde_json::Value::as_str) == Some(command)
+}
+
+/// File prompts read `edit: src/a.rs [workspace-write]`, then the diff. The
+/// path separates parallel edits, which wait one at a time.
+fn file_prompt_names(command: &str, tool: &str, path: Option<&serde_json::Value>) -> bool {
+    let subject = command.lines().next().unwrap_or_default();
+    let Some(target) = subject
+        .strip_prefix(tool)
+        .and_then(|rest| rest.strip_prefix(": "))
+    else {
+        return false;
+    };
+    path.and_then(serde_json::Value::as_str)
+        .and_then(|path| std::path::Path::new(path).file_name()?.to_str())
+        .is_none_or(|name| target.contains(name))
 }
 
 #[cfg(test)]
