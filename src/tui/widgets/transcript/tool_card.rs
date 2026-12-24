@@ -2,7 +2,7 @@ use super::common::*;
 use super::*;
 use crate::tui::widgets::{
     command,
-    text::{FileLabels, ReadTarget, excerpt},
+    text::{FileLabels, ReadTarget, SearchTarget, excerpt},
 };
 
 #[path = "group_semantics.rs"]
@@ -534,6 +534,13 @@ fn tool_activity_summary_spans(
             target.label(Some(labels), budget),
             theme::body(theme::palette().path),
         ));
+    } else if let Some(search) = SearchTarget::from_tool(activity) {
+        let room = budget - search.scope.width().min(budget / 2);
+        let query = excerpt(&search.query, 0, room);
+        let scope = excerpt(&search.scope, 0, budget.saturating_sub(query.width()));
+        arg_spans.push(Span::raw(" "));
+        arg_spans.push(Span::styled(query, theme::body(theme::palette().user)));
+        arg_spans.push(Span::styled(scope, theme::body(theme::palette().path)));
     } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
         arg_spans.push(Span::raw(" ".to_string()));
         let text = if matches!(key.as_str(), "file_path" | "path") {

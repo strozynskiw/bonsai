@@ -192,6 +192,10 @@ reports, errors, and blue peer-message cards.
 - **Execution groups** fold successful read-only inspections. Enter expands
   a group, arrow keys select a call, and Enter opens its details. Edits,
   running calls and failures stay visible in Classic Bonsai.
+  Grep and Glob show the search pattern and directory. Grep includes
+  file filters such as `!**/tests/**`. Find (`F7`) searches these fields
+  even when the query returned no matches. The Results tab groups matches
+  by file and marks external data as untrusted. Raw keeps the full warning.
   File reads show the requested lines (`L7–9`, or `L7+` for an open-ended
   request) or symbol beside the path. Work (`F9`) keeps that information
   beside failed reads. Find (`F7`) searches those labels and accepts exact

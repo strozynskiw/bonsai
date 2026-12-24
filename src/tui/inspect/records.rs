@@ -429,16 +429,29 @@ impl Catalog {
                         catalog.docs.len(),
                         Origin::Command(tool.id.clone(), tool.started_at),
                     );
+                    let (body, summary) = match crate::tui::widgets::command::grep_result(tool) {
+                        Some(matches) => (
+                            crate::tui::widgets::command::clean_output(matches),
+                            "Untrusted search results",
+                        ),
+                        None => (
+                            crate::tui::widgets::command::retained_result(tool),
+                            status.as_str(),
+                        ),
+                    };
                     let mut doc = Document::text(
                         kind,
                         source
                             .as_ref()
                             .map_or(tool.name.as_str(), |read| &read.path),
-                        &crate::tui::widgets::command::retained_result(tool),
-                        &status,
+                        &body,
+                        summary,
                     );
                     if let Some(read) = source {
                         doc.compact = Some(read.scope);
+                    }
+                    if let Some(search) = crate::tui::widgets::text::SearchTarget::from_tool(tool) {
+                        doc.title = format!("{} {}{}", tool.name, search.query, search.scope);
                     }
                     if tool.name == "bash"
                         && let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool.arguments)

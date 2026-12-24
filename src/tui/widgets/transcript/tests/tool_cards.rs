@@ -103,6 +103,38 @@ fn diff_tool_activity_renders_comparison_view() {
 }
 
 #[test]
+fn compact_search_shows_query_and_filters_without_leaking_other_arguments() {
+    let now = std::time::Instant::now();
+    for (name, pattern, expected) in [
+        (
+            "grep",
+            "can_write",
+            r#"grep "can_write" in src · !**/tests/** · rust"#,
+        ),
+        ("glob", "**/*.rs", r#"glob "**/*.rs" in src"#),
+    ] {
+        let mut tool = ToolActivity::new(
+            "search".into(),
+            name.into(),
+            serde_json::json!({"path":"src","pattern":pattern,"glob":"!**/tests/**",
+                "type":"rust","extra":"unrelated"})
+            .to_string(),
+            now,
+        );
+        tool.status = ToolStatus::Succeeded;
+        tool.finished_at = Some(now);
+        let text = rendered_text(transcript_lines_for_activity(&tool, 84)).join("\n");
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("unrelated"));
+        tool.arguments =
+            serde_json::json!({"path":"src","pattern":"权限🌳".repeat(32)}).to_string();
+        let lines = transcript_lines_for_activity(&tool, 36);
+        assert!(lines.iter().all(|row| row.width() <= 36));
+        assert!(lines.iter().any(|row| row.to_string().contains("in src")));
+    }
+}
+
+#[test]
 fn long_read_path_keeps_the_filename_on_one_card_row() {
     let activity = ToolActivity {
         id: "tool-1".to_string(),

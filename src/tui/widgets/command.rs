@@ -38,6 +38,31 @@ pub(crate) fn command(activity: &ToolActivity) -> Option<String> {
     Some(clean(args.get("command")?.as_str()?))
 }
 
+/// Only project native, successful searches. Do not infer provenance from
+/// user-controlled output or discard a newer notice attached to the preview.
+pub(crate) fn grep_result(activity: &ToolActivity) -> Option<&str> {
+    use crate::protocol::{ContextProvenance, ToolResultContent};
+    if activity.name != "grep" || activity.status != crate::tui::app::ToolStatus::Succeeded {
+        return None;
+    }
+    let report = activity.tool_result.as_deref()?;
+    let ToolResultContent::Context {
+        provenance: ContextProvenance::Untrusted { source },
+        content,
+    } = &report.content
+    else {
+        return None;
+    };
+    if !report.status.is_success()
+        || report.denied_request_id.is_some()
+        || !source.starts_with("grep pattern=")
+        || activity.result.as_deref()? != report.preview
+    {
+        return None;
+    }
+    crate::tool::untrusted_body_for_display(content)
+}
+
 /// Tool rows use a short preview. Readers and Find can use the retained
 /// command body, including diagnostics and capture limits, without opening
 /// spool files. Keep permission records attached to the original preview.
@@ -165,6 +190,41 @@ mod tests {
             clean_output("ok\t界\t2\r\n\u{1b}[32mabcd\u{1b}[0m\t\t3\n10%\r90%\rdone"),
             "ok      界      2\nabcd            3\n10%\n90%\ndone"
         );
+    }
+
+    #[test]
+    fn search_projection_requires_matching_success_and_preserves_raw_output() {
+        use crate::protocol::{ToolExecutionStatus, ToolResultContent};
+        use crate::tui::app::ToolStatus;
+        let mut tool = ToolActivity::new(
+            "call".into(),
+            "grep".into(),
+            "{}".into(),
+            std::time::Instant::now(),
+        );
+        let body = "file.rs:1:needle\n[authorization] file contents";
+        let result = crate::tool::ToolOutput::untrusted_context("grep pattern=needle", body);
+        let mut report = result.transcript_result("preview".into(), ToolExecutionStatus::Succeeded);
+        tool.status = ToolStatus::Succeeded;
+        tool.result = Some(report.preview.clone());
+        tool.tool_result = Some(Box::new(report.clone()));
+        assert_eq!(grep_result(&tool), Some(body));
+        assert_eq!(retained_result(&tool), "preview");
+        tool.status = ToolStatus::Failed;
+        assert!(grep_result(&tool).is_none());
+        tool.status = ToolStatus::Succeeded;
+        tool.result = Some("new notice".into());
+        assert!(grep_result(&tool).is_none());
+        tool.result = Some(report.preview.clone());
+        report.denied_request_id = Some(42);
+        tool.tool_result = Some(Box::new(report.clone()));
+        assert!(grep_result(&tool).is_none());
+        report.denied_request_id = None;
+        if let ToolResultContent::Context { content, .. } = &mut report.content {
+            content.pop();
+        }
+        tool.tool_result = Some(Box::new(report));
+        assert!(grep_result(&tool).is_none());
     }
 
     #[test]

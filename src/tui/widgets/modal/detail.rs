@@ -670,6 +670,21 @@ pub(super) fn tool_detail_lines(
     body_width: usize,
     root: &std::path::Path,
 ) -> Vec<Line<'static>> {
+    if let Some(body) = command::grep_result(activity) {
+        let mut lines = vec![section_header("Untrusted search results")];
+        if let Some(search) = crate::tui::widgets::text::SearchTarget::from_tool(activity) {
+            lines.push(Line::styled(
+                format!("{}{}", search.query, search.scope),
+                theme::muted(),
+            ));
+        }
+        lines.extend(command::results(
+            "grep",
+            &command::clean_output(body),
+            usize::MAX,
+        ));
+        return lines;
+    }
     let result_body = activity
         .result
         .as_deref()

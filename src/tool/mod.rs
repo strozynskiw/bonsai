@@ -557,6 +557,20 @@ pub(crate) fn is_untrusted_frame(text: &str) -> bool {
     text.starts_with(UNTRUSTED_OPEN) && text.ends_with(UNTRUSTED_CLOSE)
 }
 
+/// Readers can replace a complete frame with a shorter warning. A partial
+/// frame or an unfamiliar explanation must remain visible as received.
+pub(crate) fn untrusted_body_for_display(text: &str) -> Option<&str> {
+    let (opening, rest) = text.split_once('\n')?;
+    opening
+        .strip_prefix(UNTRUSTED_OPEN)?
+        .strip_prefix(" source=\"")?
+        .strip_suffix("\">>>")?;
+    rest.strip_prefix(UNTRUSTED_EXPLANATION)?
+        .strip_prefix('\n')?
+        .strip_suffix(UNTRUSTED_CLOSE)?
+        .strip_suffix('\n')
+}
+
 /// Keep delimiters and provenance intact, shortening only the generated warning.
 pub(crate) fn compact_untrusted_frame(text: &str) -> Option<String> {
     let (opening, rest) = text.split_once('\n')?;

@@ -15,6 +15,39 @@ pub(crate) fn project_path<'a>(path: &'a str, root: &std::path::Path) -> &'a str
         .unwrap_or(path)
 }
 
+/// Retain the query even when several searches use the same directory.
+/// Only display known search fields, never the entire argument payload.
+pub(crate) struct SearchTarget {
+    pub query: String,
+    pub scope: String,
+}
+
+impl SearchTarget {
+    pub(crate) fn from_tool(tool: &crate::tui::app::ToolActivity) -> Option<Self> {
+        if !matches!(tool.name.as_str(), "grep" | "glob") {
+            return None;
+        }
+        let args: serde_json::Value = serde_json::from_str(&tool.arguments).ok()?;
+        let clean = |s: &str| crate::redact::redact(s).replace(char::is_control, " ");
+        let query = serde_json::Value::String(clean(args["pattern"].as_str()?)).to_string();
+        let mut scope = String::new();
+        if let Some(path) = args["path"].as_str().filter(|s| !s.is_empty() && *s != ".") {
+            scope.push_str(" in ");
+            scope.push_str(&clean(path));
+        }
+        if tool.name == "grep" {
+            let glob = args.get("glob").or_else(|| args.get("include"));
+            for value in [glob, args.get("type")].into_iter().flatten() {
+                if let Some(filter) = value.as_str().filter(|s| !s.is_empty()) {
+                    scope.push_str(" · ");
+                    scope.push_str(&clean(filter));
+                }
+            }
+        }
+        Some(Self { query, scope })
+    }
+}
+
 /// Requested source, independent of how much output the tool actually returned.
 pub(crate) struct ReadTarget {
     pub tool: FileRead,

@@ -992,6 +992,64 @@ fn find_shows_requested_ranges_and_does_not_renumber_source_lines() {
 }
 
 #[test]
+fn find_shows_grep_matches_without_indexing_the_generated_warning() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let mut tool = ToolActivity::new(
+        "call".into(),
+        "grep".into(),
+        r#"{"pattern":"needle"}"#.into(),
+        std::time::Instant::now(),
+    );
+    let result =
+        crate::tool::ToolOutput::untrusted_context("grep pattern=needle", "src/a.rs:5:needle");
+    let report = result.transcript_result(
+        "short".into(),
+        crate::protocol::ToolExecutionStatus::Succeeded,
+    );
+    tool.status = ToolStatus::Succeeded;
+    tool.result = Some(report.preview.clone());
+    tool.tool_result = Some(Box::new(report));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "needle");
+    assert_eq!(inspection(&app).page.matches.len(), 1);
+    key(&mut app, KeyCode::Enter);
+    let body = screen(&app, 62, 18);
+    assert!(body.contains("Untrusted search results"), "{body}");
+    assert!(body.contains("src/a.rs:5:needle"), "{body}");
+    assert!(!body.contains("<<<"), "{body}");
+}
+
+#[test]
+fn find_searches_the_request_when_grep_returned_no_matches() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    for (id, filter) in [("prod", "!**/tests/**"), ("test", "**/tests/**")] {
+        let mut tool = ToolActivity::new(
+            id.into(),
+            "grep".into(),
+            serde_json::json!({"path":"src","pattern":"can_write","glob":filter}).to_string(),
+            std::time::Instant::now(),
+        );
+        tool.status = ToolStatus::Succeeded;
+        tool.result = Some("No matches found".into());
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "can_write");
+    assert_eq!(inspection(&app).page.matches.len(), 2);
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_filter(&mut app, "!**/tests/**");
+    assert_eq!(inspection(&app).page.matches.len(), 1);
+    let list = screen(&app, 62, 18);
+    assert!(
+        list.contains(r#"grep "can_write" in src · !**/tests/**"#),
+        "{list}"
+    );
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 62, 18).contains("No matches found"));
+}
+
+#[test]
 fn find_distinguishes_identical_read_results_and_searches_hidden_folders() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     for folder in ["client", "server"] {
