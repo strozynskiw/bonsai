@@ -201,6 +201,7 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
 /// A command with its line structure made explicit: unquoted line breaks
 /// become `;`, while comments, line continuations and here-document bodies are
 /// taken out. Without this a second line would pass as arguments of the first.
+/// The brackets of a `( … )` or `{ …; }` group only separate commands too.
 #[derive(Debug, Default)]
 struct Script {
     text: String,
@@ -229,6 +230,8 @@ impl Script {
         let (mut single, mut double) = (false, false);
         // No command has started since the last separator.
         let mut after_separator = true;
+        // Open unquoted parentheses, and whether each one groups commands.
+        let mut groups: Vec<bool> = Vec::new();
         let mut index = 0;
         while let Some(&ch) = chars.get(index) {
             let next = chars.get(index + 1).copied();
@@ -267,6 +270,30 @@ impl Script {
                     }
                     continue;
                 }
+                '(' if !quoted => {
+                    let group = after_separator && next != Some('(');
+                    groups.push(group);
+                    if group {
+                        script.text.push(' ');
+                        index += 1;
+                        continue;
+                    }
+                }
+                ')' if !quoted && groups.pop() == Some(true) => {
+                    script.text.push(if after_separator { ' ' } else { ';' });
+                    after_separator = true;
+                    index += 1;
+                    continue;
+                }
+                '{' | '}'
+                    if !quoted
+                        && after_separator
+                        && next.is_none_or(|ch| ch.is_whitespace() || ch == ';') =>
+                {
+                    script.text.push(' ');
+                    index += 1;
+                    continue;
+                }
                 '\n' if !quoted => {
                     script.text.push(if after_separator { ' ' } else { ';' });
                     after_separator = true;
@@ -286,8 +313,9 @@ impl Script {
             }
             index += 1;
         }
-        // A document without its closing line may hide ordinary commands.
-        script.opaque |= !pending.is_empty();
+        // A document without its closing line may hide ordinary commands, and
+        // an open group is not the whole command.
+        script.opaque |= !pending.is_empty() || groups.contains(&true);
         script
     }
 

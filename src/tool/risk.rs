@@ -2907,6 +2907,32 @@ mod tests {
     }
 
     #[test]
+    fn grouped_commands_take_the_tier_of_what_they_run() {
+        let tier = |command: &str| classify_bash(&analyze_command(command));
+        for command in [
+            "(cd web && ls)",
+            "(cd web && ls) && git status",
+            "{ git status; ls src; }",
+            "ls; (cd web; (cd src; ls))",
+        ] {
+            assert_eq!(tier(command), RiskTier::ReadOnly, "{command}");
+        }
+        for command in [
+            "(cd web && rm -rf src)",
+            "(ls; (rm -rf src))",
+            "{ ls; rm -rf src; }",
+            "ls && (git reset --hard)",
+            "(ls) ; rm -rf src",
+            "f() { rm -rf src; }; f",
+            "ls $( (rm -rf src) )",
+            "(ls) > /etc/hosts",
+            "(ls",
+        ] {
+            assert_eq!(tier(command), RiskTier::Destructive, "{command}");
+        }
+    }
+
+    #[test]
     fn every_line_of_a_script_is_classified() {
         for (command, expected) in [
             // Each of these used to pass as a read-only first line.

@@ -29,7 +29,8 @@ How classification works:
   hide behind a safe leading command.
 - **Every line counts.** Unquoted line breaks separate commands. Comments and
   here-document text run nothing, except substitutions in an unquoted
-  here-document. `if`, `for`, `while` and `[ … ]` take the tier of the
+  here-document. `( … )` and `{ …; }` groups take the tier of the commands
+  inside them. `if`, `for`, `while` and `[ … ]` take the tier of the
   commands inside them.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
