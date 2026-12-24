@@ -1865,14 +1865,6 @@ pub(in crate::tui) fn switch_model_selection(
     // Captured before the spawn: the picker choice is recorded against the
     // mode that was active when the user made it.
     let active_mode = app.persona.active_persona.builtin();
-    let has_conversation = app.transcript.iter().any(|item| {
-        matches!(
-            item,
-            TranscriptItem::AssistantMessage { .. }
-                | TranscriptItem::ToolActivity(_)
-                | TranscriptItem::ExecutionGroup(_)
-        )
-    });
     tracing::info!(
         provider = %selection.provider_id,
         connection = %selection.connection_id,
@@ -1894,10 +1886,8 @@ pub(in crate::tui) fn switch_model_selection(
                 reasoning,
                 active_mode,
             )?;
-            let context_warning = prepared.context_warning.take();
             let messages = std::mem::take(&mut prepared.warnings)
                 .into_iter()
-                .chain(context_warning.filter(|_| has_conversation))
                 .map(|text| CommandOutputEvent {
                     kind: CommandOutputKind::Status,
                     text,

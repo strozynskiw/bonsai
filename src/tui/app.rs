@@ -2480,6 +2480,37 @@ mod tests {
     }
 
     #[test]
+    fn smaller_context_window_is_reported_only_once_there_is_a_chat() {
+        let switch = || {
+            AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+                CommandEvent::Finished(Box::new(CommandOutcomeEvent::Applied {
+                    generation: None,
+                    clear_transcript: false,
+                    messages: crate::commands::model_switch::context_window_downgrade_warning(
+                        1_000_000, 120_000,
+                    )
+                    .into_iter()
+                    .map(|text| crate::tui::event::CommandOutputEvent {
+                        kind: CommandOutputKind::Status,
+                        text,
+                    })
+                    .collect(),
+                    provider: None,
+                    context_report: None,
+                    quit: false,
+                    open_modal: None,
+                })),
+            )))
+        };
+        let mut app = app();
+        app.reduce(switch());
+        assert!(app.transcript.is_empty(), "the welcome screen stays");
+        app.push_transcript_item(TranscriptItem::UserMessage { text: "hi".into() });
+        app.reduce(switch());
+        assert_eq!(app.transcript.len(), 2, "a running chat is warned");
+    }
+
+    #[test]
     fn command_finished_stores_context_report() {
         let mut app = app();
         let report = context_report(84);

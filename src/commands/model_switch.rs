@@ -71,8 +71,6 @@ pub(crate) struct PreparedSelection {
     candidate: SessionStore,
     runtime: PreparedProvider,
     pub(crate) warnings: Vec<String>,
-    /// Set when the new window is smaller. Only a conversation can outgrow it.
-    pub(crate) context_warning: Option<String>,
 }
 
 impl std::fmt::Debug for PreparedSelection {
@@ -111,12 +109,14 @@ impl PreparedSelection {
             ));
         }
         let old_window = context_window_for_current_model_with_catalog(registry, current, catalog);
-        let context_warning = context_window_downgrade_warning(old_window as usize, runtime.window);
+        warnings.extend(context_window_downgrade_warning(
+            old_window as usize,
+            runtime.window,
+        ));
         Ok(Self {
             candidate,
             runtime,
             warnings,
-            context_warning,
         })
     }
 
@@ -178,13 +178,17 @@ pub(crate) fn desired_persona_model_input(
     }
 }
 
+/// How the notice starts; a chat without messages has nothing to compact and
+/// leaves it out.
+pub(crate) const CONTEXT_WINDOW_REDUCED: &str = "Context window reduced from ";
+
 pub(crate) fn context_window_downgrade_warning(
     old_tokens: usize,
     new_tokens: usize,
 ) -> Option<String> {
     (new_tokens < old_tokens).then(|| {
         format!(
-            "Context window reduced from {} to {} tokens; compact if the current conversation no longer fits.",
+            "{CONTEXT_WINDOW_REDUCED}{} to {} tokens; compact if the current conversation no longer fits.",
             crate::util::format::format_tokens_k(old_tokens),
             crate::util::format::format_tokens_k(new_tokens)
         )
@@ -290,9 +294,6 @@ impl<'a> ModelCommand<'a> {
         outcome
             .messages
             .extend(prepared.warnings.drain(..).map(status));
-        outcome
-            .messages
-            .extend(prepared.context_warning.take().map(status));
         Ok((outcome, Some(prepared)))
     }
 }

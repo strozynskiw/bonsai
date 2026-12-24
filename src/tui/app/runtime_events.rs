@@ -419,7 +419,23 @@ impl AppState {
                     self.reset_next_execution_group_id();
                     self.scroll.scroll_transcript_focus_into_view = false;
                 }
+                // A chat without messages has nothing to compact, and the
+                // notice would replace the welcome screen.
+                let empty = !self.transcript.iter().any(|item| {
+                    matches!(
+                        item,
+                        TranscriptItem::UserMessage { .. }
+                            | TranscriptItem::QueuedUserMessage { .. }
+                    )
+                });
                 for message in messages {
+                    if empty
+                        && message
+                            .text
+                            .starts_with(crate::commands::model_switch::CONTEXT_WINDOW_REDUCED)
+                    {
+                        continue;
+                    }
                     if quit && matches!(message.kind, CommandOutputKind::Status) {
                         self.set_session_toast(message.text);
                         continue;
