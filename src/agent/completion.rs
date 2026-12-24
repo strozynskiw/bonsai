@@ -515,6 +515,21 @@ impl CompletionGuardTrace {
         })
     }
 
+    /// Only the last decision explains why this run stopped. Earlier attempts
+    /// may have open tasks even when a later attempt resolved them.
+    pub(crate) fn stopped_on_open_tasks(&self) -> bool {
+        self.disposition == CompletionGuardDisposition::Failed
+            && self.attempts.last().is_some_and(|attempt| {
+                !attempt.gaps.is_empty()
+                    && attempt.gaps.iter().all(|gap| {
+                        matches!(
+                            gap,
+                            CompletionGap::PendingTodos(_) | CompletionGap::InProgressTodos(_)
+                        )
+                    })
+            })
+    }
+
     pub(crate) fn stopped_on_unfinished_goal(&self) -> bool {
         self.disposition == CompletionGuardDisposition::Failed
             && self
@@ -2128,6 +2143,62 @@ mod tests {
                 CompletionGap::InProgressTodos(1)
             ]
         );
+    }
+
+    #[test]
+    fn report_identifies_open_tasks_only_when_they_explain_the_final_rejection() {
+        use crate::completion_report::{
+            CompletionReport, CompletionSessionEvidence, CompletionStatus,
+        };
+        let contract = TaskCompletionContract::workspace_action();
+        let attempt = CompletionGuardAttempt {
+            ordinal: 1,
+            evidence: evidence(contract),
+            response_signals: CompletionResponseSignals::default(),
+            gaps: vec![
+                CompletionGap::PendingTodos(1),
+                CompletionGap::InProgressTodos(1),
+            ],
+        };
+        let mut trace = CompletionGuardTrace {
+            contract,
+            superseded_goals: 0,
+            attempts: vec![attempt.clone()],
+            disposition: CompletionGuardDisposition::Failed,
+        };
+        let report = CompletionReport::from_evidence(
+            CompletionStatus::Failed,
+            Default::default(),
+            CompletionSessionEvidence {
+                completion_guard: Some(trace.clone()),
+                verification: None,
+                review: None,
+                authorization_decisions: &[],
+                usage: Default::default(),
+                session_budget: Default::default(),
+                budget_exhaustion: None,
+            },
+        );
+        assert_eq!(report.caveats, ["Open tasks prevented completion."]);
+        assert!(
+            !report
+                .render_compact()
+                .contains("Open tasks prevented completion.")
+        );
+        trace.disposition = CompletionGuardDisposition::Continued;
+        assert!(!trace.stopped_on_open_tasks());
+        trace.disposition = CompletionGuardDisposition::Failed;
+        trace.attempts.push(CompletionGuardAttempt {
+            ordinal: 2,
+            gaps: vec![],
+            ..attempt
+        });
+        assert!(!trace.stopped_on_open_tasks());
+        trace.attempts[1].gaps = vec![
+            CompletionGap::PendingTodos(1),
+            CompletionGap::WorkspaceMutationMissing,
+        ];
+        assert!(!trace.stopped_on_open_tasks());
     }
 
     #[test]

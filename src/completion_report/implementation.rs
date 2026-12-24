@@ -51,11 +51,16 @@ impl CompletionStatus {
         }
     }
 
-    const fn caveat(self) -> Option<&'static str> {
+    fn caveat(self, guard: Option<&crate::agent::CompletionGuardTrace>) -> Option<&'static str> {
         match self {
             Self::Completed => None,
             Self::Unverified => Some("Work completed; verification not confirmed."),
             Self::Blocked => Some("Run stopped with structured work still blocked."),
+            Self::Failed
+                if guard.is_some_and(crate::agent::CompletionGuardTrace::stopped_on_open_tasks) =>
+            {
+                Some("Open tasks prevented completion.")
+            }
             Self::Failed => Some("Run finished with unresolved tool or verification failures."),
             Self::Interrupted => Some("Run was interrupted; partial work may remain."),
             Self::BudgetExhausted => {
@@ -220,7 +225,7 @@ impl CompletionReport {
                 .filter(|record| record.created_at_ms >= evidence.started_at_ms),
         );
         let mut caveats = Vec::new();
-        if let Some(caveat) = status.caveat() {
+        if let Some(caveat) = status.caveat(session.completion_guard.as_ref()) {
             caveats.push(caveat.to_string());
         }
         if evidence.unresolved_tool_failure {
@@ -352,10 +357,11 @@ impl CompletionReport {
         self.append_verification(&mut lines);
         self.append_usage(&mut lines);
         self.append_budget(&mut lines);
+        let headline_caveat = self.status.caveat(self.completion_guard.as_ref());
         let caveats = self
             .caveats
             .iter()
-            .filter(|caveat| Some(caveat.as_str()) != self.status.caveat())
+            .filter(|caveat| Some(caveat.as_str()) != headline_caveat)
             // The checks row already explains this limitation.
             .filter(|caveat| {
                 caveat.as_str() != FILES_UNCONFIRMED || !self.final_files_unconfirmed()
@@ -960,7 +966,7 @@ mod tests {
         );
         assert_eq!(CompletionStatus::Unverified.headline(), "Unverified");
         assert_eq!(
-            CompletionStatus::Unverified.caveat(),
+            CompletionStatus::Unverified.caveat(None),
             Some("Work completed; verification not confirmed.")
         );
         let looping = CompletionEvidenceSnapshot {
