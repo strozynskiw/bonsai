@@ -939,7 +939,10 @@ mod tests {
 
     /// Drive one multi-select question through the real service with the given
     /// checkbox states and return the delivered answer.
+    /// The first option comes ticked, as in `/bug`.
     async fn deliver_multi_select(selected: Vec<bool>) -> InteractionOutcome {
+        let mut first = crate::interaction::QuestionOption::new("a", "");
+        first.preselected = true;
         let (service, mut rx) = InteractionService::new();
         let service = Arc::new(service);
         let requester = {
@@ -953,7 +956,7 @@ mod tests {
                                 prompt: "pick".to_string(),
                                 header: None,
                                 options: vec![
-                                    crate::interaction::QuestionOption::new("a", ""),
+                                    first,
                                     crate::interaction::QuestionOption::new("b", ""),
                                 ],
                                 multiple: true,
@@ -1029,6 +1032,30 @@ mod tests {
             ),
             "deselecting everything must deliver an empty selection"
         );
+    }
+
+    #[tokio::test]
+    async fn multi_select_enter_without_a_choice_keeps_the_question_open() {
+        let (service, _rx) = InteractionService::new();
+        let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+        app.modal = Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
+                request_id: 1,
+                prompt: "pick".into(),
+                header: None,
+                options: vec![
+                    crate::interaction::QuestionOption::new("a", ""),
+                    crate::interaction::QuestionOption::new("b", ""),
+                ],
+                multiple: true,
+                origin: None,
+                cursor: 0,
+                selected: vec![false, false],
+            },
+        ));
+        respond_to_question_submit(&mut app, Arc::new(service));
+        assert!(app.modal.is_some(), "Enter must not send an empty answer");
     }
 
     /// Denials are deliberately not audited (nothing escaped), but must still

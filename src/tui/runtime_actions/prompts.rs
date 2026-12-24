@@ -173,18 +173,24 @@ pub(super) fn respond_to_question_submit(app: &mut AppState, interaction: Arc<In
         cursor,
         selected,
         multiple,
-        options: _options,
+        options,
         ..
     })) = app.modal.clone()
     else {
         return;
     };
 
+    // The agent asked for a choice and has no use for an empty one, so Enter
+    // with nothing ticked keeps the question open; Esc is how to dismiss it.
+    // Clearing boxes that came ticked is an answer.
+    if multiple && !selected.contains(&true) && !options.iter().any(|option| option.preselected) {
+        return;
+    }
+
     app.dismiss_modal();
     // Multi-select submits are faithful: an all-deselected submit delivers the
     // empty set instead of silently substituting the cursor row. Consumers
-    // decide what empty means (the question tool reports "no selected
-    // options"; /bug builds a minimal bundle).
+    // decide what empty means (/bug builds a minimal bundle).
     let answer = if multiple {
         InteractionAnswer::Choices(
             selected

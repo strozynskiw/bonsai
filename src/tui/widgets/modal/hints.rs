@@ -205,7 +205,7 @@ const QUESTION_SINGLE: &[(&str, &str)] = &[
 const QUESTION_MULTI: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("Space", "toggle"),
-    ("Enter", "select"),
+    ("Enter", "answer"),
     ("Tab", "hide · /questions to reopen"),
     ("Esc", "cancel"),
 ];

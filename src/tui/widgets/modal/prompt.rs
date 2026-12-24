@@ -489,7 +489,7 @@ pub(super) fn render_question_prompt(
         cursor,
         selected,
     } = question;
-    let header_lines = question_prompt_header_lines(prompt, origin);
+    let header_lines = question_prompt_header_lines(prompt, origin, multiple);
 
     let body_lines = question_prompt_body(
         options,
@@ -533,6 +533,7 @@ pub(super) fn question_prompt_footer_lines(multiple: bool) -> Vec<Line<'static>>
 pub(super) fn question_prompt_header_lines(
     prompt: &str,
     origin: Option<&str>,
+    multiple: bool,
 ) -> Vec<Line<'static>> {
     let mut header_lines = if origin.is_some() {
         origin_subtitle(origin)
@@ -540,6 +541,9 @@ pub(super) fn question_prompt_header_lines(
         vec![modal_subtitle("The turn waits for this answer.")]
     };
     header_lines.extend(prompt.lines().map(modal_heading));
+    if multiple {
+        header_lines.push(modal_subtitle("Pick any that apply with Space."));
+    }
     header_lines
 }
 
@@ -570,7 +574,10 @@ pub(super) fn question_prompt_rows(
     inner_width: u16,
 ) -> u16 {
     let wrap = inner_width.max(1) as usize;
-    let header = wrapped_lines_height(&question_prompt_header_lines(prompt, origin), wrap) as u16;
+    let header = wrapped_lines_height(
+        &question_prompt_header_lines(prompt, origin, multiple),
+        wrap,
+    ) as u16;
     let body = question_prompt_body_height(options, multiple, inner_width);
     let footer = wrapped_lines_height(&question_prompt_footer_lines(multiple), wrap) as u16;
     shell_modal_rows(header, body, footer)

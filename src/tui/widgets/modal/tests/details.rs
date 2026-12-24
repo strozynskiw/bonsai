@@ -1361,7 +1361,7 @@ fn question_prompt_metrics_uses_the_drawn_header_geometry() {
     // The measured body is the drawn body, whatever the header holds.
     for origin in [None, Some("subagent explore (sub-1)")] {
         let metrics = question_prompt_metrics(area, "Pick one", origin, &options, false, 0);
-        let header = question_prompt_header_lines("Pick one", origin);
+        let header = question_prompt_header_lines("Pick one", origin, false);
         let footer = question_prompt_footer_lines(false);
         let body = split_scrollable_modal_lines(area, &header, &footer).body;
         assert_eq!(metrics.body_height, body.height, "origin {origin:?}");
