@@ -1056,6 +1056,91 @@ fn review_drafts_resume_by_patch_line_with_intent_and_caret() {
 }
 
 #[test]
+fn draft_navigation_follows_picker_order_across_files_revisions_and_split_sides() {
+    let mut app = session();
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("test", "tests.rs")));
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("later", "src/parser.rs")));
+    app.composer.insert_text("original");
+    app.reduce(Action::Open(Start::File(0)).into());
+    let jump = |app: &mut AppState, backwards: bool, tool: &str, line: usize| {
+        if backwards {
+            press(app, KeyCode::Char('D'), KeyModifiers::SHIFT);
+        } else {
+            key(app, KeyCode::Char('d'));
+        }
+        let state = inspection(app);
+        assert_eq!(state.patch_edit().unwrap().tool, tool);
+        assert_eq!(state.page.cursor, line);
+        assert!(state.parents.is_empty());
+    };
+    jump(&mut app, false, "later", 0);
+    for (index, line, text) in [
+        (0, 1, "first"),
+        (0, 2, "second"),
+        (1, 2, "older"),
+        (2, 1, "tests"),
+    ] {
+        key(&mut app, KeyCode::Char('f'));
+        app.reduce(
+            Action::Select {
+                line: index,
+                after: false,
+            }
+            .into(),
+        );
+        key(&mut app, KeyCode::Enter);
+        app.reduce(Action::Select { line, after: false }.into());
+        key(&mut app, KeyCode::Char('r'));
+        type_filter(&mut app, text);
+        key(&mut app, KeyCode::Esc);
+    }
+    key(&mut app, KeyCode::Char('f'));
+    let files = screen(&app, 80, 20);
+    assert_eq!(files.matches("Draft  ").count(), 3, "{files}");
+    type_filter(&mut app, "d");
+    assert_eq!(inspection(&app).page.filter.text, "d");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('v'));
+    jump(&mut app, false, "later", 1);
+    assert!(screen(&app, 128, 24).contains("Enter resume Fix  first"));
+    jump(&mut app, false, "later", 2);
+    assert!(screen(&app, 128, 24).contains("Enter resume Fix  second"));
+    jump(&mut app, false, "edit-1", 2);
+    assert!(screen(&app, 76, 19).contains("Enter resume Fix  older"));
+    jump(&mut app, true, "later", 2);
+    jump(&mut app, true, "later", 1);
+    jump(&mut app, true, "test", 1);
+    key(&mut app, KeyCode::Enter);
+    type_filter(&mut app, "dD");
+    assert_eq!(inspection(&app).page.filter.text, "testsdD");
+    assert_eq!(app.input(), "original");
+}
+
+#[test]
+fn a_draft_jump_from_find_returns_to_the_same_search_hit() {
+    let mut app = session();
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("test", "tests.rs")));
+    app.reduce(Action::Open(Start::Changes).into());
+    key(&mut app, KeyCode::Enter);
+    type_filter(&mut app, "test coverage");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "src/parser.rs");
+    key(&mut app, KeyCode::Enter);
+    let original = inspection(&app).page.clone();
+    key(&mut app, KeyCode::Char('d'));
+    assert_eq!(inspection(&app).patch_edit().unwrap().tool, "test");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(inspection(&app).page, original);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(inspection(&app).page.view, View::Find);
+}
+
+#[test]
 fn review_drafts_do_not_cross_invocations_or_session_boundaries() {
     let mut app = session();
     app.reduce(Action::Open(Start::Changes).into());

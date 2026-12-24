@@ -108,7 +108,10 @@ show up to two changed lines in the transcript.
   to request a fix. You can also click **Ask** or **Fix** in the footer.
   Type your comment and use `Tab` to switch intent without losing the text.
   `Esc` keeps a nonempty comment in memory on its original diff line, marked
-  with `*`. Return to that line and press `Enter` to resume at the same caret.
+  with `*`. In a patch, `d` jumps to the next unfinished comment and `D` to
+  the previous one, wrapping across files and revisions. The `f` picker marks
+  those edits **Draft**. Press `Enter` on the marked line to resume typing
+  at the same caret.
   `Ctrl+U` clears the comment. Press `Esc` after clearing to discard it.
   `Enter` in the comment prepares a chat draft with the file, line and nearby diff.
   Review it and press `Enter` in chat to send it under your current permissions.

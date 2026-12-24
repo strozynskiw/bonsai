@@ -52,6 +52,7 @@ pub(crate) enum Action {
     Files,
     NextSection(bool),
     NextHit(bool),
+    NextDraft(bool),
     Output,
     Workspace,
     Compare,
@@ -232,6 +233,44 @@ type LineComments = BTreeMap<usize, (ReviewIntent, filter::Filter)>;
 pub(crate) struct ReviewDrafts(BTreeMap<EditId, LineComments>);
 
 impl ReviewDrafts {
+    fn lines(&self, data: &Catalog, doc: usize) -> Option<&LineComments> {
+        self.0.get(data.edits.get(&doc)?)
+    }
+
+    // Follow the file picker's order, including separate revisions of one
+    // path. Use source lines here even when the display pairs a replacement.
+    fn adjacent(
+        &self,
+        data: &Catalog,
+        doc: usize,
+        line: usize,
+        backwards: bool,
+    ) -> Option<(usize, usize)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let files = data
+            .files
+            .values()
+            .flat_map(|ids| ids.iter().rev().copied());
+        let current = files.clone().position(|id| id == doc)?;
+        let mut targets = files
+            .enumerate()
+            .filter_map(|(index, id)| Some((index, id, self.lines(data, id)?)))
+            .flat_map(|(index, id, lines)| lines.keys().map(move |&row| ((index, row), (id, row))));
+        let mut wrap = targets.clone();
+        let here = (current, line);
+        if backwards {
+            targets
+                .take_while(|(key, _)| *key < here)
+                .last()
+                .or_else(|| wrap.last())
+        } else {
+            targets.find(|(key, _)| *key > here).or_else(|| wrap.next())
+        }
+        .map(|(_, target)| target)
+    }
+
     fn save(&mut self, edit: &EditId, line: usize, intent: ReviewIntent, field: filter::Filter) {
         if field.text.trim().is_empty() {
             self.remove(edit, line);
@@ -515,6 +554,25 @@ impl Inspection {
         page.cursor = hit.line;
         page.auto_pan = hit.content;
         page
+    }
+
+    fn step_draft(&mut self, drafts: &ReviewDrafts, backwards: bool) {
+        let View::Read(doc) = self.page.view else {
+            return;
+        };
+        let Some((next, line)) = drafts.adjacent(&self.data, doc, self.page.cursor, backwards)
+        else {
+            return;
+        };
+        self.remember();
+        // Keep the original Find hit reachable via Esc, but don't build a
+        // new history entry for every press of d.
+        if self.search_parent().is_some() {
+            self.push(View::Read(next), line);
+        } else {
+            self.page = Page::new(View::Read(next));
+            self.page.cursor = line;
+        }
     }
 
     fn step_hit(&mut self, backwards: bool) {
@@ -852,6 +910,11 @@ impl Inspection {
             Left if plain => A::Pan(-8),
             Right if plain => A::Pan(8),
             Enter if plain && press => A::Enter,
+            Char(ch @ ('d' | 'D'))
+                if press && (key.modifiers - KeyModifiers::SHIFT).is_empty() && self.patch() =>
+            {
+                A::NextDraft(ch == 'D' || key.modifiers.contains(KeyModifiers::SHIFT))
+            }
             Char(ch @ ('n' | 'N'))
                 if press
                     && (key.modifiers - KeyModifiers::SHIFT).is_empty()
@@ -998,6 +1061,9 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
     match action {
         Action::Move(delta) if split => state.move_split(delta, false),
         Action::SwitchSide if split => state.move_split(0, true),
+        Action::NextDraft(backwards) if current && state.patch() => {
+            state.step_draft(drafts, backwards)
+        }
         Action::Enter | Action::Comment(_) if state.can_comment() => {
             let saved = state
                 .patch_edit()

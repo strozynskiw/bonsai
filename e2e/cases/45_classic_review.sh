@@ -180,6 +180,13 @@ tui_keys Left
 tui_keys Escape
 expect "back returns to the selected line" "Line 3/5"
 expect "unfinished comment stays on this line" "Enter resume Fix"
+tui_keys f
+expect "file list marks the revision with the comment" "Draft  src/parser.rs"
+tui_keys Escape
+tui_keys Home
+expect "a jump is available away from the draft" "d next draft"
+tui_keys d
+expect "jump to the saved comment" "Enter resume Fix"
 tui_keys w
 expect "consult the reason" "Why"
 tui_keys Escape

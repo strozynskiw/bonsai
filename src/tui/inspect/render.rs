@@ -184,7 +184,12 @@ fn snippet(text: &str, cells: MatchCells, room: usize, style: Style) -> Vec<Span
     spans
 }
 
-fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
+fn list_row(
+    state: &Inspection,
+    index: usize,
+    width: usize,
+    drafts: Option<&super::ReviewDrafts>,
+) -> Line<'static> {
     let Some(hit) = state.target(index) else {
         return Line::default();
     };
@@ -202,6 +207,12 @@ fn list_row(state: &Inspection, index: usize, width: usize) -> Line<'static> {
         Kind::Queue => ("Queued", p.user),
         Kind::Check => ("Check", p.todo),
         Kind::Workspace => ("Git", p.path),
+        Kind::Patch
+            if state.page.view == View::Files
+                && drafts.and_then(|d| d.lines(&state.data, hit.doc)).is_some() =>
+        {
+            ("Draft", p.todo)
+        }
         Kind::Patch => ("Edit", p.path),
         Kind::Report => ("Report", p.assistant),
         Kind::Failure => (shell.map_or("Tool", command::action), p.error),
@@ -540,8 +551,9 @@ fn main_panel(
     area: Rect,
     side: Option<bool>,
     updated: bool,
-    comments: Option<&super::LineComments>,
+    drafts: Option<&super::ReviewDrafts>,
 ) {
+    let comments = state.patch_edit().and_then(|edit| drafts?.0.get(edit));
     let room = area.width.saturating_sub(4) as usize;
     let name = match side {
         Some(false) => format!("Before · {}", title(state, room.saturating_sub(9))),
@@ -604,6 +616,14 @@ fn main_panel(
             "Session updated · Reopen to refresh"
         };
         Line::styled(message, theme::label(theme::palette().todo))
+    } else if state.patch()
+        && saved.is_none()
+        && drafts.is_some_and(|d| state.data.edits.values().any(|edit| d.0.contains_key(edit)))
+    {
+        Line::styled(
+            "d next draft  D previous",
+            theme::label(theme::palette().todo),
+        )
     } else {
         Line::default()
     };
@@ -673,7 +693,7 @@ fn main_panel(
                 View::Read(id) => {
                     source_line(state, comments, &state.data.docs[id], i, width, side)
                 }
-                _ => list_row(state, i, width),
+                _ => list_row(state, i, width, drafts),
             });
         }
     }
@@ -930,10 +950,8 @@ pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspecti
     )));
     let row = |y| Rect::new(area.x, y, area.width, 1);
     view::draw_header(f, row(area.y), app, true);
-    let comments = state
-        .patch_edit()
-        .filter(|_| state.same_session(app))
-        .and_then(|edit| app.modal_ui.review_drafts.0.get(edit));
+    let drafts = &app.modal_ui.review_drafts;
+    let drafts = (!drafts.0.is_empty() && state.same_session(app)).then_some(drafts);
     main_panel(
         f,
         state,
@@ -941,11 +959,11 @@ pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspecti
         geo.split.then_some(false),
         state.revision != app.transcript.revision()
             || state.work_revision != app.activity.work_revision,
-        comments,
+        drafts,
     );
     if let Some(side) = geo.side {
         if geo.split {
-            main_panel(f, state, side, Some(true), false, comments)
+            main_panel(f, state, side, Some(true), false, drafts)
         } else {
             details(f, state, side)
         }
