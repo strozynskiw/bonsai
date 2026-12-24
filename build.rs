@@ -208,20 +208,26 @@ fn compact_stylesheet(source: &str) -> String {
     ) -> Result<(), ParseError<()>> {
         let mut between = true;
         let mut group = false;
-        let mut property_value = false;
+        let mut trim_space = false;
         loop {
             let start = parser.position().byte_index();
             let Ok(token) = parser.next_including_whitespace_and_comments() else {
                 break;
             };
-            let after_colon = std::mem::take(&mut property_value);
+            let trim = std::mem::take(&mut trim_space);
             match token {
-                Token::WhiteSpace(_) if between || after_colon => {}
+                Token::WhiteSpace(_) if between || trim => {}
+                // Selector lists can break across lines. Keep spaces inside
+                // selectors and leave commas in declaration values alone.
+                Token::Comma if rules => {
+                    trim_space = true;
+                    continue;
+                }
                 // Trim leading whitespace only after an ordinary declaration
                 // name. Custom properties keep their exact token stream.
                 Token::Ident(name) if between && !rules && !name.starts_with("--") => {
                     between = false;
-                    property_value = parser.try_parse(|p| p.expect_colon()).is_ok();
+                    trim_space = parser.try_parse(|p| p.expect_colon()).is_ok();
                     continue;
                 }
                 Token::Comment(comment)
