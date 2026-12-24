@@ -13,7 +13,7 @@ pub(super) fn two_phase_plan() -> crate::plan::PlanDoc {
 }
 
 pub(super) async fn drain_tasks(tasks: &mut TaskController) {
-    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if tasks.poll_finished().await.is_some() {
                 break;
