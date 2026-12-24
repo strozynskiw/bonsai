@@ -9364,6 +9364,50 @@ fn sidebar_follows_the_current_task_across_resize_until_manual_scroll() {
 }
 
 #[test]
+fn paused_tool_output_tracks_the_frame_after_backend_resize() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = app();
+    let mut tool = ToolActivity::new(
+        "checks".into(),
+        "bash".into(),
+        r#"{"command":"sh check.sh"}"#.into(),
+        Instant::now(),
+    );
+    tool.result = Some((1..=80)
+        .map(|i| format!("test parser::case_{i} ... ok    verifies that the original indentation survives a round trip"))
+        .collect::<Vec<_>>().join("\n"));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.modal = Some(ModalKind::Detail(
+        crate::tui::event::DetailModal::ToolDetail {
+            tool_id: "checks".into(),
+        },
+    ));
+    app.modal_ui.tool_paused = true;
+    app.modal_ui.modal_scroll = 34;
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    // Change the backend only. Ratatui discovers the new dimensions in draw.
+    for (width, height) in [(120, 32), (76, 19), (40, 10), (120, 32)] {
+        terminal.backend_mut().resize(width, height);
+        let frame = terminal
+            .draw(|frame| draw_app_frame(frame, &mut app))
+            .unwrap();
+        let text: String = frame
+            .buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            text.contains("case_35 ..."),
+            "lost paused line at {width}x{height}"
+        );
+    }
+    assert_eq!(app.modal_ui.modal_scroll, 34);
+}
+
+#[test]
 fn tool_detail_modal_scroll_is_clamped_to_rendered_content() {
     let mut app = app();
     let now = Instant::now();

@@ -368,18 +368,23 @@ fn draw_tui_frame(terminal: &mut TerminalSession, app: &mut AppState) -> Result<
         tracing::debug!(%err, "failed to reconcile mouse capture to copy-mode flag");
     }
 
-    let terminal_area: ratatui::layout::Rect = terminal.terminal_mut().size()?.into();
-    app.scroll.composer_hidden = !crate::tui::layout::composer_visible(terminal_area);
-    clamp_scrolls(app, terminal_area);
-
     terminal
         .terminal_mut()
-        .draw(|f| crate::tui::view::draw(f, app))?;
+        .draw(|frame| draw_app_frame(frame, app))?;
     terminal.record_first_frame();
 
     let title = crate::tui::view::terminal_title(app);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title.as_str()));
     Ok(())
+}
+
+fn draw_app_frame(frame: &mut ratatui::Frame, app: &mut AppState) {
+    // Terminal::draw auto-resizes before calling us. A separate size query
+    // can race that resize and apply an old scroll offset to new line wraps.
+    let area = frame.area();
+    app.scroll.composer_hidden = !crate::tui::layout::composer_visible(area);
+    clamp_scrolls(app, area);
+    crate::tui::view::draw(frame, app);
 }
 
 fn should_auto_open_plan_findings(
