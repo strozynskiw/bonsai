@@ -21,7 +21,7 @@ def run(cmd):
     return [{"name":"bash","arguments":json.dumps({"command":cmd})}]
 Path("check.sh").write_text("""i=1
 while [ $i -le 80 ]; do
-  echo "test parser::case_$i ... ok"
+  echo "test parser::case_$i ... ok    verifies that the original indentation survives a round trip"
   i=$((i + 1))
 done
 echo 'Checking workspace dependencies'
@@ -50,6 +50,13 @@ for _ in {1..100}; do
 done
 [ -s "$ready" ] || { _fail "provider startup"; e2e_done; }
 E2E_PROVIDER_BASE_URL="$(<"$ready")"
+resize_terminal() {
+  local before
+  before="$(semantic_tui_text | cksum)"
+  tx resize-window -t "$E2E_SESSION" -x "$1" -y "$2"
+  tx resize-pane -t "$E2E_SESSION" -x "$1" -y "$2"
+  wait_for_screen_settle "$before"
+}
 tui_start 120 32 || e2e_done
 tui_keys "/model openai-compatible:mock-model" Enter
 expect_meta "mock provider" "Coding · mock-model"
@@ -78,6 +85,16 @@ forbid "initial rows scrolled off" "case_1 ..."
 tui_keys Home
 expect "follow paused" "paused"
 expect "first line" "case_1 ..."
+# One row per test at full width, two or three on smaller terminals.
+tx send-keys -t "$E2E_SESSION" -N 34 Down
+expect "paused on a middle test" "case_35 ..."
+for dimensions in "76 19" "40 10" "120 32"; do
+  read -r width height <<< "$dimensions"
+  resize_terminal "$width" "$height"
+  expect "reading position at $dimensions" "case_35 ..."
+  forbid "no doubled chat frame at $dimensions" "╭╭Tool"
+  forbid "the draft stays covered at $dimensions" "My draft"
+done
 touch more
 tui_keys End
 expect "follows new lines" "test cli::smoke ... ok"
@@ -99,8 +116,23 @@ tui_keys F9
 expect "Work preview" "Selected call"
 tui_keys Enter
 expect "open retained results" "1 Results"
+# This output is longer than the chat preview, but fits the command capture.
+tui_keys End
+expect "retained output extends past the preview" "All checks finished"
+resize_terminal 76 19
+expect "end stays visible on resize" "All checks finished"
+resize_terminal 120 32
+# The command summary also repeats the last few lines. Check a middle
+# case beyond the preview so that footer alone cannot satisfy this test.
+tui_keys 4 Home
+tx send-keys -t "$E2E_SESSION" -N 54 Down
+expect "raw includes the retained middle" "parser::case_66"
 tui_keys Escape
 expect "return to Work" "Work · This session"
 tui_keys Escape
 expect_input "draft survives review" "My draft"
+tui_keys F7 "case_78"
+expect "find beyond chat preview" "parser::case_78"
+tui_keys Escape
+expect_input "draft survives search" "My draft"
 e2e_done
