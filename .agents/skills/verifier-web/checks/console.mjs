@@ -344,8 +344,25 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
     {content:'Run tests', status:'completed'}, {content:'Review changes', status:'in_progress'},
   ]})};
   assert.deepEqual(labels(render(update).all('span')), ['Tasks', 'Review changes', 'Done']);
-  assert.deepEqual(labels(render({...update, name:'todo_write', status:'failed', args:'{"todos":[null]}'}).all('span')), ['Tasks', '1 task', 'Failed']);
+  assert.deepEqual(labels(render({...update, name:'todo_write', status:'failed', args:'{"todos":[null]}'}).all('span')), ['Tasks', 'Update not applied', 'Failed']);
   const output = 'Todo list updated:\n- [Completed] Run tests\n- [InProgress] Review changes';
+  const unchanged = {...update, preview:'Todo list unchanged — identical', timing:{legacy_duration_ms:42}};
+  assert.deepEqual(labels(render(unchanged).all('span')), ['Tasks', 'Unchanged', 'Done']);
+  assert.ok(labels(render({...unchanged,timing:{legacy_duration_ms:100}}).all('span')).includes('100 ms'));
+  const removed = {...update,output:'Removed 2 open tasks\nRun tests; Build\nTodo list cleared.'};
+  assert.deepEqual(labels(render(removed).all('span')), ['Tasks', 'Removed 2 open tasks', 'Done']);
+  assert.deepEqual(labels(render(removed).all('pre')), [removed.output]);
+  assert.deepEqual(labels(render({...update,output:'Todo list cleared.'}).all('span')), ['Tasks', 'Cleared', 'Done']);
+  assert.deepEqual(labels(render({...update,output:output+'\nRemoved 2 open tasks'}).all('span')), ['Tasks', 'Review changes', 'Done']);
+  assert.deepEqual(labels(render({...update,status:'failed',output:'Error: only one todo may be in_progress at a time'}).all('span')),
+    ['Tasks','Only one task can be active','Failed']);
+  const mixed = new Element('div');
+  renderTranscript(mixed, {items:[update, update, unchanged, removed, update]
+    .map((item, key) => ({...item, key:String(key), version:1}))}, new Map());
+  assert.equal(mixed.children.length, 4);
+  assert.ok(labels(mixed.children[0].all('span')).includes('2 task updates'));
+  assert.ok(labels(mixed.children[1].all('span')).includes('Unchanged'));
+  assert.ok(labels(mixed.children[2].all('span')).includes('Removed 2 open tasks'));
   const recorded = render({...update, output});
   assert.deepEqual(labels(recorded.all('span')).slice(-2), ['Active','Review changes']);
   const history = recorded.querySelector('.command-overflow');

@@ -338,6 +338,7 @@ export function groupActivity(items) {
   function routine(item) {
     if (item.kind === 'answered') return item.decision === 'allow_once';
     if (item.kind !== 'tool' || item.status !== 'succeeded') return false;
+    if (taskNotice(item)) return false;
     const activity = activityDetails(item);
     return !activity || activity.kind === 'context';
   }
@@ -386,6 +387,19 @@ export function summarizeReads(tools) {
 }
 
 const taskTool = item => item.name === 'todowrite' || item.name === 'todo_write';
+
+// Keep exceptional receipts visible even among a long run of ordinary updates.
+function taskNotice(item) {
+  if (!taskTool(item)) return;
+  const text = item.output || item.preview || '';
+  if (item.status === 'failed' || item.status === 'interrupted') {
+    return text === 'Error: only one todo may be in_progress at a time' ? 'Only one task can be active' : 'Update not applied';
+  }
+  if (item.status !== 'succeeded') return;
+  if (text.startsWith('Todo list unchanged')) return 'Unchanged';
+  if (text === 'Todo list cleared.') return 'Cleared';
+  return /^Removed \d+ open tasks?(?=\n|$)/.exec(text)?.[0];
+}
 
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
@@ -565,9 +579,9 @@ export function renderTool(item, inspect, expanded = false) {
   const command = item.content?.type === 'command' || item.name === 'bash';
   const details = el('details', `item tool ${item.status}${command ? ' command' : ''}${failed ? ' failed' : ''}`);
   const summary = el('summary');
-  const subject = el('span', 'subject', summarizeArgs(item));
+  const subject = el('span', 'subject', taskNotice(item) || summarizeArgs(item));
   subject.title = subject.textContent;
-  const duration = commandDuration(item.timing);
+  const duration = commandDuration(item.timing, taskTool(item) ? 100 : 0);
   const name = el('span', 'name', command ? 'Terminal' : taskTool(item) ? 'Tasks' : item.name);
   const state = el('span', 'tool-state', TOOL_STATUS[item.status] ?? item.status);
   if (duration) state.append(el('span', 'tool-duration', duration));
@@ -814,14 +828,14 @@ export function commandDetails(item, includeDuration = true) {
 }
 
 /** Use the recorded monotonic duration; wall chronology is a legacy fallback. */
-export function commandDuration(timing) {
+export function commandDuration(timing, minimum = 0) {
   let ms = timing?.legacy_duration_ms;
   if (!Number.isSafeInteger(ms) || ms < 0) {
     const start = timing?.started_at_ms;
     const end = timing?.finished_at_ms;
     ms = Number.isSafeInteger(start) && Number.isSafeInteger(end) ? end - start : null;
   }
-  if (!Number.isSafeInteger(ms) || ms < 0) return null;
+  if (!Number.isSafeInteger(ms) || ms < minimum) return null;
   if (ms < 1000) return `${ms} ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
   const seconds = Math.floor(ms / 1000);
