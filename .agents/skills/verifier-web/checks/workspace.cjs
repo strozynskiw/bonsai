@@ -10,7 +10,9 @@ const { chromium } = require(process.env.BONSAI_PLAYWRIGHT_MODULE || 'playwright
 function desktopFixture() {
   const projects = Array.from({length: 20}, (_, i) => ({
     label: 'project-' + i,
-    name: ['Orchard · Work', 'Orchard · Archive'][i] || 'Folder ' + i,
+    name: ['orchard-client-management-frontend · Work', 'orchard-client-management-frontend · Archive'][i] || 'Folder ' + i,
+    path: i < 2 ? '~/projects/' + (i ? 'Archive' : 'Work') + '/orchard-client-management-frontend' : undefined,
+    loading: i === 18,
     current: i === 0,
     saved: i > 1,
     agents: Array.from({length: i === 1 ? 100 : 1}, (_, id) => ({
@@ -31,13 +33,13 @@ function desktopFixture() {
 }
 
 async function checkProjects(page) {
-  const picker = page.getByRole('button', {name:'Switch project · Orchard · Work'});
+  const picker = page.getByRole('button', {name:'Switch project · orchard-client-management-frontend · Work'});
   await picker.waitFor();
   assert.equal(await page.locator('#project-choices button').count(), 0, 'only local sessions are mounted by default');
   assert.match(await page.innerText('#activity-count'), /1 waiting/);
   await page.click('#inbox-open');
   const inbox = page.locator('#unified-inbox');
-  assert.match(await inbox.innerText(), /1 approval.*Orchard · Archive/s);
+  assert.match(await inbox.innerText(), /1 approval.*orchard-client-management-frontend · Archive/s);
   await inbox.getByText('Respond').click();
   assert.deepEqual(await page.evaluate(() => window.switches.pop()), {type:'switch', label:'project-1', destination:{inbox:2}});
   await page.click('#palette-open');
@@ -47,7 +49,7 @@ async function checkProjects(page) {
   await page.click('#activity-open');
   const activity = page.locator('#activity-list');
   assert.equal(await activity.locator('.session').count(), 5);
-  assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Orchard · Archive/s);
+  assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Archive › orchard-client-management-frontend/s);
   await page.keyboard.press('ArrowDown');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:2');
   await page.keyboard.press('ArrowDown');
@@ -56,21 +58,61 @@ async function checkProjects(page) {
   await page.keyboard.press('Enter');
   await picker.click();
   const tree = page.locator('.project-list');
+  const focus = () => page.evaluate(() => document.activeElement.dataset.key || document.activeElement.id);
+  const filter = page.locator('#filter');
+  assert.equal(await picker.locator('.where').innerText(), 'Work');
+  assert.match(await filter.getAttribute('title'), /folder name or path/);
+  await filter.fill('~/projects/');
+  await filter.press('ArrowUp');
+  assert.equal(await focus(), 'project-1');
+  const folder = page.locator('.choice .session[data-key="project-1"]');
+  assert.equal(await folder.locator('.where').innerText(), 'Archive');
+  assert.equal(await folder.locator('.where').evaluate(n => n.scrollWidth <= n.clientWidth), true);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focus(), 'project-1', 'down stops at the last project');
+  await page.keyboard.press('Escape');
+  assert.equal(await focus(), 'filter');
+  assert.equal(await filter.inputValue(), '');
+  await filter.press('ArrowUp');
+  assert.equal(await focus(), 'project-19');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focus(), 'project-17', 'skip the project still opening');
+  await filter.fill('no matching folder');
+  await filter.press('Enter');
+  assert.equal(await focus(), 'filter');
+  await filter.press('Escape');
+  await filter.press('ArrowDown');
+  assert.equal(await focus(), 'project-0');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focus(), 'filter');
+  const star = page.locator('[data-key="project-19:pin"]');
+  await filter.press('ArrowUp');
+  await page.keyboard.press('Tab');
+  assert.equal(await focus(), 'project-19:pin');
+  for (const pressed of [true, false]) {
+    await page.keyboard.press('Enter');
+    await page.locator(`[data-key="project-19:pin"][aria-pressed=${pressed}]`).waitFor({state:'attached'});
+    assert.equal(await focus(), 'project-19:pin', 'keyboard focus follows the pin after reordering');
+    assert.ok(await star.evaluate(n => {
+      const port = n.closest('.project-list').getBoundingClientRect(), rect = n.getBoundingClientRect();
+      return rect.top >= port.top && rect.bottom <= port.bottom;
+    }), 'the moved pin stays in view');
+  }
   const position = await tree.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
   assert.ok(position > 0);
   const search = await page.locator('#filter').boundingBox();
   assert.ok(search.y + search.height <= (await tree.boundingBox()).y);
-  const pin = page.locator('[data-key="project-19:pin"]');
   // The row shows its actions under the pointer.
   const point = () => page.locator('.choice .session[data-key="project-19"]').hover();
   await point();
-  await pin.click();
+  await star.click();
   // It moves up to the other pins, away from the pointer.
   await page.locator('[data-key="project-19:pin"][aria-pressed=true]').waitFor({state:'attached'});
   assert.equal(await page.locator('.choice .session').first().getAttribute('data-key'),'project-19');
+  assert.ok(await tree.evaluate(node => node.scrollTop > 0), 'pointer pinning does not jump to the top');
   await page.click('#sidebar-back');
   await picker.click();
-  assert.equal(await pin.getAttribute('aria-pressed'),'true');
+  assert.equal(await star.getAttribute('aria-pressed'),'true');
   await page.fill('#filter', 'folder 19');
   await page.press('#filter', 'Enter');
   await page.click('#palette-open');
@@ -82,7 +124,7 @@ async function checkProjects(page) {
   await page.press('#filter', 'ArrowDown');
   await page.keyboard.press('ArrowUp');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'filter');
-  await page.fill('#filter','orchard · archive');
+  await page.fill('#filter','orchard-client-management-frontend · archive');
   const peer = page.locator('[data-key="project-1"]');
   await peer.press('ArrowLeft');
   assert.equal(await peer.getAttribute('aria-expanded'), 'false');
@@ -401,6 +443,10 @@ async function check() {
       const current = () => page.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.dataset.id);
       await click('#search-open');
       await page.fill('#filter', '#1');
+      assert.equal(await page.locator('#project-name .where').innerText(), 'Work');
+      assert.equal(await page.locator('[data-key="project-1"] .where').innerText(), 'Archive');
+      assert.equal(await page.locator('.project-list').evaluate(n => n.scrollWidth <= n.clientWidth), true,
+        'the current project and peer headings fit without horizontal scrolling');
       await key('ArrowDown');
       assert.equal(await current(), '1');
       await key('ArrowDown');

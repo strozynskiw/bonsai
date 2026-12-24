@@ -7,6 +7,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   const shell = document.querySelector('.shell');
   const panel = document.querySelector('#session-panel');
   const filter = document.querySelector('#filter');
+  const chatHelp = filter.title;
   const localGroup = panel.querySelector('.project');
   const node = (tag, cls, text = '') => {
     const item = document.createElement(tag);
@@ -128,13 +129,32 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     return items;
   }
 
+  // The shell appends the shortest distinguishing parent to duplicate
+  // folder names. Check the actual basename before splitting: a folder can
+  // contain the separator itself. Keep the original name for search and AT.
+  function identity(p) {
+    const folder = p.path?.split(/[\\/]/).at(-1);
+    const prefix = folder + ' · ';
+    return folder && p.name.startsWith(prefix)
+      ? {folder, parent:p.name.slice(prefix.length)}
+      : {folder:p.name};
+  }
+
+  function projectLabel(p, showPath = false) {
+    const {folder, parent} = identity(p);
+    const label = node('span', showPath ? 'title' : '', folder);
+    const detail = parent || (showPath && p.path);
+    if (detail) label.append(node('span', 'where', detail));
+    return label;
+  }
+
   function updatePicker() {
     picker.title = 'Switch project · ' + current.name;
     if (switcher) {
       closeProject.hidden = !canClose();
       switcher.title = picker.title;
       switcher.setAttribute('aria-label', picker.title);
-      switcher.replaceChildren(node('span', '', current.name));
+      switcher.replaceChildren(projectLabel(current));
       return;
     }
     if (palette) {
@@ -269,9 +289,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
         else switchTo(p, 'resume');
       });
       const [state, tone] = activity(p);
-      const name = node('span', 'title', p.name);
-      if (p.path) name.append(node('span', 'where', p.path));
-      select.append(name);
+      select.append(projectLabel(p, true));
       select.title = [p.name, p.path, p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open'].filter(Boolean).join(' · ');
       select.setAttribute('aria-label', ['Open ' + p.name, state].filter(Boolean).join(', '));
       select.setAttribute('aria-description', select.title);
@@ -279,7 +297,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       select.disabled = !!p.loading;
       select.setAttribute('aria-current', String(p.current));
       row.append(select);
-      if (state) row.append(node('span', 'stat' + tone, state));
+      if (state) select.append(node('span', 'stat' + tone, state));
       if (p.pinned && !p.loading && !query) sortable(row, select, p);
       const control = (key, title, icon, click) => {
         const action = button('icon-button', icon, click);
@@ -318,7 +336,15 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   function draw() {
     if (dragged) return;
     const query = filter.value.trim().toLowerCase();
-    const focused = document.activeElement?.dataset?.key;
+    const active = document.activeElement;
+    const focused = tree.contains(active) && active.dataset?.key;
+    // Follow keyboard moves, but leave the viewport alone for pointer
+    // actions and refreshes after the user has scrolled away.
+    let follow = false;
+    if (mode === 'projects' && focused && active.matches(':focus-visible')) {
+      const row = active.getBoundingClientRect(), port = tree.parentElement.getBoundingClientRect();
+      follow = row.bottom > port.top && row.top < port.bottom;
+    }
     const groups = mode === 'projects' ? projectChoices(query) : [];
     const byId = /^#\d+$/.test(query);
     const peers = !switcher || (mode === 'search' && (query || scope !== 'all')) ? projects : [];
@@ -346,7 +372,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       header.title = p.name + ' · ' + (p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open') + ' · ' + agents.length;
       header.setAttribute('aria-description', header.title);
       header.dataset.key = p.label;
-      header.append(node('span', '', p.name));
+      header.append(projectLabel(p));
       if (p.loading) header.append(node('span', 'meta', 'Opening…'));
       else if (query || scope !== 'all') header.append(node('span', 'meta', String(agents.length)));
       list.hidden = !query && !(scope === 'all'
@@ -398,11 +424,18 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     if (switcher) tree.hidden = !groups.length;
     requestAnimationFrame(hideEmptyLocalGroup);
     if (focused) {
-      let restored = false;
       for (const item of tree.querySelectorAll('button')) {
-        if (item.dataset.key === focused && !item.closest('[hidden]')) { item.focus({preventScroll:true}); restored = true; break; }
+        if (item.dataset.key !== focused || item.disabled || item.closest('[hidden]')) continue;
+        // Project actions are hidden until their row is hovered or focused.
+        const choice = item.closest('.choice');
+        if (choice && !item.getClientRects().length) {
+          choice.querySelector('.session').focus({preventScroll:true});
+        }
+        item.focus({preventScroll:true});
+        if (follow) choice?.scrollIntoView({block:'nearest'});
+        break;
       }
-      if (!restored && document.activeElement === document.body) filter.focus({preventScroll:true});
+      if (document.activeElement === document.body) filter.focus({preventScroll:true});
     }
   }
 
@@ -432,9 +465,12 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   // Local and remote sessions are rendered by different owners. Traverse
   // their visible search results together, leaving project actions to Tab.
   if (switcher) panel.addEventListener('keydown', e => {
-    if (mode !== 'search' || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const picking = mode === 'projects';
+    if (!picking && mode !== 'search') return;
     const input = e.target === filter;
-    if (!input && !e.target.matches('.session')) return;
+    const target = picking ? e.target.closest('.choice')?.querySelector('.session') : e.target;
+    if (!input && !target?.matches('.session')) return;
     if (e.key === 'Escape' && filter.value) {
       e.preventDefault();
       filter.value = '';
@@ -443,9 +479,15 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       filter.dispatchEvent(new Event('input'));
       return;
     }
+    if (picking && input && e.key === 'Enter') {
+      e.preventDefault();
+      if (!e.repeat) tree.querySelector('.session:enabled')?.click();
+      return;
+    }
     if (tree.hidden || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
-    const rows = [...panel.querySelectorAll('.project .session:enabled')].filter(row => !row.closest('[hidden]'));
-    const index = rows.indexOf(e.target);
+    const rows = picking ? [...tree.querySelectorAll('.session:enabled')]
+      : [...panel.querySelectorAll('.project .session:enabled')].filter(row => !row.closest('[hidden]'));
+    const index = rows.indexOf(target);
     if (!input && index < 0) return;
     e.preventDefault();
     const next = e.key === 'ArrowDown' ? rows[index + 1] : input ? rows.at(-1) : rows[index - 1] ?? filter;
@@ -454,16 +496,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   filter.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.shiftKey) return;
     if (e.key === 'Escape') { requestAnimationFrame(draw); return; }
-    if (mode === 'projects') {
-      if (!e.isComposing && !e.repeat && ['ArrowDown', 'Enter'].includes(e.key)) {
-        const first = tree.querySelector('.session:not(:disabled)');
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (e.key === 'Enter') first?.click();
-        else first?.focus();
-      }
-      return;
-    }
+    if (mode === 'projects') return;
     if ((!filter.value.trim() && scope === 'all') || e.isComposing || e.repeat || e.altKey || e.ctrlKey || e.metaKey ||
         !localGroup.querySelector('.empty-list')) return;
     const match = [...tree.querySelectorAll('.session')].find(row => !row.closest('[hidden]'));
@@ -489,13 +522,6 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) return;
-    if (mode === 'projects' && e.key !== 'Escape') {
-      e.preventDefault();
-      const rows = [...tree.querySelectorAll('.session:not(:disabled)')];
-      const index = rows.indexOf(e.target.closest('.choice').querySelector('.session'));
-      (rows[index + (e.key === 'ArrowDown' ? 1 : -1)] ?? filter).focus();
-      return;
-    }
     const buttons = [...tree.querySelectorAll('button')].filter(b => !b.disabled && !b.closest('[hidden]'));
     const index = buttons.indexOf(e.target);
     if (index < 0) return;
@@ -512,6 +538,9 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     commands,
     mode(next) {
       mode = next;
+      filter.title = mode === 'projects'
+        ? 'Search by folder name or path. Use arrow keys to browse, Enter to open and Esc to clear.'
+        : chatHelp;
       panel.querySelector('.project-heading').hidden = mode !== 'projects';
       draw();
     },
@@ -519,6 +548,12 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     openInbox(p, id) { switchTo(p, { inbox:id }); },
     openChat(p, id) { switchTo(p, { chat:id }); },
     get name() { return current?.name; },
+    currentLabel() { return current && projectLabel(current); },
+    activityName(p = current) {
+      if (!p) return;
+      const {folder, parent} = identity(p);
+      return parent ? parent + ' › ' + folder : folder;
+    },
     cleared() {
       if (projects.some(p => !p.current && !p.loading && !p.saved)) act({type:'cleared'});
     },

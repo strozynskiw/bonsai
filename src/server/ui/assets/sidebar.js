@@ -221,7 +221,8 @@ export class SessionSidebar {
         row.dataset.chat = (peer?.label ?? '') + ':' + session.id;
         row.title = sessionTitle(session);
         row.setAttribute('aria-current', String(!peer && session.id === this.current));
-        row.append(el('span', 'title', row.title), el('span', 'meta', '#' + session.id + ' · ' + (peer?.name ?? name)));
+        const folder = projects?.activityName?.(peer) ?? peer?.name ?? name;
+        row.append(el('span', 'title', row.title), el('span', 'meta', '#' + session.id + ' · ' + folder));
         if (label === 'Running' || label === 'Needs you') {
           const live = !peer && session.id === this.current && this.live;
           const task = activityText(session, live || null);
@@ -270,7 +271,7 @@ export class SessionSidebar {
     list.hidden = filtered ? this.foldSearch : !project.hidden && this.collapsed;
     project.title = workspace?.path || name;
     project.setAttribute('aria-expanded', String(!list.hidden));
-    project.replaceChildren(el('span', '', name));
+    project.replaceChildren(this.projects?.currentLabel?.() ?? el('span', '', name));
     if (filtered) project.append(el('span', 'meta', String(matching.length)));
     this.rows.clear();
     const nodes = [];

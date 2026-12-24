@@ -83,12 +83,15 @@ visible. Choose **Show older** to see more. **New chat** opens the composer
 in the current project. Choose a model, set approvals and send the first
 message to start the agent.
 
-Click the project name at the top to find another folder. Each row shows
-the folder path and whether agents there are running or waiting for you.
+Click the project name at the top to find another folder by name or path.
+From the filter, **↓** focuses the first available project and **↑** the last.
+Press **Enter** to open a project or **Esc** to clear the filter.
+When folders share a name, the second line shows the shortest parent path
+that distinguishes them. Hover over the row to see the full path.
+
 Select the star to pin a project at the top of the switcher across restarts.
 Drag pinned projects, or press **Alt+↑** and **Alt+↓**, to put them in your
-own order. Pins are stored by folder path. When two folders have the same name, the labels include the
-shortest parent path that distinguishes them. Choose **+** beside any
+own order. Pins are stored by folder path. Choose **+** beside any
 folder to start a new chat there, or **Add folder** to open a new project.
 Switching preserves drafts while the project stays open.
 

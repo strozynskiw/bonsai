@@ -54,10 +54,8 @@
     <button class="all-sessions" type="button" id="sidebar-back" hidden>‹ Back to chats</button>
     <div id="side-search" hidden>
       <div class="sidebar-head">
-        <label class="visually-hidden" for="filter">Filter sessions</label>
-        <input id="filter" type="search" placeholder="Filter sessions" autocomplete="off" aria-controls="sessions"
-          title="Search by name, workspace, task, model or #number" aria-describedby="filter-help">
-        <span class="visually-hidden" id="filter-help">Search by name, workspace, task, model or #number. Use the arrow keys to browse results and Enter to open.</span>
+        <input id="filter" type="search" autocomplete="off" aria-label="Search chats"
+          title="Search by name, workspace, task, model or #number. Use arrow keys to browse and Enter to open.">
       </div>
       <div class="session-scopes" id="session-scopes" hidden role="group" aria-label="Filter sessions by status">
         <button type="button" data-scope="all" aria-pressed="true">All</button>
