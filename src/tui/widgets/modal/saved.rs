@@ -44,10 +44,6 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
         &header,
         &footer,
         |body_area| {
-            let mut columns = session_columns();
-            if body_area.width < 54 {
-                columns.truncate(if body_area.width < 34 { 2 } else { 3 });
-            }
             let rows = picker.rows().collect::<Vec<_>>();
             if body_area.width < 85 && !rows.is_empty() {
                 return compact_records(
@@ -56,17 +52,29 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
                     picker.cursor.min(rows.len() - 1),
                     |s| format!("#{}  {}", s.id, session_title(s)),
                     |s| {
-                        let outcome = s.latest_task.as_ref().map_or("unknown".to_owned(), |task| {
-                            task.outcome_label().to_string()
-                        });
+                        let status = s.latest_task.as_ref().map_or_else(
+                            || s.status.label().to_string(),
+                            |task| {
+                                format!(
+                                    "Task {} · Session {}",
+                                    task.outcome_label(),
+                                    s.status.label()
+                                )
+                            },
+                        );
                         format!(
-                            "Task {outcome} · Session {} · {} · {}",
-                            s.status.label(),
+                            "{} · {} · {}",
+                            status,
                             s.model,
                             relative_age(s.updated_at_ms)
                         )
                     },
                 );
+            }
+            let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
+            let mut columns = session_columns(title_rows(visible_count, rows.len()));
+            if body_area.width < 54 {
+                columns.truncate(if body_area.width < 34 { 2 } else { 3 });
             }
             let widths = table_widths(body_area.width as usize, picker.all_rows(), &columns);
             let mut lines = Vec::new();
@@ -81,7 +89,6 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
                 };
                 lines.push(Line::from(Span::styled(empty, theme::dim())));
             } else {
-                let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
                 lines.extend(table_body_lines(
                     &rows,
                     &columns,
@@ -127,9 +134,13 @@ pub(super) fn render_plan_picker(
                 },
             );
         }
-        let columns = plan_columns();
+        let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
+        let columns = plan_columns(title_rows(visible_count, filtered.len()));
         let widths = table_widths(body_area.width as usize, plans, &columns);
-        let mut lines = vec![table_header(&columns, &widths)];
+        let mut lines = Vec::new();
+        if body_area.height > 1 {
+            lines.push(table_header(&columns, &widths));
+        }
         if filtered.is_empty() {
             let empty = if plans.is_empty() {
                 "No saved plans"
@@ -139,7 +150,6 @@ pub(super) fn render_plan_picker(
             lines.push(Line::from(Span::styled(empty, theme::dim())));
         } else {
             let cursor = cursor.min(filtered.len().saturating_sub(1));
-            let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
             lines.extend(table_body_lines(
                 &filtered,
                 &columns,
@@ -380,7 +390,7 @@ fn format_session_alert(alert: crate::run_budget::SessionBudgetAlertState, clock
     }
 }
 
-fn session_columns() -> Vec<TableColumn<crate::storage::SessionSummary>> {
+fn session_columns(limit: usize) -> Vec<TableColumn<crate::storage::SessionSummary>> {
     vec![
         TableColumn {
             header: "ID",
@@ -391,8 +401,7 @@ fn session_columns() -> Vec<TableColumn<crate::storage::SessionSummary>> {
         TableColumn {
             header: "Session",
             width: TableWidth::Flex { min: 6 },
-            // Prose: the session title is how a session is recognized, so it wraps.
-            render: CellRender::Wrapped(session_title),
+            render: CellRender::Title(session_title, limit),
             style: CellStyle::Text,
         },
         TableColumn {
@@ -450,7 +459,7 @@ fn session_task_style(session: &crate::storage::SessionSummary) -> Style {
     status_style(color)
 }
 
-fn plan_columns() -> Vec<TableColumn<crate::storage::SavedPlanSummary>> {
+fn plan_columns(limit: usize) -> Vec<TableColumn<crate::storage::SavedPlanSummary>> {
     vec![
         TableColumn {
             header: "ID",
@@ -461,8 +470,7 @@ fn plan_columns() -> Vec<TableColumn<crate::storage::SavedPlanSummary>> {
         TableColumn {
             header: "Plan",
             width: TableWidth::Flex { min: 8 },
-            // Prose: the plan title is how a plan is recognized, so it wraps.
-            render: CellRender::Wrapped(|plan| plan.title.clone()),
+            render: CellRender::Title(|plan| plan.title.clone(), limit),
             style: CellStyle::Text,
         },
         TableColumn {

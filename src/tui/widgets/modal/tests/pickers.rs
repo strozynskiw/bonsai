@@ -655,6 +655,49 @@ fn session_picker_wraps_a_long_title_instead_of_clipping_it() {
 }
 
 #[test]
+fn oversized_titles_keep_neighbors_and_metadata_in_both_pickers() {
+    let title = format!("{}END-42", "Release notes ".repeat(35));
+    let titles = ["Earlier", &title, "Later"];
+    let sessions: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, name)| session_summary(41 + i as i64, name, "test", "mock-model", "completed", 2))
+        .collect();
+    let plans: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, name)| saved_plan(41 + i as i64, name, Some("main"), "draft"))
+        .collect();
+    for (width, height) in [(45, 12), (80, 20), (106, 14), (144, 25)] {
+        let area = Rect::new(0, 0, width, height);
+        let sessions = buffer_text(&render_sessions_to_buffer(area, &sessions, 1));
+        let plans = buffer_text(&render_plans_to_buffer(area, &plans, "", 1));
+        for text in [&sessions, &plans] {
+            for part in ["Earlier", "Release notes", "…", "END-42", "Later", "Esc"] {
+                assert!(
+                    text.contains(part),
+                    "missing {part} at {width}x{height}: {text}"
+                );
+            }
+        }
+        assert!(sessions.contains("completed"), "{sessions}");
+        assert!(plans.contains("draft") && plans.contains("main"), "{plans}");
+    }
+}
+
+#[test]
+fn single_row_plan_picker_shows_selected_record_instead_of_headers() {
+    let area = Rect::new(0, 0, 112, 6);
+    let plans = [saved_plan(42, "Selected plan", Some("main"), "draft")];
+    let text = buffer_text(&render_plans_to_buffer(area, &plans, "", 0));
+    assert!(
+        text.contains("> 42") && text.contains("Selected plan"),
+        "{text}"
+    );
+    assert!(text.contains("Esc"), "{text}");
+}
+
+#[test]
 fn session_picker_uses_project_name_when_summary_is_empty() {
     let area = Rect::new(0, 0, 100, 12);
     let sessions = vec![session_summary(77, "", "codex", "gpt-5.5", "completed", 9)];

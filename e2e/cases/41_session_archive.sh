@@ -49,6 +49,13 @@ resize_terminal() {
     tx resize-window -t "$E2E_SESSION" -x "$1" -y "$2"
     tx resize-pane -t "$E2E_SESSION" -x "$1" -y "$2"
 }
+tui_keys End Up
+resize_terminal 45 12
+expect "long title keeps its session ID" "> #102"
+expect "long title keeps its ending" "END-102"
+expect "selected model is visible" "mock-model"
+expect "neighbor stays visible" "#101  Work item 1"
+resize_terminal 120 32
 tui_keys "/#102" Enter
 tui_keys DC
 expect "long title selected" "Delete session #102"
