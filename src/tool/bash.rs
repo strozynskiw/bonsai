@@ -990,6 +990,13 @@ impl BashTool {
             );
         }
         let escape_needed = escape_requested && !escape_auto_declined;
+        // An escape approved earlier leaves the sandbox without a new prompt,
+        // so it never counts as confined.
+        let confinement = if !escape_needed && self.sandbox.process_network_denied() {
+            crate::tool::risk::Confinement::Offline
+        } else {
+            crate::tool::risk::Confinement::Open
+        };
         let command_approval_request = if escape_needed && self.escape_requires_prompt(cwd, command)
         {
             CommandApprovalRequest::CommandAndSandbox
@@ -1002,8 +1009,15 @@ impl BashTool {
                 .await?;
             CommandDecision::Standard(EscapeApproval::None)
         } else {
-            self.authorize_command(cwd, command, analysis, origin, command_approval_request)
-                .await?
+            self.authorize_command(
+                cwd,
+                command,
+                analysis,
+                origin,
+                command_approval_request,
+                confinement,
+            )
+            .await?
         };
 
         Ok(CommandAuthorization {
@@ -2971,6 +2985,119 @@ mod tests {
             "Read-only file system",
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn auto_accept_runs_project_code_only_inside_the_offline_sandbox() {
+        use crate::sandbox::NetworkMode;
+        let f = TestFixture::new();
+        let cwd = f.project_root.canonicalize().unwrap();
+        // (level, sandbox on, network, escape approved earlier, asks)
+        for (level, on, network, escaped, asks) in [
+            (
+                ApprovalLevel::AutoAccept,
+                true,
+                NetworkMode::Auto,
+                false,
+                false,
+            ),
+            (
+                ApprovalLevel::AutoAccept,
+                true,
+                NetworkMode::Deny,
+                false,
+                false,
+            ),
+            (
+                ApprovalLevel::AutoAccept,
+                true,
+                NetworkMode::Allow,
+                false,
+                true,
+            ),
+            (
+                ApprovalLevel::AutoAccept,
+                false,
+                NetworkMode::Deny,
+                false,
+                true,
+            ),
+            (
+                ApprovalLevel::AutoAccept,
+                true,
+                NetworkMode::Auto,
+                true,
+                true,
+            ),
+            (
+                ApprovalLevel::Balanced,
+                true,
+                NetworkMode::Auto,
+                false,
+                true,
+            ),
+        ] {
+            let sandbox = active_sandbox(&f.project_root);
+            sandbox.set_enabled(on);
+            sandbox.set_network_mode(network);
+            let tool = BashTool::with_background_tasks_and_yolo_mode(
+                f.project_root.clone(),
+                PermissionManager::memory_only(),
+                f.read_tracker.clone(),
+                Arc::new(InteractionService::noninteractive()),
+                Arc::new(BackgroundTaskRegistry::new()),
+                YoloMode::with_level(level),
+                sandbox,
+            );
+            let command = "python3 scripts/gen.py";
+            if escaped {
+                tool.permissions
+                    .remember_exception(
+                        &tool.escape_key(&cwd, command),
+                        None,
+                        &tool.sandbox,
+                        &tool.yolo_mode,
+                    )
+                    .unwrap();
+            }
+            let args: super::BashArgs =
+                serde_json::from_value(json!({"command": command, "escape_sandbox": escaped}))
+                    .unwrap();
+            let prepared = tool.prepare_command(&args).await.unwrap();
+            let verdict = tool.authorize_prepared(&prepared, None).await;
+            assert_eq!(
+                verdict.is_err(),
+                asks,
+                "{level:?} sandbox={on} {network:?} escaped={escaped}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_ask_rule_still_asks_about_confined_project_code() {
+        let manager = PermissionManager::memory_only();
+        let gate = |command: &str| {
+            let analysis = analyze_command(command);
+            let matches = manager
+                .check_each_detailed(analysis.permission_commands())
+                .unwrap();
+            super::policy::confined_permission_gate(
+                &matches,
+                &analysis,
+                None,
+                ApprovalLevel::AutoAccept,
+                crate::tool::risk::Confinement::Offline,
+            )
+            .1
+        };
+        assert!(matches!(
+            gate("python3 a.py"),
+            GateVerdict::AutoApproved { .. }
+        ));
+        manager.add_session_rule("python3 *", Permission::Ask);
+        assert_eq!(gate("python3 a.py"), GateVerdict::NeedsPrompt);
+        manager.add_session_rule("python3 *", Permission::Deny);
+        assert_eq!(gate("python3 a.py"), GateVerdict::Deny);
     }
 
     #[tokio::test]

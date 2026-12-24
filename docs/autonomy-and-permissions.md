@@ -29,7 +29,8 @@ How classification works:
   hide behind a safe leading command.
 - **Every line counts.** Unquoted line breaks separate commands. Comments and
   here-document text run nothing, except substitutions in an unquoted
-  here-document.
+  here-document. `if`, `for`, `while` and `[ … ]` take the tier of the
+  commands inside them.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.
@@ -38,7 +39,8 @@ How classification works:
   still destructive. `sudo`/`doas` anywhere is destructive.
 - **Interpreters are unbounded code**: `sh -c`, `python`, `node`, `perl`,
   `awk`, `eval`, `source`, `busybox`, … → destructive (version-only
-  invocations excepted).
+  invocations excepted). [Auto-accept](#project-code-at-auto-accept) can run
+  them inside an offline sandbox.
 - **Pipe-into-shell** is detected by the downstream *program token*, not a
   substring — `… | sh` is destructive, `… | sha256sum` is not, and the
   spaceless `curl x|sh` is still caught.
@@ -87,6 +89,25 @@ Three guardrails persist at every level **except yolo**:
   this session and unchanged since (digest/mtime check).
 - **The destructive floor** — destructive-tier actions never auto-run, even
   at `auto-accept`, even when a remembered allow rule matches.
+
+### Project code at auto-accept
+
+Unread code sits in the `destructive` tier because nobody can tell what it
+does. The sandbox can still bound it. At `auto-accept`, Bash runs project
+scripts (`./scripts/build.sh`, `bash scripts/x.sh`), language runtimes
+(`python3 -c …`, `node build.mjs`, `awk`) and local build tools (`swift test`,
+`uv run pytest`, `npx tsc`, `tar`) without asking when all of these hold:
+
+- The command stays in an active sandbox that blocks its network. With
+  `/sandbox net allow`, without a backend or for a sandbox escape, it asks.
+- No part has a known destructive shape. `rm -rf`, `git reset --hard`, force
+  pushes, `sudo`, `sh -c`, `eval` and pipes into a shell always ask. So does
+  inline code that names a mass removal such as `shutil.rmtree`.
+- The script path is relative and stays below the working directory.
+- No saved ask or deny rule matches.
+
+Such code can change or delete files in the workspace, just like `cargo test`.
+Programs Bonsai does not know, such as `osascript` or `launchctl`, still ask.
 
 How the levels interact with other controls
 

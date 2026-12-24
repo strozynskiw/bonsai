@@ -117,6 +117,8 @@ pub(crate) struct CommandAnalysis {
     /// dangerous segment can't hide behind an allowed leading program.
     permission_commands: Vec<String>,
     tokens: Option<Vec<String>>,
+    /// Text a here-document feeds to a program. It runs nothing by itself.
+    here_documents: Vec<String>,
     /// Some part could not be read the way the shell reads it.
     opaque: bool,
 }
@@ -125,6 +127,10 @@ impl CommandAnalysis {
     /// The strings to check may be incomplete, so none proves the request safe.
     pub(crate) fn is_opaque(&self) -> bool {
         self.opaque
+    }
+
+    pub(crate) fn here_documents(&self) -> &[String] {
+        &self.here_documents
     }
 
     pub(crate) fn permission_command(&self) -> &str {
@@ -164,6 +170,7 @@ pub(crate) fn single_read_path(command: &str, stdout: &str) -> Option<String> {
 pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
     let script = Script::read(command);
     let mut opaque = false;
+    let mut here_documents = Vec::new();
     let tokens = tokenize_shell(&script.text);
     let stripped_tokens = tokens.as_deref().and_then(strip_env_prefix);
     let permission_command = stripped_tokens
@@ -174,12 +181,19 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
 
     let mut permission_commands = Vec::new();
     push_unique(&mut permission_commands, permission_command.clone());
-    collect_permission_commands(command, 0, &mut permission_commands, &mut opaque);
+    collect_permission_commands(
+        command,
+        0,
+        &mut permission_commands,
+        &mut here_documents,
+        &mut opaque,
+    );
 
     CommandAnalysis {
         permission_command,
         permission_commands,
         tokens: stripped_tokens,
+        here_documents,
         opaque,
     }
 }
@@ -190,6 +204,7 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
 #[derive(Debug, Default)]
 struct Script {
     text: String,
+    here_documents: Vec<String>,
     /// Here-document text in which the shell still runs substitutions.
     expanding: Vec<String>,
     opaque: bool,
@@ -308,8 +323,9 @@ impl Script {
             };
             if candidate == document.delimiter {
                 if document.expands {
-                    self.expanding.push(body);
+                    self.expanding.push(body.clone());
                 }
+                self.here_documents.push(body);
                 return index;
             }
             body.push_str(&line);
@@ -360,6 +376,7 @@ fn collect_permission_commands(
     command: &str,
     depth: usize,
     out: &mut Vec<String>,
+    here_documents: &mut Vec<String>,
     opaque: &mut bool,
 ) {
     let script = Script::read(command);
@@ -369,6 +386,7 @@ fn collect_permission_commands(
         bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).1);
     }
     *opaque |= script.opaque || tokenize_shell(&outer).is_none();
+    here_documents.extend(script.here_documents);
 
     if let Some(whole) = permission_string(&outer) {
         push_unique(out, whole);
@@ -379,7 +397,7 @@ fn collect_permission_commands(
 
     if depth < MAX_SUBSTITUTION_DEPTH {
         for body in bodies {
-            collect_permission_commands(&body, depth + 1, out, opaque);
+            collect_permission_commands(&body, depth + 1, out, here_documents, opaque);
         }
     }
 }

@@ -17,9 +17,7 @@ use crate::interaction::{
     SandboxEscalationKind,
 };
 use crate::permissions::{Permission, PermissionMatch, PermissionMatchSource};
-use crate::tool::risk::{
-    ApprovalLevel, RiskTier, classify_bash, segment_structural_tier, segment_tier,
-};
+use crate::tool::risk::{ApprovalLevel, Confinement, RiskTier, segment_structural_tier};
 use crate::tool::{
     ActionEffect, ActionPlan, AuthorizationLedger, AuthorizationVerdict, ToolExecutionContext,
     authorization_verdict,
@@ -54,6 +52,23 @@ pub(super) fn permission_gate(
     exact_approval: Option<PermissionMatch>,
     level: ApprovalLevel,
 ) -> (PermissionMatch, GateVerdict) {
+    confined_permission_gate(
+        permissions,
+        analysis,
+        exact_approval,
+        level,
+        Confinement::Open,
+    )
+}
+
+/// [`permission_gate`] for a command whose process boundary is known.
+pub(super) fn confined_permission_gate(
+    permissions: &[PermissionMatch],
+    analysis: &CommandAnalysis,
+    exact_approval: Option<PermissionMatch>,
+    level: ApprovalLevel,
+    confinement: Confinement,
+) -> (PermissionMatch, GateVerdict) {
     let fallback = PermissionMatch {
         permission: Permission::Ask,
         source: PermissionMatchSource::Fallback,
@@ -70,14 +85,21 @@ pub(super) fn permission_gate(
     if permissions.is_empty() {
         return (
             fallback,
-            authorization_verdict(fallback, classify_bash(analysis), level),
+            authorization_verdict(fallback, confinement.classify(analysis), level),
         );
     }
     if let Some(denied) = exact_approval.filter(|approval| approval.permission == Permission::Deny)
     {
         return (denied, GateVerdict::Deny);
     }
-    combine_permissions(permissions, analysis, exact_approval, level, fallback)
+    combine_permissions(
+        permissions,
+        analysis,
+        exact_approval,
+        level,
+        fallback,
+        confinement,
+    )
 }
 
 fn combine_permissions(
@@ -86,30 +108,32 @@ fn combine_permissions(
     exact_approval: Option<PermissionMatch>,
     level: ApprovalLevel,
     fallback: PermissionMatch,
+    confinement: Confinement,
 ) -> (PermissionMatch, GateVerdict) {
     let request_allow = exact_approval.filter(|approval| {
         approval.permission == Permission::Allow && approval.source.is_remembered()
     });
     let mut prompt = exact_approval.filter(|approval| {
         approval.permission == Permission::Ask
-            && authorization_verdict(*approval, classify_bash(analysis), level)
+            && authorization_verdict(*approval, Confinement::Open.classify(analysis), level)
                 == GateVerdict::NeedsPrompt
     });
     let mut remembered_allow = None;
     let mut ordinary_permission = fallback;
     let mut tier = RiskTier::ReadOnly;
     for (command, permission) in analysis.permission_commands().iter().zip(permissions) {
-        let command_tier = if analysis.is_opaque() {
-            RiskTier::Destructive
+        // A saved "ask" rule keeps asking about code nobody has read.
+        let explicit_ask =
+            permission.permission == Permission::Ask && permission.source.is_remembered();
+        let command_tier = if explicit_ask {
+            Confinement::Open.tier_in(analysis, command)
         } else {
-            segment_tier(command)
+            confinement.tier_in(analysis, command)
         };
         tier = tier.max(command_tier);
         // A whole-request approval covers only these exact bytes in this cwd.
         // It cannot suppress a deny, an explicit ask, or the destructive floor.
-        let permission = if permission.permission != Permission::Deny
-            && !(permission.permission == Permission::Ask && permission.source.is_remembered())
-        {
+        let permission = if permission.permission != Permission::Deny && !explicit_ask {
             request_allow.unwrap_or(*permission)
         } else {
             *permission
@@ -169,6 +193,7 @@ struct PromptContext<'a> {
     plan: &'a ActionPlan,
     permission: PermissionMatch,
     level: ApprovalLevel,
+    confinement: Confinement,
 }
 
 impl BashTool {
@@ -183,18 +208,31 @@ impl BashTool {
         analysis: &CommandAnalysis,
         origin: Option<&str>,
         request: CommandApprovalRequest<'_>,
+        confinement: Confinement,
     ) -> Result<CommandDecision> {
-        let tier = classify_bash(analysis);
-        let plan =
-            ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
         let configured_level = self.yolo_mode.level();
         let level = configured_level.for_bash(self.sandbox.is_active());
+        // Below auto-accept, unread code keeps its one-time prompt.
+        let confinement = if level == ApprovalLevel::AutoAccept {
+            confinement
+        } else {
+            Confinement::Open
+        };
+        let tier = confinement.classify(analysis);
+        let plan =
+            ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
         let (permission, verdict) = match self.permissions.check_command_detailed(
             cwd,
             command,
             analysis.permission_commands(),
         ) {
-            Ok(check) => permission_gate(&check.permissions, analysis, check.exact_approval, level),
+            Ok(check) => confined_permission_gate(
+                &check.permissions,
+                analysis,
+                check.exact_approval,
+                level,
+                confinement,
+            ),
             Err(denied) => (denied, GateVerdict::Deny),
         };
         let prompt = PromptContext {
@@ -204,6 +242,7 @@ impl BashTool {
             plan: &plan,
             permission,
             level,
+            confinement,
         };
         self.apply_gate_verdict(analysis, request, prompt, verdict)
             .await
@@ -326,6 +365,7 @@ impl BashTool {
                 analysis,
                 origin,
                 CommandApprovalRequest::CommandOnly(None),
+                Confinement::Open,
             )
             .await?;
             return Ok(());
@@ -358,13 +398,14 @@ impl BashTool {
             plan,
             permission,
             level,
+            confinement,
         } = prompt;
         let request_command = if plan.tier() == RiskTier::Destructive {
             let segments = super::command::split_command_segments(command);
             let detail = segments
                 .iter()
                 .enumerate()
-                .find(|(_, part)| segment_tier(part) == RiskTier::Destructive)
+                .find(|(_, part)| confinement.segment_tier(part) == RiskTier::Destructive)
                 .map_or_else(
                     || crate::tool::risk::floor_reason(analysis.permission_command()).to_owned(),
                     |(idx, part)| {
@@ -517,6 +558,7 @@ impl BashTool {
             plan: command_plan,
             permission,
             level,
+            ..
         } = prompt;
         let key = self.escape_key(cwd, command);
         let escape_plan = escape_action_plan(cwd, command);
