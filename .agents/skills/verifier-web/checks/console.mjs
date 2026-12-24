@@ -285,8 +285,16 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
   assert.equal(context.activeStepSection.hidden,true);
 }
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });
-assert.deepEqual(labels(result.all('span')), ['No edits recorded', 'Not verified']);
-assert.equal(result.all('button').length, 0);
+assert.equal(result.hidden, true);
+for (const extra of [
+  { status: 'interrupted' }, { status: 'failed' }, { status: 'unverified' },
+  { verification: { status: 'failed' } }, { verification_evidence: { reason: 'blocked' } },
+  { caveats: ['One tool call failed or was interrupted.'] },
+]) {
+  const visible = render({ kind: 'completion', report: { status: 'completed', changed_files: [], ...extra } });
+  assert.ok(!visible.hidden);
+  assert.equal(visible.all('span')[0].textContent, 'No edits recorded');
+}
 const changed = render({ kind: 'completion', report: {
   status: 'completed', changed_files: [{path:'a'}], caveats: ['Check manually'], verification: { status: 'failed' },
 } });
@@ -497,6 +505,7 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   const redraw = () => renderTranscript(transcript, session, cache, null, null, index);
   redraw();
   const result = cache.get('end').node;
+  assert.equal(result.hidden, false, 'keep review actions even on a reply without edits');
   const [panel] = result.all('details');
   assert.equal(panel.open, true);
   const summary = panel.children[0];

@@ -373,7 +373,7 @@ function capitalize(word) {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
-function plural(n, noun) {
+export function plural(n, noun) {
   return n + ' ' + (n === 1 ? noun : noun.replace(/y$/, 'ie') + 's');
 }
 
@@ -1095,6 +1095,7 @@ export function compareEdits(location, code, edits, onComment, accept, restore =
 }
 
 function reviewResults(node, batch) {
+  node.hidden = false;
   const panel = el('details', 'review-results');
   panel.open = batch.length <= 3;
   const summary = el('summary');
@@ -1120,7 +1121,7 @@ function reviewResults(node, batch) {
     let previous, comparison, latest, accept;
     return turn => {
       if (turn.newer.has(c.path) && !latest) {
-        latest = reviewLink(c.path, 'latest', 'Edited again · View latest', `${c.path} was edited again. View latest diff`);
+        latest = reviewLink(c.path, 'latest', 'Edited again · View latest', `View latest diff for ${c.path}`);
         latest.className += ' newer-edit';
         row.insertBefore(latest, comparison ?? null);
       }
@@ -1164,39 +1165,42 @@ function reviewResults(node, batch) {
 }
 
 export function renderCompletion(result, verification, review = false) {
-  const { report } = result;
+  const report = result.report ?? {};
+  const { status = 'unknown', changed_files, caveats, authorization, review: audit } = report;
   const node = el('div', review ? 'report' : 'item completion');
-  const status = report?.status ?? 'unknown';
+  const files = changed_files?.length;
+  // Keep the turn boundary and any reply actions attached to a review.
+  const complete = status === 'completed';
+  node.hidden = !review && complete && !files && !caveats?.length &&
+    !report.verification && !report.verification_evidence;
   node.dataset.status = status;
-  node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
-  const files = report?.changed_files?.length;
+  node.append(el('h3', !review && files && complete ? 'visually-hidden' : '', complete ? 'Run complete' : `Run ${status}`));
   const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {
     const paths = el('details', 'reply-checks');
     paths.append(el('summary', '', count));
-    for (const file of report.changed_files) paths.append(el('div', 'mono', file.path));
+    for (const file of changed_files) paths.append(el('div', 'mono', file.path));
     node.append(paths);
   } else if (files) {
     const changes = el('button', 'link-button file-count', count);
-    changes.title = 'Inspect changes alongside chat';
-    if (report.changed_files.every(f => Number.isSafeInteger(f.added_lines) && Number.isSafeInteger(f.removed_lines))) {
-      const total = field => report.changed_files.reduce((n, file) => n + file[field], 0);
+    changes.title = 'Show changes in chat';
+    if (changed_files.every(f => Number.isSafeInteger(f.added_lines) && Number.isSafeInteger(f.removed_lines))) {
+      const total = field => changed_files.reduce((n, file) => n + file[field], 0);
       changes.append(diffCounts(total('added_lines'), total('removed_lines')));
     }
     completionLinks.set(changes, result);
     node.append(changes);
-  } else node.append(el('span', 'file-count', count));
+  } else node.append(el('span', '', count));
   node.append(verificationPanel(verification));
-  if (report?.caveats?.length) {
+  if (caveats?.length) {
     const list = el('ul');
-    for (const caveat of report.caveats) list.append(el('li', '', caveat));
+    for (const caveat of caveats) list.append(el('li', '', caveat));
     node.append(list);
   }
   if (review) {
-    if (report?.review) node.append(el('div', '', 'Self-review · ' + (report.review.status ?? 'recorded')));
-    const auth = report?.authorization;
-    if (auth?.decisions) node.append(el('div', '',
-      `Permissions · ${auth.allowed} allowed · ${auth.denied} denied${auth.user_approved ? ` · ${auth.user_approved} by you` : ''}`));
+    if (audit) node.append(el('div', '', 'Self-review · ' + (audit.status ?? 'recorded')));
+    if (authorization?.decisions) node.append(el('div', '',
+      `Permissions · ${authorization.allowed} allowed · ${authorization.denied} denied${authorization.user_approved ? ` · ${authorization.user_approved} by you` : ''}`));
   } else if (files) {
     const button = el('button', 'link-button open-review', 'Review changes');
     completionLinks.set(button, result);
@@ -1273,7 +1277,7 @@ export function verificationPanel({ tone, label, detail, checks, reason }) {
 /** A completed run alone never proves that its delivered work was verified. */
 export function verificationSummary(evidence) {
   const { status, freshness, passed = 0, total = 0 } = evidence ?? {};
-  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'No verification checks recorded';
+  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'No checks recorded';
   if (status === 'failed') return { label: 'Verification failed', tone: 'error', detail };
   if (freshness === 'stale' || status === 'stale') return { label: 'Verification stale', tone: 'attention', detail };
   if (status === 'blocked' || freshness === 'blocked') return { label: status === 'blocked' && total > 0 && passed === total ? 'Final files unverified' : 'Verification blocked', tone: 'attention', detail };

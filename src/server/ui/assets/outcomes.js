@@ -1,8 +1,7 @@
 // Display only recorded evidence. A successful turn alone says nothing about checks.
-import { verificationSummary } from './view.js';
+import { plural as count, verificationSummary } from './view.js';
 import { failureHint } from './chat.js';
 
-const count = (n, name) => n + ' ' + name + (n === 1 ? '' : 's');
 const compact = value => String(value ?? '').replace(/\s+/g,' ').trim().slice(0,200);
 
 export function resultFacts(row) {
@@ -29,7 +28,7 @@ export function resultDetails(snapshot, expected, title) {
   const end = items.findLastIndex(i => i.type === 'completion_report');
   const report = items[end]?.data;
   if (!report || report.status !== expected || snapshot.state === 'running' ||
-      items.slice(end + 1).some(i => i.type.startsWith('user_'))) return { lines: ['This result has changed. Open the chat for the latest update.'] };
+      items.slice(end + 1).some(i => i.type.startsWith('user_'))) return { lines: ['Result changed. Open chat for details.'] };
   const turn = items.slice(0,end);
   const start = turn.findLastIndex(i => i.type === 'completion_report' || i.type.startsWith('user_'));
   const work = turn.slice(start + 1);
@@ -47,6 +46,6 @@ export function resultDetails(snapshot, expected, title) {
     ...(report.verification?.checks ?? []).slice(0,5).map(c => compact(c.name || c.command || 'Check') + ' · ' + c.status),
     todo && 'Next · ' + compact(todo.content),
   ].filter(Boolean);
-  if (!lines.length) lines.push('No additional details recorded.');
+  if (!lines.length) lines.push('No details recorded.');
   return { lines, error: !!error };
 }

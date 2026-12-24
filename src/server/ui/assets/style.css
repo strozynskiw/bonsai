@@ -717,11 +717,10 @@ option { background: var(--surface); color: var(--text); }
 .completion h3, .report h3 { margin: 0; font-size: var(--type-small); font-weight: 500; color: var(--muted); }
 :is(.completion, .report)[data-status="completed"]:not(:has(> ul)) h3::before { content: '✓'; color: var(--accent); margin-right: 6px; }
 :is(.completion, .report)[data-status="failed"] h3 { color: var(--error); }
-.completion button.file-count { color: var(--text); font-weight: 600; }
+button.file-count { color: var(--text); font-weight: 600; }
 .completion .mono { margin-left: 10px; font-weight: 400; }
-.completion button.file-count::after { content: ' ›'; color: var(--meta); }
-.completion button.file-count:hover { color: var(--link); }
-.completion[data-status=completed]:has(button.file-count) h3 { position: absolute; clip-path: inset(50%); }
+button.file-count::after { content: ' ›'; color: var(--meta); }
+button.file-count:hover { color: var(--link); }
 .completion > ul { order: 1; flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--attention); font-size: var(--type-small); }
 
 /* One request at a time. The card grows upwards: its buttons, the list
