@@ -194,7 +194,7 @@ async fn tui_and_headless_pass_the_same_surface_acceptance_fixture() {
         tui.completion_report
             .caveats
             .iter()
-            .any(|caveat| caveat.contains("tool operation remains failed"))
+            .any(|caveat| caveat == "3 tool calls failed or were interrupted.")
     );
     assert_eq!(tui.persisted_user_message, "acceptance");
 }

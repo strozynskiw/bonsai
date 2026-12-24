@@ -227,7 +227,13 @@ impl CompletionReport {
             caveats.push(caveat.to_string());
         }
         if evidence.unresolved_tool_failure {
-            caveats.push("At least one tool operation remains failed or interrupted.".to_string());
+            // Only an identical retry clears the evidence. A different approach
+            // may have succeeded, so describe attempts without claiming the
+            // task is still blocked.
+            caveats.push(match evidence.failed_tool_attempts {
+                1 => "One tool call failed or was interrupted.".to_string(),
+                count => format!("{count} tool calls failed or were interrupted."),
+            });
         }
         let verification_unresolved = session
             .completion_guard
@@ -1219,7 +1225,7 @@ mod tests {
             report
                 .caveats
                 .iter()
-                .any(|value| value.contains("tool operation"))
+                .any(|value| value == "One tool call failed or was interrupted.")
         );
         assert!(
             report
