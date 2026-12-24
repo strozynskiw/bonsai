@@ -762,7 +762,8 @@ function lazyDetails(style, label, render, expanded = label) {
   details.append(summary);
   const load = () => {
     if (details.childElementCount === 1) details.append(render());
-    if (details.open) summary.textContent = expanded;
+    // A redundant textContent write would keep retriggering Find's observer.
+    if (details.open && summary.textContent !== expanded) summary.textContent = expanded;
   };
   detailLoaders.set(details, load);
   details.addEventListener('toggle', () => {

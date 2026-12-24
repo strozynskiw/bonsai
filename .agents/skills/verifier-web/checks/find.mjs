@@ -28,7 +28,12 @@ globalThis.ResizeObserver = class {
   constructor(callback) { resize = callback; }
   observe() {}
 };
-globalThis.MutationObserver = class { observe() {} disconnect() {} };
+let mutate;
+globalThis.MutationObserver = class {
+  constructor(callback) { mutate = callback; }
+  observe() {}
+  disconnect() {}
+};
 globalThis.NodeFilter = { SHOW_TEXT: 4 };
 globalThis.document = {
   createTreeWalker: block => ({ nextNode: () => block }),
@@ -46,6 +51,7 @@ function $(id) {
 }
 const conversation = { scrollTop: 0, scrollHeight: 50000, clientHeight: 320, getBoundingClientRect: () => ({ top: 0 }) };
 const transcript = {
+  isConnected: true,
   parentElement: conversation, getBoundingClientRect: () => ({ top: 0 }),
   querySelectorAll: selector => selector.includes('.user') ? blocks : [],
 };
@@ -105,6 +111,25 @@ assert.equal($('chat-find').hidden, false);
 assert.equal($('find-text').value, 'result');
 assert.equal($('find-tools').checked, true);
 assert.equal($('find-count').textContent, '1 of 2');
+// A streaming tool rebuilds its card when new lines arrive. Keep the
+// first result selected, including through a resize and a manual scroll.
+function appendResult() {
+  const block = blocks[0];
+  const textContent = block.textContent + ' result';
+  block.isConnected = false;
+  blocks[0] = { ...block, isConnected: true, offset: block.offset + 80, textContent, length: textContent.length };
+  mutate();
+  resize();
+}
+appendResult();
+assert.equal($('find-count').textContent, '1 of 3');
+assert.equal(blocks[0].getBoundingClientRect().top + blocks[0].offset, 70);
+conversation.scrollTop = 500;
+trackReadingPosition();
+appendResult();
+assert.equal(conversation.scrollTop, 500);
+$('find-next').dispatchEvent(new Event('click'));
+assert.equal($('find-count').textContent, '2 of 4');
 state.session = { id: 2 };
 search.sync();
 assert.equal($('chat-find').hidden, true);
