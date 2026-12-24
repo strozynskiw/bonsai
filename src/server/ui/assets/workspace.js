@@ -130,6 +130,7 @@ export function createWorkspace({ state, dom, $ }) {
     authorize: openAuthorization,
     testProvider: (...args) => testConnection(state.api, ...args),
     refresh: refreshSettings,
+    cleanup: value => state.api.historyCleanup(value),
     changed: schedule,
     toggleNotifications,
     testAlert: () => notifier.test(),
@@ -742,32 +743,37 @@ export function createWorkspace({ state, dom, $ }) {
     }, null, draft ? {} : { used: state.session?.context?.used });
   }
 
+  async function removeChats(rows, project = false) {
+    if (!rows[0]) return;
+    const ids = rows.map(s => s.id);
+    const name = project ? 'all project history' : '#' + ids[0] + ' ' + sessionTitle(rows[0]);
+    const path = state.about?.workspace?.path || projects?.name || dom.project.title;
+    if (!await confirmInPage('Delete ' + name + '?', path + ' · Permanently delete ' + ids.length + (ids.length === 1 ? ' session' : ' sessions') + ', including transcripts and drafts. Project files and saved plans stay.', 'Delete')) return;
+    try {
+      await state.api.deleteHistory(ids, project);
+      if (ids.includes(state.session?.id)) newAgent();
+      chat.forget(ids);
+      forgetBriefs(ids);
+      await refreshSessions();
+      setConn('History deleted');
+      if (project && !mission.text.value) projects?.cleared?.();
+    } catch (e) {
+      setConn(({unfinished_worktree:'Resolve worktrees first', start_queued:'Remove queued starts first', session_busy:'Stop running agents first', history_changed:'Session live or list changed. Review again.'})[e.code] ?? e.code ?? e.message);
+    }
+  }
+
+  const removeChat = id => removeChats(state.sessions.filter(s => s.id === id));
+
   function manageHistory() {
     panels.close(false);
     const all = state.sessions;
     if (!all.length) return;
-    const path = state.about?.workspace?.path || projects?.name || dom.project.title;
-    async function remove(rows, project, name) {
-      const ids = rows.map(s => s.id);
-      if (!await confirmInPage('Delete ' + name + '?', path + ' · Permanently delete ' + ids.length + (ids.length === 1 ? ' session' : ' sessions') + ', including transcripts and drafts. Project files and saved plans stay.', 'Delete')) return;
-      try {
-        await state.api.deleteHistory(ids, project);
-        if (ids.includes(state.session?.id)) newAgent();
-        chat.forget(ids);
-        forgetBriefs(ids);
-        await refreshSessions();
-        setConn('History deleted');
-        if (project && !mission.text.value) projects?.cleared?.();
-      } catch (e) {
-        setConn(({unfinished_worktree:'Resolve worktrees first', start_queued:'Remove queued starts first', session_busy:'Stop running agents first', history_changed:'Session live or list changed. Review again.'})[e.code] ?? e.code ?? e.message);
-      }
-    }
     const items = all.map(s => ({
       id: 'session-' + s.id, group: 'Delete', label: sessionTitle(s), keywords: s.model,
       detail: '#' + s.id + ' · ' + sessionMeta(s, null).text,
-      run: () => remove([s], false, '#' + s.id + ' ' + sessionTitle(s))
+      run: () => removeChats([s])
     }));
-    items.unshift({ id:'project', group:'Delete', label:'All project history', detail:String(all.length), keywords:'project', run: () => remove(all, true, 'all project history') });
+    items.unshift({ id:'project', group:'Delete', label:'All project history', detail:String(all.length), keywords:'project', run: () => removeChats(all, true) });
     palette.open(items, 'Delete a session or all project history');
   }
 
@@ -1018,6 +1024,10 @@ export function createWorkspace({ state, dom, $ }) {
     };
     dom.newSession.addEventListener('click', newAgent);
     dom.manageHistory.addEventListener('click', manageHistory);
+    $('chat-delete').onclick = () => removeChat(state.session?.id);
+    dom.sessions.addEventListener('keydown', e => {
+      if (e.key === 'Delete' || e.key === 'Backspace') removeChat(Number(e.target.dataset.id));
+    });
     dom.model.addEventListener('click', () => pickModel(false));
     mission.model.addEventListener('click', () => pickModel(true));
     window.addEventListener('popstate', () => {

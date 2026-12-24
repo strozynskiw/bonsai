@@ -2889,11 +2889,12 @@ mod tests {
             KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerSubmit))
         ));
 
-        let delete = map_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE), &app);
-        assert!(matches!(
-            delete,
-            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
-        ));
+        for key in [KeyCode::Delete, KeyCode::Backspace, KeyCode::Char('d')] {
+            assert!(matches!(
+                map_key(KeyEvent::new(key, KeyModifiers::NONE), &app),
+                KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
+            ));
+        }
     }
 
     #[test]

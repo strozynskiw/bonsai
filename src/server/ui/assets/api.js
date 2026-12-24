@@ -389,6 +389,11 @@ export class Api {
     return this.#call('GET', id == null ? '/autonomy' : `/sessions/${id}/autonomy`);
   }
 
+  /** Reads how long completed chats are kept, or saves a new choice. */
+  historyCleanup(delete_after = null) {
+    return this.#call(delete_after ? 'POST' : 'GET', '/history/cleanup', delete_after ? { request_id: requestId(), delete_after } : undefined);
+  }
+
   /** @param {string} level */
   setAutonomy(level, id = null) {
     return this.#call('POST', id == null ? '/autonomy' : `/sessions/${id}/autonomy`, { request_id: requestId(), level });

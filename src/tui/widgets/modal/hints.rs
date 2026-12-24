@@ -287,7 +287,7 @@ pub(super) fn session_picker_hints(
             ("↑/↓", "move"),
             ("PgUp/PgDn", "page"),
             ("p", "projects"),
-            ("Del", "delete"),
+            ("d", "delete"),
             ("Esc", "close"),
         ]
     } else {
@@ -299,7 +299,7 @@ pub(super) fn session_picker_hints(
             ("↑/↓", "move"),
             ("PgUp/PgDn", "page"),
             ("p", "projects"),
-            ("Del", "delete"),
+            ("d", "delete"),
             ("Esc", "close"),
         ]
     }

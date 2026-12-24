@@ -352,6 +352,7 @@ app with test support or a browser that allows notifications.
 | Open a waiting session in the desktop app | ⌘⇧J | Ctrl+Shift+J |
 | Open the command palette in either UI | ⌘K | Ctrl+K |
 | Browse palette results | Page Up / Page Down | Page Up / Page Down |
+| Delete the focused chat in the sidebar | ⌫ | Delete or Backspace |
 | Toggle Focus mode in a wide chat | `⌘\` | `Ctrl+\` |
 | Send a message | Enter or ⌘Enter | Enter or Ctrl+Enter |
 | Start a new line | Shift+Enter | Shift+Enter |

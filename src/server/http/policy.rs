@@ -1,6 +1,7 @@
 //! Operator ceilings and session approval policies.
 use super::extract::{ApiRequest, SessionRequest};
 use super::*;
+use crate::storage::HistoryCleanup;
 
 pub(super) async fn get(context: ApiRequest) -> Result<Response> {
     let api = &context.api;
@@ -46,6 +47,51 @@ pub(super) async fn set(context: ApiRequest, req: Request) -> Result<Response> {
         .await
         .map_err(|_| Failure::internal())?;
     Ok(response(describe_autonomy(level, ceiling)))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CleanupMutation {
+    request_id: String,
+    delete_after: String,
+}
+
+fn describe_cleanup(choice: HistoryCleanup) -> Value {
+    json!({"delete_after": choice.label(), "choices": HistoryCleanup::LABELS})
+}
+
+pub(super) async fn get_cleanup(context: ApiRequest) -> Result<Response> {
+    let api = &context.api;
+    authorize(api, &context.id, "read", None).await?;
+    let choice = api.0.storage.history_cleanup().await;
+    Ok(response(describe_cleanup(
+        choice.map_err(|_| Failure::internal())?,
+    )))
+}
+
+/// Saves the choice only. Sessions go at the next start or daily pass, so a
+/// misplaced click can still be taken back.
+pub(super) async fn set_cleanup(context: ApiRequest, req: Request) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    authorize(api, id, "control", None).await?;
+    let input: CleanupMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let choice = HistoryCleanup::parse(&input.delete_after)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_cleanup"))?;
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", None).await?;
+    let audit = format!("history_cleanup:{}", choice.label());
+    api.0
+        .storage
+        .api_audit(Some(&id.token.id), None, None, &id.request, &audit, "allow")
+        .await
+        .map_err(|_| Failure::internal())?;
+    api.0
+        .storage
+        .set_history_cleanup(choice)
+        .await
+        .map_err(|_| Failure::internal())?;
+    Ok(response(describe_cleanup(choice)))
 }
 pub(super) async fn get_session(context: SessionRequest) -> Result<Response> {
     let api = &context.request.api;

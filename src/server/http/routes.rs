@@ -35,6 +35,12 @@ pub(super) fn router() -> Router<Api> {
             get(policy::get).head(method_not_allowed).post(policy::set),
         )
         .route(
+            "/history/cleanup",
+            get(policy::get_cleanup)
+                .head(method_not_allowed)
+                .post(policy::set_cleanup),
+        )
+        .route(
             "/agents",
             get(library::agents::list)
                 .head(method_not_allowed)

@@ -114,6 +114,18 @@ fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
         value: crate::tui::theme::current_theme_name().to_string(),
     });
 
+    rows.push(SettingsRow::Header("Sessions"));
+    rows.push(SettingsRow::Choice {
+        id: SettingId::HistoryCleanup,
+        key: "delete after",
+        values: crate::storage::HistoryCleanup::LABELS,
+        current: index_of(
+            crate::storage::HistoryCleanup::LABELS,
+            app.modes.history_cleanup.label(),
+        ),
+        note: Some("completed only; archived stay".to_string()),
+    });
+
     rows.push(SettingsRow::Header("Diagnostics"));
     rows.push(SettingsRow::Choice {
         id: SettingId::SupportLog,
@@ -537,7 +549,7 @@ mod tests {
         let app = app();
         let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
         // Ten section headers group related rows.
-        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 10);
+        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 11);
         // First selectable is the Model action, not the "Model" header.
         assert!(rows[first_selectable(&rows)].is_selectable());
         assert_eq!(rows[first_selectable(&rows)].id(), Some(SettingId::Model));

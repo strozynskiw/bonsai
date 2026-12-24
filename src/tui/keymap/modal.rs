@@ -857,7 +857,8 @@ pub(super) fn map_session_picker_key(key: KeyEvent, editing: bool) -> KeyIntent 
             KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
         KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerSubmit)),
-        KeyCode::Delete => {
+        // Laptops often have no Delete key.
+        KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('d' | 'D') => {
             KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
         }
         _ => KeyIntent::Noop,

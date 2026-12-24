@@ -257,6 +257,7 @@ pub(super) async fn apply_setting(
         SettingId::Smol => apply_smol(app, deps, label).await,
         SettingId::Serenity => apply_serenity(app, deps, label).await,
         SettingId::SupportLog => apply_support_log(app, deps, label).await,
+        SettingId::HistoryCleanup => apply_history_cleanup(app, deps, label).await,
         SettingId::CredentialStorage => apply_credential_storage(app, deps, label).await,
         _ => {
             if let Some(budget) = crate::tui::settings::update_run_budget(app.run_budget, id, label)
@@ -277,6 +278,7 @@ fn setting_axis(id: crate::tui::event::SettingId) -> Option<crate::tui::event::M
         SettingId::Smol
         | SettingId::Serenity
         | SettingId::SupportLog
+        | SettingId::HistoryCleanup
         | SettingId::BudgetTurns
         | SettingId::BudgetRunTime
         | SettingId::BudgetGenerationTime
@@ -326,6 +328,20 @@ async fn apply_serenity(app: &mut AppState, deps: &RuntimeActionDeps, label: &st
             app,
             CommandOutputKind::Error,
             &format!("Failed to save serenity preference: {error:#}"),
+        );
+    }
+}
+
+async fn apply_history_cleanup(app: &mut AppState, deps: &RuntimeActionDeps, label: &str) {
+    let Some(choice) = crate::storage::HistoryCleanup::parse(label) else {
+        return;
+    };
+    app.modes.history_cleanup = choice;
+    if let Err(error) = deps.storage.set_history_cleanup(choice).await {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("Failed to save session cleanup: {error:#}"),
         );
     }
 }

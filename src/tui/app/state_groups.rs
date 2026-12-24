@@ -176,6 +176,8 @@ pub(crate) struct ModeFlags {
     /// Mirror of the opt-in support lifecycle log preference, for the
     /// `/settings` row; the live gate is `crate::logging`'s atomic.
     pub(crate) support_log_enabled: bool,
+    /// Mirror of the saved choice, for the `/settings` row.
+    pub(crate) history_cleanup: crate::storage::HistoryCleanup,
     /// Freeze decorative animation while keeping real timers and expiry ticks live.
     pub(crate) reduced_motion: bool,
     /// Render a labelled, linear transcript for assistive terminal readers.
@@ -452,6 +454,7 @@ impl Default for ModeFlags {
             pure_mode: false,
             serenity_mode: false,
             support_log_enabled: false,
+            history_cleanup: crate::storage::HistoryCleanup::Off,
             reduced_motion: false,
             screen_reader_mode: false,
             mouse_capture: true,

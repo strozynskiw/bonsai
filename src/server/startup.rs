@@ -90,6 +90,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     }
     let (launch, startup_token) = launch_browser_ui(&storage, root, &config, address).await?;
     let renewal = tokio::spawn(keep_signed_in(storage.clone(), startup_token));
+    let cleanup = tokio::spawn(clean_up_daily(storage.clone()));
     let api = Api::new(ApiState {
         mentions: Default::default(),
         pool: pool.clone(),
@@ -132,6 +133,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
             .await
     };
     renewal.abort();
+    cleanup.abort();
     let drained = if signal.is_finished() {
         signal.await.context("Shutdown supervisor failed")?
     } else {
@@ -193,6 +195,18 @@ async fn launch_browser_ui(
 }
 
 const STARTUP_TOKEN_TTL: Duration = Duration::from_secs(3600);
+
+/// Applies the operator's session cleanup now and once a day after that.
+async fn clean_up_daily(storage: Storage) {
+    loop {
+        match storage.clean_up_history().await {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "removed old finished sessions"),
+            Err(error) => tracing::debug!(%error, "session cleanup failed"),
+        }
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+    }
+}
 
 /// Keeps the startup token valid while its server runs, so a browser, desktop
 /// window or API client never signs out by itself. Revoking it still ends it

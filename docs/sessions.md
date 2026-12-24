@@ -98,13 +98,24 @@ the edit. **Tab** switches between Recent and Archived with the same filter.
   and their latest outcomes. **Esc**, **←** or **Backspace** goes back one
   level. Returning to the current project restores the tab, filter and
   selected session if it still exists. **q** closes the browser.
-- **Del** opens a separate confirmation for permanent deletion. On the
+- **d** (or **Del**) opens a separate confirmation for permanent deletion. On the
   project list this covers all saved task sessions in the selected project,
   including archived sessions. **Esc** cancels the confirmation.
 
 Archiving preserves the conversation, task outcome, checkpoints and original
 activity time. Archived sessions remain searchable with `/search` and visible
 in project history. A session in use by another process cannot be archived.
+
+### Automatic cleanup
+
+Finished sessions stay until you delete them. To remove old ones automatically,
+set **Sessions · delete after** in `/settings`, or **Settings → Project → Old
+chats** in the app, to 14, 30 or 90 days. The choice covers every project.
+Bonsai applies it at the next start, and a running server once a day.
+
+Only sessions whose last status is completed go. Archived or open sessions,
+unfinished goals, queued starts and unmerged worktrees always stay, so archive
+a session to keep it. Project files and saved plans are never touched.
 
 ## Resume
 

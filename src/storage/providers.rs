@@ -227,7 +227,7 @@ impl Storage {
         self.set_preference("run_budget_json", &value).await
     }
 
-    async fn set_preference(&self, key: &str, value: &str) -> Result<()> {
+    pub(super) async fn set_preference(&self, key: &str, value: &str) -> Result<()> {
         let mut tx = self
             .begin_write()
             .await
@@ -530,7 +530,7 @@ impl Storage {
         Ok(())
     }
 
-    async fn preference(&self, key: &str) -> Result<Option<String>> {
+    pub(super) async fn preference(&self, key: &str) -> Result<Option<String>> {
         let value = sqlx::query_scalar("SELECT value FROM user_preferences WHERE key = ?")
             .bind(key)
             .fetch_optional(&self.pool)

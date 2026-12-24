@@ -643,6 +643,7 @@ pub enum SettingId {
     Serenity,
     /// Opt-in redacted lifecycle JSONL for `/bug` support bundles.
     SupportLog,
+    HistoryCleanup,
     BudgetTurns,
     BudgetRunTime,
     BudgetGenerationTime,

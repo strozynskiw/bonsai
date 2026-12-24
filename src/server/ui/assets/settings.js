@@ -1,6 +1,5 @@
 // The settings pages. Server policy stays read-only.
 import { button, el } from './dom.js';
-import { formatCost } from './view.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -50,17 +49,6 @@ export function settingsError(code) {
   if (code === 'scope_denied') return 'Use a workspace-wide read token.';
   if (code === 'unauthorized') return 'Connection expired. Reload.';
   return 'Could not load workspace details. Try Refresh.';
-}
-
-/** The page shows only policies the connected server actually reports. */
-export function limitRows(limits = {}) {
-  const agents = Number.isInteger(limits.agents) && limits.agents > 0 ? String(limits.agents) : 'Not reported';
-  const loaded = Number.isInteger(limits.loaded) && limits.loaded >= 0 ? String(limits.loaded) : 'Not reported';
-  return [
-    ['Concurrent agents', agents], ['Loaded agents', loaded],
-    ['Daily cost cap', limits.daily_cost_micros === null ? 'No global cap' : typeof limits.daily_cost_micros === 'number' && limits.daily_cost_micros >= 0 ? formatCost(limits.daily_cost_micros) : 'Not reported'],
-    ['Idle agents', limits.idle_policy === 'on_demand' ? 'Released when a slot is needed' : 'Not reported'],
-  ];
 }
 
 function section(title, description) {
@@ -122,17 +110,16 @@ export class SettingsView {
     const workspace = section('Workspace', 'Connected project and trust');
     const providers = section('Providers', 'Available connections');
     providers.body.append(button('+ Connect provider', () => hooks.authorize(), 'button primary'), el('p', 'meta', 'Use an API key, your Codex CLI login or a custom endpoint.'));
-    const limits = section('Limits', 'Set by the server operator');
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
     const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
-      ['Settings', mod + ','], ['Command palette', mod + 'K'], ['Browse palette results', 'Page Up / Page Down'],
+      ['Settings', mod + ','], ['Command palette', mod + 'K'],
       ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', 'Enter'], ['New line', 'Shift+Enter'],
       ['Stop run', mod + '.'], ['Focus mode in chat', mod + '\\'], ['Mission control', 'G then M'],
-      ['Find sessions or agents', 'G then S'], ['Browse session results', '↑ / ↓ then Enter'],
-      ['Inbox', mod + 'I'], ['Move between inbox items', 'J / K'], ['Open focused item', 'Enter'],
+      ['Find sessions or agents', 'G then S'],
+      ['Inbox', mod + 'I'], ['Move between inbox items', 'J / K'],
       ['Focus first action', 'A'], ['Review changes', 'G then R'], ['Choose model', mod + 'Shift+M'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
     ];
@@ -143,8 +130,17 @@ export class SettingsView {
     shortcuts.body.append(rows(keys));
 
     const about = section('About', 'Bonsai server');
+    const cleanup = section('Old chats', 'All projects, from the next start');
+    cleanup.show = async () => {
+      const failed = () => cleanup.body.replaceChildren(el('p', 'error', 'Setting unavailable.'));
+      try {
+        const { delete_after, choices } = await hooks.cleanup();
+        const { row, input } = preferenceSelect('Delete completed chats after', choices.map(c => [c, c === 'off' ? 'Never' : c]), value => hooks.cleanup(value).catch(failed));
+        input.value = delete_after;
+        cleanup.body.replaceChildren(row, el('p', 'meta', 'Unfinished work and archived chats stay.'));
+      } catch { failed(); }
+    };
     this.workspace = workspace.body;
-    this.limits = limits.body;
     this.about = about.body;
     const master = checkbox('Desktop alerts', desktop ? 'Click an alert to open its chat' : 'Allow this browser to notify you');
     this.master = master.input;
@@ -251,7 +247,7 @@ export class SettingsView {
       ['Skills', 'M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z', this.skills],
       ['MCP servers', 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01', this.mcp],
       ['Notifications', 'M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0', notifications],
-      ['Project', 'M2 4h7l3 3h10v13H2z', workspace, limits, about],
+      ['Project', 'M2 4h7l3 3h10v13H2z', workspace, cleanup, about],
     ];
     this.tabs = new Map();
     this.show = name => {
@@ -376,7 +372,7 @@ export class SettingsView {
     }
     const summary = approvals.find(([id]) => id === effective.autonomy)?.[2];
     const restricted = (saved.project.autonomy ?? saved.app.autonomy ?? 'ask') !== effective.autonomy;
-    const info = restricted ? 'The saved approval level is unavailable here. New agents will ask first.'
+    const info = restricted ? 'The saved approval level is unavailable. New agents ask first.'
       : summary ? 'Approvals in ' + name + ' · ' + summary : 'Waiting for approval levels…';
     this.grid.append(el('p', 'meta', info));
     if (focus) buttons().find(b => b.dataset.field === focus)?.focus({preventScroll:true});
@@ -412,23 +408,22 @@ export class SettingsView {
     if (key !== this.summaryKey) {
       this.summaryKey = key;
       this.workspace.replaceChildren();
-      this.limits.replaceChildren();
       this.about.replaceChildren();
       if (about) {
         const w = about.workspace;
         const name = el('div', 'settings-project-name');
         name.append(el('h3', '', w.name), el('span', `trust-badge ${w.trust === 'trusted' ? 'trusted' : 'restricted'}`, trustLabel(w.trust)));
         const activity = w.last_activity_ms != null ? new Date(w.last_activity_ms).toLocaleString() : 'No activity yet';
-        this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity]]));
+        this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity],
+          ['Agents at once', `${about.limits.agents} · change with bonsai web --agents N`]]));
         if (desktop?.reviewTrust) {
           this.workspace.append(button('Manage workspace trust…', async () => {
             try { await desktop.reviewTrust(); }
-            catch { this.error.textContent = 'Could not open workspace trust. Reopen this folder and try again.'; }
+            catch { this.error.textContent = 'Could not open workspace trust. Reopen this folder.'; }
           }));
         } else {
-          this.workspace.append(el('p', 'meta', 'To change trust, open this folder in Bonsai Desktop or the terminal app.'));
+          this.workspace.append(el('p', 'meta', 'Change trust in Bonsai Desktop or the terminal app.'));
         }
-        this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'Set the limit with bonsai web --agents N.'));
         this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), button("What's new", async () => {
           try { await this.hooks.whatsNew(); }
           catch (e) { this.error.textContent = settingsError(e.code); }

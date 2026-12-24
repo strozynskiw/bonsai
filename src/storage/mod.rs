@@ -44,6 +44,8 @@ mod episodes;
 mod goals;
 pub(crate) use episodes::content_snippet as episode_content_snippet;
 mod garbage_collection;
+mod history_cleanup;
+pub(crate) use history_cleanup::HistoryCleanup;
 mod images;
 mod inspection_stats;
 pub(crate) use images::{ImageVariant, SessionImage};

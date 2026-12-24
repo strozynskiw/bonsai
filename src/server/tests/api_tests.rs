@@ -2607,6 +2607,51 @@ async fn whats_new_reads_freely_but_only_workspace_control_can_claim_it() {
 }
 
 #[tokio::test]
+async fn session_cleanup_is_an_operator_choice_that_removes_nothing_at_once() {
+    use crate::storage::HistoryCleanup;
+    let h = HttpFixture::new().await;
+    let read: Value = h
+        .get("/history/cleanup")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        read,
+        json!({"delete_after":"off","choices":["off","14 days","30 days","90 days"]})
+    );
+
+    let narrow = h.token(&["read", "control"], vec![1], 3600).await;
+    let scoped = h
+        .client
+        .post(format!("{}/history/cleanup", h.url))
+        .bearer_auth(narrow)
+        .json(&json!({"request_id":"c-1","delete_after":"14 days"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scoped.status(), StatusCode::FORBIDDEN);
+
+    for (choice, status, saved) in [
+        ("1 day", StatusCode::BAD_REQUEST, HistoryCleanup::Off),
+        ("14 days", StatusCode::OK, HistoryCleanup::TwoWeeks),
+    ] {
+        let set = h
+            .post(
+                "/history/cleanup",
+                json!({"request_id":"c-2","delete_after":choice}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set.status(), status, "{choice}");
+        assert_eq!(h.f.db.storage.history_cleanup().await.unwrap(), saved);
+    }
+}
+
+#[tokio::test]
 async fn autonomy_is_capped_at_the_operator_level_and_needs_a_workspace_control_token() {
     use crate::tool::ApprovalLevel;
     let h = HttpFixture::new().await;

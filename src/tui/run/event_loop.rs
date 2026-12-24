@@ -2339,6 +2339,9 @@ fn spawn_startup_background_tasks(
             if let Err(err) = storage.purge_stale_peer_state().await {
                 tracing::debug!(%err, "peer message purge failed");
             }
+            if let Err(err) = storage.clean_up_history().await {
+                tracing::debug!(%err, "session cleanup failed");
+            }
         });
     }
     // Native self-update: check for a newer signed release in the background
@@ -2365,6 +2368,7 @@ struct StartupSettings {
     first_run_step: Option<crate::onboarding::FirstRunStep>,
     serenity_mode: bool,
     support_log_enabled: bool,
+    history_cleanup: crate::storage::HistoryCleanup,
 }
 
 async fn load_startup_settings(
@@ -2399,12 +2403,14 @@ async fn load_startup_settings(
     // Arm the opt-in lifecycle log as early as possible: the tracing layer is
     // already installed, so flipping the gate is all "enabled" means.
     let support_log_enabled = storage.support_log_enabled().await.unwrap_or(false);
+    let history_cleanup = storage.history_cleanup().await.unwrap_or_default();
     crate::logging::set_support_log_enabled(support_log_enabled);
     Ok(StartupSettings {
         credential_persistence,
         first_run_step,
         serenity_mode,
         support_log_enabled,
+        history_cleanup,
     })
 }
 
@@ -2517,6 +2523,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         first_run_step,
         serenity_mode,
         support_log_enabled,
+        history_cleanup,
     } = load_startup_settings(&storage, &session_store, &registry).await?;
     let mut app = {
         let guard = session_store.lock().await;
@@ -2548,6 +2555,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         app.refresh_agent_mirrors(&agent);
         app.modes.serenity_mode = serenity_mode;
         app.modes.support_log_enabled = support_log_enabled;
+        app.modes.history_cleanup = history_cleanup;
         app.modes.reduced_motion = accessibility.reduced_motion;
         app.modes.screen_reader_mode = accessibility.screen_reader;
         // Seed the copy-mode flag from the terminal's real capture state (off in
