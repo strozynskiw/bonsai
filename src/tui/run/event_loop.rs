@@ -2339,9 +2339,6 @@ fn spawn_startup_background_tasks(
             if let Err(err) = storage.purge_stale_peer_state().await {
                 tracing::debug!(%err, "peer message purge failed");
             }
-            if let Err(err) = storage.clean_up_history().await {
-                tracing::debug!(%err, "session cleanup failed");
-            }
         });
     }
     // Native self-update: check for a newer signed release in the background
@@ -2819,6 +2816,16 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         // Actionable orientation hint, kept as an ephemeral banner rather than
         // a persisted transcript row so it can't pile up across resumes.
         app.set_session_hint(format_interrupted_sessions(&interrupted_sessions));
+    }
+    // Only now: a requested session can itself be old enough to remove, and
+    // opening it above is what protects it.
+    {
+        let storage = storage.clone();
+        background_spawns.spawn(async move {
+            if let Err(err) = storage.clean_up_history().await {
+                tracing::debug!(%err, "session cleanup failed");
+            }
+        });
     }
 
     push_startup_notices(&mut app, &registry, &session_store, &agent).await;
