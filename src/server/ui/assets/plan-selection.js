@@ -142,7 +142,7 @@ export class PlanCommentView {
     const stale = draft.selection.revision !== this.revision;
     this.where.textContent = `${selectionLabel(draft.selection.target)} · revision ${draft.selection.revision}`;
     this.quote.textContent = draft.selection.quote;
-    this.status.textContent = draft.error || (stale ? selectionError('plan_changed') : this.running ? 'Wait for the planner to finish.' : 'The planner will receive your comment and this exact selection.');
+    this.status.textContent = draft.error || (stale ? selectionError('plan_changed') : this.running ? 'Wait for the planner to finish.' : 'The planner gets your comment and this selection.');
     this.status.classList.toggle('error', !!draft.error || stale);
     this.input.disabled = this.readOnly || this.busy;
     this.intent.disabled = this.readOnly || this.busy;

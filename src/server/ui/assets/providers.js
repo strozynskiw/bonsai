@@ -5,7 +5,7 @@ export function providerError(error) {
   if (error.code === 'scope_denied') return 'Manage providers in the app or bonsai web with an operator token.';
   if (error.code === 'unauthorized') return 'Your connection expired. Reload and connect again.';
   if (error.code === 'provider_setup_failed') return error.detail;
-  return 'Could not load or save providers. Check the connection and try again.';
+  return 'Could not load or save providers. Try again.';
 }
 
 /** Keep drafts and model selection intact until the user chooses a model. */
@@ -135,7 +135,7 @@ export async function authorizeProvider(api, refresh, { id, choose, apply } = {}
     const count = group?.models.length;
     hint.textContent = count
       ? count + (count === 1 ? ' model available.' : ' models available.') + ' Existing chats keep their model until you switch.'
-      : 'No models available yet. Check the connection in Settings → Providers.';
+      : 'No models yet. Check Settings → Providers.';
     if (apply && count && saved.id === id) {
       const reload = button('Apply to chat', () => { dialog.close(); apply(); }, 'button primary');
       actions.append(reload);
@@ -157,7 +157,7 @@ export async function testConnection(api, id, control, status) {
   control.disabled = true;
   status.textContent = 'Checking the model endpoint…';
   const labels = {
-    reachable:'Model endpoint responded. Chat access may still require a valid key.',
+    reachable:'Endpoint responded. Chats may still need a valid key.',
     unauthorized:'Login rejected. Update your credentials under Manage.',
     forbidden:'Access denied. Check account permissions or the service endpoint.',
     unsupported:'No model listing available. Check access with a chat.',

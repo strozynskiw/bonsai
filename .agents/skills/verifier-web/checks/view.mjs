@@ -61,8 +61,8 @@ for (const timing of [null, {}, {started_at_ms:1000}, {started_at_ms:1400,finish
 }
 
 const { formatCost } = await import(`${dir}/view.js`);
-assert.equal(formatCost(-1), 'cost unknown');
-assert.equal(formatCost(null), 'cost unknown');
+assert.equal(formatCost(-1), '');
+assert.equal(formatCost(null), '');
 assert.equal(formatCost(410000), '$0.41');
 
 {

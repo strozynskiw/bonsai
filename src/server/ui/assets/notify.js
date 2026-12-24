@@ -266,7 +266,7 @@ export class Notifier {
       return this.native.send({ type: 'test' });
     }
     return new Promise((resolve, reject) => {
-      const fail = () => reject('Could not show a test alert. Check browser and system notifications.');
+      const fail = () => reject('Test alert failed. Check system notifications.');
       try {
         const test = new Notification('Bonsai', { body: 'This is a test alert from Bonsai.', tag: 'bonsai-test' });
         const timer = setTimeout(fail, 8000);

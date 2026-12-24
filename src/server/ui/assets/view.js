@@ -579,7 +579,7 @@ export function deliveryLabel(state) {
     interrupted:'Not delivered (run ended)',unknown:'Delivery unknown (run interrupted)'}[state] ?? 'Delivery unknown';
 }
 
-const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
+export const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
 
 function toolCard(style, title, description, state, duration) {
   const details = el('details', 'item tool ' + style);
@@ -859,7 +859,7 @@ export function commandDuration(timing, minimum = 0) {
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m ${seconds % 60}s`;
 }
 
-function summarizeArgs(item) {
+export function summarizeArgs(item) {
   const args = toolArgs(item);
   if (taskTool(item) && Array.isArray(args.todos)) {
     const active = args.todos.find(t => t?.status === 'in_progress')?.content;
@@ -1207,8 +1207,9 @@ export function renderCompletion(result, verification, review = false) {
     }
     completionLinks.set(changes, result);
     node.append(changes);
-  } else node.append(el('span', '', count));
-  node.append(verificationPanel(verification));
+  } else if (review || !complete) node.append(el('span', '', count));
+  // Without edits there was nothing to verify.
+  if (review || files || report.verification || report.verification_evidence) node.append(verificationPanel(verification));
   if (caveats?.length) {
     const list = el('ul');
     for (const caveat of caveats) list.append(el('li', '', caveat));
@@ -1702,7 +1703,7 @@ export function waitNotice(code) {
 
 export function formatCost(micros) {
   // A negative amount is the storage sentinel for unknown pricing.
-  return micros == null || micros < 0 ? 'cost unknown' : `$${(micros / 1e6).toFixed(2)}`;
+  return (micros ?? -1) < 0 ? '' : `$${(micros / 1e6).toFixed(2)}`;
 }
 
 export function formatTokens(n) {
@@ -1753,10 +1754,8 @@ export function runSummary(session, { dormant, readOnly } = {}, queued = null) {
     : queued?.state ?? (readOnly ? 'Read-only' : dormant ? 'Reply to resume' : 'Loading…');
   const elapsed = session.goalElapsedMs != null ? ` ${formatDuration(session.goalElapsedMs)}` : '';
   const todos = session.todos ?? [];
-  const done = todos.filter(completedTask).length;
-  const cancelled = todos.filter(todo => todo.status === 'cancelled').length;
   return { status: state + elapsed,
-    detail: [todos.length && `${done}/${todos.length} tasks`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ') };
+    detail: todos.length ? `${todos.filter(completedTask).length}/${todos.length} tasks` : '' };
 }
 
 /** A session's sidebar title: its `set_session_title` text, else its number. */

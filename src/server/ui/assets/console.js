@@ -1061,7 +1061,7 @@ export function createConsole({
       dom.mode.value = info.level;
       const current = info.levels.find((level) => level.id === info.level);
       dom.modeWrap.title = info.levels.length < 2
-        ? 'Only Ask is allowed here. Raise the level in bonsai (/mode) to offer more.'
+        ? 'Only Ask is allowed. Raise it with /mode in the terminal.'
         : `${current?.summary ?? ''} · this agent only · up to ${MODE_LABELS[info.ceiling] ?? info.ceiling}, the level saved in bonsai`;
       dom.modeWrap.dataset.level = info.level;
     }

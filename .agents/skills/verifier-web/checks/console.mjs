@@ -310,7 +310,9 @@ for (const extra of [
 ]) {
   const visible = render({ kind: 'completion', report: { status: 'completed', changed_files: [], ...extra } });
   assert.ok(!visible.hidden);
-  assert.equal(visible.all('span')[0].textContent, 'No edits recorded');
+  // A finished answer only names what needs a look.
+  assert.equal(labels(visible.all('span')).includes('No edits recorded'), 'status' in extra);
+  assert.equal(labels(visible.all('span')).includes('Checks not run'), 'verification_evidence' in extra);
 }
 const changed = render({ kind: 'completion', report: {
   status: 'completed', changed_files: [{path:'a'}], caveats: ['Check manually'], verification: { status: 'failed' },

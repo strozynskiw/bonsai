@@ -183,7 +183,7 @@ export function renderGraph(plan, actions) {
   const layout = graphLayout(rows, planGroups(plan, rows));
   const wrap = el('section', 'plan-graph'); wrap.setAttribute('aria-label', 'Task dependencies');
   if (!rows.length) { wrap.append(el('p', 'meta', 'No tasks yet. Ask the planner to add a checklist or phases.')); return wrap; }
-  wrap.append(el('p', 'meta', layout.invalid ? 'Some dependencies are missing or cyclic. Ask the planner to repair them.' : layout.edges.length ? 'Arrows lead from a prerequisite to the task that follows it.' : 'No dependencies recorded. Ask the planner to connect tasks where order matters.'));
+  wrap.append(el('p', 'meta', layout.invalid ? 'Some dependencies are missing or circular. Ask the planner to fix them.' : layout.edges.length ? 'Arrows lead from a prerequisite to the task that follows it.' : 'No dependencies yet. Ask the planner to connect tasks.'));
   const canvas = el('div', 'plan-graph-canvas');
   canvas.style.width = `${layout.width}px`; canvas.style.height = `${layout.height}px`;
   const svgNode = (tag, attrs = {}) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k,v] of Object.entries(attrs)) n.setAttribute(k, String(v)); return n; };

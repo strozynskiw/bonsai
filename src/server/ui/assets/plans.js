@@ -137,7 +137,7 @@ export class PlanLibraryView {
       row.append(go);
       return row;
     });
-    if (!nodes.length) nodes.push(el('li', 'meta library-empty', this.filter.value.trim() ? 'No matching plans in the loaded entries.' : 'No saved plans yet. Save a plan from its canvas to keep a snapshot here.'));
+    if (!nodes.length) nodes.push(el('li', 'meta library-empty', this.filter.value.trim() ? 'No matching plans in the loaded entries.' : 'No saved plans yet. Save one from its canvas.'));
     this.list.replaceChildren(...nodes);
   }
 

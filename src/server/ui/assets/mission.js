@@ -11,7 +11,7 @@ import { button, leaveGuard } from './dom.js';
 import { strayCommand } from './palette.js';
 import { resizeMessageInput } from './chat.js';
 import { effortLabel, isOffered } from './models.js';
-import { el, formatCost, sessionMeta, sessionTitle, verificationSummary } from './view.js';
+import { el, formatCost, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
@@ -107,7 +107,7 @@ export function landable(summary) {
 export function isHeld(entry) { return entry.state === 'held'; }
 export function holdReason(reason) {
   return ({server_restarted: 'The server restarted. Confirm this start to continue.',
-    authorization_changed: 'Previous authorization expired or revoked. Confirm with current access.',
+    authorization_changed: 'Access expired or was revoked. Confirm again.',
     autonomy_changed: 'This agent’s approval level increased after it was queued.',
     session_changed: 'Session changed. Remove this start and review.',
     start_failed: 'Start failed. Review the session and retry.'})[reason]
@@ -258,7 +258,7 @@ export function todayUsage(sessions, now = Date.now()) {
   const today = sessions.filter((s) => (s.updated_at_ms ?? 0) >= midnight.getTime());
   const priced = today.filter((s) => typeof s.cost_micros === 'number' && s.cost_micros >= 0);
   const cost = priced.reduce((sum, s) => sum + s.cost_micros, 0);
-  return { agents: today.length, cost_micros: priced.length || !today.length ? cost : null, unpriced: today.length - priced.length };
+  return { agents: today.length, cost_micros: priced.length ? cost : null, unpriced: today.length - priced.length };
 }
 
 // ------------------------------------------------------------------- view
@@ -737,7 +737,7 @@ export class MissionView {
     });
     if (timeline && chosen) {
       nodes.unshift(axis(now, this.span));
-      nodes.push(el('div', 'run-key meta', 'Latest task · Stripes show observed waiting time · Dashes show queued time'));
+      nodes.push(el('div', 'run-key meta', 'Latest task · Stripes: waiting · Dashes: queued'));
     }
     if (active.length && finished.length) {
       this.board.replaceChildren(...[active, finished].map(group => {
@@ -833,7 +833,9 @@ export class MissionView {
         for (const {type,data} of snap.transcript ?? []) {
           if (type === 'tool_activity' || type === 'execution_group') {
             for (const tool of type === 'tool_activity' ? [data] : data.tools ?? []) {
-              lines.push([tool.name, tool.status]);
+              const { name, status } = tool;
+              if (name !== 'discover_tools') lines.push([(name === 'bash' ? '$' : name) + ' ' + summarizeArgs({ name, args: tool.arguments }),
+                status === 'succeeded' ? '' : TOOL_STATUS[status]]);
             }
           } else if (type === 'assistant_message' && data.text) lines.push([data.text, 'Bonsai']);
           else if (type === 'completion_report') lines.push(['Run ' + data.status, '']);
@@ -902,8 +904,7 @@ export class MissionView {
       body.append(badge);
     }
     const foot = el('div', 'card-foot meta');
-    foot.append(el('span', 'card-model mono', modelLabel(summary.model)));
-    if (summary.cost_micros != null) foot.append(el('span', 'mono', formatCost(summary.cost_micros)));
+    foot.append(el('span', 'card-model mono', modelLabel(summary.model)), el('span', 'mono', formatCost(summary.cost_micros)));
     body.append(foot);
     open.addEventListener('click', () => peer ? this.hooks.openPeer(peer) : this.hooks.open(summary.id));
     node.append(open);

@@ -49,5 +49,5 @@ assert.equal(runSummary({ ...saved, goal: { state: 'paused' } }, { dormant: true
 assert.deepEqual(runSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), { status: 'goal blocked', detail: '' });
 
 assert.deepEqual(runSummary({ state: 'idle', todos: [{ status: 'completed' }, { status: 'cancelled' }], usage: { cost_micros: 0 } }),
-  { status: 'idle', detail: '1/2 tasks · 1 cancelled' });
+  { status: 'idle', detail: '1/2 tasks' });
 console.log('phone checks passed');

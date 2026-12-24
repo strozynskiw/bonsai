@@ -391,10 +391,8 @@ export function createWorkspace({ state, dom, $ }) {
 
   /** "today $1.20" for Mission control's top bar. */
   function todayLine(today) {
-    if (!today.agents) return '';
-    const cost = today.cost_micros == null ? 'cost unknown' : formatCost(today.cost_micros);
-    const partial = today.cost_micros != null && today.unpriced ? ` + ${today.unpriced} unpriced` : '';
-    return `today ${cost}${partial}`;
+    const cost = formatCost(today.cost_micros);
+    return cost && `today ${cost}${today.unpriced ? ` + ${today.unpriced} unpriced` : ''}`;
   }
 
   const sidebar = new SessionSidebar({

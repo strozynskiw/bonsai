@@ -191,14 +191,14 @@ try {
   await preview;
   const rejected = links.test();
   banners.at(-1).onerror();
-  await assert.rejects(rejected, error => /Check browser/.test(error));
+  await assert.rejects(rejected, error => /Test alert failed/.test(error));
   const timeout = globalThis.setTimeout;
   try {
     let expire;
     globalThis.setTimeout = (callback, ms) => { assert.equal(ms, 8000); expire = callback; };
     const silent = links.test();
     expire();
-    await assert.rejects(silent, error => /Check browser/.test(error));
+    await assert.rejects(silent, error => /Test alert failed/.test(error));
   } finally { globalThis.setTimeout = timeout; }
   document.hidden = true;
   Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
@@ -206,7 +206,7 @@ try {
     constructor() { throw new TypeError('webview does not support construction'); }
   } });
   assert.doesNotThrow(() => notifier.fire([{ id: 9, kind: 'done', key: 'unsupported' }]));
-  await assert.rejects(notifier.test(), error => /Check browser/.test(error));
+  await assert.rejects(notifier.test(), error => /Test alert failed/.test(error));
   await notifier.toggle();
   await assert.rejects(notifier.test(), error => /Turn on/.test(error));
   let grant, requests = 0;

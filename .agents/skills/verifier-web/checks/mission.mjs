@@ -149,7 +149,7 @@ assert.equal(isHeld({state:'held'}),true);
   const {ISOLATIONS, holdReason} = await import(dir + '/mission.js');
   assert.deepEqual(ISOLATIONS.map(([value]) => value), ['auto','worktree','checkout']);
   assert.match(holdReason('server_restarted'), /restarted/);
-  assert.match(holdReason('authorization_changed'), /authorization/);
+  assert.match(holdReason('authorization_changed'), /Confirm again/);
 }
 
 // Landed worktrees (BACKLOG #10): the card says what happened, and a

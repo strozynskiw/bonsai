@@ -466,7 +466,7 @@ option { background: var(--surface); color: var(--text); }
 .shell.focused { grid-template-columns: minmax(0, 1fr); }
 .focused > .sidebar, .focused #usage { display: none; }
 .focused .main { grid-column: 1; --inset: max(28px, calc((100% - 772px) / 2)); }
-.focused .run-summary, .run-summary:has([data-state="running"],[data-state="blocked"]) { display: flex; min-width: 0; align-items: center; gap: 10px; white-space: nowrap; margin-left: 4px; }
+.focused .run-summary, .run-summary:has([data-state="blocked"]) { display: flex; min-width: 0; align-items: center; gap: 10px; white-space: nowrap; margin-left: 4px; }
 #run-state { padding: 1px 9px; border: 1px solid var(--border); border-radius: 12px; }
 #run-state:is([data-state="active"], [data-state="running"]) { color: var(--accent); background: var(--surface-active); }
 #run-state:is([data-state="paused"], [data-state="blocked"]) { color: var(--attention); }

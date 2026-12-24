@@ -173,7 +173,7 @@ export class RewindDialog {
     this.fileNote = node('p', 'meta');
     this.modeGroup = modes;
     this.forkNote = node('p', 'fork-note', 'Copy earlier messages. Keep the original session.');
-    this.rewindNote = node('p', 'rewind-footnote', 'Usage, goals, plans and todos stay unchanged. File restoration checks for conflicts and keeps unrelated edits. External effects cannot be undone.');
+    this.rewindNote = node('p', 'rewind-footnote', 'Goals, plans, todos and unrelated edits stay. Effects outside the project cannot be undone.');
     this.treeNote = node('p', 'rewind-footnote', 'Fork in Ask mode from this checkout, including local changes.');
     body.append(this.target, this.forkNote, this.status, this.error, label, this.points, modes, this.fileNote, this.rewindNote, this.treeNote);
     const foot = node('footer', 'rewind-actions');
