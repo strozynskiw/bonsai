@@ -121,7 +121,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         all_questions &= activity.name == "question";
 
         if succeeded_call
-            && activity.name == "read"
+            && activity.file_read().is_some()
             && let Some(path) = path_arg(&activity.arguments)
         {
             read_files.insert(path);

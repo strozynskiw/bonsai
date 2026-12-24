@@ -169,7 +169,16 @@ pub(super) fn reader_column(state: &Inspection, width: usize, line: usize) -> us
     {
         return 0;
     }
-    let gutter = if patch { 14 } else { 9 };
+    let gutter = if patch {
+        14
+    } else if state
+        .current()
+        .is_some_and(|doc| matches!(doc.kind, Kind::Read { .. }))
+    {
+        4
+    } else {
+        9
+    };
     match_offset(cells, width.saturating_sub(gutter))
 }
 
@@ -214,14 +223,18 @@ fn list_row(
             ("Draft", p.todo)
         }
         Kind::Patch => ("Edit", p.path),
-        Kind::Read { failed } => ("Read", if failed { p.error } else { p.path }),
+        Kind::Read { failed, tool } => (tool.label(), if failed { p.error } else { p.path }),
         Kind::Report => ("Report", p.assistant),
         Kind::Failure => (shell.map_or("Tool", command::action), p.error),
         Kind::Result => (shell.map_or("Tool", command::action), p.tool),
         Kind::Message => ("Chat", p.user),
     };
     let find = state.page.view == View::Find;
-    let summary = if find {
+    let summary = if find && matches!(doc.kind, Kind::Read { .. }) {
+        // The result row index is not a source line. Reads already include
+        // source numbers in their output, so show the request here instead.
+        excerpt(doc.compact.as_deref().unwrap_or_default(), 0, width / 3)
+    } else if find {
         format!("L{}", hit.line + 1)
     } else if state.page.view == View::Work && doc.kind == Kind::Check {
         format!("Recorded · {}", doc.summary)
@@ -310,7 +323,7 @@ fn list_row(
 
 fn code_row(
     row: &Row,
-    index: usize,
+    index: Option<usize>,
     active: bool,
     width: usize,
     skip: usize,
@@ -341,7 +354,9 @@ fn code_row(
                 theme::muted(),
             ));
         }
-    } else if !row.text.starts_with("@@") {
+    } else if let Some(index) = index
+        && !row.text.starts_with("@@")
+    {
         spans.push(Span::styled(format!("{:>4} ", index + 1), theme::muted()));
     }
     let used = spans.iter().map(Span::width).sum::<usize>();
@@ -423,10 +438,11 @@ fn title(state: &Inspection, width: usize) -> String {
                         .labels
                         .label(&doc.title, width.saturating_sub(13))
                 ),
-                Kind::Read { .. } => format!(
-                    "Read · {}",
-                    state.data.labels.label(&doc.title, width.saturating_sub(7))
-                ),
+                Kind::Read { tool, .. } => {
+                    let label = tool.label();
+                    let room = width.saturating_sub(label.len() + 3);
+                    format!("{label} · {}", state.data.labels.label(&doc.title, room))
+                }
                 Kind::Workspace => format!("Git · {}", doc.title),
                 Kind::Task => "Task".to_string(),
                 Kind::Check => format!("Check · {}", doc.title),
@@ -482,6 +498,10 @@ fn metadata(state: &Inspection, width: usize, split: bool) -> String {
             }
             if doc.kind == Kind::Check {
                 return format!("Recorded {}   Line {pos}/{len}", doc.summary);
+            }
+            if matches!(doc.kind, Kind::Read { .. }) {
+                let scope = doc.compact.as_deref().unwrap_or_default();
+                return format!("{}   Output {pos}/{len}   {scope}", doc.summary);
             }
             if doc.kind == Kind::Patch {
                 let hunk = doc.hunks.partition_point(|start| *start <= page.cursor);
@@ -550,7 +570,7 @@ fn source_line(
     };
     let mut rendered = code_row(
         &doc.rows[line],
-        line,
+        (!matches!(doc.kind, Kind::Read { .. })).then_some(line),
         active,
         width,
         reader_column(state, width, line),

@@ -360,7 +360,38 @@ pub struct ToolActivity {
     pub timing: ToolCallTiming,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileRead {
+    Read,
+    Region,
+    Symbol,
+}
+
+impl FileRead {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Region => "read_region",
+            Self::Symbol => "read_symbol",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::Region => "Region",
+            Self::Symbol => "Symbol",
+        }
+    }
+}
+
 impl ToolActivity {
+    pub(crate) fn file_read(&self) -> Option<FileRead> {
+        [FileRead::Read, FileRead::Region, FileRead::Symbol]
+            .into_iter()
+            .find(|kind| self.name == kind.name())
+    }
+
     pub(crate) fn is_task_update(&self) -> bool {
         matches!(self.name.as_str(), "todowrite" | "todo_write")
     }

@@ -192,6 +192,10 @@ reports, errors, and blue peer-message cards.
 - **Execution groups** fold successful read-only inspections. Enter expands
   a group, arrow keys select a call, and Enter opens its details. Edits,
   running calls and failures stay visible in Classic Bonsai.
+  File reads show the requested lines (`L7–9`, or `L7+` for an open-ended
+  request) or symbol beside the path. Find (`F7`) searches those labels.
+  The output can cover a different range. Its original line numbers stay
+  intact, and `Output 2/5` means the second row of the recorded result.
 - **Tool details** open on `1 Results`, including recorded changes for edits.
   A recorded task update groups active and pending tasks above completed
   and cancelled ones. Warnings and partial updates stay in their original form.

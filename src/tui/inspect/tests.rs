@@ -846,6 +846,64 @@ fn successive_permission_prompts_return_to_the_review_and_original_pane() {
 }
 
 #[test]
+fn find_shows_requested_ranges_and_does_not_renumber_source_lines() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    for (name, args, output) in [
+        (
+            "read",
+            serde_json::json!({"path":"src/a.rs","offset":7,"limit":3}),
+            "7: fn can_write()\n8: false",
+        ),
+        (
+            "read_region",
+            serde_json::json!({"path":"src/a.rs","start_line":12,"end_line":14}),
+            "12: fn is_admin()\n13: false",
+        ),
+        (
+            "read_symbol",
+            serde_json::json!({"path":"src/a.rs","query":"can_write"}),
+            "7: fn can_write()\n8: false",
+        ),
+    ] {
+        let mut tool = ToolActivity::new(
+            name.into(),
+            name.into(),
+            args.to_string(),
+            std::time::Instant::now(),
+        );
+        tool.status = ToolStatus::Succeeded;
+        tool.result = Some(output.into());
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "false");
+    let list = screen(&app, 60, 18);
+    for scope in ["L7–9", "L12–14", "can_write"] {
+        assert!(
+            list.lines()
+                .any(|row| row.contains("false") && row.contains(scope)),
+            "{list}"
+        );
+    }
+    key(&mut app, KeyCode::Enter);
+    let source = screen(&app, 60, 18);
+    assert!(
+        source.contains("Output 2/2") && source.contains("L7–9"),
+        "{source}"
+    );
+    assert!(
+        source.contains("8: false") && !source.contains("2 8: false"),
+        "{source}"
+    );
+    key(&mut app, KeyCode::Esc);
+    for query in ["read_symbol", "L12–14"] {
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_filter(&mut app, query);
+        assert_eq!(inspection(&app).page.matches.len(), 1);
+    }
+}
+
+#[test]
 fn find_distinguishes_identical_read_results_and_searches_hidden_folders() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     for folder in ["client", "server"] {

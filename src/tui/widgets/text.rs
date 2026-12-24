@@ -1,3 +1,4 @@
+use crate::tui::transcript::FileRead;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::ops::Range;
@@ -14,22 +15,76 @@ pub(crate) fn project_path<'a>(path: &'a str, root: &std::path::Path) -> &'a str
         .unwrap_or(path)
 }
 
-/// Only recorded read arguments identify a source. Do not infer paths from
-/// command output or open a file that may have changed since the call.
-pub(crate) fn read_path(
-    tool: &crate::tui::app::ToolActivity,
-    root: &std::path::Path,
-) -> Option<String> {
-    if tool.name != "read" {
-        return None;
+/// Requested source, independent of how much output the tool actually returned.
+pub(crate) struct ReadTarget {
+    pub tool: FileRead,
+    pub path: String,
+    pub scope: String,
+}
+
+impl ReadTarget {
+    pub(crate) fn from_tool(
+        tool: &crate::tui::app::ToolActivity,
+        root: &std::path::Path,
+    ) -> Option<Self> {
+        let kind = tool.file_read()?;
+        let args: serde_json::Value = serde_json::from_str(&tool.arguments).ok()?;
+        let path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))?
+            .as_str()?;
+        let clean = |s: &str| crate::redact::redact(s).replace(char::is_control, " ");
+        let path = clean(project_path(path, root));
+        if path.trim().is_empty() {
+            return None;
+        }
+        let scope = if kind == FileRead::Symbol {
+            args["query"].as_str().map(clean)
+        } else {
+            requested_lines(kind, &args)
+        }
+        .unwrap_or_default();
+        Some(Self {
+            tool: kind,
+            path,
+            scope,
+        })
     }
-    let args: serde_json::Value = serde_json::from_str(&tool.arguments).ok()?;
-    let path = args
-        .get("file_path")
-        .or_else(|| args.get("path"))?
-        .as_str()?;
-    let path = crate::redact::redact(project_path(path, root)).replace(char::is_control, " ");
-    (!path.trim().is_empty()).then_some(path)
+
+    pub(crate) fn label(&self, labels: Option<&FileLabels>, width: usize) -> String {
+        let scope = excerpt(&self.scope, 0, width / 2);
+        let room = width.saturating_sub(scope.width() + usize::from(!scope.is_empty()));
+        let mut text = match labels {
+            Some(labels) => labels.label(&self.path, room),
+            None => path_heading(&self.path, room),
+        };
+        if !scope.is_empty() {
+            text.push(' ');
+            text.push_str(&scope);
+        }
+        text
+    }
+}
+
+fn requested_lines(kind: FileRead, args: &serde_json::Value) -> Option<String> {
+    let (start, end) = if kind == FileRead::Region {
+        (args["start_line"].as_u64()?, args["end_line"].as_u64()?)
+    } else {
+        let start = args
+            .get("offset")
+            .map_or(Some(1), serde_json::Value::as_u64)?;
+        let Some(limit) = args.get("limit") else {
+            return (start > 1).then(|| format!("L{start}+"));
+        };
+        (start, start.checked_add(limit.as_u64()?.checked_sub(1)?)?)
+    };
+    if start == 0 || end < start {
+        None
+    } else if start == end {
+        Some(format!("L{start}"))
+    } else {
+        Some(format!("L{start}–{end}"))
+    }
 }
 
 /// Keep the filename visible when different edits share a long prefix.
@@ -453,6 +508,32 @@ mod tests {
     use super::*;
     use ratatui::layout::Alignment;
     use ratatui::style::{Color, Modifier};
+
+    #[test]
+    fn read_scopes_use_inclusive_requests_and_fit_the_label() {
+        use serde_json::json;
+        for (args, expected) in [
+            (json!({}), None),
+            (json!({"offset":7}), Some("L7+")),
+            (json!({"limit":3}), Some("L1–3")),
+            (json!({"offset":7,"limit":1}), Some("L7")),
+            (json!({"offset":7,"limit":3}), Some("L7–9")),
+            (json!({"offset":0,"limit":2}), None),
+            (json!({"limit":0}), None),
+            (json!({"offset":u64::MAX,"limit":3}), None),
+        ] {
+            assert_eq!(requested_lines(FileRead::Read, &args).as_deref(), expected);
+        }
+        let target = ReadTarget {
+            tool: FileRead::Symbol,
+            path: "src/文件.rs".into(),
+            scope: "检查权限".into(),
+        };
+        for width in 0..30 {
+            let shown = target.label(None, width);
+            assert!(shown.width() <= width, "{width}: {shown}");
+        }
+    }
 
     #[test]
     fn read_headings_fold_at_directory_boundaries_and_fit_terminal_cells() {

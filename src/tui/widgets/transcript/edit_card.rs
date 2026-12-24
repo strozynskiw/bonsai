@@ -1,13 +1,13 @@
 //! Keep edit previews in execution order so each excerpt still opens its own call.
 use super::*;
 use crate::diff::{DiffLineKind, DiffStatus, FileDiff};
-use crate::tui::widgets::text::{FileLabels, excerpt, project_path};
+use crate::tui::widgets::text::{FileLabels, ReadTarget, excerpt, project_path};
 use std::path::Path;
 
 pub(super) struct Paths<'a> {
     root: &'a Path,
     labels: FileLabels,
-    reads: Vec<Option<String>>,
+    reads: Vec<Option<ReadTarget>>,
 }
 
 impl<'a> Paths<'a> {
@@ -18,15 +18,16 @@ impl<'a> Paths<'a> {
             .filter_map(|tool| tool.diff.as_deref())
             .flat_map(|diff| diff.files())
             .map(|file| project_path(&file.path, root));
-        let reads: Vec<_> = if tools.iter().any(|tool| tool.name == "read") {
+        let reads: Vec<_> = if tools.iter().any(|tool| tool.file_read().is_some()) {
             tools
                 .iter()
-                .map(|tool| crate::tui::widgets::text::read_path(tool, root))
+                .map(|tool| ReadTarget::from_tool(tool, root))
                 .collect()
         } else {
             Vec::new()
         };
-        let labels = FileLabels::new(paths.chain(reads.iter().filter_map(Option::as_deref)));
+        let labels =
+            FileLabels::new(paths.chain(reads.iter().flatten().map(|read| read.path.as_str())));
         Self {
             root,
             labels,
@@ -34,8 +35,8 @@ impl<'a> Paths<'a> {
         }
     }
 
-    pub(super) fn read(&self, index: usize) -> Option<(&FileLabels, &str)> {
-        Some((&self.labels, self.reads.get(index)?.as_deref()?))
+    pub(super) fn read(&self, index: usize) -> Option<(&FileLabels, &ReadTarget)> {
+        Some((&self.labels, self.reads.get(index)?.as_ref()?))
     }
 }
 

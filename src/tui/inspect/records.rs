@@ -2,6 +2,7 @@
 //! path against the live filesystem or attribute a shell write to an edit.
 use crate::diff::{DiffLineKind, FileDiff};
 use crate::tui::app::{AppState, ToolActivity, ToolStatus, TranscriptItem};
+use crate::tui::transcript::FileRead;
 use crate::tui::widgets::{sidebar, text::FileLabels};
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ pub(super) enum Kind {
     Task,
     Patch,
     Result,
-    Read { failed: bool },
+    Read { failed: bool, tool: FileRead },
     Failure,
     Message,
     Report,
@@ -96,6 +97,12 @@ pub(super) struct Document {
 }
 
 impl Document {
+    pub(super) fn matches_title(&self, needle: &str) -> bool {
+        self.title.to_lowercase().contains(needle)
+            || matches!(self.kind, Kind::Read { tool, .. } if tool.name().contains(needle)
+                || self.compact.as_ref().is_some_and(|s| s.to_lowercase().contains(needle)))
+    }
+
     pub(super) fn text(kind: Kind, title: &str, body: &str, summary: &str) -> Self {
         let body = clean(body);
         let mut rows: Vec<_> = body.lines().map(Row::plain).collect();
@@ -395,10 +402,15 @@ impl Catalog {
                     } else {
                         tool.status.as_db_str().to_string()
                     };
-                    let path =
-                        crate::tui::widgets::text::read_path(tool, &app.workspace.project_root);
-                    let kind = if path.is_some() {
-                        Kind::Read { failed }
+                    let source = crate::tui::widgets::text::ReadTarget::from_tool(
+                        tool,
+                        &app.workspace.project_root,
+                    );
+                    let kind = if let Some(read) = &source {
+                        Kind::Read {
+                            failed,
+                            tool: read.tool,
+                        }
                     } else if failed {
                         Kind::Failure
                     } else {
@@ -413,10 +425,15 @@ impl Catalog {
                     );
                     let mut doc = Document::text(
                         kind,
-                        path.as_deref().unwrap_or(&tool.name),
+                        source
+                            .as_ref()
+                            .map_or(tool.name.as_str(), |read| &read.path),
                         &crate::tui::widgets::command::retained_result(tool),
                         &status,
                     );
+                    if let Some(read) = source {
+                        doc.compact = Some(read.scope);
+                    }
                     if tool.name == "bash"
                         && let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool.arguments)
                         && let Some(command) = args.get("command").and_then(|v| v.as_str())

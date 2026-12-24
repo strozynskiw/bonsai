@@ -202,13 +202,15 @@ impl Page {
         } else if !needle.is_empty() {
             for (doc, entry) in data.docs.iter().enumerate() {
                 for (line, row) in entry.rows.iter().enumerate() {
-                    let content = match_cells(&row.text, &needle);
-                    if content.is_some()
-                        || (line == 0
-                            && (entry.title.to_lowercase().contains(&needle)
-                                || (matches!(entry.kind, Kind::Read { .. })
-                                    && "read".contains(&needle))))
-                    {
+                    let title = line == 0 && entry.matches_title(&needle);
+                    // Region headers repeat the path. Prefer a single, full
+                    // source label when the request itself matched.
+                    let content = if title && matches!(entry.kind, Kind::Read { .. }) {
+                        None
+                    } else {
+                        match_cells(&row.text, &needle)
+                    };
+                    if content.is_some() || title {
                         if self.matches.len() == 500 {
                             self.more = true;
                             return;

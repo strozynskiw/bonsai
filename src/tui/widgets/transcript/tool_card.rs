@@ -1,6 +1,9 @@
 use super::common::*;
 use super::*;
-use crate::tui::widgets::{command, text::excerpt};
+use crate::tui::widgets::{
+    command,
+    text::{FileLabels, ReadTarget, excerpt},
+};
 
 #[path = "group_semantics.rs"]
 mod group_semantics;
@@ -276,7 +279,8 @@ pub(super) fn visible_tool_indices(
                 return false;
             }
             match a.name.as_str() {
-                "read" | "glob" | "grep" => true,
+                "glob" | "grep" => true,
+                _ if a.file_read().is_some() => true,
                 "bash" => bash_command_from_args(&a.arguments).is_some_and(|cmd| {
                     let analysis = crate::tool::analyze_bash_command(&cmd);
                     crate::tool::classify_bash(&analysis) == crate::tool::RiskTier::ReadOnly
@@ -304,10 +308,8 @@ fn execution_group_summary_style() -> (Color, Color) {
 /// the recorded patch if there are additional files or lines.
 pub(crate) fn compact_call(activity: &ToolActivity) -> bool {
     (activity.is_task_update()
-        || matches!(
-            activity.name.as_str(),
-            "bash" | "read" | "grep" | "glob" | "git"
-        ))
+        || activity.file_read().is_some()
+        || matches!(activity.name.as_str(), "bash" | "grep" | "glob" | "git"))
         && activity.diff.is_none()
 }
 
@@ -452,7 +454,7 @@ fn tool_activity_summary_spans(
     permission_command: Option<&str>,
     tick: u64,
     max_width: usize,
-    read: Option<(&crate::tui::widgets::text::FileLabels, &str)>,
+    read: Option<(&FileLabels, &ReadTarget)>,
 ) -> Vec<Span<'static>> {
     let (accent, _) = tool_status_style(activity.status);
     let waiting_for_permission = tool_waits_for_permission(activity, permission_command);
@@ -526,10 +528,10 @@ fn tool_activity_summary_spans(
                 Style::default().fg(theme::palette().success),
             ));
         }
-    } else if let Some((labels, path)) = read {
+    } else if let Some((labels, target)) = read {
         arg_spans.push(Span::raw(" "));
         arg_spans.push(Span::styled(
-            labels.label(path, budget),
+            target.label(Some(labels), budget),
             theme::body(theme::palette().path),
         ));
     } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {

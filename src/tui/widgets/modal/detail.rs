@@ -16,12 +16,13 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
     };
 
     let mut title = tool_title(activity);
-    if let Some(path) = crate::tui::widgets::text::read_path(activity, &app.workspace.project_root)
+    if let Some(target) =
+        crate::tui::widgets::text::ReadTarget::from_tool(activity, &app.workspace.project_root)
     {
         let room = usize::from(area.width).saturating_sub(title.len() + 5);
         if room >= 10 {
             title.push_str(" · ");
-            title.push_str(&crate::tui::widgets::text::path_heading(&path, room));
+            title.push_str(&target.label(None, room));
         }
     }
     let body_width = area.width.saturating_sub(6) as usize;
