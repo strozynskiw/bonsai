@@ -4,7 +4,9 @@ use super::*;
 use crate::storage::SessionId;
 use crate::tui::event::PickerModal;
 use crate::tui::event::{EffectAction, ModalAction, PickerAction};
-use crate::tui::run::refresh_session_completion_choices;
+use crate::tui::run::{
+    OtherCheckout, refresh_session_completion_choices, resume_session_or_reopen,
+};
 use crate::tui::session_picker::SessionPicker;
 
 pub(super) async fn submit_session_picker(
@@ -22,8 +24,15 @@ pub(super) async fn submit_session_picker(
     let Some(id) = picker.selected().map(|row| row.id) else {
         return;
     };
-    let result = resume_session(id, app, deps.persistence_deps(), state).await;
-    if *state.current_session_id != id {
+    let result = resume_session_or_reopen(
+        id,
+        app,
+        deps.persistence_deps(),
+        state,
+        OtherCheckout::Reopen,
+    )
+    .await;
+    if *state.current_session_id != id && app.session.reopen.is_none() {
         let notice = match result {
             Err(err) => format!("{err:#}"),
             Ok(()) => format!("Could not resume #{id}. See the transcript for details."),
@@ -152,7 +161,9 @@ pub(super) fn open_selected_session_delete_confirm(app: &mut AppState) {
         return;
     }
     app.reduce(AppAction::Modal(ModalAction::OpenModal(
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete { session }),
+        ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete {
+            session: Box::new(session),
+        }),
     )));
 }
 

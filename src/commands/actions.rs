@@ -37,6 +37,8 @@ pub(crate) enum IdleAction {
     Episodes,
     ExternalReview,
     Finish,
+    #[cfg(unix)]
+    Fork,
     Init,
     InitWithArgs,
     Mode,

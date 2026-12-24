@@ -485,6 +485,39 @@ pub(super) fn rewind_layout(
     inner_width: u16,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
     let header = vec![modal_heading("Restore to before a prompt")];
+    let body = checkpoint_body(checkpoints, cursor, inner_width);
+    let footer = vec![footer_hint_line(REWIND_HINTS)];
+    (header, body, footer)
+}
+
+#[cfg(unix)]
+pub(super) fn fork_layout(
+    checkpoints: &[(i64, String)],
+    cursor: usize,
+    isolated: bool,
+    inner_width: u16,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
+    let mut header = vec![modal_heading("Fork from before a prompt")];
+    let effect = if isolated {
+        "Opens a new session on a copy of your project checkout. Changes in this session's separate copy are not included."
+    } else {
+        "Opens a new session on a copy of your current files. This session and your files stay as they are."
+    };
+    header.extend(super::common::wrap_line(
+        &Line::from(Span::styled(effect, theme::dim())),
+        usize::from(inner_width),
+    ));
+    let body = checkpoint_body(checkpoints, cursor, inner_width);
+    let footer = vec![footer_hint_line(FORK_HINTS)];
+    (header, body, footer)
+}
+
+#[cfg(unix)]
+fn checkpoint_body(
+    checkpoints: &[(i64, String)],
+    cursor: usize,
+    inner_width: u16,
+) -> Vec<Line<'static>> {
     let options = checkpoints
         .iter()
         .map(|(_, prompt)| {
@@ -494,9 +527,7 @@ pub(super) fn rewind_layout(
             )
         })
         .collect::<Vec<_>>();
-    let body = decision_body(&options, cursor, inner_width);
-    let footer = vec![footer_hint_line(REWIND_HINTS)];
-    (header, body, footer)
+    decision_body(&options, cursor, inner_width)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -67,6 +67,12 @@ pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
     ("Enter", "both"),
     ("Esc", "cancel"),
 ];
+#[cfg(unix)]
+pub(super) const FORK_HINTS: &[(&str, &str)] = &[
+    ("↑/↓", "choose"),
+    ("Enter", "create fork"),
+    ("Esc", "cancel"),
+];
 
 pub(super) fn onboarding_hints(
     step: crate::onboarding::FirstRunStep,
@@ -546,6 +552,8 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         ModalKind::Picker(PickerModal::Finish(form)) => super::finish::finish_hints(form),
         #[cfg(unix)]
         ModalKind::Picker(PickerModal::RewindPicker { .. }) => REWIND_HINTS,
+        #[cfg(unix)]
+        ModalKind::Picker(PickerModal::ForkPicker { .. }) => FORK_HINTS,
         ModalKind::Picker(PickerModal::AuthorizeProviderPicker { .. }) => AUTHORIZE_PICKER_HINTS,
         ModalKind::Picker(PickerModal::UnauthorizeProviderPicker { .. }) => {
             UNAUTHORIZE_PICKER_HINTS

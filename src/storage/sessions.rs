@@ -1489,6 +1489,9 @@ fn session_summary_from_row(row: sqlx::sqlite::SqliteRow) -> Result<SessionSumma
             source_plan_id: row
                 .try_get::<Option<i64>, _>("source_plan_id")?
                 .map(SavedPlanId::from_raw),
+            forked_from: row
+                .try_get::<Option<i64>, _>("forked_from")?
+                .map(SessionId::from_raw),
         })
     };
     decode().with_context(|| {

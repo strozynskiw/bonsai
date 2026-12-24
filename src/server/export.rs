@@ -118,6 +118,7 @@ mod tests {
             cost_micros: 12_500,
             no_cache_cost_micros: 0,
             source_plan_id: None,
+            forked_from: None,
         }
     }
 

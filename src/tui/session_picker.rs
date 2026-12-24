@@ -239,6 +239,14 @@ impl SessionPicker {
 
 pub(crate) fn session_title(session: &SessionSummary) -> String {
     let summary = session.summary.trim();
+    if let Some(parent) = session.forked_from {
+        // A fork has no title of its own until its first prompt.
+        return if summary.is_empty() {
+            format!("Fork of #{parent}")
+        } else {
+            format!("{summary} · fork of #{parent}")
+        };
+    }
     if summary.is_empty() {
         let name = session.name.trim();
         if name.is_empty() {

@@ -284,6 +284,27 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
         },
     },
+    #[cfg(unix)]
+    CommandSpec {
+        name: "/fork",
+        description: "Try another approach in a new session, from before a prompt",
+        usage_hint: None,
+        surface: tui_only_no_args("Use /fork inside the bonsai TUI."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            action: IdleAction::Fork,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
     CommandSpec {
         name: "/perf",
         description: "Show performance and usage",
@@ -1811,7 +1832,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 73);
+        assert_eq!(COMMANDS.len(), 73 + usize::from(cfg!(unix)));
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

@@ -90,7 +90,9 @@ pub(super) use event_loop::{
 };
 #[cfg(unix)]
 pub(super) use persistence::apply_session_rewind;
-pub(super) use persistence::{refresh_session_completion_choices, resume_session};
+pub(super) use persistence::{
+    OtherCheckout, refresh_session_completion_choices, resume_session, resume_session_or_reopen,
+};
 
 /// Project paths and optional recovery identity for an interactive run.
 #[derive(Debug, Clone)]
@@ -247,13 +249,14 @@ impl std::fmt::Debug for TuiRuntime {
     }
 }
 
-/// Run the interactive terminal surface until shutdown.
+/// Run the interactive terminal surface until shutdown. Returns the session to
+/// open next when the user moved to one in another checkout.
 ///
 /// # Errors
 ///
 /// Returns an error when terminal setup, runtime initialization, persistence,
 /// or bounded shutdown fails.
-pub(crate) async fn run_tui(runtime: TuiRuntime) -> Result<()> {
+pub(crate) async fn run_tui(runtime: TuiRuntime) -> Result<Option<crate::storage::SessionId>> {
     event_loop::run(runtime).await
 }
 

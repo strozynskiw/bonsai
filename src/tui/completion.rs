@@ -554,6 +554,9 @@ fn session_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Comp
 }
 
 fn session_title(session: &crate::storage::SessionSummary) -> String {
+    if session.forked_from.is_some() {
+        return crate::tui::session_picker::session_title(session);
+    }
     let summary = session.summary.trim();
     if !summary.is_empty() {
         return summary.to_string();
@@ -1307,6 +1310,7 @@ mod tests {
             cost_micros: 0,
             no_cache_cost_micros: 0,
             source_plan_id: None,
+            forked_from: None,
         }
     }
 

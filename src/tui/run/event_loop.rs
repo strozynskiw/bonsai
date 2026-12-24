@@ -2437,7 +2437,7 @@ async fn push_startup_notices(
     }
 }
 
-pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
+pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     let mut startup = crate::startup::StartupTimer::new("tui-surface");
     let TuiRuntime {
         mut agent,
@@ -2793,6 +2793,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
                     deps,
                     &mut persistence,
                     "No prior sessions for this project. Starting new session.",
+                    OtherCheckout::Refuse,
                 )
                 .await?;
             }
@@ -2905,7 +2906,13 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         frame_loop.tasks.abort();
         prepare_termination_shutdown(&mut frame_loop.app);
     }
-    result.and(shutdown_tui(frame_loop).await)
+    // A terminal that is going away must not come back in another session.
+    let reopen = frame_loop
+        .app
+        .session
+        .reopen
+        .filter(|_| !frame_loop.termination_requested.load(Ordering::Relaxed));
+    result.and(shutdown_tui(frame_loop).await).map(|()| reopen)
 }
 
 /// Seed the current session's title from the user's first prompt when no title

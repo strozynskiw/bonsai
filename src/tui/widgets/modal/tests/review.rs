@@ -21,6 +21,8 @@ fn surface_name(kind: &ModalKind) -> &'static str {
         ModalKind::Picker(PickerModal::Finish(_)) => "Finish",
         #[cfg(unix)]
         ModalKind::Picker(PickerModal::RewindPicker { .. }) => "RewindPicker",
+        #[cfg(unix)]
+        ModalKind::Picker(PickerModal::ForkPicker { .. }) => "ForkPicker",
         ModalKind::Picker(PickerModal::ThemePicker { .. }) => "ThemePicker",
         ModalKind::Picker(PickerModal::ModePicker { .. }) => "ModePicker",
         ModalKind::Manager(ManagerModal::AgentBrowser { .. }) => "AgentBrowser",
@@ -128,6 +130,18 @@ fn all_surface_states_fit_and_keep_an_exit() {
                 (28, "Check the parser".into()),
             ],
             cursor: 0,
+        }),
+    );
+    #[cfg(unix)]
+    add(
+        "ForkPicker",
+        ModalKind::Picker(P::ForkPicker {
+            checkpoints: vec![
+                (31, "Fix tabs in the parser".into()),
+                (28, "Check the parser".into()),
+            ],
+            cursor: 0,
+            isolated: false,
         }),
     );
     add(
@@ -532,7 +546,11 @@ fn all_surface_states_fit_and_keep_an_exit() {
         .collect::<std::collections::BTreeSet<_>>();
     // These have their own fixtures with backing transcript data below.
     surfaces.extend(["BlockDetail", "ToolDetail", "DiffPreview"]);
-    assert_eq!(surfaces.len(), 58 + usize::from(cfg!(unix)), "{surfaces:?}");
+    assert_eq!(
+        surfaces.len(),
+        58 + 2 * usize::from(cfg!(unix)),
+        "{surfaces:?}"
+    );
     let mut missing = Vec::new();
     for (width, height) in [(50, 16), (64, 16), (80, 24), (104, 26), (140, 40), (40, 10)] {
         let area = Rect::new(0, 0, width, height);

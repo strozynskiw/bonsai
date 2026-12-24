@@ -37,12 +37,7 @@ pub(super) async fn apply_rewind_picker(
             agent.rewind_is_idle().await,
             "Finish or stop active background work before rewinding"
         );
-        let transcript = app
-            .transcript
-            .iter()
-            .filter(|item| item.counts_toward_checkpoint())
-            .map(crate::protocol::TranscriptItem::from)
-            .collect::<Vec<_>>();
+        let transcript = checkpoint_transcript(app);
         if confirmed.is_none() {
             let summary = crate::recovery::rewind::preview_rewind(
                 &deps.storage,
@@ -98,6 +93,79 @@ pub(super) async fn apply_rewind_picker(
         app.reduce(AppAction::Modal(ModalAction::CloseModal));
         push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
     }
+}
+
+/// Create the selected fork, then close so Bonsai can reopen in its worktree.
+#[cfg(unix)]
+async fn apply_fork_picker(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    current: crate::storage::SessionId,
+) {
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ForkPicker {
+        checkpoints,
+        cursor,
+        ..
+    })) = &app.modal
+    else {
+        return;
+    };
+    let Some(checkpoint) = checkpoints.get(*cursor).map(|(id, _)| *id) else {
+        return;
+    };
+    let result = fork_current_session(app, deps, current, checkpoint).await;
+    app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    match result {
+        Ok(fork) => app.reopen_in(fork),
+        Err(error) => push_command_message(app, CommandOutputKind::Error, &format!("{error:#}")),
+    }
+}
+
+#[cfg(unix)]
+async fn fork_current_session(
+    app: &AppState,
+    deps: &RuntimeActionDeps,
+    current: crate::storage::SessionId,
+    checkpoint: i64,
+) -> anyhow::Result<crate::storage::SessionId> {
+    use crate::recovery::fork::{ForkSource, fork_session};
+    const BUSY: &str = "Finish or stop active work before forking";
+    anyhow::ensure!(!app.task_state.is_busy(), BUSY);
+    let agent = deps.agent.try_lock().map_err(|_| anyhow::anyhow!(BUSY))?;
+    anyhow::ensure!(agent.rewind_is_idle().await, BUSY);
+    // Read the saved decision: trust given during setup applies here at once.
+    let project = deps
+        .storage
+        .ensure_project(&deps.session_project_root)
+        .await?;
+    let trust =
+        crate::workspace_trust::WorkspaceTrustGate::load(deps.storage.clone(), project).await?;
+    anyhow::ensure!(
+        trust.state() == crate::workspace_trust::WorkspaceTrust::Trusted,
+        "Trust this project first: a fork copies it into a new Git worktree."
+    );
+    let transcript = checkpoint_transcript(app);
+    Ok(fork_session(
+        &deps.storage,
+        &deps.session_project_root,
+        ForkSource {
+            session: current,
+            checkpoint,
+            transcript: &transcript,
+            admission: None,
+        },
+    )
+    .await?)
+}
+
+/// The rows a checkpoint's saved position counts.
+#[cfg(unix)]
+fn checkpoint_transcript(app: &AppState) -> Vec<crate::protocol::TranscriptItem> {
+    app.transcript
+        .iter()
+        .filter(|item| item.counts_toward_checkpoint())
+        .map(crate::protocol::TranscriptItem::from)
+        .collect()
 }
 
 pub(super) async fn submit_review_scope_picker(
@@ -241,11 +309,18 @@ pub(super) async fn dispatch(
             }
         }
         #[cfg(unix)]
-        AppAction::Effect(EffectAction::RewindMove(delta)) => {
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
-                checkpoints,
-                cursor,
-            })) = app.modal.as_mut()
+        AppAction::Effect(EffectAction::CheckpointMove(delta)) => {
+            if let Some(ModalKind::Picker(
+                crate::tui::event::PickerModal::RewindPicker {
+                    checkpoints,
+                    cursor,
+                }
+                | crate::tui::event::PickerModal::ForkPicker {
+                    checkpoints,
+                    cursor,
+                    ..
+                },
+            )) = app.modal.as_mut()
             {
                 *cursor = cursor
                     .saturating_add_signed(isize::from(delta))
@@ -255,6 +330,10 @@ pub(super) async fn dispatch(
         #[cfg(unix)]
         AppAction::Effect(EffectAction::RewindSubmit(mode)) => {
             apply_rewind_picker(app, deps.as_ref(), state, mode, None).await;
+        }
+        #[cfg(unix)]
+        AppAction::Effect(EffectAction::ForkSubmit) => {
+            apply_fork_picker(app, deps.as_ref(), *state.current_session_id).await;
         }
         AppAction::Picker(PickerAction::ReviewScopePickerSubmit) => {
             submit_review_scope_picker(app, tasks, deps.clone(), *state.current_session_id).await;

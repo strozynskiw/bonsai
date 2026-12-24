@@ -13,6 +13,18 @@ struct CheckpointData(
     #[serde(default)] Option<Vec<Episode>>,
 );
 
+/// The server mutation that asked for a fork; its receipt survives a retry.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ForkAdmission<'a> {
+    pub(crate) workspace: &'a str,
+    pub(crate) request: &'a str,
+}
+
+/// The answer to a server fork request.
+pub(crate) fn fork_receipt(child: SessionId, parent: SessionId, checkpoint: i64) -> Value {
+    json!({"session_id":child.as_i64(),"parent_id":parent.as_i64(),"checkpoint_id":checkpoint,"state":"forked"})
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct CheckpointEpisodes {
     pub(crate) ledger: Vec<Episode>,
@@ -269,7 +281,8 @@ impl Storage {
         Ok(())
     }
 
-    /// Publish a fork only once its history, images, worktree and receipt agree.
+    /// Publish a fork only once its history, images, worktree and, for a
+    /// server request, its receipt agree.
     /// No commands, permissions, running goals or execution evidence transfer.
     ///
     /// # Errors
@@ -280,9 +293,8 @@ impl Storage {
         checkpoint: i64,
         transcript: &[TranscriptItem],
         worktree: &RecoveryId,
-        workspace: &str,
-        request: &str,
-    ) -> Result<Value> {
+        admission: Option<ForkAdmission<'_>>,
+    ) -> Result<SessionId> {
         let row = sqlx::query("SELECT transcript_position, conversation FROM turn_checkpoints WHERE session_id = ? AND id = ?")
             .bind(parent.as_i64()).bind(checkpoint).fetch_one(&self.pool).await?;
         let limit = usize::try_from(row.try_get::<i64, _>("transcript_position")?)?;
@@ -339,13 +351,15 @@ impl Storage {
             linked.rows_affected() == 1,
             "Fork worktree is no longer available"
         );
-        let receipt = json!({"session_id":child.as_i64(),"parent_id":parent.as_i64(),"checkpoint_id":checkpoint,"state":"forked"});
-        let saved = sqlx::query("UPDATE server_mutations SET result_json = ? WHERE workspace = ? AND operation = 'fork' AND session_id = ? AND request_id = ? AND result_json IS NULL")
-            .bind(receipt.to_string()).bind(workspace).bind(parent.as_i64()).bind(request)
-            .execute(&mut *tx).await?;
-        anyhow::ensure!(saved.rows_affected() == 1, "Missing fork admission");
+        if let Some(admission) = admission {
+            let receipt = fork_receipt(child, parent, checkpoint);
+            let saved = sqlx::query("UPDATE server_mutations SET result_json = ? WHERE workspace = ? AND operation = 'fork' AND session_id = ? AND request_id = ? AND result_json IS NULL")
+                .bind(receipt.to_string()).bind(admission.workspace).bind(parent.as_i64()).bind(admission.request)
+                .execute(&mut *tx).await?;
+            anyhow::ensure!(saved.rows_affected() == 1, "Missing fork admission");
+        }
         tx.commit().await?;
-        Ok(receipt)
+        Ok(child)
     }
 
     pub(crate) async fn save_rewound_session(

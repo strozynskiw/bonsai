@@ -109,6 +109,7 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         "TUI terminal restore completed"
     );
     if restore.is_ok()
+        && app.session.reopen.is_none()
         && let Some(summary) = session_end_summary
     {
         let _ = writeln!(

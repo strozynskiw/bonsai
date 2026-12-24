@@ -1987,6 +1987,8 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/retry", Block),
         #[cfg(unix)]
         ("/rewind", Block),
+        #[cfg(unix)]
+        ("/fork", Block),
         ("/save", RunNow),
         ("/discard", Block),
         ("/export", RunNow),

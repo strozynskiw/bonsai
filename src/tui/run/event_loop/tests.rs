@@ -1618,6 +1618,7 @@ fn session_summary(id: i64) -> crate::storage::SessionSummary {
         cost_micros: 0,
         no_cache_cost_micros: 0,
         source_plan_id: None,
+        forked_from: None,
     }
 }
 
@@ -7470,6 +7471,137 @@ async fn isolated_export_writes_to_workspace_but_uses_source_session_identity() 
             .unwrap()
             .project_path,
         crate::storage::canonical_project_path(&source_root)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_picker_creates_a_session_to_reopen_only_in_a_trusted_project() {
+    let root = tempfile::TempDir::new().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .current_dir(&project)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let storage = Storage::open_at(root.path().join("bonsai.db"))
+        .await
+        .unwrap();
+    let parent = storage
+        .start_session(
+            &project,
+            "codex",
+            "test-model",
+            crate::provider::ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let mut app = app();
+    app.workspace.project_root = project.clone();
+    for text in ["kept", "left out"] {
+        app.transcript.push(TranscriptItem::UserMessage {
+            text: text.to_string(),
+        });
+    }
+    let conversation = crate::agent::ContextMessageSnapshot {
+        messages: Vec::new(),
+        ids: Vec::new(),
+    };
+    let checkpoint = storage
+        .begin_turn_checkpoint(parent, &project, 1, "left out", &conversation, None)
+        .await
+        .unwrap();
+    let picker = || {
+        Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::ForkPicker {
+                checkpoints: vec![(checkpoint, "left out".to_string())],
+                cursor: 0,
+                isolated: false,
+            },
+        ))
+    };
+    let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(runtime_tx.clone());
+    let deps = runtime_action_deps(
+        &storage,
+        &project,
+        parent,
+        Arc::new(Mutex::new(SessionStore::default())),
+        runtime_tx,
+    );
+    let mut current = parent;
+    let mut signatures = zero_signatures();
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current,
+        signatures: &mut signatures,
+    };
+    let submit = || AppAction::Effect(EffectAction::ForkSubmit);
+
+    app.modal = picker();
+    handle_runtime_action(submit(), &mut app, &mut tasks, deps.clone(), &mut state).await;
+    assert!(app.modal.is_none());
+    assert_eq!(app.session.reopen, None);
+    assert_eq!(app.task_state, TaskState::Idle);
+    assert!(storage.list_recovery_points(10).await.unwrap().is_empty());
+
+    let project_id = storage.ensure_project(&project).await.unwrap();
+    crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project_id)
+        .await
+        .unwrap()
+        .set_state(crate::workspace_trust::WorkspaceTrust::Trusted)
+        .await
+        .unwrap();
+    app.modal = picker();
+    handle_runtime_action(submit(), &mut app, &mut tasks, deps, &mut state).await;
+    let fork = app.session.reopen.expect("the fork should open next");
+    assert_eq!(app.task_state, TaskState::Exiting);
+    let summary = storage.session_summary(fork).await.unwrap().unwrap();
+    assert_eq!(summary.forked_from, Some(parent));
+    assert_eq!(
+        crate::tui::session_picker::session_title(&summary),
+        format!("Fork of #{parent}")
+    );
+    let saved = storage.load_session_snapshot(fork).await.unwrap().unwrap();
+    assert_eq!(saved.transcript.len(), 1, "the selected prompt is left out");
+
+    // Startup only names the command; a running session can move there.
+    app.session.reopen = None;
+    app.task_state = TaskState::Idle;
+    let resume_deps = || PersistenceCommandDeps {
+        session_store: Arc::new(Mutex::new(authorized_codex_store())),
+        ..persistence_deps(&storage, &project, parent)
+    };
+    resume_session(fork, &mut app, resume_deps(), &mut state)
+        .await
+        .unwrap();
+    assert_eq!(app.session.reopen, None);
+    assert_eq!(app.task_state, TaskState::Idle);
+    resume_session_or_reopen(
+        fork,
+        &mut app,
+        resume_deps(),
+        &mut state,
+        OtherCheckout::Reopen,
+    )
+    .await
+    .unwrap();
+    assert_eq!(app.session.reopen, Some(fork));
+    assert_eq!(app.task_state, TaskState::Exiting);
+    assert_eq!(
+        *state.current_session_id, parent,
+        "nothing switched in place"
     );
 }
 

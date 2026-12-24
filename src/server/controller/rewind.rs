@@ -214,7 +214,7 @@ impl Controller {
         input: &ForkRequest,
         workspace: &str,
     ) -> std::result::Result<serde_json::Value, RewindError> {
-        use crate::recovery::{RecoveryMode, RecoveryWorkspace};
+        use crate::recovery::fork::{ForkError, ForkSource, fork_session};
         let state = self.state.lock().await;
         let (loaded, _core, trust) = self
             .checkpoint_owner(&state, id, &input.revision, input.checkpoint_id)
@@ -222,35 +222,25 @@ impl Controller {
         if trust != crate::workspace_trust::WorkspaceTrust::Trusted {
             return Err(RewindError::TrustRequired);
         }
-        let mut tree = RecoveryWorkspace::prepare(
-            self.storage.clone(),
+        let child = fork_session(
+            &self.storage,
             &self.root,
-            RecoveryMode::Worktree,
-            crate::tool::ApprovalLevel::Ask,
+            ForkSource {
+                session: id,
+                checkpoint: input.checkpoint_id,
+                transcript: &loaded.sink.transcript(),
+                admission: Some(crate::storage::ForkAdmission {
+                    workspace,
+                    request: &input.request_id,
+                }),
+            },
         )
         .await
-        .map_err(|_| RewindError::WorktreeUnavailable)?
-        .ok_or(RewindError::WorktreeUnavailable)?;
-        let result = async {
-            tree.finalize().await?;
-            self.storage
-                .fork_checkpoint(
-                    id,
-                    input.checkpoint_id,
-                    &loaded.sink.transcript(),
-                    tree.id(),
-                    workspace,
-                    &input.request_id,
-                )
-                .await
-        }
-        .await;
-        if result.is_err()
-            && let Err(error) = crate::recovery::discard(&self.storage, tree.id()).await
-        {
-            tracing::warn!(%error, "Failed to clean up unpublished fork worktree");
-        }
-        Ok(result?)
+        .map_err(|error| match error {
+            ForkError::Worktree(_) => RewindError::WorktreeUnavailable,
+            ForkError::Internal(error) => RewindError::Internal(error),
+        })?;
+        Ok(crate::storage::fork_receipt(child, id, input.checkpoint_id))
     }
 
     /// Restore one checkpoint under the same command fence as a new run.

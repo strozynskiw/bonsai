@@ -1,4 +1,5 @@
 use super::{AppState, TranscriptModel};
+use crate::tui::event::{AppAction, CoreAction, TaskState};
 
 const COPY_NOTICE_TICKS: u64 = 60;
 const SESSION_HINT_TICKS: u64 = 60;
@@ -199,6 +200,14 @@ impl AppState {
         if self.tick >= hint.expires_at_tick {
             self.notices.session_hint = None;
         }
+    }
+
+    /// Close this session cleanly, then open `session` where it works.
+    pub(crate) fn reopen_in(&mut self, session: crate::storage::SessionId) {
+        self.session.reopen = Some(session);
+        self.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Exiting,
+        )));
     }
 
     /// Raise an auto-dismissing session-lifecycle toast (e.g. "Resumed session
