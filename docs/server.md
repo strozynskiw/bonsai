@@ -151,6 +151,10 @@ bonsai serve token revoke TOKEN_ID
 The output must be a new file outside the workspace in an existing directory.
 TTL is 1–86400 seconds (default 3600). Repeat `--scope` and `--session` to narrow
 access; omitting scopes grants the four ordinary scopes; omitting sessions makes it workspace-wide.
+The startup token of `bonsai serve`, `bonsai web` and the desktop app stays valid
+while its server runs, also after the computer slept, and ends within an hour
+after the server stops. Revoke it to end access sooner. Minted tokens keep
+their own TTL.
 There is no HTTP mint endpoint. Revocation/expiry stops new commands and streams,
 not already accepted execution or its children. Use a different valid control
 token to interrupt. Tokens do not roll back completed effects.

@@ -88,7 +88,8 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
             "Warning: remote server exposes sensitive session data; TLS and scoped authentication are required"
         );
     }
-    let launch = launch_browser_ui(&storage, root, &config, address).await?;
+    let (launch, startup_token) = launch_browser_ui(&storage, root, &config, address).await?;
+    let renewal = tokio::spawn(keep_signed_in(storage.clone(), startup_token));
     let api = Api::new(ApiState {
         mentions: Default::default(),
         pool: pool.clone(),
@@ -130,6 +131,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
             .serve(router.into_make_service())
             .await
     };
+    renewal.abort();
     let drained = if signal.is_finished() {
         signal.await.context("Shutdown supervisor failed")?
     } else {
@@ -150,7 +152,7 @@ async fn launch_browser_ui(
     root: &Path,
     config: &Config,
     address: std::net::SocketAddr,
-) -> Result<super::ui::launch::LaunchCodes> {
+) -> Result<(super::ui::launch::LaunchCodes, String)> {
     let scheme = if config.cert.is_some() {
         "https"
     } else {
@@ -163,7 +165,7 @@ async fn launch_browser_ui(
         storage,
         root,
         &token_path,
-        3600,
+        STARTUP_TOKEN_TTL.as_secs(),
         Vec::new(),
         ["read", "control", "respond", "artifacts", "providers"]
             .map(String::from)
@@ -187,7 +189,29 @@ async fn launch_browser_ui(
             Err(error) => eprintln!("{error:#}; open the Browser UI address and paste the token"),
         }
     }
-    Ok(launch)
+    Ok((launch, id))
+}
+
+const STARTUP_TOKEN_TTL: Duration = Duration::from_secs(3600);
+
+/// Keeps the startup token valid while its server runs, so a browser, desktop
+/// window or API client never signs out by itself. Revoking it still ends it
+/// at once, and a stopped server leaves a token that ends within the hour.
+async fn keep_signed_in(storage: Storage, token: String) {
+    let ttl_ms = STARTUP_TOKEN_TTL.as_millis() as i64;
+    let mut renewed_at = crate::util::time::now_ms();
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        // Compare wall clocks: a sleeping computer pauses this timer.
+        let now = crate::util::time::now_ms();
+        if now - renewed_at < ttl_ms / 4 {
+            continue;
+        }
+        match storage.api_renew_token(&token, now + ttl_ms).await {
+            Ok(()) => renewed_at = now,
+            Err(error) => tracing::warn!("Could not renew the startup token: {error:#}"),
+        }
+    }
 }
 /// The workspace lock is held, and no project-owned settings have loaded.
 /// Only the local Desktop child enters this exchange. Keep the trust prompt

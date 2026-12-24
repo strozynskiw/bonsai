@@ -601,14 +601,23 @@ export function createConsole({
       } catch (e) {
         if (controller.signal.aborted) return;
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-          setConn('Token rejected or expired — reload to reconnect');
-          return;
+          // After sleep the server may need a moment to renew the sign-in.
+          setConn('Signed out. Retrying…');
         }
         if (e instanceof ApiError && e.code === 'resume_required') {
-          try {
-            await state.api.resume(id);
-          } catch {
-            // The next attempt reports the failure.
+          // Another agent took the checkout, so the server put this idle chat
+          // away. Keep it readable; the next message loads it again.
+          const tail = await state.api.sessionTail(id).catch(() => null);
+          if (controller.signal.aborted) return;
+          if (tail) {
+            state.session = applySnapshot(state.session, tail);
+            state.updates.reset(state.session.items, state.session.pending);
+            state.resetTranscript = true;
+            state.pendingKey = null;
+            state.dormant = true;
+            state.stream = null;
+            setLink('live');
+            return;
           }
         }
       }

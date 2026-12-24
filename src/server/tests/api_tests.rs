@@ -3571,6 +3571,40 @@ async fn http_expiry_workspace_scopes_and_retry_revocation() {
 }
 
 #[tokio::test]
+async fn a_renewed_token_works_again_unless_it_was_revoked() {
+    let h = HttpFixture::new().await;
+    let storage = &h.f.db.storage;
+    let secret = auth::random_id().unwrap();
+    let token = crate::storage::server_api::ApiToken {
+        id: auth::random_id().unwrap(),
+        workspace: h.api.0.root.clone(),
+        sessions: vec![],
+        scopes: vec!["read".into()],
+        expires_at_ms: 0,
+    };
+    storage
+        .api_insert_token(&token, &auth::digest(&secret))
+        .await
+        .unwrap();
+    let status = || async {
+        h.client
+            .get(format!("{}/sessions", h.url))
+            .bearer_auth(&secret)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    // The computer slept past the hour, then the server renewed its token.
+    assert_eq!(status().await, StatusCode::UNAUTHORIZED);
+    storage.api_renew_token(&token.id, i64::MAX).await.unwrap();
+    assert_eq!(status().await, StatusCode::OK);
+    storage.api_revoke(&h.api.0.root, &token.id).await.unwrap();
+    storage.api_renew_token(&token.id, i64::MAX).await.unwrap();
+    assert_eq!(status().await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn http_stream_limits_expiry_and_replay_gap() {
     let h = HttpFixture::new().await;
     h.resume().await;

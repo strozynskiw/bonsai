@@ -198,6 +198,15 @@ impl Storage {
         })
         .transpose()
     }
+    /// Moves the expiry of a token that was not revoked, even once it passed.
+    pub(crate) async fn api_renew_token(&self, id: &str, expires_at_ms: i64) -> Result<()> {
+        sqlx::query("UPDATE server_tokens SET expires_at_ms=? WHERE id=? AND revoked=0")
+            .bind(expires_at_ms)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
     pub(crate) async fn api_revoke(&self, workspace: &str, id: &str) -> Result<()> {
         let result = sqlx::query("UPDATE server_tokens SET revoked=1 WHERE id=? AND workspace=?")
             .bind(id)
