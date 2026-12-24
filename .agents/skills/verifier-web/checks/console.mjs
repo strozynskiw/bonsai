@@ -242,7 +242,7 @@ assert.equal(earlier('failed').disabled, false);
 assert.match(earlier('failed').textContent, /Retry loading earlier/);
 {
   const { renderContext } = await import(`${dir}/view.js`);
-  const context = { goal: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element() };
+  const context = { goal: new Element(), activeStepSection: {}, tasks: {}, finished: {}, completed: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element() };
   let opened;
   const actions = { review: path => { opened = path; } };
   renderContext(context, { offset: 15 }, actions);
@@ -257,7 +257,7 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
 // Current step reflects stored todos, handles several active items and hides when idle.
 {
   const { renderContext } = await import(`${dir}/view.js`);
-  const context = { goal: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element(), currentStep: new Element(), activeStepSection: {} };
+  const context = { goal: new Element(), tasks: {}, finished: {}, completed: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element(), currentStep: new Element(), activeStepSection: {} };
   const active = { state:'running', todos:[
     {content:'Finished',status:'completed'}, {content:'First active',status:'in_progress'},
     {content:'Second active',status:'in_progress'}, {content:'Skipped',status:'cancelled'},
@@ -269,7 +269,19 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
   assert.equal(context.currentStep.firstChild.textContent,'Check the boundary');
   renderContext(context, {state:'idle'}, {});
   assert.equal(context.activeStepSection.hidden,true);
+  assert.ok(context.tasks.hidden);
+  const completed = Array.from({length: 4}, (_, i) => ({content: 'Step ' + i, status:'completed'}));
+  renderContext(context, {todos:[...completed, ...active.todos]}, {});
+  assert.equal(context.finished.hidden, false);
+  assert.equal(context.todoCount.textContent, '5 of 8');
+  assert.deepEqual(context.todos.children.map(li => li.children[1].textContent), ['First active', 'Second active', 'Skipped']);
+  assert.equal(context.completed.children.length, 5);
+  renderContext(context, active, {});
+  assert.equal(context.finished.hidden, true);
+  assert.equal(context.completed.children.length, 0);
+  assert.equal(context.todos.children.length, 4);
   renderContext(context, null, {});
+  assert.ok(context.tasks.hidden);
   assert.equal(context.activeStepSection.hidden,true);
 }
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });

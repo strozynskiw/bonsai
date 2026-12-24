@@ -188,9 +188,13 @@
         <h2 class="label">Plan</h2>
         <div id="plan-summary" class="plan-summary"></div>
       </section>
-      <section>
-        <h2 class="label">Todos <span id="todo-count"></span></h2>
+      <section id="tasks" hidden>
+        <h2 class="label">Tasks <span id="todo-count"></span></h2>
         <ul id="todos" class="todos"></ul>
+        <details id="finished" hidden>
+          <summary class="link-button">Completed tasks</summary>
+          <ul id="completed" class="todos"></ul>
+        </details>
       </section>
     </div>
     <div id="run-details" hidden></div>

@@ -868,6 +868,7 @@ export function createConsole({
 
   /** Keep an unsent message attached to the session where it was written. */
   function switchDraft(id) {
+    if (id !== state.session?.id) dom.finished.open = false;
     drafts.switchTo(state.session?.id, id);
     state.hintLocked = false;
     dom.hint.classList.remove('flash');

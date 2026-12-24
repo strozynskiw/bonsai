@@ -1510,8 +1510,8 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
     dom.goal.replaceChildren();
   } else if (!goal) {
     const row = el('div', 'actions');
-    row.append(link('Set goal', () => actions.editGoal()));
-    dom.goal.replaceChildren(el('div', 'meta', 'No goal set.'), row);
+    row.append(link('Set goal', actions.editGoal));
+    dom.goal.replaceChildren(row);
   } else {
     const box = el('div');
     box.append(el('div', 'objective', goal.objective));
@@ -1519,32 +1519,35 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
     box.append(el('div', 'meta', `${goal.state}${elapsed}${goal.reason ? ` · ${goal.reason}` : ''}`));
     const row = el('div', 'actions');
     // A goal never starts a run by itself (docs/server.md): offer the start.
-    if (goal.state === 'active' && !running) row.append(link('Start working', () => actions.startWorking(), 'strong'));
+    if (goal.state === 'active' && !running) row.append(link('Start working', actions.startWorking, 'strong'));
     const controls = goal.state === 'active' ? ['pause', 'clear'] : goal.state === 'paused' ? ['resume', 'clear'] : ['clear'];
     for (const action of controls) row.append(link(action[0].toUpperCase() + action.slice(1), () => actions.goal(action)));
-    if (goal.state !== 'active' && goal.state !== 'paused') row.append(link('New goal', () => actions.editGoal()));
+    if (goal.state !== 'active' && goal.state !== 'paused') row.append(link('New goal', actions.editGoal));
     box.append(row);
     if (goal.state === 'active' && !running) box.append(el('div', 'meta fine', 'Setting a goal does not start a run.'));
     dom.goal.replaceChildren(box);
   }
   const todos = session?.todos ?? [];
-  const done = todos.filter((t) => t.status === 'completed').length;
-  if (dom.currentStep) {
+  const completed = todos.filter(t => t.status === 'completed');
+  const progress = completed.length + ' of ' + todos.length;
+  dom.activeStepSection.hidden = !running;
+  if (running) {
     const active = todos.filter(todo => todo.status === 'in_progress');
-    dom.activeStepSection.hidden = !running;
     dom.currentStep.replaceChildren(el('p', '', active.length ? active.map(todo => todo.content).join(' · ') : goal?.objective || 'Working on your request'),
-      el('p', 'meta', todos.length ? `${done} of ${todos.length} complete${active.length > 1 ? ` · ${active.length} in progress` : ''}` : 'Agent is working'));
+      el('p', 'meta', todos.length ? `${progress} complete${active.length > 1 ? ` · ${active.length} in progress` : ''}` : ''));
   }
-  dom.todoCount.textContent = todos.length ? `${done} of ${todos.length}` : '';
-  dom.todos.replaceChildren(
-    ...(todos.length
-      ? todos.map((t) => {
-          const li = el('li', t.status);
-          li.append(el('span', 'mark'), el('span', '', t.content));
-          return li;
-        })
-      : [el('li', 'meta', 'No todos.')]),
-  );
+  dom.tasks.hidden = !todos.length;
+  dom.todoCount.textContent = progress;
+  const row = t => {
+    const li = el('li', t.status);
+    li.append(el('span', 'mark'), el('span', '', t.content));
+    return li;
+  };
+  // Keep the original order in short checklists. Long runs leave the next
+  // open task and the latest turn within reach.
+  dom.finished.hidden = completed.length <= 3;
+  dom.todos.replaceChildren(...(dom.finished.hidden ? todos : todos.filter(t => t.status !== 'completed')).map(row));
+  dom.completed.replaceChildren(...(dom.finished.hidden ? [] : completed.map(row)));
   const files = [...(session?.files ?? new Map())];
   dom.files.replaceChildren(
     ...(files.length
@@ -1552,9 +1555,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
           const li = el('li');
           const open = link('', () => actions.review(path), 'file-link');
           open.title = `Review ${path}`;
-          const counts = el('span', 'counts');
-          counts.append(el('span', 'plus', `+${c.added}`), ' ', el('span', 'minus', `−${c.removed}`));
-          open.append(el('span', 'path', path), counts);
+          open.append(el('span', 'path', path), diffCounts(c.added, c.removed));
           li.append(open);
           return li;
         })

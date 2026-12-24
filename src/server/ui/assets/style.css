@@ -936,7 +936,7 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .todos .completed, .todos .cancelled { color: var(--meta); }
 .todos .cancelled { text-decoration: line-through; }
 .files li { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: var(--type-meta); color: var(--text-2); }
-.files .counts { color: var(--meta); white-space: nowrap; }
+.files .mono { white-space: nowrap; font-variant-numeric: tabular-nums; }
 #active-step-section { border-left: 2px solid var(--accent); padding-left: 12px; }
 #current-step p { margin: 4px 0; }
 #current-step p:not(.meta), .todos .in_progress { font-weight: 600; color: var(--text); }
@@ -1656,8 +1656,6 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 
 /* Transcript and Review actions. */
 .item.assistant .who { color: var(--accent); font-weight: 600; display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.files .counts { font-variant-numeric: tabular-nums; }
-.files .counts .minus { margin-left: 3px; }
 .prompt .attention-label { margin-left: auto; font-size: var(--type-meta); color: var(--attention); }
 .pending .target { background: var(--bg); padding: 8px 10px; border-radius: 6px; }
 .review-files, .review-side { background: var(--surface); border-color: var(--border); }
