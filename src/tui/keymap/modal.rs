@@ -1492,14 +1492,20 @@ pub(super) fn map_history_key(
 ) -> KeyIntent {
     use crate::tui::event::HistoryAction::*;
     let action = match key.code {
-        KeyCode::Esc | KeyCode::Char('q') if !state.confirming && state.project.is_none() => {
+        KeyCode::Char('q' | 'Q') if !state.confirming && action_press(key) => {
             return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal));
         }
-        KeyCode::Esc | KeyCode::Left | KeyCode::Backspace => Back,
+        KeyCode::Esc | KeyCode::Left | KeyCode::Backspace if action_press(key) => {
+            if state.confirming || state.project.is_some() {
+                Back
+            } else {
+                Sessions
+            }
+        }
         KeyCode::Char('y') if state.confirming && action_press(key) => Confirm,
         _ if state.confirming => return KeyIntent::Noop,
         KeyCode::Delete | KeyCode::Char('d') if action_press(key) => Delete,
-        KeyCode::Enter | KeyCode::Right => Enter,
+        KeyCode::Enter | KeyCode::Right if action_press(key) => Enter,
         KeyCode::Up => Move(-1),
         KeyCode::Down => Move(1),
         KeyCode::PageUp => Move(-8),

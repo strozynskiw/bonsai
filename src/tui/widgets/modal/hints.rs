@@ -256,13 +256,14 @@ pub(super) fn history_hints(
     } else if state.project.is_some() {
         &[("↑/↓", "move"), ("Del/d", "delete"), ("Esc", "projects")]
     } else if state.projects.is_empty() {
-        &[("Esc", "close")]
+        &[("Esc", "back"), ("q", "close")]
     } else {
         &[
             ("↑/↓", "move"),
             ("Enter", "sessions"),
             ("Del/d", "delete"),
-            ("Esc", "close"),
+            ("Esc", "back"),
+            ("q", "close"),
         ]
     }
 }

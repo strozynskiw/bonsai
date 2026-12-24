@@ -93,8 +93,14 @@ the edit. **Tab** switches between Recent and Archived with the same filter.
 - In **Recent**, press **a** to archive the selected session or **Enter** to resume it.
 - In **Archived**, press **a** to restore the session without opening it,
   or **Enter** to restore and resume in one step.
-- **p** opens project history. **Del** opens a separate confirmation for
-  permanent deletion. **Esc** closes the picker.
+- **p** opens project history. Projects with the same name show enough of
+  their parent path to tell them apart. **Enter** or **→** shows the sessions
+  and their latest outcomes. **Esc**, **←** or **Backspace** goes back one
+  level. Returning to the current project restores the tab, filter and
+  selected session if it still exists. **q** closes the browser.
+- **Del** opens a separate confirmation for permanent deletion. On the
+  project list this covers all saved task sessions in the selected project,
+  including archived sessions. **Esc** cancels the confirmation.
 
 Archiving preserves the conversation, task outcome, checkpoints and original
 activity time. Archived sessions remain searchable with `/search` and visible

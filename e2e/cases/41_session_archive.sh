@@ -70,9 +70,11 @@ resize_terminal 120 32
 expect "hidden answer ignored, same target on restore" "Delete session #101"
 tui_keys Escape
 tui_keys Escape
+expect "back at project list" "Projects"
 tui_keys Escape
-tui_keys "/sessions" Enter
 expect "history unchanged" "Recent (30)"
+tui_keys p Left
+expect "left returns to current project" "Recent (30)"
 tui_keys "/#101" Enter
 expect "ID filter reaches the last page" "Work item 1 "
 tui_keys / C-u "aq" Left
@@ -92,6 +94,12 @@ expect "no matches in Recent" "No matching sessions"
 tui_keys Tab
 expect "archive keeps the filter" "APQ release"
 expect "archive names the resume action" "Restore & resume"
+tui_keys p Right
+expect "history shows project sessions" "Project sessions"
+tui_keys Left Left
+expect "project history preserves the filter" "Search: apq"
+expect "project history preserves Archived" "Restore & resume"
+expect "project history preserves the selected session" "APQ release"
 tui_keys a
 expect "restore without opening" "Restored #130"
 tui_keys Tab a

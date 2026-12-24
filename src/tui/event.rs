@@ -1879,7 +1879,8 @@ impl DetailModal {
 /// Project groups ordered by their most recently updated task.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryPicker {
-    pub projects: Vec<Vec<crate::storage::HistoryEntry>>,
+    pub projects: Vec<crate::tui::session_picker::HistoryProject>,
+    pub parent: crate::tui::session_picker::SessionPosition,
     pub project: Option<usize>,
     pub cursor: usize,
     pub confirming: bool,
@@ -1889,7 +1890,12 @@ pub struct HistoryPicker {
 impl HistoryPicker {
     /// The open project’s sessions, or None in the project list.
     pub fn selected_project(&self) -> Option<&[crate::storage::HistoryEntry]> {
-        self.projects.get(self.project?).map(Vec::as_slice)
+        Some(&self.projects.get(self.project?)?.entries)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.selected_project()
+            .map_or(self.projects.len(), <[_]>::len)
     }
 
     /// The exact rows covered by a deletion at the current cursor.
@@ -1902,7 +1908,7 @@ impl HistoryPicker {
             None => self
                 .projects
                 .get(self.cursor)
-                .map(Vec::as_slice)
+                .map(|project| project.entries.as_slice())
                 .unwrap_or_default(),
         }
     }
@@ -1912,6 +1918,7 @@ impl HistoryPicker {
 #[derive(Debug, Clone, Copy)]
 pub enum HistoryAction {
     Open,
+    Sessions,
     Move(i16),
     Enter,
     Back,

@@ -2,7 +2,64 @@
 
 use super::filter::{Edit as FilterEdit, Filter};
 use crate::storage::{SessionId, SessionListScope, SessionSummary, Storage};
+use std::collections::HashMap;
 use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HistoryProject {
+    pub label: String,
+    pub entries: Vec<crate::storage::HistoryEntry>,
+}
+
+/// Group once on load, preserving most recent activity order. Show only as
+/// many parent directories as needed to distinguish equal project names.
+pub(crate) fn history_projects(rows: Vec<crate::storage::HistoryEntry>) -> Vec<HistoryProject> {
+    let mut groups = Vec::<Vec<crate::storage::HistoryEntry>>::new();
+    let mut indexes = HashMap::new();
+    for row in rows {
+        let index = indexes.entry(row.project).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[*index].push(row);
+    }
+    let labels = project_labels(groups.iter().map(|group| group[0].path.as_str()));
+    groups
+        .into_iter()
+        .zip(labels)
+        .map(|(entries, label)| HistoryProject { label, entries })
+        .collect()
+}
+
+fn project_labels<'a>(paths: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
+    // All suffixes borrow the stored path. Count only once per project,
+    // regardless of the number of sessions it contains.
+    let suffixes = |path: &'a str| {
+        path.rmatch_indices(std::path::is_separator)
+            .map(move |(i, _)| &path[i + 1..])
+            .filter(|name| !name.is_empty())
+    };
+    let mut counts = HashMap::new();
+    for suffix in paths.clone().flat_map(suffixes) {
+        *counts.entry(suffix).or_insert(0usize) += 1;
+    }
+    paths
+        .map(|path| {
+            suffixes(path)
+                .find(|suffix| counts[suffix] == 1)
+                .unwrap_or(path)
+                .to_owned()
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SessionPosition {
+    view: SessionView,
+    query: Filter,
+    cursor: usize,
+    selected: Option<SessionId>,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum SessionView {
@@ -37,6 +94,36 @@ impl SessionPicker {
     pub fn new(sessions: Vec<SessionSummary>) -> Self {
         let mut picker = Self::default();
         picker.replace(sessions);
+        picker
+    }
+
+    pub fn position(&self) -> SessionPosition {
+        SessionPosition {
+            view: self.view,
+            query: self.query.clone(),
+            cursor: self.cursor,
+            selected: self.selected().map(|row| row.id),
+        }
+    }
+
+    /// The history browser can delete rows and other sessions can move.
+    /// Restore by ID when possible, otherwise clamp the old position.
+    pub fn restore(rows: Vec<SessionSummary>, position: SessionPosition) -> Self {
+        let mut picker = Self {
+            view: position.view,
+            query: position.query,
+            cursor: position.cursor,
+            ..Default::default()
+        };
+        picker.replace(rows);
+        if let Some(id) = position.selected
+            && let Some(index) = picker
+                .matches
+                .iter()
+                .position(|&i| picker.sessions[i].id == id)
+        {
+            picker.cursor = index;
+        }
         picker
     }
 

@@ -482,7 +482,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
         add(
             name,
             ModalKind::Picker(P::History(crate::tui::event::HistoryPicker {
-                projects: vec![vec![hist.clone()]],
+                projects: crate::tui::session_picker::history_projects(vec![hist.clone()]),
                 project,
                 confirming,
                 ..Default::default()

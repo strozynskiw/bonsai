@@ -231,9 +231,18 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             ModalFootprint::Wide.area(area, Some(rows))
         }
         PickerModal::History(state) if state.confirming => Confirmation::history(state).area(area),
-        PickerModal::History(_) | PickerModal::SessionPicker(_) => {
-            ModalFootprint::Form.area(area, None)
+        PickerModal::History(state) => {
+            let frame = ModalFootprint::Form;
+            let width = frame.width(area).saturating_sub(MODAL_FRAME_COLUMNS).max(1) as usize;
+            let footer = action_height(&history_footer(state, width), width);
+            let rows = shell_modal_rows(
+                0,
+                saturating_u16(state.row_count().max(1)),
+                saturating_u16(footer),
+            );
+            frame.area(area, Some(rows))
         }
+        PickerModal::SessionPicker(_) => ModalFootprint::Form.area(area, None),
         PickerModal::PlanPicker { .. } => ModalFootprint::Form.area(area, None),
         PickerModal::PlanOpenChoice { plan, cursor } => {
             let rows = plan_open_choice_rows(area, plan, *cursor);

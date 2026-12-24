@@ -496,96 +496,124 @@ pub(super) fn plan_item_label(plan: &crate::storage::SavedPlanSummary) -> String
     format!("{}s/{}t", plan.section_count, plan.task_count)
 }
 
-pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::event::HistoryPicker) {
-    let sessions = state.selected_project();
-    let title = if sessions.is_some() {
-        "Project sessions"
-    } else {
-        "Projects"
-    };
-    let targets = state.targets();
+fn history_status(entry: &crate::storage::HistoryEntry) -> (&'static str, Color) {
+    let agent = &entry.agent;
+    let colors = theme::palette();
+    if agent.working {
+        return ("Running", colors.progress);
+    }
+    if agent.checks_failed {
+        return ("Checks failed", colors.error);
+    }
+    match agent.completion_status.as_deref() {
+        Some("completed") => ("Completed", colors.success),
+        Some("failed") => ("Failed", colors.error),
+        Some("interrupted") => ("Interrupted", colors.muted),
+        Some("unverified") => ("Unverified", colors.progress),
+        Some("blocked") => ("Blocked", colors.progress),
+        Some("budget_exhausted") => ("Limit reached", colors.progress),
+        Some("incomplete") => ("Incomplete", colors.progress),
+        _ => ("No result", colors.dim),
+    }
+}
+
+const HISTORY_AGE_MIN_WIDTH: usize = 60;
+
+pub(super) fn history_footer(
+    state: &crate::tui::event::HistoryPicker,
+    width: usize,
+) -> Vec<Line<'static>> {
     let mut footer = Vec::new();
-    if let Some(entry) = targets.first() {
-        let width = area.width.saturating_sub(MODAL_FRAME_COLUMNS) as usize;
+    if let Some(entry) = state.targets().first() {
         footer.push(modal_subtitle(crate::tui::widgets::text::path_suffix(
             &entry.path,
             width,
         )));
-        if sessions.is_some() {
+        if state.project.is_some() {
             let agent = &entry.agent;
-            let completion = agent
-                .completion_status
-                .as_deref()
-                .unwrap_or("No task outcome");
-            footer.push(modal_subtitle(format!(
-                "{} · {}{}",
-                agent.model,
-                completion,
-                if agent.checks_failed {
-                    " · Checks failed"
-                } else {
-                    ""
-                }
-            )));
+            let info = if width >= HISTORY_AGE_MIN_WIDTH {
+                format!("#{} · {}", agent.id, agent.model)
+            } else {
+                format!(
+                    "#{} · {} · {}",
+                    agent.id,
+                    relative_age(agent.updated_at_ms),
+                    agent.model
+                )
+            };
+            footer.push(modal_subtitle(truncate_ascii(&info, width)));
         }
     }
     if !state.notice.is_empty() {
         footer.push(Line::from(state.notice.clone()));
     }
     footer.push(footer_hint_line(history_hints(state)));
-    render_list_picker(f, area, title, &[], &footer, |body| {
-        if state.projects.is_empty() {
+    footer
+}
+
+pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::event::HistoryPicker) {
+    let sessions = state.selected_project();
+    let count = state.row_count();
+    let name = if sessions.is_some() {
+        "Project sessions"
+    } else {
+        "Projects"
+    };
+    let title = if count == 0 {
+        name.to_owned()
+    } else {
+        format!("{name} · {}/{count}", state.cursor + 1)
+    };
+    let width = area.width.saturating_sub(MODAL_FRAME_COLUMNS) as usize;
+    let footer = history_footer(state, width);
+    render_list_picker(f, area, &title, &[], &footer, |body| {
+        if count == 0 {
             return vec![Line::from("No saved projects")];
         }
-        let count = sessions.map_or(state.projects.len(), |rows| rows.len());
-        let height = usize::from(body.height).max(1);
-        let start = state
-            .cursor
-            .saturating_sub(height / 2)
-            .min(count.saturating_sub(height));
-        let width = usize::from(body.width).saturating_sub(15);
-        (start..count.min(start + height))
+        let width = usize::from(body.width);
+        let visible = visible_picker_rows(count, state.cursor, usize::from(body.height));
+        visible
             .map(|i| {
-                let (label, detail) = if let Some(rows) = sessions {
+                let selected = i == state.cursor;
+                if let Some(rows) = sessions {
                     let agent = &rows[i].agent;
-                    (
-                        format!(
-                            "#{}  {}",
-                            agent.id,
-                            if agent.title.is_empty() {
-                                &agent.model
-                            } else {
-                                &agent.title
-                            }
-                        ),
-                        if agent.working {
-                            "Running".into()
-                        } else {
-                            relative_age(agent.updated_at_ms)
-                        },
-                    )
+                    let title = if agent.title.is_empty() {
+                        &agent.model
+                    } else {
+                        &agent.title
+                    };
+                    let (status, color) = history_status(&rows[i]);
+                    let label = format!("#{}  {title}", agent.id);
+                    // Keep one physical row per result so the selected row cannot
+                    // scroll out of sight when a wide title or a long age wraps.
+                    let age = (width >= HISTORY_AGE_MIN_WIDTH)
+                        .then(|| pad_ascii(&relative_age(agent.updated_at_ms), 10));
+                    let reserved = 2
+                        + 2
+                        + "Checks failed".len()
+                        + age.as_ref().map_or(0, |text| text.len() + 2);
+                    let mut line = row_line(
+                        selected,
+                        pad_ascii(&label, width.saturating_sub(reserved)),
+                        age,
+                        true,
+                    );
+                    line.push_span(Span::styled(format!("  {status}"), status_style(color)));
+                    line
                 } else {
-                    let group = &state.projects[i];
-                    let path = &group[0].path;
-                    let name = std::path::Path::new(path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(path);
-                    (
-                        name.to_owned(),
-                        if group.len() == 1 {
-                            "1 session".into()
-                        } else {
-                            format!("{} sessions", group.len())
-                        },
-                    )
-                };
-                row_line(
-                    i == state.cursor,
-                    pad_ascii(&label, width),
-                    Some(detail),
-                    true,
-                )
+                    let project = &state.projects[i];
+                    let count = project.entries.len();
+                    let detail = if count == 1 {
+                        "1 session".into()
+                    } else {
+                        format!("{count} sessions")
+                    };
+                    let label = pad_ascii(
+                        &project.label,
+                        width.saturating_sub(4 + detail.len().max(12)),
+                    );
+                    row_line(selected, label, Some(detail), true)
+                }
             })
             .collect()
     });

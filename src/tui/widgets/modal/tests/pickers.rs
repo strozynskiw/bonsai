@@ -1528,6 +1528,80 @@ fn confirmation_pages_keep_the_consequence_and_keys_visible() {
 }
 
 #[test]
+fn history_distinguishes_projects_and_keeps_each_outcome_on_its_row() {
+    use crate::tui::event::HistoryPicker;
+    use crate::tui::session_picker::history_projects;
+
+    let entry = |project, id, path: &str, status: &str| crate::storage::HistoryEntry {
+        project,
+        path: path.into(),
+        agent: crate::storage::HistoryAgent {
+            id,
+            title: "整理 long session title ".repeat(9),
+            model: "test-model".into(),
+            working: id == 10,
+            completion_status: Some(status.into()),
+            task_ended_at_ms: None,
+            checks_failed: id == 11,
+            updated_at_ms: 0,
+        },
+    };
+    let projects = history_projects(vec![
+        entry(1, 10, "/one/src/grove", "completed"),
+        entry(2, 20, "/two/src/grove", "failed"),
+        entry(1, 11, "/one/src/grove", "failed"),
+        entry(3, 30, "/one/orchard", "completed"),
+        entry(1, 12, "/one/src/grove", "unverified"),
+    ]);
+    assert_eq!(
+        projects
+            .iter()
+            .map(|p| p.label.as_str())
+            .collect::<Vec<_>>(),
+        ["one/src/grove", "two/src/grove", "orchard"]
+    );
+    let state = HistoryPicker {
+        projects,
+        project: Some(0),
+        cursor: 1,
+        ..Default::default()
+    };
+    assert_eq!(state.targets()[0].agent.id, 11);
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    app.modal = Some(ModalKind::Picker(PickerModal::History(state)));
+    for width in [44, 80, 144] {
+        let area = Rect::new(0, 0, width, 36);
+        assert!(modal_area(area, app.modal.as_ref().unwrap()).height < 16);
+        let text = buffer_text(&render_app_to_buffer(area, &app));
+        for (marker, outcome) in [
+            ("#10 ", "Running"),
+            ("> #11 ", "Checks failed"),
+            ("#12 ", "Unverified"),
+        ] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(marker) && line.contains(outcome)),
+                "{text}"
+            );
+        }
+        assert!(!text.contains("Completed"), "{text}");
+    }
+}
+
+#[test]
+fn history_return_reselects_the_same_session_after_changes() {
+    use crate::tui::session_picker::SessionPicker;
+    let row = |id| session_summary(id, "parser", "codex", "m", "completed", 1);
+    let mut picker = SessionPicker::new(vec![row(10), row(11)]);
+    picker.cursor = 1;
+    let position = picker.position();
+    let refreshed = SessionPicker::restore(vec![row(12), row(10), row(11)], position.clone());
+    assert_eq!(refreshed.selected().unwrap().id.as_i64(), 11);
+    let removed = SessionPicker::restore(vec![row(10)], position);
+    assert_eq!(removed.selected().unwrap().id.as_i64(), 10);
+}
+
+#[test]
 fn project_history_cannot_be_deleted_under_a_resize_message() {
     use crate::tui::event::{AppAction, HistoryAction, HistoryPicker, PickerAction};
     use crate::tui::keymap::{KeyIntent, map_key};
@@ -1549,7 +1623,7 @@ fn project_history_cannot_be_deleted_under_a_resize_message() {
     };
     for project in [None, Some(0)] {
         app.modal = Some(ModalKind::Picker(PickerModal::History(HistoryPicker {
-            projects: vec![vec![entry.clone()]],
+            projects: crate::tui::session_picker::history_projects(vec![entry.clone()]),
             project,
             confirming: true,
             ..Default::default()
