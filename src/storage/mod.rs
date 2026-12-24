@@ -53,6 +53,7 @@ mod peers;
 mod permissions;
 mod plans;
 mod providers;
+pub(crate) use providers::ReleaseSeen;
 mod quality_evidence;
 mod read_evidence;
 mod recovery;
@@ -514,12 +515,20 @@ impl Storage {
             tracing::warn!(%error, "migration backup retention failed");
         }
 
-        Ok(Self {
+        let storage = Self {
             pool,
             paths,
             #[cfg(test)]
             read_counts: Default::default(),
-        })
+        };
+        // Nothing is new to someone who just installed bonsai.
+        if !database_existed
+            && let Some(version) = crate::whats_new::current_version()
+            && let Err(error) = storage.claim_release_seen(&version).await
+        {
+            tracing::warn!(%error, "could not record the installed release");
+        }
+        Ok(storage)
     }
 
     pub fn db_path(&self) -> &Path {

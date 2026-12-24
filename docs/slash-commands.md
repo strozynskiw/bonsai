@@ -18,6 +18,7 @@ completion popup; `Tab` completes names and arguments.
 | `/doctor` | `[json] [online]` | runtime diagnostics ([Troubleshooting](troubleshooting.md)) | yes |
 | `/bug` | `<description>` | build a local, user-reviewed support bundle | yes |
 | `/update` | — | check for the newest signed release and install it in the background; outcome lands in the chat (CLI: `bonsai update [--check]`) | no |
+| `/whats-new` | — | reopen this release's highlights, shown once after an update | no |
 
 ## Conversation and session
 

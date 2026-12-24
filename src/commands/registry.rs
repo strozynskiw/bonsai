@@ -579,6 +579,25 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/whats-new",
+        description: "Show what changed in this release",
+        usage_hint: None,
+        surface: tui_only_no_args("/whats-new is a TUI command."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            action: SubmitAction::WhatsNew,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
         name: "/lsp",
         description: "Control language-server processes",
         usage_hint: Some("restart <path>"),
@@ -1770,7 +1789,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 71);
+        assert_eq!(COMMANDS.len(), 72);
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

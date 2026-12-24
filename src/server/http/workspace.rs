@@ -32,6 +32,24 @@ pub(super) async fn about(context: ApiRequest) -> Result<Response> {
     })))
 }
 
+/// The newest notes in this build, for reopening them.
+pub(super) async fn whats_new(context: ApiRequest) -> Result<Response> {
+    authorize(&context.api, &context.id, "read", None).await?;
+    Ok(response(json!({"releases": crate::whats_new::latest()})))
+}
+
+/// Hand the notes of an update to the first window that asks, once per user.
+pub(super) async fn take_whats_new(
+    context: ApiRequest,
+    JsonBody(input): JsonBody<Mutation>,
+) -> Result<Response> {
+    let api = &context.api;
+    authorize(api, &context.id, "control", None).await?;
+    request_id(&input.request_id)?;
+    let releases = crate::whats_new::take_unseen(&api.0.storage).await;
+    Ok(response(json!({"releases": releases})))
+}
+
 pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<Response> {
     let api = &context.api;
     let id = &context.id;

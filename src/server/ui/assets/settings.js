@@ -429,7 +429,10 @@ export class SettingsView {
           this.workspace.append(el('p', 'meta', 'To change trust, open this folder in Bonsai Desktop or the terminal app.'));
         }
         this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'Set the limit with bonsai web --agents N.'));
-        this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]));
+        this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), button("What's new", async () => {
+          try { await this.hooks.whatsNew(); }
+          catch (e) { this.error.textContent = settingsError(e.code); }
+        }));
       }
     }
     if (!notifications.enabled) {

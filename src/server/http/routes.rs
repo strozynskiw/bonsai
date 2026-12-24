@@ -6,6 +6,12 @@ pub(super) fn router() -> Router<Api> {
     let router = Router::new()
         .route("/about", get(workspace::about).head(method_not_allowed))
         .route(
+            "/whats-new",
+            get(workspace::whats_new)
+                .head(method_not_allowed)
+                .post(workspace::take_whats_new),
+        )
+        .route(
             "/sessions",
             get(workspace::list_sessions)
                 .head(method_not_allowed)

@@ -1,5 +1,27 @@
 use super::*;
 
+const RELEASE_SEEN: &str = "release_notes_seen";
+
+/// How the last release whose notes were shown compares with this build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReleaseSeen {
+    /// This release, or a newer one, was already shown.
+    Current,
+    Older(semver::Version),
+    /// An installation from before releases were recorded.
+    Unknown,
+}
+
+impl ReleaseSeen {
+    fn from_stored(stored: Option<String>, current: &semver::Version) -> Self {
+        match stored.and_then(|value| semver::Version::parse(&value).ok()) {
+            Some(seen) if seen >= *current => Self::Current,
+            Some(seen) => Self::Older(seen),
+            None => Self::Unknown,
+        }
+    }
+}
+
 impl Storage {
     /// Last selected autonomy level. Missing means use the normal startup
     /// default so existing installations retain their current behavior.
@@ -172,6 +194,43 @@ impl Storage {
         preference: crate::smol::SmolPreference,
     ) -> Result<()> {
         self.set_preference("smol", preference.as_str()).await
+    }
+
+    /// Record `current` as the newest release whose notes were shown and return
+    /// what was recorded before. One caller per update sees the older value.
+    pub(crate) async fn claim_release_seen(
+        &self,
+        current: &semver::Version,
+    ) -> Result<ReleaseSeen> {
+        // Every launch asks; only the first one after an update needs to write.
+        if self.release_seen(current).await? == ReleaseSeen::Current {
+            return Ok(ReleaseSeen::Current);
+        }
+        let mut tx = self
+            .begin_write()
+            .await
+            .context("Failed to begin release notes transaction")?;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT value FROM user_preferences WHERE key = ?")
+                .bind(RELEASE_SEEN)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("Failed to load the last release shown")?;
+        let seen = ReleaseSeen::from_stored(stored, current);
+        if seen != ReleaseSeen::Current {
+            upsert_preference(&mut tx, RELEASE_SEEN, &current.to_string()).await?;
+        }
+        tx.commit()
+            .await
+            .context("Failed to save the last release shown")?;
+        Ok(seen)
+    }
+
+    async fn release_seen(&self, current: &semver::Version) -> Result<ReleaseSeen> {
+        Ok(ReleaseSeen::from_stored(
+            self.preference(RELEASE_SEEN).await?,
+            current,
+        ))
     }
 
     /// User-selected limits for foreground runs. Missing preferences leave

@@ -147,6 +147,9 @@ pub(super) fn fixture_kinds() -> Vec<ModalKind> {
             origin: None,
         }),
         ModalKind::Detail(DetailModal::Help),
+        ModalKind::Detail(DetailModal::WhatsNew {
+            releases: ["0.11.0", "0.10.0"].map(crate::whats_new::sample).into(),
+        }),
         ModalKind::Detail(DetailModal::CommandHelp),
         ModalKind::Detail(DetailModal::context(context_report_with_rows(6))),
         ModalKind::Detail(DetailModal::Episodes {

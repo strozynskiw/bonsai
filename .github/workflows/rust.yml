@@ -73,8 +73,9 @@ jobs:
       run: cargo test --locked --manifest-path desktop/Cargo.toml
     - name: Build native app
       run: cargo build --locked --manifest-path desktop/Cargo.toml
-    - name: Test desktop release scripts
+    - name: Test release scripts
       run: |
+        python3 scripts/test_write_whats_new.py
         python3 scripts/test_desktop_release.py
         python3 scripts/test_desktop_install.py
 

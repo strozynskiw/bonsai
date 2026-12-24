@@ -104,6 +104,11 @@ installer, and atomically stages the new binary. The running process is
 never hot-swapped — the status line shows *"updated to vX — restart to
 apply"*.
 
+The first launch after an update opens **What's new** with a few highlights.
+The terminal, browser and Desktop share one record, so each release is shown
+once. Reopen it with `/whats-new`, or from **Settings → Project → About** in
+the browser and Desktop. New installs skip it.
+
 - **On demand** — `/update` inside the TUI (checks and installs in the
   background, reports the outcome in the chat), or `bonsai update` from the
   CLI (`--check` reports without installing). Both ignore the 20-hour

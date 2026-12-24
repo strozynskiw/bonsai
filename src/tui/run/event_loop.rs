@@ -2603,8 +2603,17 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
                 },
             },
         ))));
-    } else {
+    } else if workspace_trust.needs_prompt() {
         workspace_trust.prompt_after_startup(interaction.clone(), &session_project_root);
+    } else {
+        // Setup and trust questions come first; the notes wait for a launch
+        // without them.
+        let releases = crate::whats_new::take_unseen(&storage).await;
+        if !releases.is_empty() {
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
+                crate::tui::event::DetailModal::WhatsNew { releases },
+            ))));
+        }
     }
     let mut current_session_id = {
         let guard = session_store.lock().await;

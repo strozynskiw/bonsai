@@ -2563,6 +2563,47 @@ async fn model_switch_offers_only_authorized_models_and_saves_the_choice() {
 }
 
 #[tokio::test]
+async fn whats_new_reads_freely_but_only_workspace_control_can_claim_it() {
+    let h = HttpFixture::new().await;
+    let latest: Value = h
+        .get("/whats-new")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(latest, json!({"releases": crate::whats_new::latest()}));
+
+    // A new install has nothing to announce.
+    let claim = h
+        .post("/whats-new", json!({"request_id":"notes-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    assert_eq!(
+        claim.json::<Value>().await.unwrap(),
+        json!({"releases": []})
+    );
+
+    for token in [
+        h.token(&["read"], vec![], 3600).await,
+        h.token(&["read", "control"], vec![1], 3600).await,
+    ] {
+        let refused = h
+            .client
+            .post(format!("{}/whats-new", h.url))
+            .bearer_auth(token)
+            .json(&json!({"request_id":"notes-2"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
 async fn autonomy_is_capped_at_the_operator_level_and_needs_a_workspace_control_token() {
     use crate::tool::ApprovalLevel;
     let h = HttpFixture::new().await;

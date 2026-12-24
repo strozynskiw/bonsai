@@ -92,6 +92,10 @@ export class Api {
     return this.#call('GET', '/about');
   }
 
+  whatsNew() { return this.#call('GET', '/whats-new'); }
+  /** After an update, only the first window to ask gets its notes. */
+  takeWhatsNew() { return this.#call('POST', '/whats-new', { request_id: requestId() }); }
+
   savedPlans(offset = 0, limit = 50) { return this.#call('GET', `/plans?offset=${offset}&limit=${limit}`); }
   savedPlan(id) { return this.#call('GET', `/plans/${id}`); }
   openSavedPlan(id) { return this.#planMutation(`open:${id}`, `/plans/${id}/open`, {}); }

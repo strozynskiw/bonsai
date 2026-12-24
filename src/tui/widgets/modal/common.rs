@@ -182,6 +182,7 @@ fn detail_area(item: &DetailModal, area: Rect) -> Rect {
         DetailModal::PlainText { .. } | DetailModal::PerfReport { .. } => {
             ModalFootprint::Wide.area(area, None)
         }
+        DetailModal::WhatsNew { releases } => whats_new_area(area, releases),
         DetailModal::CommandHelp => ModalFootprint::Wide.area(area, None),
         DetailModal::BusyCommand { input, rows, .. } => {
             let rows_height = busy_command_rows(area, input, rows);
@@ -414,6 +415,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         }
         DetailModal::PlainText { lines, .. } => Some(plain_text_max_scroll(modal, lines)),
         DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
+        DetailModal::WhatsNew { releases } => Some(whats_new_max_scroll(modal, releases)),
         DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),
         DetailModal::ToolDetail { tool_id } => app
             .tool_activity(tool_id)

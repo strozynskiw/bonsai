@@ -47,6 +47,7 @@ pub(super) fn execute<'a, 'state>(
         SubmitAction::Tasks => tasks(context),
         SubmitAction::Update => update(context),
         SubmitAction::Usage => usage(context),
+        SubmitAction::WhatsNew => whats_new(context),
     }
 }
 
@@ -301,6 +302,22 @@ fn skills<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
         app.reduce(AppAction::Modal(ModalAction::OpenModal(
             ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager { rows, cursor: 0 }),
         )));
+    })
+}
+
+/// Apply the registered `/whats-new` submit operation.
+fn whats_new<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+    Box::pin(async move {
+        let SubmitContext { input, app, .. } = context;
+
+        app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+            input.trim().to_string(),
+        )));
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
+            crate::tui::event::DetailModal::WhatsNew {
+                releases: crate::whats_new::latest(),
+            },
+        ))));
     })
 }
 

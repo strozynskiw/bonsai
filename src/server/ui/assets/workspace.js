@@ -21,6 +21,7 @@ import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, se
 import { createConsole, MODE_LABELS } from './console.js';
 import { createLanding, createConfirmation } from './landing.js';
 import { createSpawn } from './spawn.js';
+import { showWhatsNew } from './whats-new.js';
 
 export function createWorkspace({ state, dom, $ }) {
   const notifier = new Notifier({ open: openWaiting });
@@ -132,6 +133,7 @@ export function createWorkspace({ state, dom, $ }) {
     changed: schedule,
     toggleNotifications,
     testAlert: () => notifier.test(),
+    whatsNew: async () => showWhatsNew((await state.api.whatsNew()).releases),
     setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
     save: savePreference,
     pick: showModels,

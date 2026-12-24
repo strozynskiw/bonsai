@@ -164,8 +164,8 @@ tools default to serialized execution and explicit permission gates.
 scripts/release.sh 0.2.0-rc.1 --no-push
 ```
 
-The script validates a clean tree, bumps `Cargo.toml` + public install
-references, runs the release checks, commits
+The script validates a clean tree, writes the **What's new** notes, bumps
+`Cargo.toml` + public install references, runs the release checks, commits
 `chore(release): prepare v<version>`, and creates the annotated tag; the
 pushed tag triggers the `Release` workflow: four targets, a measured
 performance report per target, `scripts/qualify_artifact.py` re-qualifying
@@ -175,6 +175,14 @@ Signing requires the `BONSAI_RELEASE_PUBLIC_KEY` variable and
 `BONSAI_RELEASE_PRIVATE_KEY` secret; the workflow refuses to publish on a
 mismatch. `scripts/release.sh --help` is the runbook; see
 [Security model](security.md#release-integrity) for verification.
+
+`scripts/write-whats-new.py <version>` writes the notes. It gives the commits
+since the last regular release to bonsai with your saved provider and stores up
+to six highlights in `src/whats_new/releases.json`, which the build embeds. The
+release script stops for you to edit them. You can also run it earlier and
+commit the result, because existing notes are kept (`--force` replaces them).
+Internal commit types such as `refactor` and `test` are left out. The workflow
+refuses a tag without notes unless the release has only internal commits.
 
 ### Publishing APT on the docs site
 

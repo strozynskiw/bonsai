@@ -2016,6 +2016,7 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/quit", Block),
         ("/bug", DeferUntilIdle),
         ("/update", RunNow),
+        ("/whats-new", ReadOnlyNow),
     ];
 
     for (name, behavior) in expected {

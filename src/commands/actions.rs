@@ -22,6 +22,7 @@ pub(crate) enum SubmitAction {
     Tasks,
     Update,
     Usage,
+    WhatsNew,
 }
 
 /// Executed only after idle admission and any model-work gate.

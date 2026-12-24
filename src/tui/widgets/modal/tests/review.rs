@@ -46,6 +46,7 @@ fn surface_name(kind: &ModalKind) -> &'static str {
         ModalKind::Confirm(ConfirmModal::ProviderRemove { .. }) => "ProviderRemove",
         ModalKind::Confirm(ConfirmModal::AgentDelete { .. }) => "AgentDelete",
         ModalKind::Detail(DetailModal::PlainText { .. }) => "PlainText",
+        ModalKind::Detail(DetailModal::WhatsNew { .. }) => "WhatsNew",
         ModalKind::Detail(DetailModal::Help) => "Help",
         ModalKind::Detail(DetailModal::CommandHelp) => "CommandHelp",
         ModalKind::Detail(DetailModal::ToolDetail { .. }) => "ToolDetail",
@@ -538,7 +539,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
         .collect::<std::collections::BTreeSet<_>>();
     // These have their own fixtures with backing transcript data below.
     surfaces.extend(["BlockDetail", "ToolDetail", "DiffPreview"]);
-    assert_eq!(surfaces.len(), 56 + usize::from(cfg!(unix)), "{surfaces:?}");
+    assert_eq!(surfaces.len(), 57 + usize::from(cfg!(unix)), "{surfaces:?}");
     let mut missing = Vec::new();
     for (width, height) in [(50, 16), (64, 16), (80, 24), (104, 26), (140, 40), (40, 10)] {
         let area = Rect::new(0, 0, width, height);

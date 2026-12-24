@@ -7184,6 +7184,53 @@ async fn credential_persistence_preference_round_trips() {
 }
 
 #[tokio::test]
+async fn release_notes_are_claimed_once_per_update_and_never_on_a_new_install() {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let version = |text: &str| semver::Version::parse(text).unwrap();
+    let running = crate::whats_new::current_version().unwrap();
+
+    // A new database starts at the running release.
+    assert_eq!(
+        storage.claim_release_seen(&running).await.unwrap(),
+        ReleaseSeen::Current
+    );
+
+    // Windows opened together after an update: one shows the notes.
+    let next = version("999.0.0");
+    let (a, b) = tokio::join!(
+        storage.claim_release_seen(&next),
+        storage.claim_release_seen(&next)
+    );
+    let claims = [a.unwrap(), b.unwrap()];
+    assert!(claims.contains(&ReleaseSeen::Older(running.clone())));
+    assert!(claims.contains(&ReleaseSeen::Current));
+
+    // The CLI and Desktop update independently. An older one stays quiet and
+    // does not make the newer one repeat itself.
+    for release in [&running, &next] {
+        assert_eq!(
+            storage.claim_release_seen(release).await.unwrap(),
+            ReleaseSeen::Current
+        );
+    }
+
+    // Installed before releases were recorded.
+    sqlx::query("DELETE FROM user_preferences WHERE key = 'release_notes_seen'")
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.claim_release_seen(&next).await.unwrap(),
+        ReleaseSeen::Unknown
+    );
+    assert_eq!(
+        storage.claim_release_seen(&next).await.unwrap(),
+        ReleaseSeen::Current
+    );
+}
+
+#[tokio::test]
 async fn first_run_progress_starts_with_credential_choice_and_tracks_checkpoints() {
     let fixture = TestStorage::new().await;
     assert_eq!(

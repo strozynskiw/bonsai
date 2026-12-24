@@ -236,6 +236,10 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
 .lib-dialog .error { margin:0; padding:0 20px 10px; color:var(--error); font-size:var(--type-small); }
 .lib-dialog .error:empty { display:none; }
 .lib-dialog footer { display:flex; justify-content:flex-end; gap:8px; padding:12px 20px; border-top:1px solid var(--hairline); }
+.whats-new h3 { margin:18px 0 0; font-size:var(--type-small); font-weight:600; color:var(--accent); }
+.whats-new dl { margin:0; }
+.whats-new dt { margin-top:14px; font-weight:600; }
+.whats-new dd { margin:2px 0 0; color:var(--text-2); font-size:var(--type-small); line-height:1.5; overflow-wrap:anywhere; }
 @media (forced-colors:active) {
   .switch { appearance:auto; }
   .switch::before { display:none; }

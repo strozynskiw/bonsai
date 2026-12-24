@@ -7,6 +7,7 @@ import { PromptResponses } from './responses.js';
 import { loadDensity } from './settings.js';
 import { parseRoute } from './route.js';
 import { emptySession } from './store.js';
+import { offerWhatsNew } from './whats-new.js';
 import { createWorkspace } from './workspace.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
@@ -120,6 +121,11 @@ async function connect(token, launch = false) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 }
 
+/** The highlights are optional; Settings can reopen them. */
+function announce() {
+  offerWhatsNew(state.api).catch(() => {});
+}
+
 function wireConnection() {
   dom.connectForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -128,6 +134,7 @@ function wireConnection() {
       await connect(dom.token.value.trim());
       dom.token.value = '';
       dom.connect.close();
+      announce();
     } catch (err) {
       dom.connectError.textContent = err instanceof ApiError && err.status === 401 ? 'Token not accepted.' : `Could not connect: ${err.code ?? err.message}`;
     }
@@ -173,6 +180,7 @@ async function main() {
   if (typeof handed === 'string' && handed.length === 43) {
     try {
       await connect(handed, !shell);
+      announce();
       return;
     } catch {
       // Fall back to asking for a token.

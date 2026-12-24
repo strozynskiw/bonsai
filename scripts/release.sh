@@ -13,11 +13,17 @@ Examples:
   scripts/release.sh 0.2.0-rc.1 --tag --no-push
 
 This script:
-  1. updates Cargo.toml, Cargo.lock, and public install references
-  2. runs fmt, clippy, tests, and release build checks
-  3. commits the bump as chore(release): prepare <tag>
-  4. creates an annotated <tag>
-  5. pushes the commit and tag to GitHub unless --no-push is set
+  1. summarizes the commits since the last release into the "What's new" notes
+     that bonsai shows once after an update, and waits for you to review them
+  2. updates Cargo.toml, Cargo.lock, and public install references
+  3. runs fmt, clippy, tests, and release build checks
+  4. commits the bump as chore(release): prepare <tag>
+  5. creates an annotated <tag>
+  6. pushes the commit and tag to GitHub unless --no-push is set
+
+The summary uses this checkout's bonsai and your saved provider. To write or edit
+the notes ahead of time, run scripts/write-whats-new.py <version> and commit
+src/whats_new/releases.json; existing notes are kept as they are.
 
 --tag only creates the tag: it skips the bump, the checks, and the release
 commit, and tags HEAD. It still requires Cargo.toml and the public install
@@ -149,9 +155,20 @@ if [ "$tag_only" -eq 1 ]; then
     grep -q -- "$tag" "$public_file" ||
       die "--tag requires $public_file to reference $tag"
   done
+  python3 scripts/write-whats-new.py --check "$version" ||
+    die "--tag requires the What's new notes for $tag"
 else
 
 [ "$old_version" != "$version" ] || die "Cargo.toml is already at $version"
+
+# Before the bump, so a failed summary leaves the tree clean.
+notes="src/whats_new/releases.json"
+python3 scripts/write-whats-new.py "$version" ||
+  die "could not write the What's new notes; see scripts/write-whats-new.py --help"
+if [ -t 0 ] && ! git diff --quiet -- "$notes"; then
+  read -r -p "release: edit $notes if needed, then press Enter to continue (Ctrl+C stops) "
+fi
+python3 scripts/write-whats-new.py --check "$version" || die "$notes needs fixing"
 
 python3 - "$old_version" "$version" <<'PY'
 import pathlib
@@ -208,8 +225,8 @@ if [ "$run_checks" -eq 1 ] && [ "$tag_only" -eq 0 ]; then
 fi
 
 if [ "$tag_only" -eq 0 ]; then
-  git diff -- Cargo.toml Cargo.lock desktop/Cargo.toml desktop/Cargo.lock site/index.html install.sh
-  git add Cargo.toml Cargo.lock desktop/Cargo.toml desktop/Cargo.lock site/index.html install.sh
+  git diff -- Cargo.toml Cargo.lock desktop/Cargo.toml desktop/Cargo.lock site/index.html install.sh "$notes"
+  git add Cargo.toml Cargo.lock desktop/Cargo.toml desktop/Cargo.lock site/index.html install.sh "$notes"
   git commit -m "chore(release): prepare $tag"
 fi
 git tag -a "$tag" -m "Release $tag"

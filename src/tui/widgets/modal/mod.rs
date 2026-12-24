@@ -72,6 +72,7 @@ mod theme_picker;
 mod usage;
 mod usage_heatmap;
 mod usage_tabs;
+mod whats_new;
 
 use agent_browser::*;
 use agent_composer::*;
@@ -111,6 +112,7 @@ use table::*;
 use tasks::*;
 use theme_picker::*;
 use usage::*;
+use whats_new::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ContextModalMetrics {
@@ -300,6 +302,7 @@ fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState)
         }
         DetailModal::Episodes { rows, cursor } => render_episodes(f, modal, app, rows, *cursor),
         DetailModal::PlainText { title, lines } => render_plain_text(f, modal, app, title, lines),
+        DetailModal::WhatsNew { releases } => render_whats_new(f, modal, app, releases),
         DetailModal::PerfReport { title, lines } => render_perf_report(f, modal, app, title, lines),
         DetailModal::ToolDetail { tool_id } => render_tool_detail(f, modal, app, tool_id),
         DetailModal::BlockDetail { item_index } => render_block_detail(f, modal, app, *item_index),

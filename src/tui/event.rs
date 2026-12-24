@@ -214,6 +214,9 @@ pub enum DetailModal {
         title: &'static str,
         lines: Vec<String>,
     },
+    WhatsNew {
+        releases: Vec<crate::whats_new::ReleaseNotes>,
+    },
     Help,
     CommandHelp,
     ToolDetail {

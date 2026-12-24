@@ -69,6 +69,7 @@ mod update;
 mod util;
 mod verification;
 mod verification_scheduler;
+mod whats_new;
 mod workspace_trust;
 mod yolo;
 

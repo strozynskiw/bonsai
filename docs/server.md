@@ -81,7 +81,7 @@ fallback and 406 when neither representation is acceptable. GET and HEAD share
 the selected representation's headers and strong ETag; conditional requests can
 return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
 Only static UI responses use this path; API responses and event streams are
-unchanged. The build rejects an embedded gzip total of 144,000 bytes or more.
+unchanged. The build rejects an embedded gzip total of 150,000 bytes or more.
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
@@ -190,6 +190,8 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/fork` | Unix, workspace `control`. Send `{request_id,checkpoint_id,revision}` to create an isolated session before the selected message. Returns `{state:"forked",session_id,parent_id,checkpoint_id}`. |
 | POST | `/sessions/{id}/rewind` | Unix; session `control`; `{request_id,checkpoint_id,revision,mode:"code"\|"conversation"\|"both"}` → `{session_id,checkpoint_id,mode,state:"rewound"}`. Requires an idle loaded owner and the exact opaque revision from the listing. Refuses queued starts, active work/children/prompts, stale selections, missing checkpoints, and overlapping edits. Code restoration requires the operator's currently saved workspace trust. Successful duplicates return the original receipt even after unload; they never execute another restore |
 | GET | `/about` | workspace-wide `read` only; `{version, api_version, workspace:{name,path,trust,session_count,last_activity_ms}, limits:{agents,loaded,daily_cost_micros,idle_policy}}`. Trust is `trusted` or `restricted`, read from the persisted workspace-trust namespace. `daily_cost_micros: null` means no global daily cap; `idle_policy: "on_demand"` means idle agents make room when a slot is needed. This is read-only and never loads an agent; it reports only the canonical workspace, not other projects in the database. Session-scoped tokens cannot read it |
+| GET | `/whats-new` | workspace-wide `read`; `{releases:[{version,date,highlights:[{title,detail}]}]}` with the newest release notes in this build, or an empty list |
+| POST | `/whats-new` | workspace-wide `control`; `{request_id}` → `{releases}` in the same shape. The first caller after an update gets every release since the last one shown, at most three. Later callers and new installs get an empty list. The terminal app shares the record |
 | GET | `/plans?offset=0&limit=50` | workspace-wide `read`; canonical-workspace saved plan summaries, newest first; limit 1–100; `{plans:[{id,title,branch,source_session_id,status,execution_session_id,saved_at_ms,updated_at_ms,section_count,task_count}],next_offset}`. `status` is `draft` or `started`; `next_offset` is `null` at the end |
 | GET | `/plans/{id}` | workspace-wide `read`; `{summary,plan}` containing the frozen saved document; foreign-workspace and missing IDs return 404 `not_found` |
 | POST | `/plans/{id}/open` | workspace-wide `control`; `{request_id}` → 201 `{session_id,saved_plan_id,mode:"planning"}`. Creates a fresh, unloaded planning session with the saved document and no prior conversation; it does not reserve an agent slot or call a model. Start coding explicitly with the session's `/start` endpoint |
