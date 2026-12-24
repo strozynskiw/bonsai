@@ -54,27 +54,26 @@ resize_terminal() {
 }
 
 tui_start 50 12 'Welcome to Bonsai' keep || e2e_done
-tui_keys Enter End Enter End Enter
-tui_keys Down Enter Enter
-expect "default autonomy is visible" "> balanced"
-tui_keys Down
-expect "moving the selection reveals the choice" "> auto-accept"
-resize_terminal 80 15
+expect "default choice is visible" "> Trust this workspace"
 tui_keys End
-expect "two-column setup keeps the final choice visible" "> yolo"
-if wait_for "choose how to tend +Up/Down" 2; then
+expect "moving the selection reveals the choice" "> Sandbox and autonomy"
+resize_terminal 80 15
+expect "two-column setup keeps the final choice visible" "> Sandbox and autonomy"
+if wait_for "let roots take hold +Up/Down" 2; then
   _pass "tree caption stays clear of key hints"
 else
   _fail "tree caption collides with key hints"
 fi
 tui_keys Home
-expect "first choice visible" "> ask"
+expect "first choice visible" "> Trust this workspace"
 resize_terminal 12 8
 tui_keys Down Enter
 resize_terminal 103 26
-expect "tiny terminal cannot move or confirm an invisible choice" "> ask"
-tui_keys Enter Enter
-expect_meta "guided setup completed" "Coding ·"
+expect "tiny terminal cannot move or confirm an invisible choice" "> Trust this workspace"
+tui_keys Down Enter
+expect_meta "setup completed" "Coding ·"
+tui_keys "/autonomy ask" Enter
+expect_meta "every edit needs approval" "· ask"
 tui_keys "/model openai-compatible:mock-model" Enter
 expect_meta "local model selected" "Coding · mock-model"
 

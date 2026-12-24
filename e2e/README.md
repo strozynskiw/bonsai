@@ -138,8 +138,9 @@ e2e/
     36_tui_polish.sh       # onboarding skip/resume and grouped settings at two sizes
     39_followup_delivery.sh # resume, explicit restore, no automatic resend
     40_tui_regressions.sh  # reflow, folded output, and project approval
-    42_recovery_and_help.sh # model setup, command insertion, explicit retry
+    42_recovery_and_help.sh # command insertion, explicit retry
     43_accessibility.sh    # labelled screen-reader output at 220×65
+    51_first_start.sh      # setup, and a task held until a provider is connected
   mock_streaming_provider.py # deterministic loopback SSE provider
   mock_context_provider.py   # finite context-continuity and oversized-summary scenarios
 ```
@@ -155,7 +156,7 @@ e2e_begin "07_my_case: what it checks"
 tui_start 140 40 || e2e_done      # launch, wait for chat-ready
 
 tui_keys "/something" Enter        # send keys (tmux syntax: Enter, Tab, M-m, Escape)
-expect      "pane shows X"      "X"      # whole-pane substring (polls ~3s)
+expect      "pane shows X"      "X"      # whole-pane substring (polls ~9s)
 expect_meta "meta shows Y"      "· Y"    # composer meta line only
 forbid      "no Z"             "Z"       # whole pane lacks substring (immediate)
 expect_input "input is /model" "/model"  # the composer input line only
@@ -166,11 +167,14 @@ e2e_done                           # print PASS/FAIL, exit accordingly
 Driver verbs in `lib.sh`: `tui_start`, `tui_keys`, `tui_text`, `tui_ansi`
 (with color, for theme/SGR checks), `tui_meta`, `tui_input`, `tui_alive`,
 `tui_quit` (waits for exit before cleanup), `wait_for <regex> [timeout]`. Assertions: `expect`/`forbid`,
-`expect_meta`/`forbid_meta`, `expect_input`/`forbid_input`.
+`expect_gone` (waits for text to leave), `expect_meta`/`forbid_meta`,
+`expect_input`/`forbid_input`.
 
 For onboarding itself, `tui_start 50 12 "Welcome to Bonsai" keep` leaves the
 wizard open instead of automatically pressing Escape. Use `keep` again on a
 restart to ensure the driver cannot hide a failure to persist the skip.
+The harness connects a mock provider, so setup opens on its safety screen. Set
+`E2E_NO_PROVIDER=1` before `tui_start` to begin at the provider screen.
 
 Drop the file in `cases/` (named `NN_*.sh`, `chmod +x`) and `run.sh` picks it up.
 

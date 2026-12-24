@@ -20,7 +20,9 @@ TMUX_BIN="$(command -v tmux || echo /opt/homebrew/bin/tmux)"
 E2E_SESSION="v"
 E2E_STARTUP_WAIT="${E2E_STARTUP_WAIT:-12}"   # max seconds to reach chat-ready
 WAIT="${WAIT:-0.8}"                          # per-keys settle delay
-E2E_ASSERT_TRIES="${E2E_ASSERT_TRIES:-20}"   # expect* polls (×0.15s ≈ 3s)
+# A debug build takes about 3s to prepare the planning agent, so allow more.
+E2E_ASSERT_TRIES="${E2E_ASSERT_TRIES:-60}"   # expect* polls (×0.15s ≈ 9s)
+E2E_SETTLE_TRIES="${E2E_SETTLE_TRIES:-20}"   # redraw polls after a key (×0.05s)
 
 E2E_FAIL=0
 E2E_NAME="?"
@@ -79,6 +81,7 @@ e2e_done() {
 # until `ready_regex` renders. Only this private case root opts into reuse;
 # verifier.sh serializes launches and each launch has distinct evidence.
 # `onboarding=keep` leaves the first-run screen open for onboarding tests.
+# E2E_NO_PROVIDER=1 starts without a connected provider.
 tui_start() {
   local cols="${1:-140}" rows="${2:-40}" ready="${3:-(Coding|Planning) ·}"
   local onboarding="${4:-later}"
@@ -97,6 +100,9 @@ tui_start() {
   )
   if [ -n "$opencode_api_key" ]; then
     launch_args+=(--enable-opencode-test-key)
+  fi
+  if [ -n "${E2E_NO_PROVIDER:-}" ]; then
+    launch_args+=(--no-provider)
   fi
   launch_args+=(--)
   if declare -p E2E_BONSAI_ARGS >/dev/null 2>&1; then
@@ -156,7 +162,8 @@ tui_quit() {
     _fail "quit could not be sent"
     return 1
   fi
-  for (( attempt=0; attempt<30; attempt++ )); do
+  # Quitting waits for startup work, which takes seconds in a debug build.
+  for (( attempt=0; attempt<100; attempt++ )); do
     if ! tui_alive; then
       _pass "quit finishes before terminal cleanup"
       return 0
@@ -185,7 +192,7 @@ semantic_tui_text() {
 
 wait_for_screen_settle() {
   local previous="$1" current changed=0 stable=0 i=0
-  while [ "$i" -lt "$E2E_ASSERT_TRIES" ]; do
+  while [ "$i" -lt "$E2E_SETTLE_TRIES" ]; do
     current="$(semantic_tui_text | cksum)"
     if [ "$current" != "$previous" ]; then
       changed=1
@@ -226,6 +233,15 @@ expect() {        # expect <desc> <substr>  — whole pane eventually contains s
     sleep 0.15; i=$((i + 1))
   done
   _fail "$desc — missing '$want'"
+}
+
+expect_gone() {   # expect_gone <desc> <substr>  — substr eventually leaves the pane
+  local desc="$1" no="$2" i=0
+  while [ "$i" -lt "$E2E_ASSERT_TRIES" ]; do
+    tui_text | grep -qaF -- "$no" || { _pass "$desc"; return; }
+    sleep 0.15; i=$((i + 1))
+  done
+  _fail "$desc — '$no' still present"
 }
 
 expect_meta() {   # expect_meta <desc> <substr>  — composer meta line contains substr

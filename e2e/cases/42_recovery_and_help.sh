@@ -14,18 +14,7 @@ for _ in {1..40}; do
 done
 [ -s "$provider_ready" ] || { _fail "mock provider did not start"; e2e_done; }
 E2E_PROVIDER_BASE_URL="$(<"$provider_ready")"
-tui_start 180 55 "Welcome to Bonsai" keep || e2e_done
-tui_keys Enter Enter
-expect "connect opens the real provider list" "Authorize Provider"
-tui_keys Escape
-expect "return to the original wizard step" "> Connect"
-tui_keys Down Enter
-expect "existing providers lead to model selection" "Filter models:"
-tui_keys Escape
-expect "original choice is still selected" "> Use connected model"
-tui_keys End Enter End Enter
-expect "skipping either choice requires no sign-in" "Choose workspace trust"
-tui_keys Escape
+tui_start 180 55 || e2e_done
 tui_keys "/model openai-compatible:mock-model" Enter
 expect_meta "mock model selected" "Coding · mock-model"
 tui_keys BTab

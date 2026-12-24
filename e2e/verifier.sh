@@ -20,6 +20,7 @@ Options:
   --allow-reusable-roots     Opt into caller-owned roots (trusted harness only)
   --binary PATH              Bonsai binary to launch
   --provider-base-url URL    Loopback/dead OpenAI-compatible test endpoint
+  --no-provider              Start without any connected provider
   --enable-opencode-test-key Seed a fixed synthetic OpenCode key
   --allow-shared-state       Explicitly permit a parent-state path (destructive)
   -h, --help                 Show this help
@@ -139,6 +140,7 @@ evidence_dir=""
 binary="${BONSAI_VERIFIER_BIN:-$REPO_ROOT/target/debug/bonsai}"
 provider_base_url="${BONSAI_VERIFIER_PROVIDER_BASE_URL:-http://127.0.0.1:9/v1}"
 opencode_api_key=""
+connect_provider=true
 allow_shared_state=false
 allow_reusable_roots=false
 root_locks=()
@@ -165,6 +167,10 @@ while (( $# > 0 )); do
       (( $# >= 2 )) || die "--provider-base-url requires a URL"
       provider_base_url="$2"
       shift 2
+      ;;
+    --no-provider)
+      connect_provider=false
+      shift
       ;;
     --enable-opencode-test-key)
       opencode_api_key="e2e-opencode-test"
@@ -324,6 +330,7 @@ fi
   printf 'reusable_roots=%s\n' "$allow_reusable_roots"
   printf 'shared_state=%s\n' "$shared_state"
   printf 'provider_base_url=%s\n' "$provider_base_url"
+  printf 'provider_connected=%s\n' "$connect_provider"
   printf 'argv='
   printf '%q ' "$binary_path"
   if (( ${#bonsai_args[@]} > 0 )); then
@@ -380,12 +387,16 @@ isolated_env=(
   BONSAI_DISABLE_KEYRING=1
   BONSAI_DISABLE_MODELS_FETCH=1
   BONSAI_MEMORY_EMBEDDINGS=off
-  OPENAI_COMPATIBLE_BASE_URL="$provider_base_url"
-  OPENAI_COMPATIBLE_MODEL=mock-model
-  OPENAI_COMPATIBLE_API_KEY=e2e-test
   OPENCODE_API_KEY="$opencode_api_key"
-  "$binary_path"
 )
+if [[ "$connect_provider" == true ]]; then
+  isolated_env+=(
+    OPENAI_COMPATIBLE_BASE_URL="$provider_base_url"
+    OPENAI_COMPATIBLE_MODEL=mock-model
+    OPENAI_COMPATIBLE_API_KEY=e2e-test
+  )
+fi
+isolated_env+=("$binary_path")
 if (( ${#bonsai_args[@]} > 0 )); then
   isolated_env+=("${bonsai_args[@]}")
 fi

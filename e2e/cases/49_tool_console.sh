@@ -91,6 +91,8 @@ expect "first line" "case_1 ..."
 # One row per test at full width, two or three on smaller terminals.
 tx send-keys -t "$E2E_SESSION" -N 34 Down
 expect "paused on a middle test" "case_35 ..."
+# case_35 enters at the bottom; the last key makes it the top row.
+expect_gone "every key arrived" "case_34 ..."
 for dimensions in "76 19" "40 10" "120 32"; do
   read -r width height <<< "$dimensions"
   resize_terminal "$width" "$height"
@@ -116,6 +118,7 @@ expect "Esc leaves the current result visible" "parser::case_35"
 tui_keys Home
 tx send-keys -t "$E2E_SESSION" -N 34 Down
 expect "return to paused line" "case_35 ..."
+expect_gone "every key arrived again" "case_34 ..."
 tui_keys Right
 expect "Right opens Command" "▎ command"
 expect "command tab" "sh check.sh"

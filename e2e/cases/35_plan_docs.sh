@@ -37,10 +37,7 @@ done
 [ -s "$provider_ready" ] || { _fail "provider did not start"; e2e_done; }
 E2E_PROVIDER_BASE_URL="$(<"$provider_ready")"
 
-tui_start 180 55 'skip setup|Coding ·' || e2e_done
-if ! wait_for 'Coding ·' 2; then
-  tui_keys s
-fi
+tui_start 180 55 'Coding ·' || e2e_done
 expect_meta "chat is ready" "Coding ·"
 tui_keys BTab
 expect_meta "Plan mode is active" "Planning ·"

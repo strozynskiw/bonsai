@@ -14,10 +14,10 @@ done
 E2E_PROVIDER_BASE_URL="$(<"$provider_ready")"
 E2E_BONSAI_ARGS=(--screen-reader --reduced-motion)
 tui_start 220 65 "Welcome to Bonsai" keep || e2e_done
-expect "storage setup has a heading" "Choose credential storage"
+expect "setup has a heading" "Choose what this project may do"
 forbid "setup has no decorative blocks" "▀"
 forbid "setup has no decorative lower blocks" "▄"
-tui_keys s
+tui_keys Escape
 expect_meta "setup closes" "Coding ·"
 tui_keys "/model openai-compatible:mock-model" Enter
 expect_meta "local model is active" "Coding · mock-model"

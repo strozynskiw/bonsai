@@ -4,12 +4,14 @@ set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 e2e_begin "36_tui_polish: onboarding skip and grouped settings"
 
+E2E_NO_PROVIDER=1
 tui_start 50 12 "Welcome to Bonsai" keep || e2e_done
 expect "skip is discoverable in a small terminal" "S skip setup"
 tui_keys s
 expect_meta "one key skips setup and focuses the composer" "Coding ·"
 forbid "skipping closes onboarding" "Welcome to Bonsai"
 tui_quit || e2e_done
+E2E_NO_PROVIDER=
 
 # Keep onboarding open if it regresses: the normal driver's automatic Esc
 # would otherwise hide a failure to persist the skip.

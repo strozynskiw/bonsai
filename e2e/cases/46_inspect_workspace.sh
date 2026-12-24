@@ -11,11 +11,9 @@ git add src/main.rs
 echo '// next' >> src/main.rs
 echo 'notes' > 'team notes.md'
 tui_start 104 26 "Welcome to Bonsai" keep || e2e_done
-tui_keys Enter End Enter End Enter
-expect "onboarding trust" "Choose workspace trust"
-tui_keys Home Enter
-expect "trust recorded" "Choose a sandbox posture"
-tui_keys Escape
+expect "setup offers trust" "> Trust this workspace"
+tui_keys Enter
+expect "trust recorded" "Workspace trusted."
 tui_keys F9 g
 expect "current launch still restricted" "Restricted workspace"
 tui_keys Escape

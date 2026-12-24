@@ -37,7 +37,7 @@ expect "all tasks available" "Recent (30)"
 tui_keys "/#130" Enter
 tui_keys DC
 expect "delete asks about the selected session" "Delete session #130"
-E2E_ASSERT_TRIES=6 tui_keys C-y
+E2E_SETTLE_TRIES=6 tui_keys C-y
 expect "Ctrl+Y leaves the delete prompt unanswered" "Delete session #130"
 tui_keys n
 expect_meta "cancel returns to chat" "Coding ·"
@@ -72,7 +72,7 @@ tui_keys d
 expect "selected history item" "Delete session #101"
 resize_terminal 24 4
 expect "hidden confirmation requests space" "Resize to 40"
-E2E_ASSERT_TRIES=6 tui_keys y
+E2E_SETTLE_TRIES=6 tui_keys y
 resize_terminal 120 32
 expect "hidden answer ignored, same target on restore" "Delete session #101"
 tui_keys Escape

@@ -48,11 +48,9 @@ echo "Parser fixture passed"
 SCRIPT
 git add .gitignore .bonsai/config.toml check.sh src/main.rs
 tui_start 104 26 "Welcome to Bonsai" keep || e2e_done
-tui_keys Enter End Enter End Enter
-expect "onboarding trust" "Choose workspace trust"
-tui_keys Home Enter
-expect "trust recorded" "Choose a sandbox posture"
-tui_keys Escape
+expect "setup offers trust" "> Trust this workspace"
+tui_keys Enter
+expect "trust recorded" "Workspace trusted."
 
 tui_quit || e2e_done
 tui_start 104 26 || e2e_done
