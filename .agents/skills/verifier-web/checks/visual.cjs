@@ -40,7 +40,6 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' });
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => report.errors.push(clean(error.message)));
-  await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'));
   let current, sheet, activeCSS, revision = 0;
   const freeze = '\n*,*::before,*::after { animation: none !important; transition: none !important; caret-color: transparent !important; }';
   await page.route('**/__visual__/sheet.css?*', route => route.fulfill({ contentType: 'text/css', body: activeCSS + freeze }));
@@ -99,6 +98,7 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       })));
     }
     async function compare(name) {
+      await page.mouse.move(0, 0);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       // Element handles cannot be serialized. Preserve scroll positions in this page only.
       await page.evaluate(() => { window.__visualScroll = [...document.querySelectorAll('*')].filter(n => n.scrollTop || n.scrollLeft).map(n => [n, n.scrollTop, n.scrollLeft]); });
@@ -132,7 +132,7 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await matrix('empty');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('#all-sessions').click();
-    await page.locator('.mission-main > button').click();
+    await page.locator('#new-session').click();
     await page.fill('#spawn-text', 'Preserve this draft while choosing execution settings');
     await matrix('launch', async () => {
       assert.equal(await page.inputValue('#spawn-text'), 'Preserve this draft while choosing execution settings');
@@ -141,25 +141,35 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('#settings-open').click();
-    await page.getByRole('button', {name:'All settings'}).click();
     await page.locator('#settings').waitFor({ state: 'visible' });
     await matrix('settings', async () => page.locator('.settings-page').evaluate(n => { n.scrollTop = 0; }));
-    await page.goBack();
+    await page.locator('.settings-back').click();
     await page.locator('#new-chat').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.selectOption('.spawn-isolation', 'worktree');
     await page.fill('#spawn-text', 'edit showcase');
     await page.locator('form.spawn button.primary').click();
     await page.locator('#conversation').waitFor({ state: 'visible' });
-    for (let i=0;i<5;i++) {
-      await page.waitForFunction(() => document.querySelector('.pending .button.primary:not(:disabled)') || document.querySelector('.completion'));
-      if (await page.locator('.pending .button.primary:not(:disabled)').count()) await page.locator('.pending .button.primary:not(:disabled)').first().click();
-      else break;
+    // Keep real time while the approval deck waits for each new card to
+    // settle. Only the visible request in this isolated mock run can advance.
+    const complete = page.locator('.completion');
+    const allow = page.locator('#pending .prompt:visible').getByRole('button', {name:'Allow once', exact:true, disabled:false});
+    for (let i = 0; i < 5; i++) {
+      await allow.or(complete).first().waitFor();
+      if (await complete.isVisible()) break;
+      await page.waitForTimeout(500);
+      await allow.click();
     }
-    await page.locator('.completion').waitFor();
+    await complete.waitFor();
+    // Session refreshes use the browser's frozen instant for timeline bars.
+    const now = Date.now();
+    await page.clock.setFixedTime(now);
     await matrix('chat', async () => page.locator('#conversation').evaluate(n => { n.scrollTop = 0; }));
     await matrix('context', async () => {
+      // Crossing the docking breakpoint closes the old panel on media change.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       if (!await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
+      await page.locator('#side-drawer[open] #context-panel').waitFor();
     });
     if (await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#drawer-close').click();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -179,6 +189,20 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.locator('.completion .open-review').click();
     await page.locator('.review-hunks').waitFor();
     await matrix('review');
+    // Keep the diff mounted while either panel borrows the drawer.
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.locator('#ctx-meter').click();
+      await page.locator('#side-drawer:modal #run-context .ctx-bar.big').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#side-drawer').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'ctx-meter');
+    }
+    await page.locator('#sessions-open').click();
+    await page.locator('#side-drawer:modal #session-panel #search-open').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#side-drawer').waitFor({state:'hidden'});
+    assert.ok(await page.locator('#review').isVisible());
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole('button', { name: 'Split', exact: true }).click();
     await matrix('review-split');
@@ -187,7 +211,7 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.route('**/api/experimental/v0/sessions?*', async route => {
       if (route.request().method() !== 'GET') return route.continue();
       const response = await route.fetch(), data = await response.json();
-      const base = data.sessions[0], now = Date.now();
+      const base = data.sessions[0];
       const row = (id,title,extra={}) => ({...base,id,title,working:false,pending_interactions:0,pending_questions:0,pending_requests:[],goal_state:null,goal_objective:null,landed:null,worktree:null,completion_status:null,completion_verification:null,todos:null,updated_at_ms:now,...extra});
       await route.fulfill({ response, json: {...data, next_after:null, agents:{limit:2}, queue:[{id:9005,queue_id:'visual-queue',text:'Document the result',state:'queued',queued_at_ms:now,autonomy:'ask'}], sessions:[
         row(9001,'Update API examples and check compatibility',{working:true,run_started_at_ms:now-600000}),
@@ -198,7 +222,8 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       ]}});
     });
     await page.route('**/api/experimental/v0/sessions/9004?*', route => route.fulfill({ headers:{'bonsai-api-version':'experimental-v0'},json:{run_id:'visual-run',pending:[{kind:'permission',request_id:77,command:'cargo test --locked',decisions:['allow_once','deny']}]}}));
-    await page.locator('.brand:visible').first().click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('#all-sessions').click();
     await page.locator('.inbox-card').waitFor();
     await matrix('busy');
     await page.getByRole('button', {name:'Work board', exact:true}).click();
