@@ -896,6 +896,18 @@ mod tests {
             .is_some()
     }
 
+    /// Creates directories that only their owner can write. The default mode
+    /// follows the umask, and `PATH` lookup refuses group-writable ones.
+    #[cfg(unix)]
+    fn create_dirs(path: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        builder.mode(0o755);
+        builder.create(path).unwrap();
+    }
+
     #[cfg(unix)]
     fn temp_prefix(tag: &str) -> PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -907,7 +919,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        create_dirs(&dir.join("bin"));
         dir
     }
 
@@ -1117,7 +1129,7 @@ mod tests {
     fn package_executable_accepts_cellar_symlink() {
         let prefix = temp_prefix("cellar");
         let cellar_bin = prefix.join("Cellar/gh/2.0/bin");
-        std::fs::create_dir_all(&cellar_bin).unwrap();
+        create_dirs(&cellar_bin);
         let target = cellar_bin.join("gh");
         write_executable(&target, 0o755);
         std::os::unix::fs::symlink(&target, prefix.join("bin/gh")).unwrap();
@@ -1133,7 +1145,7 @@ mod tests {
     fn planning_command_accepts_owner_group_writable_cellar_chain() {
         let prefix = temp_prefix("group-writable-cellar");
         let cellar_bin = prefix.join("Cellar/gh/2.0/bin");
-        std::fs::create_dir_all(&cellar_bin).unwrap();
+        create_dirs(&cellar_bin);
         std::fs::set_permissions(
             prefix.join("Cellar"),
             std::fs::Permissions::from_mode(0o775),
@@ -1215,7 +1227,7 @@ mod tests {
     fn path_executable_accepts_approved_issue_lookup_and_canonical_symlink() {
         let prefix = temp_prefix("path-accept");
         let installed_bin = prefix.join("installed/gh/bin");
-        std::fs::create_dir_all(&installed_bin).unwrap();
+        create_dirs(&installed_bin);
         let target = installed_bin.join("gh");
         write_executable(&target, 0o755);
         std::os::unix::fs::symlink(&target, prefix.join("bin/gh")).unwrap();
@@ -1353,8 +1365,8 @@ mod tests {
         let prefix = temp_prefix("path-execute-mode");
         let unusable_dir = prefix.join("unusable");
         let executable_dir = prefix.join("executable");
-        std::fs::create_dir_all(&unusable_dir).unwrap();
-        std::fs::create_dir_all(&executable_dir).unwrap();
+        create_dirs(&unusable_dir);
+        create_dirs(&executable_dir);
         write_executable(&unusable_dir.join("gh"), 0o001);
         write_executable(&executable_dir.join("gh"), 0o700);
         let resolved = resolve_path_executable_in(
