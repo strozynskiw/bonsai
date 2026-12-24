@@ -135,7 +135,7 @@ def review_chat(visible, click, project):
     xdo("type", "hello desktop")
     # Completed tool calls collapse into a summary with a variable duration.
     visible("Review changes")
-    click(re.compile(r"(?:›\s*)?2 tool calls · 1 file edited.*"))
+    click(re.compile(r"(?:›\s*)?Read 1 file · Edited 1 file.*"))
     click(re.compile(r"(?:›\s*)?calc\.py Modified .*"))
     click("Comment on calc.py, line 2")
     visible("Comment", focused=True)
