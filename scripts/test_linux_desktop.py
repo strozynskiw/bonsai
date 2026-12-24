@@ -74,6 +74,29 @@ def xdo(*args):
     return subprocess.check_output(["xdotool", *args], text=True, timeout=5).strip()
 
 
+def check_window_bounds(info, extents, display):
+    """Check the Openbox frame, including its decorations, in root pixels."""
+    def field(name):
+        match = re.search(rf"^\s*{name}:\s*(-?\d+)\s*$", info, re.MULTILINE)
+        if not match:
+            raise RuntimeError(f"Missing xwininfo field {name}")
+        return int(match[1])
+
+    edges = re.fullmatch(r"_NET_FRAME_EXTENTS\(CARDINAL\) = (\d+), (\d+), (\d+), (\d+)", extents.strip())
+    if not edges:
+        raise RuntimeError(f"Missing Openbox frame extents: {extents.strip()}")
+    left, right, top, bottom = map(int, edges.groups())
+    x = field("Absolute upper-left X") - left
+    y = field("Absolute upper-left Y") - top
+    width = field("Width") + left + right
+    height = field("Height") + top + bottom
+    display_width, display_height = map(int, display.split())
+    if x < 0 or y < 0 or x + width > display_width or y + height > display_height:
+        raise RuntimeError(
+            f"Bonsai frame {width}x{height}{x:+d}{y:+d} does not fit "
+            f"{display_width}x{display_height}")
+
+
 def command(visible, name):
     xdo("key", "ctrl+k")
     # WebKitGTK exposes focus on the active result inside the dialog.
@@ -324,15 +347,13 @@ def smoke():
                 review_trust("trusted", "Restrict and reopen")
                 print("Verified cancellation, restricted startup, provider setup, trust and revocation")
                 window = xdo("getactivewindow")
-                geometry = dict(line.split("=", 1) for line in xdo(
-                    "getwindowgeometry", "--shell", window).splitlines())
-                display_width, display_height = map(int, xdo("getdisplaygeometry").split())
-                x, y = int(geometry["X"]), int(geometry["Y"])
-                width, height = int(geometry["WIDTH"]), int(geometry["HEIGHT"])
-                if x < 0 or y < 0 or x + width > display_width or y + height > display_height:
-                    raise RuntimeError(
-                        f"Bonsai window {width}x{height}+{x}+{y} does not fit "
-                        f"{display_width}x{display_height}")
+                # Ubuntu 24.04's xdotool 3.20160805 translates the client
+                # offset twice for reparented windows. Read root coordinates
+                # directly, then count the Openbox decorations exactly once.
+                info = subprocess.check_output(["xwininfo", "-id", window], text=True, timeout=5)
+                extents = subprocess.check_output(
+                    ["xprop", "-id", window, "_NET_FRAME_EXTENTS"], text=True, timeout=5)
+                check_window_bounds(info, extents, xdo("getdisplaygeometry"))
 
                 def active():
                     return root_property("_NET_ACTIVE_WINDOW").endswith(" " + hex(int(window)))
