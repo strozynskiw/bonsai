@@ -3,17 +3,16 @@
 #[cfg(test)]
 use super::message::*;
 use super::selection::resolve_position_in_item;
-use super::tool_card::*;
 use super::*;
 
 /// Resolve a screen `row` to the transcript item painted there: `(item index,
-/// item, row offset within the item)`. Reads the shared
+/// row offset within the item, nested tool index)`. Reads the shared
 /// [`TranscriptLayoutCache`](super::TranscriptLayoutCache) — the same rows the
 /// renderer painted — so one mouse event costs an integer walk, not a
 /// transcript layout, and hit-testing can never disagree with the paint. The
 /// scroll is resolved through the same [`resolved_scroll`] rule as
 /// [`render`](super::render).
-fn locate(app: &AppState, area: Rect, row: u16) -> Option<(usize, &TranscriptItem, usize)> {
+fn locate(app: &AppState, area: Rect, row: u16) -> Option<(usize, usize, Option<usize>)> {
     if row < area.y || row >= area.bottom() {
         return None;
     }
@@ -22,10 +21,7 @@ fn locate(app: &AppState, area: Rect, row: u16) -> Option<(usize, &TranscriptIte
     let total_rows = app.transcript_layout.total_rows(app, content_width);
     let (scroll, _) = resolved_scroll(app, total_rows, viewport_height);
     let target = scroll + row.saturating_sub(area.y + 1) as usize;
-    let (index, row_in_item) = app
-        .transcript_layout
-        .locate_row(app, content_width, target)?;
-    Some((index, &app.transcript[index], row_in_item))
+    app.transcript_layout.locate_row(app, content_width, target)
 }
 
 /// What a left click on the transcript body lands on. One resolved hit answers
@@ -44,7 +40,8 @@ pub(crate) enum TranscriptHit {
 }
 
 pub(crate) fn hit_at(app: &AppState, area: Rect, column: u16, row: u16) -> Option<TranscriptHit> {
-    let (index, item, row_in_item) = locate(app, area, row)?;
+    let (index, row_in_item, tool) = locate(app, area, row)?;
+    let item = &app.transcript[index];
     let content_width = area.width.saturating_sub(4).max(20) as usize;
     match item {
         TranscriptItem::QueuedUserMessage { id, .. }
@@ -54,16 +51,14 @@ pub(crate) fn hit_at(app: &AppState, area: Rect, column: u16, row: u16) -> Optio
         }
         TranscriptItem::ToolActivity(activity) => Some(TranscriptHit::Tool(activity.id.clone())),
         TranscriptItem::ExecutionGroup(group) => {
-            let hit = execution_group_row_hit(
-                group,
-                content_width,
-                row_in_item,
-                app.modes.serenity_mode,
-                app.modes.screen_reader_mode || app.execution_group_is_expanded(group.id),
-                pending_permission_command(app),
-                app.animation_tick(),
-            )
-            .unwrap_or(ExecutionGroupRowHit::Summary { group_id: group.id });
+            let hit = match tool {
+                Some(selected_tool) => ExecutionGroupRowHit::Tool {
+                    group_id: group.id,
+                    selected_tool,
+                    tool_id: group.tools.get(selected_tool)?.id.clone(),
+                },
+                None => ExecutionGroupRowHit::Summary { group_id: group.id },
+            };
             Some(TranscriptHit::Group(hit))
         }
         _ => Some(TranscriptHit::Position(resolve_position_in_item(
@@ -99,68 +94,6 @@ pub(crate) enum ExecutionGroupRowHit {
     },
 }
 
-pub(super) fn execution_group_row_hit(
-    group: &ExecutionGroup,
-    width: usize,
-    row_in_item: usize,
-    serenity_mode: bool,
-    execution_group_expanded: bool,
-    permission_command: Option<&str>,
-    tick: u64,
-) -> Option<ExecutionGroupRowHit> {
-    let mut cursor = 1usize;
-    if row_in_item == 0 {
-        return Some(ExecutionGroupRowHit::Summary { group_id: group.id });
-    }
-    let summary_rows = wrapped_rows_for_lines(
-        &render_execution_group_summary_row(
-            group,
-            width,
-            ExecutionGroupSummaryRenderOptions {
-                selected: ItemSelection::None,
-                focused: false,
-                serenity_mode,
-                execution_group_expanded,
-                permission_command,
-                tick,
-            },
-        ),
-        width,
-    );
-    if row_in_item < cursor + summary_rows {
-        return Some(ExecutionGroupRowHit::Summary { group_id: group.id });
-    }
-    cursor += summary_rows;
-
-    for index in visible_tool_indices(group, serenity_mode, execution_group_expanded) {
-        let Some(activity) = group.tools.get(index) else {
-            continue;
-        };
-        let tool_rows = wrapped_rows_for_lines(
-            &render_nested_tool_activity(
-                (&group.tools, index),
-                std::path::Path::new(""),
-                width,
-                ItemSelection::None,
-                false,
-                permission_command,
-                tick,
-            ),
-            width,
-        );
-        if row_in_item < cursor + tool_rows {
-            return Some(ExecutionGroupRowHit::Tool {
-                group_id: group.id,
-                selected_tool: index,
-                tool_id: activity.id.clone(),
-            });
-        }
-        cursor += tool_rows;
-    }
-
-    Some(ExecutionGroupRowHit::Summary { group_id: group.id })
-}
-
 /// Resolve a screen point to a `TranscriptPosition` for drag selection. The
 /// hit-test returns:
 /// - `WHOLE` for tool cards (B1: tool cards stay item-granular),
@@ -173,7 +106,8 @@ pub(crate) fn position_at(
     column: u16,
     row: u16,
 ) -> Option<TranscriptPosition> {
-    let (index, item, row_in_item) = locate(app, area, row)?;
+    let (index, row_in_item, _) = locate(app, area, row)?;
+    let item = &app.transcript[index];
     Some(resolve_position_in_item(
         item,
         index,
@@ -249,6 +183,7 @@ mod tests {
                 permission_command: None,
                 tick: app.animation_tick(),
             },
+            &mut Vec::new(),
         );
         wrapped_rows_for_lines(&lines, content_width)
     }
@@ -400,6 +335,7 @@ mod tests {
                 permission_command: None,
                 tick: 0,
             },
+            &mut Vec::new(),
         );
         let target = "--height 60.";
         let (row_in_item, body_line) = lines
@@ -483,7 +419,7 @@ mod tests {
                 .iter()
                 .position(|l| l.to_string().contains("+ new two"))
                 .unwrap();
-            let hit = execution_group_row_hit(&group, width, row, false, false, None, 0);
+            let hit = group_hit(&app, width, row);
             assert!(
                 matches!(
                     hit,
@@ -495,6 +431,27 @@ mod tests {
                 "{hit:?}"
             );
         }
+    }
+
+    fn group_hit(app: &AppState, width: usize, row: usize) -> Option<ExecutionGroupRowHit> {
+        let area = Rect::new(0, 0, width as u16 + 4, 100);
+        match hit_at(app, area, 2, row as u16 + 1)? {
+            TranscriptHit::Group(hit) => Some(hit),
+            _ => None,
+        }
+    }
+
+    fn group_app(group: ExecutionGroup, serenity: bool) -> AppState {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        app.modes.serenity_mode = serenity;
+        if !serenity {
+            app.selection.group_tool = Some(InlineToolSelection {
+                group_id: group.id,
+                selected_tool: 0,
+            });
+        }
+        app.transcript.push(TranscriptItem::ExecutionGroup(group));
+        app
     }
 
     #[test]
@@ -513,7 +470,7 @@ mod tests {
                 .collect(),
         };
 
-        let hit = execution_group_row_hit(&group, 240, 2, false, true, None, 0);
+        let hit = group_hit(&group_app(group, false), 240, 2);
 
         assert!(
             matches!(
@@ -544,9 +501,19 @@ mod tests {
                 .collect(),
         };
 
-        let hit = execution_group_row_hit(&group, 240, 2, true, false, None, 0);
-
-        assert_eq!(hit, Some(ExecutionGroupRowHit::Summary { group_id: 1 }));
+        let app = group_app(group, true);
+        for width in [24, 240] {
+            let rows = transcript_lines(&app, width).len();
+            assert!(rows > 1);
+            for row in 0..rows {
+                assert_eq!(
+                    group_hit(&app, width, row),
+                    Some(ExecutionGroupRowHit::Summary { group_id: 1 })
+                );
+            }
+            // The first row below a collapsed group has no target.
+            assert_eq!(group_hit(&app, width, rows), None);
+        }
     }
 
     #[test]
@@ -566,7 +533,7 @@ mod tests {
                 .collect(),
         };
 
-        let hit = execution_group_row_hit(&group, 240, 7, false, true, None, 0);
+        let hit = group_hit(&group_app(group, false), 240, 7);
 
         assert!(
             matches!(

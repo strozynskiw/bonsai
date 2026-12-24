@@ -7,12 +7,13 @@ pub(super) fn render_transcript_item(
     item: &TranscriptItem,
     width: usize,
     options: TranscriptRenderOptions<'_>,
+    tool_starts: &mut Vec<usize>,
 ) -> Vec<Line<'static>> {
     if item.is_suppressed() {
         return Vec::new();
     }
     if options.linear_output {
-        return render_linear_transcript_item(item, width, options);
+        return render_linear_transcript_item(item, width, options, tool_starts);
     }
 
     let palette = theme::palette();
@@ -37,7 +38,9 @@ pub(super) fn render_transcript_item(
         TranscriptItem::AssistantMessage { text } => assistant_card(text, width, options),
         TranscriptItem::ReasoningSummary { text } => reasoning_summary_card(text, width, options),
         TranscriptItem::ToolActivity(activity) => render_tool_activity(activity, width, options),
-        TranscriptItem::ExecutionGroup(group) => render_execution_group(group, width, options),
+        TranscriptItem::ExecutionGroup(group) => {
+            render_execution_group(group, width, options, tool_starts)
+        }
         TranscriptItem::CommandOutput { kind, text } => {
             // Keep the full audit notice in the recorded block and linear view.
             if matches!(kind, CommandOutputKind::Status)
@@ -332,6 +335,7 @@ fn render_linear_transcript_item(
     item: &TranscriptItem,
     width: usize,
     options: TranscriptRenderOptions<'_>,
+    tool_starts: &mut Vec<usize>,
 ) -> Vec<Line<'static>> {
     match item {
         TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
@@ -366,11 +370,14 @@ fn render_linear_transcript_item(
             options,
         ),
         TranscriptItem::ToolActivity(activity) => render_linear_tool(activity, width, options),
-        TranscriptItem::ExecutionGroup(group) => group
-            .tools
-            .iter()
-            .flat_map(|activity| render_linear_tool(activity, width, options))
-            .collect(),
+        TranscriptItem::ExecutionGroup(group) => {
+            let mut lines = Vec::new();
+            for activity in &group.tools {
+                tool_starts.push(lines.len());
+                lines.extend(render_linear_tool(activity, width, options));
+            }
+            lines
+        }
         TranscriptItem::CommandOutput { kind, text } => {
             let label = match kind {
                 CommandOutputKind::Status => "Status",

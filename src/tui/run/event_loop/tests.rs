@@ -9275,6 +9275,59 @@ fn clamp_scrolls_marks_todo_focus_available_when_sidebar_is_visible() {
 }
 
 #[test]
+fn tall_tool_groups_reveal_the_selected_call_after_resize_and_arrow_navigation() {
+    use crate::tui::app::ExecutionGroup;
+    use crate::tui::event::{ExecutionGroupAction, TranscriptAction};
+    use crate::tui::widgets::transcript::{ExecutionGroupRowHit, TranscriptHit, hit_at};
+
+    for linear in [false, true] {
+        let mut app = app();
+        app.modes.screen_reader_mode = linear;
+        let now = std::time::Instant::now();
+        app.transcript
+            .push(TranscriptItem::ExecutionGroup(ExecutionGroup {
+                id: 8,
+                tools: (0..20)
+                    .map(|i| {
+                        let mut tool = ToolActivity::new(
+                            format!("call-{i}"),
+                            "read".into(),
+                            format!(r#"{{"path":"file-{i}.rs"}}"#),
+                            now,
+                        );
+                        tool.status = ToolStatus::Succeeded;
+                        tool.finished_at = Some(now);
+                        tool.result = Some("one\ntwo\nthree".into());
+                        tool
+                    })
+                    .collect(),
+                finished_at: Some(now),
+            }));
+        let compact = Rect::new(0, 0, 74, 18);
+        let visible = |app: &AppState, id: &str| {
+            let main = crate::tui::layout::for_app(compact, app).main;
+            (main.y+1..main.bottom()-1).any(|row| matches!(hit_at(app,main,main.x+2,row),
+                Some(TranscriptHit::Group(ExecutionGroupRowHit::Tool { tool_id, .. })) if tool_id == id))
+        };
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+            "call-19".into(),
+        )));
+        clamp_scrolls(&mut app, Rect::new(0, 0, 144, 45));
+        clamp_scrolls(&mut app, compact);
+        app.dismiss_modal();
+        clamp_scrolls(&mut app, compact);
+        assert!(visible(&app, "call-19"));
+        for (delta, id) in [(1, "call-0"), (-1, "call-19"), (-9, "call-10")] {
+            app.reduce(AppAction::ExecutionGroup(
+                ExecutionGroupAction::ExecutionGroupMoveSelection { delta },
+            ));
+            clamp_scrolls(&mut app, compact);
+            assert!(visible(&app, id), "{id} linear={linear}");
+        }
+    }
+}
+
+#[test]
 fn sidebar_follows_the_current_task_across_resize_until_manual_scroll() {
     use crate::todo::{TodoItem, TodoStatus};
 

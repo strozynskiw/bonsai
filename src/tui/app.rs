@@ -472,6 +472,9 @@ impl AppState {
     /// Closes the active modal and returns focus to the target recorded by
     /// [`Self::open_modal`]. Drops the modal draft and clears its body caches.
     pub(crate) fn dismiss_modal(&mut self) {
+        let returning_to_tool = matches!(&self.modal, Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::ToolDetail { tool_id }
+        )) if self.inline_selection_matches_tool(tool_id));
         let resume = self
             .modal_ui
             .suspended_inspection
@@ -491,6 +494,10 @@ impl AppState {
             .modal_return_focus
             .take()
             .unwrap_or(Focus::Input);
+        if returning_to_tool && self.focus == Focus::Transcript && resume.is_none() {
+            // The viewport may have shrunk while the detail was open.
+            self.scroll.scroll_transcript_focus_into_view = true;
+        }
         if let Some(state) = resume {
             self.open_modal(
                 ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state)),

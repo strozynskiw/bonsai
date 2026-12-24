@@ -1836,6 +1836,7 @@ fn delegated_agent_model_renders_in_nested_collapsed_and_linear_rows() {
             &item,
             30,
             options(serenity_mode, linear_output),
+            &mut Vec::new(),
         ))
         .join("\n");
         assert!(text.contains("agent:self-review"), "{label}: {text}");

@@ -1,7 +1,7 @@
 use super::message::*;
 use super::*;
 
-/// `[start, end)` rows of `item_index`, read from the shared layout cache —
+/// Focused rows of `item_index` (the nested call when selected), read from the layout cache —
 /// the same rows the renderer paints. (The pre-cache version re-rendered every
 /// item with neutral options — no selection/focus/permission — whose row
 /// counts could drift from the real render when e.g. an `· awaiting

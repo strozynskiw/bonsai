@@ -260,8 +260,7 @@ fn welcome_scroll(app: &AppState, max_scroll: usize) -> usize {
 }
 
 /// Post-`Paragraph::wrap` row estimate for a single line. Only the welcome
-/// screen and per-click walks inside a group card
-/// ([`hit_test::execution_group_row_hit`]) still need this — cached transcript
+/// screen and tests need this — cached transcript
 /// lines are pre-wrapped to exactly the content width, so their row count is
 /// simply `lines.len()`.
 pub(super) fn wrapped_rows_for_line(line: &Line<'static>, width: usize) -> usize {

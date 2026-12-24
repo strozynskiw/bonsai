@@ -11,6 +11,7 @@ pub(super) fn render_execution_group(
     group: &ExecutionGroup,
     width: usize,
     options: TranscriptRenderOptions<'_>,
+    tool_starts: &mut Vec<usize>,
 ) -> Vec<Line<'static>> {
     let selected_tool = options
         .active_group_tool_selection
@@ -40,6 +41,9 @@ pub(super) fn render_execution_group(
         options.serenity_mode,
         options.execution_group_expanded,
     ) {
+        // The group is either folded or shows every call in original order.
+        debug_assert_eq!(index, tool_starts.len());
+        tool_starts.push(lines.len());
         let row_selected = selected_tool == Some(index);
         let row_selection = if row_selected {
             ItemSelection::Whole

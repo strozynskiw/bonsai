@@ -149,7 +149,9 @@ fn scroll_transcript_focus_into_view(app: &mut AppState, area: Rect, max_scroll:
         return;
     }
     let current = app.scroll.transcript_scroll;
-    let next = if start < current {
+    let next = if start < current
+        || (app.selection.group_tool.is_some() && end.saturating_sub(start) > viewport)
+    {
         start
     } else if end > current.saturating_add(viewport) {
         end.saturating_sub(viewport)

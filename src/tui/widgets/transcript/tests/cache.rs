@@ -342,8 +342,8 @@ fn finished_tool_ignores_pending_permission() {
         tick: 0,
     };
     assert_eq!(
-        render_transcript_item(&item, 60, options(None)),
-        render_transcript_item(&item, 60, options(Some("cargo test"))),
+        render_transcript_item(&item, 60, options(None), &mut Vec::new()),
+        render_transcript_item(&item, 60, options(Some("cargo test")), &mut Vec::new()),
         "permission prompts must not affect finished tools"
     );
 }
@@ -403,7 +403,7 @@ fn spans_partition_the_rows_and_locate_agrees() {
         for row in start..end {
             assert_eq!(
                 app.transcript_layout.locate_row(&app, width, row),
-                Some((index, row - start))
+                Some((index, row - start, None))
             );
         }
         expected_start = end;
