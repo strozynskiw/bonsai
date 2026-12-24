@@ -103,11 +103,15 @@ by outcome. Answer a question or approve a command on its card. For a
 request in another project, **Respond** switches to that project's inbox
 and focuses the agent. Only the owning project reads the prompt and sends
 the decision. Saved projects contribute recorded outcomes only.
-**Summary** shows the last reply, files, checks, caveats and next task when
-recorded. **Review** opens changes. **Ask to fix** drafts a request for failed
-checks without sending it. **Retry** and **Resume** recheck the run before
-continuing. A new run gets its own review status. **Mark reviewed** moves a
-result to **Reviewed** and **Restore** returns it to the active list.
+**Summary** shows recorded errors and caveats first, followed by the reply,
+files, checks and next task. For a failed run with an execution error, expand
+**Summary** to find **Reconnect** and **Switch model**. When checks fail,
+**Ask to fix** drafts a request without sending it. **Review** opens changes.
+**Retry** and **Resume** recheck the run before continuing. A new run gets
+its own review status. **Mark reviewed** moves a result to **Reviewed** and
+**Restore** returns it to the active list.
+Use **J** and **K** to move between rows, **Enter** to open the focused chat
+and **A** to focus the first action.
 The desktop remembers up to 1,000 reviewed results across launches.
 The browser saves this preference locally for the same origin.
 

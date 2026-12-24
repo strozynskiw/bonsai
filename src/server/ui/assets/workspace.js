@@ -223,7 +223,7 @@ export function createWorkspace({ state, dom, $ }) {
       inbox.leave();
       schedule();
     },
-    review: id => select(id).then(() => state.session?.id === id && views.openReview(null))
+    review: ({id}) => select(id).then(() => state.session?.id === id && views.openReview(null))
       .catch(e => setConn(e.code ?? e.message)),
   });
   function showInbox(id) {

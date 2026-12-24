@@ -225,8 +225,13 @@ async function checkSupervision(page) {
   await page.setViewportSize(desktop);
 
   await page.click('#inbox-open');
+  await action('Retry').waitFor();
+  assert.equal(await action('Reconnect').count(), 0);
+  assert.equal(await action('Switch model').count(), 0);
   await action('Summary').click();
   await inbox.getByText('recovery-proof.txt', {exact:true}).waitFor();
+  await action('Reconnect').waitFor();
+  await action('Switch model').waitFor();
   await page.setViewportSize({width:390, height:844});
   assert.ok(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth));
   await action('Retry').click();
@@ -239,6 +244,33 @@ async function checkSupervision(page) {
   await inbox.getByText(/No completed tool call was replayed/).waitFor();
   assert.equal(recoveries, 2);
   assert.equal(await page.inputValue('#message'), 'Unsent draft');
+
+  // A text-only mock cannot satisfy these requests. Neither is a connection
+  // error. Reviewing one result must not arm Retry on the next one.
+  await key('Escape');
+  await page.setViewportSize(desktop);
+  for (const file of ['one.md', 'two.md']) {
+    await page.click('#new-session');
+    await page.fill('#spawn-text', 'Update the reference guide in ' + file);
+    await page.press('#spawn-text', 'Enter');
+    await page.locator('#resume-turn').waitFor();
+  }
+  await page.click('#inbox-open');
+  await action('Issues 2').click();
+  const issues = inbox.locator('.inbox-result');
+  const first = issues.first();
+  await first.getByRole('button', {name:'Summary'}).click();
+  const notes = first.locator('.result-notes');
+  await notes.getByText('Bonsai could not confirm the requested workspace change.').waitFor();
+  assert.equal(await notes.getByText(/^Update the reference guide/).count(), 0);
+  assert.equal(await action('Reconnect').count(), 0);
+  assert.equal(await action('Switch model').count(), 0);
+  await first.getByRole('button', {name:'Mark reviewed'}).press('Enter');
+  await inbox.locator('.inbox-result:focus').waitFor();
+  await key('Enter');
+  await inbox.waitFor({state:'hidden'});
+  await page.locator('#resume-turn').waitFor();
+  assert.equal(recoveries, 2, 'opening the next issue must not retry it');
 }
 
 async function check() {
