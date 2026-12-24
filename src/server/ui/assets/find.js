@@ -3,7 +3,7 @@
 import { prepareSearch } from './view.js';
 
 const CHAT = '.user .body, .review-request .open-review, .assistant .md :is(p,li,h1,h2,h3,h4,h5,h6,pre,td,th), .edit-head .path, .edit-preview-row, .run-error-message';
-const TOOLS = '.tool:not(.activity-card) > pre, .command-overflow pre, .context-content, .tool:not(.activity-card, :has(> .command-line)) > summary .subject';
+const TOOLS = '.tool .todos li, .tool:not(.activity-card) > pre, .command-overflow pre, .context-content, .tool:not(.activity-card, :has(> .command-line, > .todos)) > summary .subject';
 const LIMIT = 5000;
 
 // Keep offsets in the original UTF-16 text for DOM ranges. Treat the query

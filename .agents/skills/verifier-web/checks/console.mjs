@@ -345,6 +345,24 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
   ]})};
   assert.deepEqual(labels(render(update).all('span')), ['Tasks', 'Review changes', 'Done']);
   assert.deepEqual(labels(render({...update, name:'todo_write', status:'failed', args:'{"todos":[null]}'}).all('span')), ['Tasks', '1 task', 'Failed']);
+  const output = 'Todo list updated:\n- [Completed] Run tests\n- [InProgress] Review changes';
+  const recorded = render({...update, output});
+  assert.deepEqual(labels(recorded.all('span')).slice(-2), ['Active','Review changes']);
+  const history = recorded.querySelector('.command-overflow');
+  assert.equal(history.firstChild.textContent, '1 completed');
+  history.open = true;
+  history.toggle();
+  history.toggle();
+  assert.equal(recorded.all('li').length, 2);
+  assert.equal(labels(recorded.all('span')).at(-1), 'Run tests');
+  for (const call of [
+    {...update, output:output + '\n\nNote: dropped 1 unfinished item'},
+    {...update, output:'Todo list unchanged'},
+    {...update, output:output.slice(0,40)},
+    {...update, output, status:'failed'},
+    {...update, output, args:'{"todos":[null]}'},
+    {...update, output, name:'other'},
+  ]) assert.deepEqual(labels(render(call).all('pre')), [call.output]);
   const transcript = new Element('div');
   renderTranscript(transcript, { items: [update, {...update, name:'other'}, {...update, status:'failed'}]
     .map((item, key) => ({...item, key:String(key), version:1})) }, new Map());

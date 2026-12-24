@@ -592,9 +592,36 @@ export function renderTool(item, inspect, expanded = false) {
     } else if (text) appendCommandOutput(details, text);
     else if (live) details.append(el('div', 'command-empty', 'Waiting for output…'));
   } else if (text) {
+    if (taskTool(item) && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
     details.append(el('pre', 'tool-output', text));
   }
   return details;
+}
+
+const taskStates = {in_progress:'InProgress', pending:'Pending', completed:'Completed', cancelled:'Cancelled'};
+function taskRow(task, label = false) {
+  const li = el('li', task.status);
+  const status = task.status === 'in_progress' ? 'Active' : taskStates[task.status];
+  const mark = label ? el('span', 'meta', status) : el('span', 'mark');
+  mark.title = status;
+  li.append(mark, el('span', '', task.content));
+  return li;
+}
+
+// Preserve warnings, partial receipts and no-op messages verbatim.
+function taskResults(details, tasks, text) {
+  if (!Array.isArray(tasks) || !tasks.length || !tasks.every(t => typeof t?.content === 'string' && Object.hasOwn(taskStates,t.status))) return false;
+  const receipt = tasks.map(t => '- [' + taskStates[t.status] + '] ' + t.content.trim());
+  if (text !== 'Todo list updated:\n' + receipt.join('\n')) return false;
+  const list = (rows, label) => {
+    const ul = el('ul','todos');
+    for (const task of rows) ul.append(taskRow(task, label));
+    return ul;
+  };
+  const done = tasks.filter(t => t.status === 'completed');
+  if (done.length < tasks.length) details.append(list(tasks.filter(t => t.status !== 'completed'), true));
+  if (done.length) details.append(lazyDetails('command-overflow', done.length + ' completed', () => list(done)));
+  return true;
 }
 
 /** Typed activity only: human-readable output never becomes a route or id. */
@@ -1547,16 +1574,11 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   }
   dom.tasks.hidden = !todos.length;
   dom.todoCount.textContent = progress;
-  const row = t => {
-    const li = el('li', t.status);
-    li.append(el('span', 'mark'), el('span', '', t.content));
-    return li;
-  };
   // Keep the original order in short checklists. Long runs leave the next
   // open task and the latest turn within reach.
   dom.finished.hidden = completed.length <= 3;
-  dom.todos.replaceChildren(...(dom.finished.hidden ? todos : todos.filter(t => t.status !== 'completed')).map(row));
-  dom.completed.replaceChildren(...(dom.finished.hidden ? [] : completed.map(row)));
+  dom.todos.replaceChildren(...(dom.finished.hidden ? todos : todos.filter(t => t.status !== 'completed')).map(t => taskRow(t)));
+  dom.completed.replaceChildren(...(dom.finished.hidden ? [] : completed.map(t => taskRow(t))));
   const files = [...(session?.files ?? new Map())];
   dom.files.replaceChildren(
     ...(files.length
