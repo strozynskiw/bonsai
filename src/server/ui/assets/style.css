@@ -488,10 +488,9 @@ option { background: var(--surface); color: var(--text); }
    check in a long chat can scroll the entire shell past the composer. */
 .conversation { position: relative; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scroll-padding-block: 20px; }
 .conversation:focus-visible { outline-offset: -2px; }
-/* What sits between the chat and the message box. The way back to the end
-   floats, so it never moves the text you are reading. */
+/* Reserve space below the reading area so the button can't cover output. */
 .chat-dock { position: relative; flex: none; min-width: 0; }
-.jump-latest { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); white-space: nowrap; min-height: 36px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); color: var(--accent); font-size: var(--type-small); cursor: pointer; }
+.jump-latest { display: block; margin: 4px auto; max-width: 100%; min-height: 36px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); color: var(--accent); font-size: var(--type-small); cursor: pointer; }
 .jump-latest:hover { background: var(--surface-active); border-color: currentColor; }
 @media (max-height: 460px) {
   #chat-find:not([hidden]) ~ .chat-dock .jump-latest { display: none; }

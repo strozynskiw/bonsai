@@ -1164,7 +1164,7 @@ export function createConsole({
         if (group) group.open = true;
         node.open = true;
         node.firstChild.focus({ preventScroll: true });
-        revealItem(node.firstChild, 'center');
+        revealItem(node.firstChild, 'start');
       });
     });
     dom.transcript.addEventListener('click', (e) => {
