@@ -21,6 +21,7 @@ pub(crate) struct ScrollState {
     /// Last measured viewport minus two rows of reading overlap.
     pub(crate) transcript_page_rows: i16,
     pub(crate) sidebar_scroll: u16,
+    pub(crate) sidebar_nav: crate::tui::widgets::sidebar::Navigation,
     pub(crate) plan_scroll: u16,
     pub(crate) composer_scroll: u16,
     pub(crate) composer_follow: bool,
@@ -462,6 +463,7 @@ impl Default for ScrollState {
             transcript_scroll: 0,
             transcript_page_rows: 8,
             sidebar_scroll: 0,
+            sidebar_nav: Default::default(),
             plan_scroll: 0,
             composer_scroll: 0,
             composer_follow: true,

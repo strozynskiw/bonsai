@@ -232,10 +232,7 @@ fn down_action(
         && sidebar.contains((column, row).into())
     {
         if let Some(target) = sidebar::work_hit(app, sidebar, row) {
-            return Some(match target {
-                sidebar::Link::Open(start) => crate::tui::inspect::Action::Open(start).into(),
-                sidebar::Link::DraftNextStep => AppAction::Input(InputAction::DraftNextStep),
-            });
+            return Some(target.into());
         }
         return Some(AppAction::Core(CoreAction::SetFocus(Focus::Todo)));
     }

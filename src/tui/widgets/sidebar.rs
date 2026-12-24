@@ -11,7 +11,7 @@ use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState};
 use self::Link::Open;
 use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
-use crate::tui::event::Focus;
+use crate::tui::event::{AppAction, Focus, InputAction};
 use crate::tui::inspect::{Section, Start};
 use crate::tui::theme;
 
@@ -19,6 +19,100 @@ use crate::tui::theme;
 pub(crate) enum Link {
     Open(Start),
     DraftNextStep,
+}
+
+impl From<Link> for AppAction {
+    fn from(link: Link) -> Self {
+        match link {
+            Open(start) => crate::tui::inspect::Action::Open(start).into(),
+            Link::DraftNextStep => Self::Input(InputAction::DraftNextStep),
+        }
+    }
+}
+
+// A file's rank can change between keypresses when another edit arrives.
+// Keep the full path, never a clipped label or an index into an old list.
+#[derive(PartialEq, Eq)]
+enum Anchor {
+    File(String),
+    MoreFiles,
+    Action(Link),
+}
+
+#[derive(Default)]
+pub(crate) struct Navigation {
+    area: Rect,
+    max: u16,
+    selected: Option<Anchor>,
+}
+
+type Fact = (Line<'static>, Link);
+
+impl Navigation {
+    pub(crate) fn clear(&mut self) {
+        self.selected = None;
+    }
+
+    pub(crate) fn handles_arrow(&self, scroll: u16, down: bool) -> bool {
+        self.selected.is_some() || (down && !self.area.is_empty() && scroll >= self.max)
+    }
+
+    fn row(&self, app: &AppState, facts: &[Fact]) -> Option<usize> {
+        let target = match self.selected.as_ref()? {
+            Anchor::Action(link) => *link,
+            Anchor::File(path) => {
+                let rank = app
+                    .transcript
+                    .changed_files()
+                    .keys()
+                    .take(facts.len())
+                    .position(|p| p == path)?;
+                Open(Start::File(rank))
+            }
+            Anchor::MoreFiles => {
+                return facts.iter().enumerate().skip(1).find_map(|(i, (_, link))| {
+                    (*link == Open(Start::Section(Section::Files))).then_some(i)
+                });
+            }
+        };
+        facts.iter().position(|(_, link)| *link == target)
+    }
+}
+
+pub(crate) fn step_link(app: &mut AppState, down: bool) {
+    let nav = &app.scroll.sidebar_nav;
+    let facts = checklist_facts(app, nav.area);
+    let current = nav.row(app, &facts);
+    // A wrapped check summary is one action, even across several lines.
+    let index = match current {
+        None => 0,
+        Some(i) if down => (i + 1..facts.len())
+            .find(|&j| facts[j].1 != facts[i].1)
+            .unwrap_or(i),
+        Some(0) if nav.max > 0 => return app.scroll.sidebar_nav.clear(),
+        Some(i) => i.saturating_sub(1),
+    };
+    let Some((_, link)) = facts.get(index) else {
+        return;
+    };
+    app.scroll.sidebar_nav.selected = match *link {
+        Open(Start::File(rank)) => app
+            .transcript
+            .changed_files()
+            .keys()
+            .nth(rank)
+            .cloned()
+            .map(Anchor::File),
+        Open(Start::Section(Section::Files)) if index > 0 => Some(Anchor::MoreFiles),
+        other => Some(Anchor::Action(other)),
+    };
+}
+
+pub(crate) fn selected_link(app: &AppState) -> Option<Link> {
+    let nav = &app.scroll.sidebar_nav;
+    nav.selected.as_ref()?;
+    let facts = checklist_facts(app, nav.area);
+    Some(facts[nav.row(app, &facts)?].1)
 }
 
 // Hide even a historical report after the next turn or transcript change.
@@ -100,7 +194,20 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
             .count();
         title = format!("Tasks · {done}/{}", tasks.len());
     }
-    let frame = theme::frame(title, focused);
+    let facts = checklist_facts(app, area);
+    let selected = app.scroll.sidebar_nav.row(app, &facts);
+    let mut frame = theme::frame(title, focused);
+    if focused && !facts.is_empty() {
+        let hint = match selected.map(|i| facts[i].1) {
+            Some(Link::DraftNextStep) => " ↑↓ select  Enter draft  Esc input ",
+            Some(_) => " ↑↓ select  Enter open  Esc input ",
+            None if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max => {
+                " End then ↓ links  Esc input "
+            }
+            None => " ↓ links  Esc input ",
+        };
+        frame = frame.title_bottom(Line::styled(hint, theme::muted()));
+    }
     let inner = frame.inner(area);
     let style = if focused {
         theme::input()
@@ -108,7 +215,6 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
         theme::panel()
     };
     f.render_widget(frame.style(style), area);
-    let facts = checklist_facts(app, area);
     let facts_height = facts.len() as u16;
     let track = task_track(area, facts_height);
     let task_rows = track.height;
@@ -118,7 +224,22 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
         inner.y + task_rows
     };
     f.render_widget(
-        Paragraph::new(facts.into_iter().map(|(line, _)| line).collect::<Vec<_>>()),
+        Paragraph::new(
+            facts
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mut line, _))| {
+                    let arrow = if focused && selected == Some(i) {
+                        "> "
+                    } else {
+                        "  "
+                    };
+                    line.spans
+                        .insert(0, Span::styled(arrow, theme::label(theme::palette().todo)));
+                    line
+                })
+                .collect::<Vec<_>>(),
+        ),
         Rect {
             y: facts_top,
             height: facts_height,
@@ -203,8 +324,25 @@ pub(crate) struct TaskScroll {
     pub follow: u16,
 }
 
+pub(crate) fn sync_navigation(app: &mut AppState, area: Rect) -> TaskScroll {
+    let facts = checklist_facts(app, area);
+    let tasks = measure_tasks(app, area, facts.len());
+    let selected = app.scroll.sidebar_nav.row(app, &facts);
+    let nav = &mut app.scroll.sidebar_nav;
+    nav.area = area;
+    nav.max = tasks.max;
+    if selected.is_none() || !matches!(app.focus, Focus::Todo | Focus::Modal) {
+        nav.clear();
+    }
+    tasks
+}
+
 pub(crate) fn task_scroll(app: &AppState, area: Rect) -> TaskScroll {
-    let track = task_track(area, checklist_facts(app, area).len() as u16);
+    measure_tasks(app, area, checklist_facts(app, area).len())
+}
+
+fn measure_tasks(app: &AppState, area: Rect, facts: usize) -> TaskScroll {
+    let track = task_track(area, facts as u16);
     let width = area.width.saturating_sub(4) as usize;
     let items = viewed_todo_items(app);
     let next = next_item(&items);
@@ -230,13 +368,15 @@ pub(crate) fn task_scroll(app: &AppState, area: Rect) -> TaskScroll {
 
 /// Pin session facts below the scrolling checklist. Keep at least
 /// half the viewport for tasks, and prefer counts to paths on short screens.
-fn checklist_facts(app: &AppState, area: Rect) -> Vec<(Line<'static>, Link)> {
+fn checklist_facts(app: &AppState, area: Rect) -> Vec<Fact> {
     let limit = if viewed_todo_items(app).is_empty() {
         todo_viewport_height(area)
     } else {
         todo_viewport_height(area) / 2
     };
-    session_fact_lines(app, area.width.saturating_sub(4) as usize, limit)
+    // Frame and padding use four columns. Reserve two for the arrow so
+    // keyboard focus never shifts the file names or covers change counts.
+    session_fact_lines(app, area.width.saturating_sub(6) as usize, limit)
 }
 
 fn todo_viewport_height(area: Rect) -> usize {
@@ -390,7 +530,7 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 /// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
-fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'static>, Link)> {
+fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
     let changed = app.transcript.changed_files();
     let running = app
         .background_tasks
@@ -637,6 +777,48 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let palette = theme::palette();
         assert_eq!(buffer[(area.x, area.y)].fg, palette.border_active);
+    }
+
+    #[test]
+    fn sidebar_selection_tracks_the_path_and_drops_hidden_links() {
+        use crate::tui::app::{ToolActivity, ToolStatus, TranscriptItem};
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        let edit = |path: &str| {
+            let mut tool = ToolActivity::new(
+                path.into(),
+                "edit".into(),
+                "{}".into(),
+                std::time::Instant::now(),
+            );
+            tool.status = ToolStatus::Succeeded;
+            tool.diff = Some(Box::new(crate::diff::build_file_diff(
+                path.to_owned(),
+                Some("old\n"),
+                "new\n",
+            )));
+            TranscriptItem::ToolActivity(tool)
+        };
+        app.focus = Focus::Todo;
+        app.transcript.push(edit("src/b.rs"));
+        let area = Rect::new(0, 0, 40, 18);
+        sync_navigation(&mut app, area);
+        step_link(&mut app, true);
+        step_link(&mut app, true);
+        assert_eq!(selected_link(&app), Some(Open(Start::File(0))));
+        app.transcript.push(edit("src/a.rs"));
+        // Even before the next draw, Enter follows b.rs, never a.rs.
+        assert_eq!(selected_link(&app), Some(Open(Start::File(1))));
+        sync_navigation(&mut app, area);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        terminal.draw(|frame| render(frame, area, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 3)].symbol(), ">");
+        assert_eq!(buffer[(2, 2)].symbol(), " ");
+        assert_eq!(selected_link(&app), work_hit(&app, area, 3));
+        sync_navigation(&mut app, Rect { height: 4, ..area });
+        assert_eq!(selected_link(&app), None);
+        sync_navigation(&mut app, area);
+        assert_eq!(selected_link(&app), None);
     }
 
     #[test]

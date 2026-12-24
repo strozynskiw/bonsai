@@ -78,6 +78,10 @@ show up to two changed lines in the transcript.
 - Work opens on the active task or the first pending task. The sidebar
   keeps that task in view as you resize. Scroll manually to read another
   task. A new checklist or phase resumes following.
+- Tab to the sidebar and press ↓ after the last task to select its links.
+  For a long checklist, press End then ↓. Use ↑ and ↓ to choose a file,
+  check, or shortcut and Enter to open it. Esc returns from a patch to
+  the selected link. Press Esc again to return to the composer.
 - Click `F8 · Draft next step` or press F8 to prepare a message. If a draft
   is already open, Bonsai previews the suggestion separately. In Work,
   select any active or pending task and press F8 or click the F8 hint to

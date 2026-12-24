@@ -40,15 +40,21 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
         ScrollAction::ScrollBottom => {
             app.scroll.transcript_autoscroll = true;
         }
+        ScrollAction::MoveSidebarLink { down } => {
+            crate::tui::widgets::sidebar::step_link(app, down)
+        }
         ScrollAction::ScrollSidebar(delta) => {
+            app.scroll.sidebar_nav.clear();
             app.scroll.sidebar_follow = false;
             app.scroll.sidebar_scroll = clamped_scroll(app.scroll.sidebar_scroll, delta);
         }
         ScrollAction::SetSidebarScroll(scroll) => {
+            app.scroll.sidebar_nav.clear();
             app.scroll.sidebar_follow = false;
             app.scroll.sidebar_scroll = scroll;
         }
         ScrollAction::MoveTodoPhase(delta) => {
+            app.scroll.sidebar_nav.clear();
             let total = app.plan.phases.len();
             if total > 1 {
                 let current = app.resolved_todo_phase().unwrap_or(0);

@@ -393,6 +393,15 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
         return (chord.intent)(app);
     }
+    // Holding Enter on a draft shortcut can move focus to the composer.
+    // Sending the new draft always requires another press.
+    if app.focus == Focus::Input
+        && key.code == KeyCode::Enter
+        && key.kind == KeyEventKind::Repeat
+        && key.modifiers.is_empty()
+    {
+        return KeyIntent::Noop;
+    }
     if app.scroll.composer_hidden && app.focus == Focus::Input {
         // Route paging to the transcript without changing a hidden selection,
         // cursor or completion. Global cancel and quit still work above.
@@ -1048,6 +1057,30 @@ fn map_transcript_navigation(key: KeyEvent, app: &AppState) -> Option<KeyIntent>
 /// The todo card in the agent-view sidebar.
 fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     let action = match key {
+        KeyEvent {
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            ..
+        } => {
+            return Some(
+                crate::tui::widgets::sidebar::selected_link(app)
+                    .map_or(KeyIntent::Noop, |link| KeyIntent::Action(link.into())),
+            );
+        }
+        KeyEvent {
+            code: code @ (KeyCode::Up | KeyCode::Down),
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if app
+            .scroll
+            .sidebar_nav
+            .handles_arrow(app.scroll.sidebar_scroll, code == KeyCode::Down) =>
+        {
+            AppAction::Scroll(ScrollAction::MoveSidebarLink {
+                down: code == KeyCode::Down,
+            })
+        }
         KeyEvent {
             code: KeyCode::Esc, ..
         } => AppAction::Core(CoreAction::SetFocus(Focus::Input)),

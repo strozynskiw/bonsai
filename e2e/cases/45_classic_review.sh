@@ -85,7 +85,16 @@ expect "sidebar counts accepted edit" "Changed · 1"
 expect "sidebar names the review command" "/changes · Code first"
 forbid "tree yields to work" "[ /bonsai ]"
 before="$(wc -l < "$requests")"
-tui_keys "Draft stays here" Left Left Left Left F9
+tui_keys "Draft stays here" Left Left Left Left Tab Tab
+tui_keys Down Down
+expect "keyboard can select a sidebar file" "> src/parser.rs"
+tui_keys Enter
+expect "sidebar opens the recorded patch" "Code first · src/parser.rs"
+tui_keys Escape
+expect "returns to the same sidebar file" "> src/parser.rs"
+tui_keys Escape
+expect_input "sidebar kept the draft" "Draft stays here"
+tui_keys F9
 expect "session work" "Work · This session"
 tui_keys f "pars.rs" Left Left Left
 expect "file filter caret" "pars▏.rs"

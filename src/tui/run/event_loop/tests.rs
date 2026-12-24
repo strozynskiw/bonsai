@@ -9328,6 +9328,57 @@ fn tall_tool_groups_reveal_the_selected_call_after_resize_and_arrow_navigation()
 }
 
 #[test]
+fn keyboard_reaches_sidebar_links_below_tasks_without_sending_a_draft() {
+    use crate::todo::{TodoItem, TodoStatus};
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crate::tui::widgets::sidebar::{Link, selected_link};
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    let mut app = app();
+    app.focus = Focus::Todo;
+    app.todo = (0..35)
+        .map(|id| TodoItem {
+            content: format!("Run test {id}"),
+            status: TodoStatus::Pending,
+        })
+        .collect();
+    let area = Rect::new(0, 0, 104, 18);
+    let press = |app: &mut AppState, code| {
+        let KeyIntent::Action(action) = map_key(KeyEvent::new(code, KeyModifiers::NONE), app)
+        else {
+            panic!("expected action for {code:?}")
+        };
+        app.reduce(action);
+        clamp_scrolls(app, area);
+    };
+    clamp_scrolls(&mut app, area);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.scroll.sidebar_scroll, 1);
+    assert_eq!(selected_link(&app), None);
+    press(&mut app, KeyCode::End);
+    let bottom = app.scroll.sidebar_scroll;
+    press(&mut app, KeyCode::Down);
+    assert_eq!(selected_link(&app), Some(Link::DraftNextStep));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(selected_link(&app), None);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.scroll.sidebar_scroll, bottom - 1);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    let repeated =
+        KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+    assert!(matches!(map_key(repeated, &app), KeyIntent::Noop));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.focus, Focus::Input);
+    assert!(app.input().contains("Run test 0"));
+    assert!(matches!(map_key(repeated, &app), KeyIntent::Noop));
+    assert!(matches!(
+        map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app),
+        KeyIntent::Submit
+    ));
+}
+
+#[test]
 fn sidebar_follows_the_current_task_across_resize_until_manual_scroll() {
     use crate::todo::{TodoItem, TodoStatus};
 

@@ -16,14 +16,17 @@ pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
 
     app.todo_focus_available = regions.sidebar.is_some();
     if let Some(sidebar) = regions.sidebar {
-        let tasks = crate::tui::widgets::sidebar::task_scroll(app, sidebar);
+        let tasks = crate::tui::widgets::sidebar::sync_navigation(app, sidebar);
         if app.scroll.sidebar_follow {
             app.scroll.sidebar_scroll = tasks.follow;
         } else {
             app.clamp_sidebar_scroll(tasks.max);
         }
-    } else if app.focus == Focus::Todo {
-        app.focus = Focus::Input;
+    } else {
+        app.scroll.sidebar_nav = Default::default();
+        if app.focus == Focus::Todo {
+            app.focus = Focus::Input;
+        }
     }
 
     resolve_question_scroll(app, area);

@@ -203,6 +203,7 @@ fn provider_model_changed(
 }
 
 fn set_focus(app: &mut AppState, focus: Focus) {
+    app.scroll.sidebar_nav.clear();
     if !matches!(focus, Focus::Transcript) {
         app.selection.group_tool = None;
     }

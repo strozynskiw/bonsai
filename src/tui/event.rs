@@ -1507,6 +1507,9 @@ pub enum ScrollAction {
     ScrollTop,
     ScrollBottom,
     ScrollSidebar(i16),
+    MoveSidebarLink {
+        down: bool,
+    },
     SetSidebarScroll(u16),
     /// Browse phases in the todo card while it has focus. Sign = direction;
     /// `i16::MIN`/`MAX` jump to the first/last phase. No wrap; inert unless the
