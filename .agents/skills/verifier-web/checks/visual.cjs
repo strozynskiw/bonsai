@@ -186,6 +186,14 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.locator('.completion button.file-count').click();
     await page.locator('.docked #run-details .edit-primary[open]').first().waitFor();
     await page.locator('#message').fill('Keep this draft');
+    const editLink = page.locator('#run-details .edit-card .open-review').first();
+    await editLink.press('Enter');
+    await page.locator('#review [data-review-focus=back]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.docked #run-details .open-review:focus').waitFor();
+    assert.ok(await editLink.evaluate(node => node === document.activeElement));
+    assert.equal(await page.locator('#run-details > .meta').first().textContent(), 'Selected turn');
+    assert.equal(await page.inputValue('#message'), 'Keep this draft');
     for (const section of ['Activity', 'Checks', 'Changes']) {
       const tab = page.locator('#run-tabs').getByRole('button', { name: section });
       await tab.click();

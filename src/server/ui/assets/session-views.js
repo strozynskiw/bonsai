@@ -12,6 +12,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
 
   function render(s, summary, locked) {
+    if (!state.reviewing) reviewOrigin = null;
     dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
     if (dom.review.hidden) dom.review.querySelector('.review-batch')?.close();
     dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
@@ -103,9 +104,9 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   });
 
   let reviewOrigin = null;
-  function openReview(path, origin = null) {
+  function openReview(path, origin = null, resume = null) {
     if (!state.session) return;
-    reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
+    reviewOrigin = { resume, node: origin ?? document.activeElement, sessionId: state.session.id };
     const source = previewComment(origin, state.session.items);
     review.open(state.session.id, path, origin?.dataset?.reviewTarget, completionLinks.get(origin));
     if (source) review.startComment(source.path, source.anchor, source.lines,
@@ -222,12 +223,11 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   };
 
   function closeReview() {
-    state.reviewing = false;
-    schedule();
     const origin = reviewOrigin;
     reviewOrigin = null;
-    requestAnimationFrame(() => {
-      if (state.reviewing || state.session?.id !== origin?.sessionId) return;
+    chat.focusConsole(() => {
+      if (!origin || state.session.id !== origin.sessionId) return;
+      if (origin.resume) return origin.resume();
       const target = origin.node?.isConnected ? origin.node : dom.message;
       target.focus({ preventScroll: true });
       // The chat may have reflowed or grown while Review covered it.

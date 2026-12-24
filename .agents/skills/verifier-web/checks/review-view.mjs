@@ -261,7 +261,7 @@ const views = createSessionViews({
   schedule: () => views.render(state.session, null, false),
   chat: { rewindBlocked: () => false, ensureLive: () => new Promise(resolve => { resume = resolve; }),
     revealItem: node => { restoredPosition = node; },
-    focusConsole: () => { state.reviewing = false; } },
+    focusConsole: action => { state.reviewing = false; globalThis.requestAnimationFrame?.(action); } },
 });
 views.openReview('a');
 line('one').input('Follow up');
@@ -417,6 +417,20 @@ views.closeReview();
 delete globalThis.requestAnimationFrame;
 assert.equal(document.activeElement, origin);
 assert.equal(restoredPosition, origin, 'Back reveals the original control after a reflow');
+let returns = 0, afterFrame;
+globalThis.requestAnimationFrame = callback => { afterFrame = callback; };
+views.openReview('a', origin, () => returns++);
+views.closeReview();
+assert.equal(returns, 0, 'wait for chat to render before opening the panel');
+afterFrame();
+assert.equal(returns, 1);
+views.openReview('a', origin, () => returns++);
+views.closeReview();
+state.session = { ...session, id: session.id + 1 };
+afterFrame();
+assert.equal(returns, 1, 'a previous session must never reopen its run details');
+state.session = session;
+delete globalThis.requestAnimationFrame;
 views.openReview('a');
 session.items.pop();
 views.render(session, null, false);

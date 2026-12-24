@@ -633,10 +633,7 @@ export function createWorkspace({ state, dom, $ }) {
       }
     }
     if (route.review && !state.reviewing) views.openReview(null);
-    if (!route.review && state.reviewing) {
-      state.reviewing = false;
-      schedule();
-    }
+    if (!route.review && state.reviewing) views.closeReview();
     if (route.plan && !state.planning) views.openPlan();
     if (!route.plan && state.planning) {
       state.planning = false;

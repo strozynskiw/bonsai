@@ -28,22 +28,41 @@ export function createConsole({
 
   // The files link pins a specific turn. The toolbar follows the latest one.
   const tabs = $('run-tabs'), details = $('run-details');
+  const inContext = () => panels.active?.name === 'context';
   const SECTIONS = { Changes: [dom.runFiles, details], Activity: [dom.runActivity, details], Checks: [details], Context: [dom.runContext] };
   let section = 'Activity', pinned, previous;
-  function showSection(name, result = pinned) {
+  function showSection(name, result = pinned, saved = null) {
     section = name;
     pinned = result;
     for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.textContent === name));
     for (const part of new Set(Object.values(SECTIONS).flat())) part.hidden = !SECTIONS[name].includes(part);
     panels.host.scrollTop = 0;
-    previous = null;
+    previous = saved;
     renderDetails(state.session);
     schedule();
   }
 
+  // Review temporarily takes the whole screen. Back should restore the
+  // originating turn, expanded tools and keyboard position at either width.
+  function reviewFromPanel(path, button) {
+    const { origin } = panels.active;
+    const tab = section, turn = pinned, top = panels.host.scrollTop, saved = previous;
+    openReview(path, button, () => {
+      if (panels.active) return;
+      panels.open('context', origin);
+      // Reuse the turn's rows only while the same history is loaded.
+      showSection(tab, turn, saved?.items === state.session.items ? { rows: saved.rows } : null);
+      panels.host.scrollTop = top;
+      if (button.isConnected) {
+        button.focus({ preventScroll: true });
+        button.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
   /** The meter opens its own tab, and closes it again. */
   function toggleContext() {
-    if (panels.active?.name === 'context' && section === 'Context') return panels.close();
+    if (inContext() && section === 'Context') return panels.close();
     panels.open('context', dom.ctxMeter);
     showSection('Context', null);
   }
@@ -54,7 +73,7 @@ export function createConsole({
     api: () => state.api, live: () => ensureLive(), changed: schedule });
 
   function renderDetails(s) {
-    if (!s || panels.active?.name !== 'context' || details.hidden) return;
+    if (!s || !inContext() || details.hidden) return;
     if (previous?.items === s.items && previous.length === s.items.length &&
         previous.version === s.historyVersion) return;
     if (pinned && !s.items.includes(pinned)) {
@@ -108,7 +127,7 @@ export function createConsole({
   $('context-open').addEventListener('click', () => showSection(section, null));
   dom.ctxMeter.addEventListener('click', toggleContext);
   panels.dialog.addEventListener('close', () => {
-    if (panels.active?.name === 'context') return;
+    if (inContext()) return;
     previous = pinned = null;
     details.replaceChildren();
   });
@@ -302,10 +321,10 @@ export function createConsole({
       : '';
     if (contextKey !== state.contextKey) {
       state.contextKey = contextKey;
-      renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview }, { worktree: !!summary?.worktree });
+      renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: reviewFromPanel }, { worktree: !!summary?.worktree });
     }
     renderDetails(s);
-    const shown = panels.active?.name === 'context' && section === 'Context';
+    const shown = inContext() && section === 'Context';
     context.renderMeter(panels.state.context ? s : null, shown);
     context.render(s, { visible: shown, readOnly: state.readOnly || rewindBlocked || offline });
     syncGoalTimer(s);
@@ -1129,7 +1148,7 @@ export function createConsole({
         return;
       }
       const review = event.target.closest('.open-review');
-      if (review && root !== dom.review) openReview(review.dataset.reviewPath ?? null, review);
+      if (review && root !== dom.review) (root === details ? reviewFromPanel : openReview)(review.dataset.reviewPath ?? null, review);
       const key = event.target.dataset.checkTarget;
       if (!key) return;
       const node = state.cache.get(key)?.node;

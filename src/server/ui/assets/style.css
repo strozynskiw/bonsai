@@ -911,6 +911,7 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .plain-list { list-style: none; margin: 0; padding: 0; font-size: var(--type-small); color: var(--text-2); }
 .plain-list li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--hairline); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .plain-list li:last-child { border: 0; }
+#context-panel button { scroll-margin-top: 45px; }
 #run-tabs { display: flex; flex-wrap: wrap; position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--border); }
 #run-tabs button { flex: 1; background: none; padding: 0 4px; font-size: var(--type-small); border: 0; color: var(--muted); cursor: pointer; }
 #run-tabs button:hover { color: var(--text); }

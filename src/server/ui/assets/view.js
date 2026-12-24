@@ -1599,7 +1599,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
     ...(files.length
       ? files.map(([path, c]) => {
           const li = el('li');
-          const open = link('', () => actions.review(path), 'file-link');
+          const open = link('', () => actions.review(path, open), 'file-link');
           open.title = `Review ${path}`;
           open.append(el('span', 'path', path), diffCounts(c.added, c.removed));
           li.append(open);
@@ -1609,7 +1609,8 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   );
   if (files.length || worktree || session?.offset) {
     const li = el('li', 'review-link');
-    li.append(link(worktree ? 'Review worktree' : 'Review changes', () => actions.review(null)));
+    const open = link(worktree ? 'Review worktree' : 'Review changes', () => actions.review(null, open));
+    li.append(open);
     dom.files.append(li);
   }
 }
