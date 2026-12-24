@@ -218,7 +218,10 @@ fn down_action(
         && sidebar.contains((column, row).into())
     {
         if let Some(target) = sidebar::work_hit(app, sidebar, row) {
-            return Some(crate::tui::inspect::Action::Open(target).into());
+            return Some(match target {
+                sidebar::Link::Open(start) => crate::tui::inspect::Action::Open(start).into(),
+                sidebar::Link::DraftNextStep => AppAction::Input(InputAction::DraftNextStep),
+            });
         }
         return Some(AppAction::Core(CoreAction::SetFocus(Focus::Todo)));
     }
@@ -511,17 +514,13 @@ fn scrollbar_action(
     }
 
     let sidebar_area = regions.sidebar?;
-    vertical_scroll_from_point(
-        column,
-        row,
-        sidebar_area.inner(Margin {
-            vertical: 1,
-            horizontal: 1,
-        }),
-        usize::from(sidebar::max_todo_scroll(app, sidebar_area)),
-    )
-    .and_then(|scroll| u16::try_from(scroll).ok())
-    .map(|value| AppAction::Scroll(ScrollAction::SetSidebarScroll(value)))
+    if column != sidebar_area.right().saturating_sub(2) {
+        return None;
+    }
+    let tasks = sidebar::task_scroll(app, sidebar_area);
+    vertical_scroll_from_point(column, row, tasks.track, usize::from(tasks.max))
+        .and_then(|scroll| u16::try_from(scroll).ok())
+        .map(|value| AppAction::Scroll(ScrollAction::SetSidebarScroll(value)))
 }
 
 fn vertical_scroll_from_point(
@@ -979,6 +978,42 @@ mod tests {
             ),
             "unexpected action: {action:?}"
         );
+    }
+
+    #[test]
+    fn sidebar_scrollbar_ends_before_the_clickable_draft_shortcut() {
+        use crate::todo::{TodoItem, TodoStatus};
+        let mut app = app_with_focus();
+        app.todo = (0..40)
+            .map(|id| TodoItem {
+                content: format!("Task {id}"),
+                status: TodoStatus::Pending,
+            })
+            .collect();
+        let area = Rect::new(0, 0, 104, 26);
+        let side = layout::for_app(area, &app).sidebar.unwrap();
+        let col = side.right() - 2;
+        // The last two interior rows hold F8 and F9.
+        let draft_row = side.bottom() - 3;
+        let click = |app: &AppState, row| {
+            map_mouse(
+                mouse(MouseEventKind::Down(MouseButton::Left), col, row),
+                app,
+                area,
+            )
+        };
+        let expected = 40 - (side.height - 4);
+        assert!(matches!(click(&app, draft_row - 1),
+            Some(AppAction::Scroll(ScrollAction::SetSidebarScroll(n))) if n == expected));
+        assert!(matches!(
+            click(&app, draft_row),
+            Some(AppAction::Input(InputAction::DraftNextStep))
+        ));
+        app.scroll.composer_hidden = true;
+        assert!(!matches!(
+            click(&app, draft_row),
+            Some(AppAction::Input(InputAction::DraftNextStep))
+        ));
     }
 
     #[test]

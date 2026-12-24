@@ -41,9 +41,11 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
             app.scroll.transcript_autoscroll = true;
         }
         ScrollAction::ScrollSidebar(delta) => {
+            app.scroll.sidebar_follow = false;
             app.scroll.sidebar_scroll = clamped_scroll(app.scroll.sidebar_scroll, delta);
         }
         ScrollAction::SetSidebarScroll(scroll) => {
+            app.scroll.sidebar_follow = false;
             app.scroll.sidebar_scroll = scroll;
         }
         ScrollAction::MoveTodoPhase(delta) => {
@@ -53,7 +55,7 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
                 app.plan_run.todo_phase_view = Some(move_index(current, delta, total - 1));
                 // Land on the newly viewed phase's in-progress item (resolved in
                 // `clamp_scrolls` once the sidebar size is known).
-                app.scroll.scroll_todo_in_progress_into_view = true;
+                app.scroll.sidebar_follow = true;
             }
         }
         ScrollAction::ScrollPlan(delta) => {
@@ -113,10 +115,11 @@ mod tests {
     fn move_todo_phase_parks_clamps_and_requests_scroll() {
         let mut app = app_with_phases(3);
         app.focus = Focus::Todo;
+        app.scroll.sidebar_follow = false;
 
         app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, Some(1));
-        assert!(app.scroll.scroll_todo_in_progress_into_view);
+        assert!(app.scroll.sidebar_follow);
 
         // Jump to last, then no wrap past the end.
         app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(i16::MAX)));
@@ -134,8 +137,9 @@ mod tests {
     #[test]
     fn move_todo_phase_inert_for_flat_plan() {
         let mut app = AppState::new("codex", "model".to_string(), "ws".to_string(), None);
+        app.scroll.sidebar_follow = false;
         app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, None);
-        assert!(!app.scroll.scroll_todo_in_progress_into_view);
+        assert!(!app.scroll.sidebar_follow);
     }
 }

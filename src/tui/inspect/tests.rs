@@ -448,20 +448,23 @@ fn restricted_workspace_never_starts_an_inspection() {
 
 #[test]
 fn clicking_a_file_uses_its_sidebar_address() {
+    use crate::tui::widgets::sidebar::Link::Open;
     let mut app = session();
     app.transcript
         .push(TranscriptItem::ToolActivity(edit("second", "test.rs")));
     let rect = Rect::new(64, 1, 40, 20);
     assert_eq!(
         crate::tui::widgets::sidebar::work_hit(&app, rect, 2),
-        Some(Start::Section(Section::Files))
+        Some(Open(Start::Section(Section::Files)))
     );
     let hit = crate::tui::widgets::sidebar::work_hit;
-    assert_eq!(hit(&app, rect, 5), Some(Start::Work));
-    assert_eq!(hit(&app, rect, 6), Some(Start::Changes));
+    assert_eq!(hit(&app, rect, 5), Some(Open(Start::Work)));
+    assert_eq!(hit(&app, rect, 6), Some(Open(Start::Changes)));
     let short = Rect { height: 6, ..rect };
-    assert_eq!(hit(&app, short, 4), Some(Start::File(1)));
-    let target = hit(&app, rect, 4).unwrap();
+    assert_eq!(hit(&app, short, 4), Some(Open(Start::File(1))));
+    let Some(Open(target)) = hit(&app, rect, 4) else {
+        panic!("expected a file link")
+    };
     app.reduce(Action::Open(target).into());
     assert_eq!(inspection(&app).current().unwrap().title, "test.rs");
 }
@@ -593,6 +596,34 @@ fn refresh_keeps_the_find_query_and_does_not_replace_a_source_in_the_reader() {
     assert_eq!(inspection(&app).page.cursor, 0);
     app.reduce(Action::Back.into());
     assert_eq!(app.input(), "Do not send");
+}
+
+#[test]
+fn work_starts_at_the_next_task_and_respects_manual_selection_on_refresh() {
+    use crate::todo::{TodoItem, TodoStatus};
+    let mut app = session();
+    app.todo = [
+        TodoStatus::Completed,
+        TodoStatus::Pending,
+        TodoStatus::InProgress,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, status)| TodoItem {
+        content: format!("Task {i}"),
+        status,
+    })
+    .collect();
+
+    app.reduce(Action::Open(Start::Work).into());
+    assert_eq!(inspection(&app).page.cursor, 2);
+    app.reduce(Action::Move(-2).into());
+    app.reduce(Action::Refresh.into());
+    assert_eq!(inspection(&app).page.cursor, 0);
+    app.reduce(Action::Back.into());
+    app.todo[2].status = TodoStatus::Completed;
+    app.reduce(Action::Open(Start::Work).into());
+    assert_eq!(inspection(&app).page.cursor, 1);
 }
 
 #[test]

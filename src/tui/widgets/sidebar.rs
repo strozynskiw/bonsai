@@ -8,11 +8,18 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState};
 
+use self::Link::Open;
 use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
 use crate::tui::event::Focus;
 use crate::tui::inspect::{Section, Start};
 use crate::tui::theme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    Open(Start),
+    DraftNextStep,
+}
 
 // Hide even a historical report after the next turn or transcript change.
 fn reported_check(app: &AppState) -> Option<&'static str> {
@@ -36,13 +43,22 @@ pub(crate) fn has_content(app: &AppState) -> bool {
         || has_facts(app)
 }
 
-pub(crate) fn next_task(app: &AppState) -> Option<String> {
-    let tasks = viewed_todo_items(app);
+pub(crate) fn next_item(tasks: &[TodoItem]) -> Option<usize> {
     tasks
         .iter()
-        .find(|t| t.status == TodoStatus::InProgress)
-        .or_else(|| tasks.iter().find(|t| t.status == TodoStatus::Pending))
-        .map(|t| t.content.split_whitespace().collect::<Vec<_>>().join(" "))
+        .position(|t| t.status == TodoStatus::InProgress)
+        .or_else(|| tasks.iter().position(|t| t.status == TodoStatus::Pending))
+}
+
+pub(crate) fn next_task(app: &AppState) -> Option<String> {
+    let tasks = viewed_todo_items(app);
+    let task = &tasks[next_item(&tasks)?];
+    Some(
+        task.content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
@@ -94,7 +110,8 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     f.render_widget(frame.style(style), area);
     let facts = checklist_facts(app, area);
     let facts_height = facts.len() as u16;
-    let task_rows = inner.height.saturating_sub(facts_height);
+    let track = task_track(area, facts_height);
+    let task_rows = track.height;
     let facts_top = if tasks.is_empty() {
         // Keep links at fixed addresses. The tree only occupies unused rows
         // below them and never schedules welcome-screen animation frames.
@@ -132,21 +149,16 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     );
 
     if max_scroll > 0 {
-        let scrollbar_area = Rect {
-            x: area.x + 1,
-            width: area.width.saturating_sub(2),
-            ..content
-        };
         let mut state = ScrollbarState::new(max_scroll as usize + 1)
             .position(scroll as usize)
             .viewport_content_length(viewport)
             .content_length(max_scroll as usize + 1);
         let scrollbar = theme::scrollbar(ScrollbarOrientation::VerticalRight);
-        f.render_stateful_widget(scrollbar, scrollbar_area, &mut state);
+        f.render_stateful_widget(scrollbar, track, &mut state);
     }
 }
 
-pub(crate) fn work_hit(app: &AppState, area: Rect, y: u16) -> Option<Start> {
+pub(crate) fn work_hit(app: &AppState, area: Rect, y: u16) -> Option<Link> {
     if sidebar_bonsai_active(app) || y <= area.y || y >= area.bottom().saturating_sub(1) {
         return None;
     }
@@ -161,17 +173,51 @@ pub(crate) fn work_hit(app: &AppState, area: Rect, y: u16) -> Option<Start> {
         .map(|(_, target)| *target)
 }
 
-pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
-    let content_width = area.width.saturating_sub(4) as usize;
-    let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
-    todo_lines(app, content_width)
-        .len()
-        .saturating_sub(viewport) as u16
+/// The scrollbar is in the right padding of the checklist. Pinned links
+/// below it are outside the track, even at their rightmost column.
+fn task_track(area: Rect, facts_height: u16) -> Rect {
+    let mut track = area.inner(Margin {
+        vertical: 1,
+        horizontal: 1,
+    });
+    track.height = track.height.saturating_sub(facts_height);
+    track
+}
+
+pub(crate) struct TaskScroll {
+    pub track: Rect,
+    pub max: u16,
+    pub follow: u16,
+}
+
+pub(crate) fn task_scroll(app: &AppState, area: Rect) -> TaskScroll {
+    let track = task_track(area, checklist_facts(app, area).len() as u16);
+    let width = area.width.saturating_sub(4) as usize;
+    let items = viewed_todo_items(app);
+    let next = next_item(&items);
+    let mut rows = 0usize;
+    let mut follow = 0;
+    for (index, item) in items.iter().enumerate() {
+        let start = rows;
+        rows += todo_item(item, width).len();
+        // Keep the entire task visible when it wraps at the bottom.
+        if Some(index) == next && rows > usize::from(track.height) {
+            follow = start;
+        }
+    }
+    let max = rows
+        .saturating_sub(usize::from(track.height))
+        .min(u16::MAX as usize);
+    TaskScroll {
+        track,
+        max: max as u16,
+        follow: follow.min(max) as u16,
+    }
 }
 
 /// Pin session facts below the scrolling checklist. Keep at least
 /// half the viewport for tasks, and prefer counts to paths on short screens.
-fn checklist_facts(app: &AppState, area: Rect) -> Vec<(Line<'static>, Start)> {
+fn checklist_facts(app: &AppState, area: Rect) -> Vec<(Line<'static>, Link)> {
     let limit = if viewed_todo_items(app).is_empty() {
         todo_viewport_height(area)
     } else {
@@ -239,31 +285,6 @@ fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         lines.extend(todo_item(todo, width));
     }
     lines
-}
-
-/// Scroll offset that brings the first in-progress todo item into view in the
-/// todo card, clamped to `[0, max_scroll]`. Returns 0 (top) when nothing is in
-/// progress. Counts rendered lines exactly as [`todo_lines`] does (same content
-/// width and viewport), so the offset lines up with the paragraph scroll.
-pub(crate) fn todo_in_progress_scroll(app: &AppState, area: Rect, max_scroll: u16) -> u16 {
-    let content_width = area.width.saturating_sub(4) as usize;
-    let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
-    let items = viewed_todo_items(app);
-
-    let mut line = 0usize;
-    let mut start = None;
-    for todo in items.iter() {
-        if start.is_none() && todo.status == TodoStatus::InProgress {
-            start = Some(line);
-        }
-        line += todo_item(todo, content_width).len();
-    }
-
-    let Some(start) = start else { return 0 };
-    // Already inside the first viewport: stay at the top; otherwise put the
-    // item's first line at the top of the viewport.
-    let offset = if start < viewport { 0 } else { start };
-    (offset as u16).min(max_scroll)
 }
 
 fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
@@ -356,7 +377,7 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 /// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
-fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'static>, Start)> {
+fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'static>, Link)> {
     let changed = app.transcript.changed_files();
     let running = app
         .background_tasks
@@ -365,7 +386,9 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'
         .count();
     let queued = app.queue.queued_inputs.len();
     let check = reported_check(app);
-    let offer_draft = !app.task_state.is_busy() && next_task(app).is_some();
+    let offer_draft = !app.scroll.composer_hidden
+        && !app.task_state.is_busy()
+        && next_item(&viewed_todo_items(app)).is_some();
     if changed.is_empty() && running == 0 && queued == 0 && check.is_none() && !offer_draft {
         return Vec::new();
     }
@@ -388,27 +411,21 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'
     if running > 0 {
         lines.push((
             heading(&format!("Background · {running}")),
-            Start::Section(Section::Background),
+            Open(Start::Section(Section::Background)),
         ));
     }
     if queued > 0 {
         lines.push((
             heading(&format!("Queued · {queued}")),
-            Start::Section(Section::Queue),
+            Open(Start::Section(Section::Queue)),
         ));
     }
     if let Some(summary) = check {
         lines.extend(
             wrap_text(&format!("Last run · {summary}"), width)
                 .into_iter()
-                .map(|text| (body(text), Start::Section(Section::Checks))),
+                .map(|text| (body(text), Open(Start::Section(Section::Checks)))),
         );
-    }
-    if offer_draft {
-        lines.push((
-            heading("F8 · Draft next step"),
-            Start::Section(Section::Tasks),
-        ));
     }
     let shortcut = |key: &'static str, action: &'static str| {
         Line::from(vec![
@@ -416,7 +433,10 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'
             Span::styled(action, theme::muted()),
         ])
     };
-    lines.push((shortcut("F9", " · Work"), Start::Work));
+    if offer_draft {
+        lines.push((shortcut("F8", " · Draft next step"), Link::DraftNextStep));
+    }
+    lines.push((shortcut("F9", " · Work"), Open(Start::Work)));
     if !changed.is_empty() {
         // Budget the file list after the live status and Work link. A short
         // panel may drop Code first if that fits the entire file list.
@@ -437,13 +457,13 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'
                 width,
                 true,
             ),
-            Start::Section(Section::Files),
+            Open(Start::Section(Section::Files)),
         )];
         for (i, (path, (added, removed))) in changed.iter().take(visible).enumerate() {
             let shown = super::text::project_path(path, &app.workspace.project_root);
             files.push((
                 change_row(shown, *added, *removed, width, false),
-                Start::File(i),
+                Open(Start::File(i)),
             ));
         }
         let hidden = changed.len() - visible;
@@ -451,12 +471,12 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<(Line<'
             let noun = if hidden == 1 { "file" } else { "files" };
             files.push((
                 Line::styled(format!("{hidden} more {noun}"), theme::muted()),
-                Start::Section(Section::Files),
+                Open(Start::Section(Section::Files)),
             ));
         }
         files.append(&mut lines);
         if show_changes {
-            files.push((shortcut("/changes", " · Code first"), Start::Changes));
+            files.push((shortcut("/changes", " · Code first"), Open(Start::Changes)));
         }
         lines = files;
     }
@@ -630,15 +650,15 @@ mod tests {
         assert!(rows[0].0.to_string().contains("Changed · 6"));
         assert!(rows[1].0.to_string().contains("界-0.rs"));
         assert_eq!(rows[0].0.width(), rows[1].0.width());
-        assert_eq!(work_hit(&app, area, 2), Some(Start::File(0)));
-        assert_eq!(work_hit(&app, area, 3), Some(Start::Work));
-        assert_eq!(work_hit(&app, area, 4), Some(Start::Changes));
+        assert_eq!(work_hit(&app, area, 2), Some(Open(Start::File(0))));
+        assert_eq!(work_hit(&app, area, 3), Some(Open(Start::Work)));
+        assert_eq!(work_hit(&app, area, 4), Some(Open(Start::Changes)));
         let tall = Rect { height: 24, ..area };
         let rows = checklist_facts(&app, tall);
         assert_eq!(rows[4].0.to_string(), "3 more files");
         assert_eq!(
             work_hit(&app, tall, 5),
-            Some(Start::Section(Section::Files))
+            Some(Open(Start::Section(Section::Files)))
         );
         for height in 3..24 {
             let rows = checklist_facts(&app, Rect { height, ..area });
@@ -649,7 +669,7 @@ mod tests {
             {
                 assert_eq!(
                     rows.iter()
-                        .filter(|(_, target)| matches!(target, Start::File(_)))
+                        .filter(|(_, target)| matches!(target, Open(Start::File(_))))
                         .count(),
                     3
                 );
@@ -676,7 +696,7 @@ mod tests {
                 .collect::<String>();
             assert!(text.contains("This session") && text.contains("Checks passed"));
             assert_eq!(text.contains(['▀', '▄']), tree);
-            assert_eq!(work_hit(&app, area, 2), Some(Start::Work));
+            assert_eq!(work_hit(&app, area, 2), Some(Open(Start::Work)));
             assert_eq!(work_hit(&app, area, 5), None);
         }
     }
@@ -772,7 +792,7 @@ mod tests {
         });
         for reader in [false, true] {
             app.modes.screen_reader_mode = reader;
-            app.scroll.sidebar_scroll = max_todo_scroll(&app, area);
+            app.scroll.sidebar_scroll = task_scroll(&app, area).max;
             let mut term = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
             term.draw(|frame| render(frame, area, &app)).unwrap();
             let text = term
@@ -902,16 +922,14 @@ mod tests {
             })
             .collect();
 
-        let max = max_todo_scroll(&app, area);
-        let offset = todo_in_progress_scroll(&app, area, max);
-        let viewport = todo_viewport_height(area);
+        let scroll = task_scroll(&app, area);
+        let max = scroll.max;
+        let offset = scroll.follow;
+        let viewport = scroll.track.height;
         assert!(offset > 0, "should scroll down to reach a late item");
         assert!(offset <= max, "offset {offset} must stay within max {max}");
         // The in-progress item (line 20) ends up inside the viewport.
-        assert!(
-            offset <= 20 && 20 < offset + viewport as u16,
-            "offset {offset}"
-        );
+        assert!(offset <= 20 && 20 < offset + viewport, "offset {offset}");
     }
 
     /// Flatten rendered todo lines back to text for content assertions.
@@ -947,9 +965,9 @@ mod tests {
                 },
             ];
             let area = Rect::new(0, 0, 24, 4);
-            let max = max_todo_scroll(&app, area);
-            assert!(max > 0);
-            app.scroll.sidebar_scroll = todo_in_progress_scroll(&app, area, max);
+            let scroll = task_scroll(&app, area);
+            assert!(scroll.max > 0);
+            app.scroll.sidebar_scroll = scroll.follow;
             let mut terminal =
                 Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
             terminal
@@ -987,7 +1005,7 @@ mod tests {
 
         app.scroll.sidebar_scroll = u16::MAX;
         let todo_area = area;
-        let max = max_todo_scroll(&app, todo_area);
+        let max = task_scroll(&app, todo_area).max;
         app.clamp_sidebar_scroll(max);
         assert!(
             app.scroll.sidebar_scroll <= max,

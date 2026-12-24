@@ -509,7 +509,7 @@ fn sync_todo_snapshot(app: &mut AppState, todo_store: &SharedTodoStore) -> bool 
     // and bring its in-progress item into view at clamp time (resolved once the
     // sidebar size is known).
     app.plan_run.todo_phase_view = None;
-    app.scroll.scroll_todo_in_progress_into_view = true;
+    app.scroll.sidebar_follow = true;
     true
 }
 
@@ -3401,7 +3401,7 @@ async fn maybe_advance_plan_phase(
     // item into view, even if the user had been browsing another phase.
     app.plan_run.todo_phase_view = None;
     app.plan_run.resting_todo_phase = None;
-    app.scroll.scroll_todo_in_progress_into_view = true;
+    app.scroll.sidebar_follow = true;
 
     let next_name = plan
         .phases

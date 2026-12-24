@@ -14,16 +14,13 @@ pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
         app.clamp_plan_scroll(plan_max);
     }
 
-    // Take the request unconditionally so it never lingers when the sidebar is
-    // hidden (it would otherwise fire on a later frame against a stale list).
-    let scroll_todo = std::mem::take(&mut app.scroll.scroll_todo_in_progress_into_view);
     app.todo_focus_available = regions.sidebar.is_some();
     if let Some(sidebar) = regions.sidebar {
-        let sidebar_max = crate::tui::widgets::sidebar::max_todo_scroll(app, sidebar);
-        app.clamp_sidebar_scroll(sidebar_max);
-        if scroll_todo {
-            app.scroll.sidebar_scroll =
-                crate::tui::widgets::sidebar::todo_in_progress_scroll(app, sidebar, sidebar_max);
+        let tasks = crate::tui::widgets::sidebar::task_scroll(app, sidebar);
+        if app.scroll.sidebar_follow {
+            app.scroll.sidebar_scroll = tasks.follow;
+        } else {
+            app.clamp_sidebar_scroll(tasks.max);
         }
     } else if app.focus == Focus::Todo {
         app.focus = Focus::Input;

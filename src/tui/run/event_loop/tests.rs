@@ -9275,7 +9275,7 @@ fn clamp_scrolls_marks_todo_focus_available_when_sidebar_is_visible() {
 }
 
 #[test]
-fn clamp_scrolls_consumes_todo_scroll_request_and_reaches_in_progress() {
+fn sidebar_follows_the_current_task_across_resize_until_manual_scroll() {
     use crate::todo::{TodoItem, TodoStatus};
 
     let mut app = app();
@@ -9290,26 +9290,23 @@ fn clamp_scrolls_consumes_todo_scroll_request_and_reaches_in_progress() {
             },
         })
         .collect();
-    app.scroll.scroll_todo_in_progress_into_view = true;
-
-    clamp_scrolls(&mut app, Rect::new(0, 0, 120, 32));
-
-    // The request is consumed and the view scrolled down toward the item.
-    assert!(!app.scroll.scroll_todo_in_progress_into_view);
-    assert!(app.scroll.sidebar_scroll > 0);
-    assert!(app.scroll.sidebar_scroll <= 60);
-}
-
-#[test]
-fn clamp_scrolls_clears_todo_scroll_request_when_sidebar_hidden() {
-    let mut app = app();
-    app.scroll.scroll_todo_in_progress_into_view = true;
-
-    // 80 cols hides the sidebar (see the focus test above).
+    let compact = Rect::new(0, 0, 104, 16);
+    let large = Rect::new(0, 0, 144, 100);
+    clamp_scrolls(&mut app, large);
+    assert_eq!(app.scroll.sidebar_scroll, 0);
+    // Passing through a terminal with no sidebar must not lose the task.
     clamp_scrolls(&mut app, Rect::new(0, 0, 80, 24));
+    assert_eq!(app.scroll.sidebar_scroll, 0);
+    clamp_scrolls(&mut app, compact);
+    assert_eq!(app.scroll.sidebar_scroll, 60);
 
-    // The request is dropped rather than lingering for a later frame.
-    assert!(!app.scroll.scroll_todo_in_progress_into_view);
+    use crate::tui::event::ScrollAction;
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollSidebar(-2)));
+    clamp_scrolls(&mut app, compact);
+    assert_eq!(app.scroll.sidebar_scroll, 58);
+    app.reduce(AppAction::Scroll(ScrollAction::SetSidebarScroll(0)));
+    clamp_scrolls(&mut app, large);
+    clamp_scrolls(&mut app, compact);
     assert_eq!(app.scroll.sidebar_scroll, 0);
 }
 

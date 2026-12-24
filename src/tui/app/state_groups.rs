@@ -36,11 +36,9 @@ pub(crate) struct ScrollState {
     /// arrived while they were reading back — drives the jump-to-latest pill.
     pub(crate) transcript_seen_messages: usize,
     pub(crate) scroll_transcript_focus_into_view: bool,
-    /// Pending request to scroll the in-progress todo item into view, resolved in
-    /// `clamp_scrolls` once the sidebar `Rect` is known. Mirrors
-    /// `scroll_transcript_focus_into_view`. Set when the model rewrites the todo
-    /// list or the user browses to another phase.
-    pub(crate) scroll_todo_in_progress_into_view: bool,
+    /// Follow the current task through resizes until the user scrolls.
+    /// A new checklist or phase resumes following.
+    pub(crate) sidebar_follow: bool,
 }
 
 /// Queued follow-up inputs, deferred commands and peer/background wait bookkeeping.
@@ -448,7 +446,7 @@ impl Default for ScrollState {
             transcript_autoscroll: true,
             transcript_seen_messages: 0,
             scroll_transcript_focus_into_view: false,
-            scroll_todo_in_progress_into_view: false,
+            sidebar_follow: true,
         }
     }
 }

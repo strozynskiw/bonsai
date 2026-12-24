@@ -73,6 +73,11 @@ show up to two changed lines in the transcript.
   `??` marks untracked files. This is Git's view of the project, excluding
   submodules. It cannot establish authorship. A file can have several
   recorded edits and no net change in Git.
+- Work opens on the active task or the first pending task. The sidebar
+  keeps that task in view as you resize. Scroll manually to read another
+  task. A new checklist or phase resumes following.
+- Click `F8 · Draft next step` or press F8 to prepare a message. If a draft
+  is already open, Bonsai previews the suggestion separately.
 - A check shows its recorded outcome, attempts and input comparison at
   delivery. Wide screens preview the recorded command output. `o` opens it
   at full width when the invocation and command match uniquely. A shell exit

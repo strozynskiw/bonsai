@@ -256,7 +256,12 @@ impl Inspection {
         let mut position = Position::default();
         let view = match start {
             Start::Find => View::Find,
-            Start::Work => View::Work,
+            Start::Work | Start::Section(Section::Tasks) => {
+                // Work starts with the viewed checklist in sidebar order.
+                use crate::tui::widgets::sidebar;
+                position.line = sidebar::next_item(&sidebar::viewed_todo_items(app)).unwrap_or(0);
+                View::Work
+            }
             Start::Section(section) => {
                 position.line = data
                     .sections
