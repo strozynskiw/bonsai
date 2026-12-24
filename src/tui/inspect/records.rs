@@ -32,6 +32,10 @@ pub(crate) enum Section {
 }
 
 impl Kind {
+    pub(super) fn failed(self) -> bool {
+        matches!(self, Self::Failure | Self::Read { failed: true, .. })
+    }
+
     pub(super) fn has_path(self) -> bool {
         matches!(self, Self::Patch | Self::Read { .. })
     }
@@ -99,6 +103,8 @@ pub(super) struct Document {
 impl Document {
     pub(super) fn matches_title(&self, needle: &str) -> bool {
         self.title.to_lowercase().contains(needle)
+            // Match complete outcomes so a single letter does not pull in every failure.
+            || (self.kind.failed() && self.summary == needle)
             || matches!(self.kind, Kind::Read { tool, .. } if tool.name().contains(needle)
                 || self.compact.as_ref().is_some_and(|s| s.to_lowercase().contains(needle)))
     }

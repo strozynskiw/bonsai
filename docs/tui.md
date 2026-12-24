@@ -193,7 +193,9 @@ reports, errors, and blue peer-message cards.
   a group, arrow keys select a call, and Enter opens its details. Edits,
   running calls and failures stay visible in Classic Bonsai.
   File reads show the requested lines (`L7–9`, or `L7+` for an open-ended
-  request) or symbol beside the path. Find (`F7`) searches those labels.
+  request) or symbol beside the path. Work (`F9`) keeps that information
+  beside failed reads. Find (`F7`) searches those labels and accepts exact
+  outcomes such as `failed`, `denied`, `interrupted` or `exit 1`.
   The output can cover a different range. Its original line numbers stay
   intact, and `Output 2/5` means the second row of the recorded result.
 - **Tool details** open on `1 Results`, including recorded changes for edits.

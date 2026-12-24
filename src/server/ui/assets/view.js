@@ -601,13 +601,12 @@ export function renderTool(item, inspect, expanded = false) {
   if (item.diff) return renderEdit(item, expanded);
   const activity = activityDetails(item);
   if (activity) return renderActivity(item, activity, inspect);
-  const failed = item.status === 'failed' || item.status === 'interrupted';
   const command = item.content?.type === 'command' || item.name === 'bash';
   const {details, summary} = toolCard(
-    item.status + (command ? ' command' : '') + (failed ? ' failed' : ''),
+    item.status + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
     command ? 'Terminal' : taskTool(item) ? 'Tasks' : item.name,
     taskNotice(item) || summarizeArgs(item), TOOL_STATUS[item.status] ?? item.status,
-    commandDuration(item.timing, taskTool(item) ? 100 : 0));
+    commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
   if (command) {
     const recorded = item.content?.type === 'command';

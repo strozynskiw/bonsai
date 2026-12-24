@@ -388,6 +388,15 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
   assert.ok(labels(transcript.children[1].all('span')).includes('Failed'));
 }
 
+const readTiming = {kind:'tool', name:'read', args:'{"path":"src/a.rs"}', status:'failed'};
+for (const ms of [0, 99, 100]) {
+  const node = render({...readTiming, timing:{legacy_duration_ms:ms}});
+  assert.equal(labels(node.all('span')).includes(ms + ' ms'), ms >= 100);
+  assert.ok(labels(node.all('span')).includes('Failed'));
+}
+const fastShell = render({kind:'tool',name:'bash',status:'succeeded',timing:{legacy_duration_ms:8}});
+assert.ok(labels(fastShell.all('span')).includes('8 ms'));
+
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
 assert.deepEqual(labels(command.all('span')), ['Terminal', 'cargo test', 'Done']);
 

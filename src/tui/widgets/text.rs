@@ -137,6 +137,18 @@ impl FileLabels {
         labels
     }
 
+    /// Prefer whole leading folders in a heading, unless folding them would
+    /// hide the directory that distinguishes this file from another result.
+    pub(crate) fn heading(&self, path: &str, width: usize) -> String {
+        if let Some(depth) = self.0.get(path)
+            && let Some((end, _)) = path.rmatch_indices('/').nth(depth - 1)
+            && path[..end].width() + 3 + path.rsplit('/').next().unwrap_or_default().width() > width
+        {
+            return self.label(path, width);
+        }
+        path_heading(path, width)
+    }
+
     pub(crate) fn label(&self, path: &str, width: usize) -> String {
         if path.width() <= width {
             return path.to_owned();
@@ -563,6 +575,8 @@ mod tests {
         assert_eq!(labels.label(b, 34), "crates/server/…/permissions.rs");
         assert_eq!(labels.label(c, 28), "docs/…/permissions.rs");
         assert_eq!(labels.label(a, a.width()), a);
+        assert_eq!(labels.heading(a, 28), "…/client/…/permissions.rs");
+        assert_eq!(labels.heading(b, 37), "crates/server/src/…/permissions.rs");
         let x = "crates/解析/src/settings/e\u{301}界界界界界界界.rs";
         let y = "crates/検索/src/settings/e\u{301}界界界界界界界.rs";
         let labels = FileLabels::new([x, y].into_iter());

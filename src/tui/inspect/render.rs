@@ -193,6 +193,49 @@ fn snippet(text: &str, cells: MatchCells, room: usize, style: Style) -> Vec<Span
     spans
 }
 
+/// Highlight the folded label when possible. A search for a folder hidden
+/// by the fold still needs a snippet from the full recorded path.
+fn title_spans(
+    title: &str,
+    name: String,
+    needle: &str,
+    width: usize,
+    style: Style,
+) -> Vec<Span<'static>> {
+    if let Some(visible) = match_cells(&name, needle) {
+        marked(name, style, 0, visible)
+    } else if let Some(cells) = match_cells(title, needle) {
+        snippet(title, cells, width, style)
+    } else {
+        vec![Span::styled(name, style)]
+    }
+}
+
+/// A read's output rows are not source coordinates. Keep the requested scope
+/// and reserve the end of the row for any failure, including in monochrome.
+fn read_summary(doc: &Document, width: usize, needle: &str) -> String {
+    let outcome = if doc.kind.failed() {
+        doc.summary.as_str()
+    } else {
+        ""
+    };
+    let room = (width / 3).min(width.saturating_sub(22 + outcome.width() + 2));
+    let request = doc.compact.as_deref().unwrap_or_default();
+    let skip = match_cells(request, needle).map_or(0, |cells| match_offset(cells, room));
+    let scope = if skip > 0 && room > 0 {
+        format!("…{}", excerpt(request, skip, room - 1))
+    } else {
+        excerpt(request, 0, room)
+    };
+    if scope.is_empty() {
+        outcome.to_owned()
+    } else if outcome.is_empty() {
+        scope
+    } else {
+        format!("{scope}  {outcome}")
+    }
+}
+
 fn list_row(
     state: &Inspection,
     index: usize,
@@ -230,10 +273,15 @@ fn list_row(
         Kind::Message => ("Chat", p.user),
     };
     let find = state.page.view == View::Find;
-    let summary = if find && matches!(doc.kind, Kind::Read { .. }) {
-        // The result row index is not a source line. Reads already include
-        // source numbers in their output, so show the request here instead.
-        excerpt(doc.compact.as_deref().unwrap_or_default(), 0, width / 3)
+    let needle = if state.page.filtering() && hit.content.is_none() {
+        state.page.filter.text.to_lowercase()
+    } else {
+        String::new()
+    };
+    let summary = if matches!(doc.kind, Kind::Read { .. }) {
+        read_summary(doc, width, &needle)
+    } else if find && doc.kind.failed() && hit.content.is_none() {
+        doc.summary.clone()
     } else if find {
         format!("L{}", hit.line + 1)
     } else if state.page.view == View::Work && doc.kind == Kind::Check {
@@ -291,33 +339,27 @@ fn list_row(
             spans.push(Span::styled(format!(" · {name}"), theme::muted()));
         }
     } else {
-        let name = if doc.kind.has_path() {
+        let name = if matches!(doc.kind, Kind::Read { .. }) {
+            state.data.labels.heading(&doc.title, budget)
+        } else if doc.kind.has_path() {
             state.data.labels.label(&doc.title, budget)
         } else {
             excerpt(shell.unwrap_or(&doc.title), 0, budget)
         };
-        let needle = state
-            .page
-            .filtering()
-            .then(|| state.page.filter.text.to_lowercase());
-        if let Some(needle) = needle
-            && let Some(cells) = match_cells(&doc.title, &needle)
-        {
-            // Search still reaches directories folded out of the label.
-            if let Some(visible) = match_cells(&name, &needle) {
-                spans.extend(marked(name, style, 0, visible));
-            } else {
-                spans.extend(snippet(&doc.title, cells, budget, style));
-            }
-        } else {
-            spans.push(Span::styled(name, style));
-        }
+        spans.extend(title_spans(&doc.title, name, &needle, budget, style));
     }
     let used = spans.iter().map(Span::width).sum::<usize>();
     spans.push(Span::raw(
         " ".repeat(width.saturating_sub(used + summary.width())),
     ));
-    spans.push(Span::styled(summary, theme::body(color)));
+    if find
+        && (matches!(doc.kind, Kind::Read { .. }) || doc.kind.failed())
+        && let Some(cells) = match_cells(&summary, &needle)
+    {
+        spans.extend(marked(summary, theme::body(color), 0, cells));
+    } else {
+        spans.push(Span::styled(summary, theme::body(color)));
+    }
     Line::from(spans)
 }
 
@@ -698,11 +740,16 @@ fn main_panel(
     } else {
         notice
     };
+    let palette = theme::palette();
+    let accent = if matches!(state.page.view, View::Read(_))
+        && state.current().is_some_and(|doc| doc.kind.failed())
+    {
+        palette.error
+    } else {
+        palette.path
+    };
     let mut lines = vec![
-        Line::styled(
-            excerpt(&meta, 0, width),
-            theme::label(theme::palette().path),
-        ),
+        Line::styled(excerpt(&meta, 0, width), theme::label(accent)),
         notice,
     ];
     if state.len() == 0 {
@@ -836,25 +883,34 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
         // Keep the selected match in the preview even when preceding lines wrap.
         let find = state.page.view == View::Find;
         let width = area.width.saturating_sub(4) as usize;
-        let mut lines = if find {
+        let mut lines = if find || matches!(doc.kind, Kind::Read { .. }) {
             let style = theme::label(p.path);
-            let title = if let Some(cells) =
-                match_cells(&doc.title, &state.page.filter.text.to_lowercase())
-            {
-                Line::from(snippet(&doc.title, cells, width, style))
+            let name = if matches!(doc.kind, Kind::Read { .. }) {
+                state.data.labels.heading(&doc.title, width)
+            } else if doc.kind.has_path() {
+                state.data.labels.label(&doc.title, width)
             } else {
-                Line::styled(
-                    if doc.kind.has_path() {
-                        state.data.labels.label(&doc.title, width)
-                    } else {
-                        path_suffix(&doc.title, width)
-                    },
+                path_suffix(&doc.title, width)
+            };
+            let title = if find {
+                Line::from(title_spans(
+                    &doc.title,
+                    name,
+                    &state.page.filter.text.to_lowercase(),
+                    width,
                     style,
-                )
+                ))
+            } else {
+                Line::styled(name, style)
+            };
+            let summary = if doc.kind.failed() {
+                theme::label(p.error)
+            } else {
+                theme::muted()
             };
             vec![
                 title,
-                Line::styled(excerpt(&doc.summary, 0, width), theme::muted()),
+                Line::styled(excerpt(&doc.summary, 0, width), summary),
                 Line::default(),
             ]
         } else {

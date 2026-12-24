@@ -846,6 +846,94 @@ fn successive_permission_prompts_return_to_the_review_and_original_pane() {
 }
 
 #[test]
+fn work_and_find_show_the_request_and_its_outcome_together() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let path = "crates/server/src/settings/authorization/permissions.rs";
+    for (offset, status) in [
+        (2, ToolStatus::Failed),
+        (7, ToolStatus::Failed),
+        (12, ToolStatus::Interrupted),
+        (17, ToolStatus::Failed),
+        (22, ToolStatus::Succeeded),
+    ] {
+        let mut tool = ToolActivity::new(
+            format!("read-{offset}"),
+            "read".into(),
+            serde_json::json!({"path":path,"offset":offset,"limit":3}).to_string(),
+            std::time::Instant::now(),
+        );
+        tool.status = status;
+        tool.result = Some(format!("Receipt for request {offset}"));
+        if offset == 17 {
+            let mut denied = ToolResult::legacy("No access".into(), ToolExecutionStatus::Failed);
+            denied.denied_request_id = Some(42);
+            tool.tool_result = Some(Box::new(denied));
+        }
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    app.reduce(Action::Open(Start::Work).into());
+    for width in [62, 112] {
+        let work = screen(&app, width, 20);
+        for pair in [
+            "L2–4  failed",
+            "L7–9  failed",
+            "L12–14  interrupted",
+            "L17–19  denied",
+        ] {
+            assert!(work.contains(pair), "{work}");
+        }
+        assert!(!work.contains("L22–24"), "{work}");
+        assert!(work.contains("crates/server/"), "{work}");
+    }
+    key(&mut app, KeyCode::Esc);
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "permissions.rs");
+    let list = screen(&app, 44, 18);
+    assert_eq!(list.matches("failed").count(), 2, "{list}");
+    assert!(
+        list.contains("interrupted") && list.contains("denied"),
+        "{list}"
+    );
+    assert!(list.contains("L22–24"), "{list}");
+    for (query, count) in [
+        ("interrupted", 1),
+        ("denied", 1),
+        ("fail", 0),
+        ("FAILED", 2),
+    ] {
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_filter(&mut app, query);
+        assert_eq!(inspection(&app).page.matches.len(), count, "{query}");
+    }
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    let result = screen(&app, 62, 18);
+    assert!(
+        result.contains("L7–9") && result.contains("Receipt for request 7"),
+        "{result}"
+    );
+}
+
+#[test]
+fn find_reveals_a_long_symbol_match_without_hiding_its_failure() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let mut tool = ToolActivity::new("id".into(), "read_symbol".into(),
+        serde_json::json!({"path":"src/account.rs", "query":"long_symbol_name_that_ends_in_权限检查"}).to_string(),
+        std::time::Instant::now());
+    tool.status = ToolStatus::Failed;
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "权限检查");
+    let list = screen(&app, 62, 18);
+    assert!(
+        list.lines().any(|row| row.contains("权限检查")
+            && row.contains("failed")
+            && row.contains("account.rs")),
+        "{list}"
+    );
+}
+
+#[test]
 fn find_shows_requested_ranges_and_does_not_renumber_source_lines() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     for (name, args, output) in [

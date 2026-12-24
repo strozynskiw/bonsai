@@ -3,7 +3,11 @@
 import { prepareSearch } from './view.js';
 
 const CHAT = '.user .body, .review-request .open-review, .assistant .md :is(p,li,h1,h2,h3,h4,h5,h6,pre,td,th), .edit-head .path, .edit-preview-row, .run-error-message';
-const TOOLS = '.tool .todos li, .tool > pre, .command-overflow pre, .tool:not(.background_task, .subagent, :has(> .command-line, > .todos)) > summary .subject';
+// Only local outcomes. Opening a background task or agent would request an inspection.
+const WITH_TOOLS = CHAT
+  + ', .tool:is(.failed,.skipped,.context-result) > summary .tool-state'
+  + ', .tool .todos li, .tool > pre, .command-overflow pre'
+  + ', .tool:not(.background_task, .subagent, :has(> .command-line, > .todos)) > summary .subject';
 const LIMIT = 5000;
 
 // Keep offsets in the original UTF-16 text for DOM ranges. Treat the query
@@ -58,8 +62,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     hits = matches;
     index = position;
     const hit = hits[index];
-    const capped = hits.length > LIMIT;
-    count.textContent = !field.value ? '' : capped ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
+    count.textContent = !field.value ? '' : hits.length > LIMIT ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
     prev.disabled = next.disabled = !hit;
     if (!hit) return scroll && pin(null);
     const { block } = hit;
@@ -71,8 +74,8 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     state.followTail = false;
     // Reserve the return row before centering the match.
     dom.jumpLatest.hidden = false;
-    for (let node = block.parentElement; node && node !== dom.transcript; node = node.parentElement) {
-      if (node.tagName === 'DETAILS') node.open = true;
+    for (let node = block.parentElement?.closest('details'); node; node = node.parentElement?.closest('details')) {
+      node.open = true;
     }
     block.scrollIntoView({ block: 'center', inline: 'nearest' });
     align();
@@ -101,8 +104,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     timer = null;
     const active = hits[index];
     if (field.value) prepareSearch(dom.transcript, tools.checked);
-    const selector = tools.checked ? CHAT + ', ' + TOOLS : CHAT;
-    const matches = findMatches(dom.transcript.querySelectorAll(selector), field.value);
+    const matches = findMatches(dom.transcript.querySelectorAll(tools.checked ? WITH_TOOLS : CHAT), field.value);
     const locate = target => target ? matches.findIndex(hit => hit.block === target.block && hit.start === target.start) : -1;
     // Appending output rebuilds the command card but keeps earlier offsets.
     const same = active?.block.isConnected === false && matches[index]?.start === active.start ? index : locate(active);

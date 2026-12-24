@@ -51,6 +51,7 @@ function $(id) {
 }
 const conversation = { scrollTop: 0, scrollHeight: 50000, clientHeight: 320, getBoundingClientRect: () => ({ top: 0 }) };
 const transcript = {
+  closest: () => null,
   isConnected: true,
   parentElement: conversation, getBoundingClientRect: () => ({ top: 0 }),
   querySelectorAll: selector => selector.includes('.user') ? blocks : [],
@@ -135,3 +136,18 @@ search.sync();
 assert.equal($('chat-find').hidden, true);
 assert.equal($('find-text').value, '');
 assert.equal($('find-tools').checked, false);
+
+// Outcome text is opt-in. The match can sit inside a nested disclosure.
+const group = {parentElement:transcript};
+const card = {parentElement:{closest: () => group}};
+const summary = {closest: () => card, parentElement:transcript, getBoundingClientRect: () => ({top:0})};
+const failed = {...blocks[0], parentElement:summary, textContent:'Failed', length:6};
+transcript.querySelectorAll = selector => selector.includes('.tool-state') ? [failed] : [];
+search.open();
+$('find-text').value = 'failed';
+$('find-text').dispatchEvent(new Event('input'));
+assert.equal($('find-count').textContent, 'No matches');
+$('find-tools').checked = true;
+$('find-tools').dispatchEvent(new Event('change'));
+assert.equal($('find-count').textContent, '1 of 1');
+assert.ok(card.open && group.open);
