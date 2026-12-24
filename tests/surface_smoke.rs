@@ -972,13 +972,18 @@ fn run_tui_smoke(home: &Path, project: &Path) -> Result<Vec<u8>> {
         let _ = status_tx.send(child.wait());
     });
 
-    if let Err(error) = wait_for_tui_frame(&output, Duration::from_secs(20)) {
+    if let Err(error) = wait_for_tui_text(&output, "bonsai", Duration::from_secs(20)) {
         let _ = killer.kill();
         return Err(error);
     }
     writer.write_all(b"\x1b")?;
     writer.flush()?;
-    std::thread::sleep(Duration::from_millis(250));
+    // Esc and "/" that arrive together read as Alt+/, so wait until Esc has
+    // closed the trust prompt and the welcome text shows.
+    if let Err(error) = wait_for_tui_text(&output, "quick start", Duration::from_secs(20)) {
+        let _ = killer.kill();
+        return Err(error);
+    }
     let _ = writer.write_all(b"/quit\r");
     let _ = writer.flush();
 
@@ -1007,7 +1012,7 @@ fn run_tui_smoke(home: &Path, project: &Path) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("PTY output lock was poisoned"))
 }
 
-fn wait_for_tui_frame(output: &Mutex<Vec<u8>>, timeout: Duration) -> Result<()> {
+fn wait_for_tui_text(output: &Mutex<Vec<u8>>, text: &str, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let rendered = output
@@ -1015,7 +1020,7 @@ fn wait_for_tui_frame(output: &Mutex<Vec<u8>>, timeout: Duration) -> Result<()> 
             .map_err(|_| anyhow::anyhow!("PTY output lock was poisoned"))?;
         if String::from_utf8_lossy(&rendered)
             .to_ascii_lowercase()
-            .contains("bonsai")
+            .contains(text)
         {
             return Ok(());
         }
@@ -1026,7 +1031,7 @@ fn wait_for_tui_frame(output: &Mutex<Vec<u8>>, timeout: Duration) -> Result<()> 
         .lock()
         .map_err(|_| anyhow::anyhow!("PTY output lock was poisoned"))?;
     bail!(
-        "TUI did not render within {timeout:?}; captured output: {:?}",
+        "TUI did not show {text:?} within {timeout:?}; captured output: {:?}",
         String::from_utf8_lossy(&captured)
     )
 }
