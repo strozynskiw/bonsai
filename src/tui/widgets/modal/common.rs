@@ -304,7 +304,11 @@ fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
         ManagerModal::McpServers { rows, cursor } => {
             ModalFootprint::Wide.area(area, Some(mcp_servers_rows(area, rows, *cursor)))
         }
-        ManagerModal::AgentBrowser { .. } => ModalFootprint::Form.area(area, None),
+        ManagerModal::AgentBrowser { rows, .. } => {
+            // Two rows each for the description and the key hints.
+            let rows = shell_modal_rows(0, saturating_u16(rows.len().max(1)), 4);
+            ModalFootprint::Form.area(area, Some(rows))
+        }
         ManagerModal::SkillManager { .. } => ModalFootprint::Wide.area(area, None),
         ManagerModal::ProviderDetail { .. } => ModalFootprint::Wide.area(area, None),
         ManagerModal::MemoryManager { .. } => ModalFootprint::Wide.area(area, None),

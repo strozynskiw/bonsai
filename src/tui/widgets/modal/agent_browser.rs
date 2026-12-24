@@ -20,38 +20,24 @@ pub(super) fn render_agent_browser(
         if rows.is_empty() {
             return modal_empty_body("No agent or subagent definitions are installed.");
         }
-        let name_width = column_width(rows, "", body_area.width.saturating_sub(23) as usize, |r| {
-            r.name.clone()
-        });
+        let columns = body_area.width.saturating_sub(2) as usize;
+        let name_width = column_width(rows, "", columns / 3, |row| row.name.clone());
+        let model_width = column_width(rows, "", columns / 3, |row| model_label(row).to_owned());
         let lines = rows
             .iter()
             .enumerate()
             .map(|(idx, row)| {
-                if body_area.width < 80 {
-                    let tag = if row.enabled {
-                        format!("{} · {}", row.origin.label(), row.definition_kind.label())
-                    } else {
-                        "disabled".to_owned()
-                    };
-                    return row_line(
-                        idx == cursor,
-                        pad_ascii(&row.name, name_width),
-                        Some(tag),
-                        row.enabled,
-                    );
-                }
-                let mut tag = format!("{} · {}", row.origin.label(), row.definition_kind.label());
-                if let Some(model) = &row.model {
-                    tag.push_str(" · ");
-                    tag.push_str(crate::tui::pickers::short_model_label(model));
-                }
-                if !row.enabled {
-                    tag.push_str(" · disabled");
-                }
+                let state = if row.enabled { "on " } else { "off" };
+                let details = format!(
+                    "{state}  {}  {} {}",
+                    pad_ascii(model_label(row), model_width),
+                    row.origin.label(),
+                    row.definition_kind.label()
+                );
                 row_line(
                     idx == cursor,
                     pad_ascii(&row.name, name_width),
-                    Some(tag),
+                    Some(details),
                     row.enabled,
                 )
             })
@@ -66,6 +52,12 @@ pub(super) fn render_agent_browser(
     });
 }
 
+fn model_label(row: &AgentBrowserRow) -> &str {
+    row.model
+        .as_deref()
+        .map_or("same as chat", crate::tui::pickers::short_model_label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,7 +66,7 @@ mod tests {
     #[test]
     fn browser_renders_selected_agent_and_actions() {
         let area = Rect::new(0, 0, 80, 12);
-        let rows = vec![AgentBrowserRow {
+        let row = AgentBrowserRow {
             name: "reviewer".to_string(),
             description: "Reviews the current diff".to_string(),
             origin: crate::tui::agent_composer::AgentOrigin::Project,
@@ -83,7 +75,16 @@ mod tests {
             enabled: true,
             model: None,
             source_path: None,
-        }];
+        };
+        let rows = vec![
+            row.clone(),
+            AgentBrowserRow {
+                name: "scout".to_string(),
+                enabled: false,
+                model: Some("openai/fast-model".to_string()),
+                ..row
+            },
+        ];
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
@@ -96,8 +97,8 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("> reviewer"));
-        assert!(text.contains("project · subagent"));
+        assert!(text.contains("> reviewer  on   same as chat  project subagent"));
+        assert!(text.contains("  scout     off  fast-model    project subagent"));
         assert!(text.contains("Reviews the current diff"));
         assert!(text.contains("Space/t enable/disable"));
     }
