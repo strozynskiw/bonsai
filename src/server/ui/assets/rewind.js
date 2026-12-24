@@ -20,7 +20,7 @@ export function rewindReason(code) {
     checkpoint_not_found: 'Checkpoint unavailable. Refresh checkpoints.',
     rewind_conflict: 'File conflict or missing history. Check files or rewind conversation only.',
     workspace_untrusted: 'Trust this workspace before restoring files or creating worktrees.',
-    recovery_required: 'Stop the server. Use local recovery to reconcile files and saved state before resuming.',
+    recovery_required: 'Stop the server and use local recovery before resuming.',
     interrupted_acceptance: 'Rewind unconfirmed. Stop the server and use local recovery before resuming.',
     request_conflict: 'Check local recovery before resuming.',
     slot_busy: 'Checkout busy. Try again later.',

@@ -42,7 +42,7 @@ async function measure() {
         click('.spawn button.primary');
         await visible('#conversation', 'conversation');
         await visible('.assistant', 'mockReply');
-        await visible('.completion', 'completion');
+        await visible('.composer:has(#stop[hidden])', 'finished');
         click('#settings-open');
         await visible('#settings-title', 'settings');
         click('.settings-back');

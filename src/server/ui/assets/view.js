@@ -1334,7 +1334,7 @@ export function promptFocus(list, fallback) {
 
 const DECISION_LABELS = {
   allow_once: 'Allow once',
-  allow_matching: 'Allow matching',
+  allow_matching: 'Allow in this session',
   allow_similar: 'Allow similar this session',
   allow_for_project: 'Always in this project',
   allow_for_session: 'For this session',
@@ -1345,7 +1345,7 @@ const DECISION_LABELS = {
 /** What the collapsed card says once the answer went through. */
 const DECISION_DONE = {
   allow_once: 'Allowed once',
-  allow_matching: 'Allowed matching',
+  allow_matching: 'Allowed in this session',
   allow_similar: 'Allowed similar commands this session',
   allow_for_project: 'Allowed in this project',
   allow_for_session: 'Allowed for this session',
@@ -1454,11 +1454,12 @@ export function renderPrompt(request, onAnswer, response = {}) {
     if (target) card.append(renderTarget(target));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
     const decisions = request.decisions ?? [];
-    // Keep lasting permissions separate from a one-off answer. Without
-    // Allow once, show the full advertised set and don't promote a rule.
+    // Session and project answers stay in reach. Only a lasting refusal, or an
+    // exact command next to its wider rule, waits under More options.
     const extra = el('details', 'permission-options');
     const choices = el('div', 'permission-choices');
     const hasOnce = decisions.includes('allow_once');
+    const similar = decisions.includes('allow_similar');
     const recommended = decisions.includes(request.recommended_decision)
       && ((request.recommended_decision === 'allow_matching' && request.scope === 'https_read')
         || (request.recommended_decision === 'allow_similar' && (request.scope === 'command_family'
@@ -1470,9 +1471,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
       const once = decision === 'allow_once';
       const style = decision === recommended ? 'primary' : decision.startsWith('deny') ? 'quiet' : '';
       let label = DECISION_LABELS[decision];
-      if (decision === 'allow_matching' && request.scope) {
-        label = request.scope === 'command_family' ? 'This exact command this session' : 'Allow in this session';
-      }
+      if (decision === 'allow_matching' && similar) label = 'This exact command this session';
       if (kind === 'sandbox' && request.similar_access) {
         if (decision === 'allow_similar') label = request.similar_access === 'network'
           ? 'Network for similar commands this session' : 'Run similar outside this session';
@@ -1480,7 +1479,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
         if (decision === 'allow_for_session') label = 'Run this exact command outside this session';
       }
       const choice = button(label ?? decision, style, () => answer({ kind, decision }));
-      if (hasOnce && !once && decision !== 'deny' && decision !== 'allow_similar' && request.scope !== 'https_read') choices.append(choice);
+      if (hasOnce && (decision === 'deny_for_project' || (similar && ['allow_matching', 'allow_for_session'].includes(decision)))) choices.append(choice);
       else actions.append(choice);
     }
     if (choices.childElementCount) {
@@ -1779,7 +1778,7 @@ export function sessionMeta(summary, live, now = Date.now()) {
   if (count) {
     const questions = live ? live.pending.filter(p => p.kind === 'question').length : summary.pending_questions ?? 0;
     const kind = !questions ? 'approval' : questions === count ? 'question' : 'request';
-    const text = count === 1 && kind === 'question' ? kind : `${count} ${kind}${count > 1 ? 's' : ''}`;
+    const text = count === 1 ? kind : `${count} ${kind}${count > 1 ? 's' : ''}`;
     return { dot: 'attention', tone: 'attention', text };
   }
   const running = live ? live.running : summary.working;

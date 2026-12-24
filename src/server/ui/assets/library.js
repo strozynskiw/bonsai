@@ -7,18 +7,18 @@ import { effortLabel } from './models.js';
 const WHY = {
   scope_denied: 'Open this page in the app or with the link from bonsai web.',
   unauthorized: 'Your connection expired. Reload the page.',
-  project_not_trusted: 'This project is not trusted, so nothing can be added to it. Use All projects instead.',
+  project_not_trusted: 'This project is not trusted. Use All projects instead.',
   library_name_taken: 'That name is already used. Choose another one.',
   library_not_saved: 'Could not save. Check that the settings folder can be written.',
   agent_not_found: 'This agent no longer exists.',
-  agent_not_editable: 'This agent is too long to edit here. Change its file instead.',
+  agent_not_editable: 'This agent is too long to edit here. Edit its file.',
   invalid_agent: 'Fill in the name, what it is for, and the instructions.',
-  unknown_model: 'That model is not available any more. Choose another one.',
+  unknown_model: 'That model is unavailable. Choose another one.',
   unknown_effort: 'That model does not have this effort. Choose the model again.',
   skill_disabled_globally: 'It is turned off for all projects. Turn it on in ~/.bonsai first.',
   server_not_switchable: 'It is turned off in its settings file.',
-  server_list_unreadable: 'The list of turned off servers cannot be read. Fix ~/.bonsai/mcp.disabled.',
-  config_not_editable: 'The settings file cannot be extended here. Add the server to it by hand.',
+  server_list_unreadable: 'Could not read ~/.bonsai/mcp.disabled. Fix that file first.',
+  config_not_editable: 'Add this server to the settings file by hand.',
 };
 
 export function libraryError(error) {

@@ -211,7 +211,7 @@ export function cardActivity(card) {
         failed: summary.completion_verification?.status === 'failed' ? 'Checks failed' : 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
         unverified: 'Verification not confirmed', budget_exhausted: 'Budget exhausted',
       })[summary.completion_status] ?? 'Run ended';
-      return summary.goal_state === 'complete' ? '✓ goal complete' : summary.completion_status === 'completed' ? 'Run finished' : '';
+      return summary.goal_state === 'complete' ? '✓ goal complete' : '';
   }
 }
 
@@ -865,7 +865,9 @@ export class MissionView {
     open.dataset.cardAction = 'open';
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
-    head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)), el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
+    head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)));
+    // The request itself follows below, so its kind needs no second label.
+    if (!detail || card.column !== 'needs' || summary.peer) head.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     if (detail) {
       open.textContent = 'Open chat';
       node.append(head);
@@ -892,7 +894,7 @@ export class MissionView {
     if (summary.worktree) body.append(el('p', 'card-worktree', landable(summary) ? 'Unmerged worktree · inspect changes' : 'In its own worktree'));
     else if (landedLabel(summary.landed)) body.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
-    if (activity) body.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
+    if (activity) body.append(el('p', 'card-activity mono', activity));
     const evidence = !card.queued && cardVerification(summary);
     if (evidence) {
       const badge = el('p', `card-verification ${evidence.tone}`, evidence.label);

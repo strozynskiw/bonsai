@@ -52,11 +52,11 @@ const request = {
 const answers = [];
 const card = renderPrompt(request, (prompt, value) => answers.push([prompt, value]));
 const actions = card.children.find(n => n.className === 'actions');
-assert.deepEqual(labels(actions.children.filter(n => n.tag === 'button')), ['Allow once', 'Deny']);
+assert.deepEqual(labels(actions.children.filter(n => n.tag === 'button')), ['Allow once', 'Allow in this session', 'Always in this project', 'Deny']);
 const [more] = card.all('details');
-assert.deepEqual(labels(more.all('button')), ['Allow matching', 'Always in this project', 'Never in this project']);
+assert.deepEqual(labels(more.all('button')), ['Never in this project']);
 assert.equal(answers.length, 0);
-await more.all('button')[2].click();
+await more.all('button')[0].click();
 assert.deepEqual(answers, [[request, { kind: 'permission', decision: 'deny_for_project' }]]);
 assert.ok(card.all('button').every(b => b.disabled));
 for (const decisions of [['allow_once', 'deny'], ['deny'], ['allow_for_project', 'deny']]) {
@@ -76,8 +76,8 @@ for (const decisions of [['allow_once', 'deny'], ['deny'], ['allow_for_project',
   const prompt = renderPrompt(variants, (req, value) => sent.push([req, value]));
   assert.ok(prompt.querySelector('.head').querySelector('.detail').textContent.includes(variants.family));
   const buttons = prompt.querySelector('.actions').children.filter(n => n.tag === 'button');
-  assert.deepEqual(labels(buttons), ['Allow once', 'Allow similar this session', 'Deny']);
-  assert.ok(labels(prompt.all('details')[0].all('button')).includes('This exact command this session'));
+  assert.deepEqual(labels(buttons), ['Allow once', 'Allow similar this session', 'Always in this project', 'Deny']);
+  assert.deepEqual(labels(prompt.all('details')[0].all('button')), ['This exact command this session', 'Never in this project']);
   await buttons[1].click();
   assert.deepEqual(sent, [[variants, { kind: 'permission', decision: 'allow_similar' }]]);
 }

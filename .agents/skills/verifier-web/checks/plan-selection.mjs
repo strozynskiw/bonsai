@@ -12,7 +12,7 @@ assert.equal(sourceSelection(1, target, 'x', 0, 2), null);
 assert.equal(sourceSelection(1, target, 'x'.repeat(4097), 0, 4097), null);
 assert.deepEqual(sourceSelection(2, target, 'A\r\n🦀', 2, 4), { revision:2,target,start:2,end:4,quote:'🦀' });
 assert.equal(selectionLabel({kind:'task',phase:1,index:2}), 'Phase 2 · Task 3');
-assert.match(selectionError('plan_changed'),/Select the current text/);
+assert.match(selectionError('plan_changed'),/Select the text again/);
 
 // Real renderer mapping, including repeated text inside hidden link URLs.
 class Node {

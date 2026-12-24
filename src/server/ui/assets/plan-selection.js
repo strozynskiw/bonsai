@@ -15,9 +15,8 @@ export function selectionLabel(target) {
 }
 
 export function selectionError(code) {
-  if (code === 'plan_changed') return 'The plan changed. Select the current text before sending this comment.';
-  if (code === 'invalid_plan_selection') return 'This selection no longer matches the plan. Select the text again.';
-  if (code === 'session_busy') return 'Wait for the planner to finish, then send this comment.';
+  if (code === 'plan_changed' || code === 'invalid_plan_selection') return 'The plan changed. Select the text again.';
+  if (code === 'session_busy') return 'Wait for the planner to finish.';
   if (code === 'scope_denied') return 'Commenting needs control access to this session.';
   return 'The comment was not accepted. Check the connection and try again.';
 }

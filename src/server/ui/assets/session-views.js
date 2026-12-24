@@ -158,8 +158,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
 
   const planView = new PlanView(dom.plan, {
     comment: async (id, comment) => {
-      if (state.session?.id !== id) throw new Error('selection_changed');
-      if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+      await liveSession(id);
       await state.api.commentPlan(id, comment);
       if (state.session?.id === id) state.session.mode = 'planning';
       schedule();
@@ -169,9 +168,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     start: (phase, id) => startPlan(phase, id),
     send: (text, id) => sendPlanner(text, id),
     toggle: async (request, id) => {
-      if (state.session?.id !== id) throw new Error('selection_changed');
-      if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
-      const s = state.session;
+      const s = await liveSession(id);
       if (s) await state.api.setPlanTask(s.id, request);
     },
     close: () => closePlan(),
@@ -197,15 +194,20 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     dom.message.focus();
   }
 
+  /** The open session once it accepts work, if the user stayed on it. */
+  async function liveSession(id) {
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    if (!(await ensureLive())) throw new Error('read_only');
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    return state.session;
+  }
+
   /**
    * Switch the open session between the coding and plan agents.
    * @param {'coding'|'planning'} mode
    */
   async function setMode(mode, id = state.session?.id) {
-    if (state.session?.id !== id) throw new Error('selection_changed');
-    if (!(await ensureLive())) throw new Error('read_only');
-    if (state.session?.id !== id) throw new Error('selection_changed');
-    const s = state.session;
+    const s = await liveSession(id);
     if (!s) return;
     if (s.mode !== mode) {
       await state.api.setMode(s.id, mode);
@@ -229,10 +231,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
    * @param {number|null} phase
    */
   async function startPlan(phase, id = state.session?.id) {
-    if (state.session?.id !== id) throw new Error('selection_changed');
-    if (!(await ensureLive())) throw new Error('read_only');
-    if (state.session?.id !== id) throw new Error('selection_changed');
-    const s = state.session;
+    const s = await liveSession(id);
     if (!s) return;
     const generation = state.selectGeneration;
     await state.api.startPlan(s.id, phase);
@@ -312,8 +311,8 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   async function saveCurrentPlan(id, revision) {
-    if (state.session?.id !== id || state.readOnly) throw new Error('selection_changed');
-    if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+    if (state.readOnly) throw new Error('read_only');
+    await liveSession(id);
     const saved = await state.api.savePlan(id, revision);
     refreshSavedPlans();
     return saved;

@@ -53,7 +53,7 @@ assert.equal(sidebar.rows.get(5), row, 'typing does not redraw the sidebar');
 search('Draft');
 assert.deepEqual(visible(), [5,9,10]);
 for (const id of visible()) assert.equal(sidebar.rows.get(id).children.at(-1).children[0].textContent, 'Draft');
-assert.equal(sidebar.rows.get(9).children.at(-1).textContent, '1 approval');
+assert.equal(sidebar.rows.get(9).children.at(-1).textContent, 'approval');
 assert.equal(sidebar.rows.get(10).children.at(-1).textContent, 'held');
 render();
 assert.deepEqual(visible(), [], 'sending or clearing removes draft matches');

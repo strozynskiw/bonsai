@@ -232,10 +232,9 @@ export class SessionSidebar {
     const { activityList, activityCount, projects } = this.dom;
     if (!activityList) return;
     const groups = activityRows(this.sessions, this.peers ?? [], queued, this.current, this.live, !activityList.hidden);
-    const waiting = groups.get('Needs you').length;
     const running = groups.get('Running').length;
-    activityCount.textContent = waiting ? waiting + ' waiting' : running ? running + ' running' : '';
-    activityCount.classList.toggle('attention', !!waiting);
+    // Inbox, one line up, counts the agents that wait.
+    activityCount.textContent = running ? running + ' running' : '';
     if (activityList.hidden) return;
     const focused = activityList.contains(document.activeElement) && document.activeElement.dataset.chat;
     const nodes = [];

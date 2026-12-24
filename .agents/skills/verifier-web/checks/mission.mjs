@@ -213,7 +213,7 @@ assert.equal(isHeld({state:'held'}),true);
   assert.equal(evidence({ status: 'failed', total: 2, passed: 1 }).label, 'Verification failed');
   assert.equal(evidence({ status: 'blocked' }).label, 'Verification blocked');
   assert.equal(evidence({ status: 'incomplete', total: 2, passed: 0 }).label, 'Checks not finished');
-  assert.equal(cardActivity({ summary: finished, column: 'done' }), 'Run finished');
+  assert.equal(cardActivity({ summary: finished, column: 'done' }), '');
   assert.equal(cardActivity({ summary: { ...finished, goal_state: 'complete' }, column: 'done' }), '✓ goal complete');
   assert.equal(cardActivity({ summary: { completion_status: 'failed' }, column: 'paused' }), 'Run failed');
   assert.equal(cardActivity({ summary: { completion_status: 'failed', completion_verification: { status: 'failed' } }, column: 'paused' }), 'Checks failed');

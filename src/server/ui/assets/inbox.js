@@ -217,7 +217,7 @@ export class InboxView {
 
   /** @param {Entry[]} entries @param {{text: string, retry: boolean, busy: boolean}} status @param {number} [now] */
   render(entries, status, now = Date.now()) {
-    this.count.textContent = entries.length ? `${entries.length} pending` : '';
+    this.count.textContent = String(entries.length || '');
     this.statusText.textContent = status.text;
     this.status.hidden = !status.text;
     this.retry.hidden = !status.retry;

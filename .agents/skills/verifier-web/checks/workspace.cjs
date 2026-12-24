@@ -36,10 +36,10 @@ async function checkProjects(page) {
   const picker = page.getByRole('button', {name:'Switch project · orchard-client-management-frontend · Work'});
   await picker.waitFor();
   assert.equal(await page.locator('#project-choices button').count(), 0, 'only local sessions are mounted by default');
-  assert.match(await page.innerText('#activity-count'), /1 waiting/);
+  assert.match(await page.innerText('#inbox-count'), /1/);
   await page.click('#inbox-open');
   const inbox = page.locator('#unified-inbox');
-  assert.match(await inbox.innerText(), /1 approval.*orchard-client-management-frontend · Archive/s);
+  assert.match(await inbox.innerText(), /approval.*orchard-client-management-frontend · Archive/s);
   await inbox.getByText('Respond').click();
   assert.deepEqual(await page.evaluate(() => window.switches.pop()), {type:'switch', label:'project-1', destination:{inbox:2}});
   await page.click('#palette-open');

@@ -13,7 +13,7 @@ assert.equal(sessionTitle({ id: 7, title: '' }), 'Session 7');
 assert.equal(sessionTitle({ id: 8, forked_from: 7, title: '' }), 'Fork 8 · from 7');
 assert.equal(sessionTitle({ id: 8, forked_from: 7, title: 'Alternative' }), 'Alternative');
 assert.equal(sessionTitle({ id: 7, title: ' fix-auth ' }), 'fix-auth');
-assert.deepEqual(sessionMeta({ id: 1 }, { pending: [{ kind: 'permission' }], running: true, goal: null }, now), { dot: 'attention', tone: 'attention', text: '1 approval' });
+assert.deepEqual(sessionMeta({ id: 1 }, { pending: [{ kind: 'permission' }], running: true, goal: null }, now), { dot: 'attention', tone: 'attention', text: 'approval' });
 assert.equal(sessionMeta({ id: 1 }, { pending: [{ kind: 'question' }], running: true }, now).text, 'question');
 assert.deepEqual(sessionMeta({ id: 1, working: true, run_started_at_ms: now - 180_000 }, null, now), { dot: 'running', tone: '', text: '3m' });
 assert.equal(sessionMeta({ id: 1, goal_state: 'paused', updated_at_ms: now }, null, now).text, 'paused');
