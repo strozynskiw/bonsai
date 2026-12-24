@@ -6,7 +6,7 @@ import { button as actionButton, el } from './dom.js';
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
 /** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, blocked: string|null}} FinishPreview */
 /** @typedef {{commit: string, branch: string, files: number}} Receipt */
-/** @typedef {{number: number, url: string, title: string, state: string, draft: boolean, checks: {passed: number, failed: number, pending: number, failures: string[]}}} PullRequest */
+/** @typedef {{number: number, url: string, title: string, state: string, draft: boolean, checks: {passed: number, failed: number, pending: number, cancelled: number, failures: string[]}}} PullRequest */
 /** @typedef {{revision: string, branch: string, remote: string, url: string, repository: string, base: string, commits: string[], commit_count: number, pull_request: PullRequest|null, title: string, body: string, blocked: string|null}} Destination */
 /**
  * What the user decided, kept while the list underneath refreshes. A file
@@ -73,10 +73,11 @@ const REASONS = {
 };
 
 /** A pull request in a few words. @param {PullRequest} pr */
-export function pullRequestText({ number, state, draft, checks: { passed, failed, pending } }) {
+export function pullRequestText({ number, state, draft, checks: { passed, failed, pending, cancelled } }) {
   const status = state !== 'open' ? state
     : failed ? `${failed} check${failed === 1 ? '' : 's'} failed`
     : pending ? 'checks running'
+    : cancelled ? `${cancelled} check${cancelled === 1 ? '' : 's'} cancelled`
     : passed ? 'checks passed' : draft ? 'draft' : 'open';
   return `PR #${number} · ${status}`;
 }

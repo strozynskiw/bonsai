@@ -1789,6 +1789,7 @@ mod contract_tests {
             passed: 2,
             failed: 1,
             pending: 0,
+            cancelled: 0,
             failures: vec!["lint".into()],
         };
         let mut preview = serde_json::to_value(crate::finish::PublishPreview {

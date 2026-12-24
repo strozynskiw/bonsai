@@ -185,10 +185,13 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
 
 // Pull request status: what matters most first, read again only while checks run.
 {
-  const pr = (checks, more) => ({ number: 7, url: 'u', title: 't', state: 'open', draft: true, checks: { passed: 0, failed: 0, pending: 0, failures: [], ...checks }, ...more });
+  const pr = (checks, more) => ({ number: 7, url: 'u', title: 't', state: 'open', draft: true, checks: { passed: 0, failed: 0, pending: 0, cancelled: 0, failures: [], ...checks }, ...more });
   assert.equal(pullRequestText(pr({ passed: 3, failed: 1, pending: 1 })), 'PR #7 · 1 check failed');
   assert.equal(pullRequestText(pr({ passed: 3, pending: 1 })), 'PR #7 · checks running');
   assert.equal(pullRequestText(pr({ passed: 3 })), 'PR #7 · checks passed');
+  assert.equal(pullRequestText(pr({ passed: 3, cancelled: 1 })), 'PR #7 · 1 check cancelled');
+  assert.equal(pullRequestText(pr({ pending: 1, cancelled: 2 })), 'PR #7 · checks running');
+  assert.equal(pullRequestText(pr({ failed: 1, cancelled: 2 })), 'PR #7 · 1 check failed');
   assert.equal(pullRequestText(pr({})), 'PR #7 · draft');
   assert.equal(pullRequestText(pr({ failed: 1 }, { state: 'merged' })), 'PR #7 · merged');
 

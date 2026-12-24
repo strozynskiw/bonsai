@@ -290,6 +290,9 @@ fn checks_text(checks: &crate::finish::Checks) -> String {
     if checks.pending > 0 {
         parts.push(format!("{} running", checks.pending));
     }
+    if checks.cancelled > 0 {
+        parts.push(format!("{} cancelled", checks.cancelled));
+    }
     if checks.passed > 0 {
         parts.push(format!("{} passed", checks.passed));
     }
@@ -307,4 +310,21 @@ pub(super) fn render_finish(f: &mut Frame, area: Rect, app: &AppState, form: &Fi
     };
     let layout = finish_layout(form, decision_inner_width(area));
     render_decision_popup(f, area, app, title, layout);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checks_text;
+    use crate::finish::Checks;
+
+    #[test]
+    fn cancelled_checks_are_not_called_failed() {
+        assert_eq!(checks_text(&Checks::default()), "none yet");
+        let checks = Checks {
+            passed: 2,
+            cancelled: 3,
+            ..Checks::default()
+        };
+        assert_eq!(checks_text(&checks), "3 cancelled, 2 passed");
+    }
 }

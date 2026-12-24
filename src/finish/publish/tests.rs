@@ -289,6 +289,7 @@ async fn status_counts_check_runs_and_commit_statuses() {
             {"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},
             {"name":"docs","status":"COMPLETED","conclusion":"SKIPPED"},
             {"name":"lint","status":"COMPLETED","conclusion":"FAILURE"},
+            {"name":"bench","status":"COMPLETED","conclusion":"CANCELLED"},
             {"name":"test","status":"IN_PROGRESS","conclusion":""},
             {"context":"deploy","state":"PENDING"},
             {"context":"coverage","state":"ERROR"}]}"#,
@@ -306,6 +307,7 @@ async fn status_counts_check_runs_and_commit_statuses() {
             passed: 2,
             failed: 2,
             pending: 2,
+            cancelled: 1,
             failures: vec!["lint".into(), "coverage".into()],
         }
     );

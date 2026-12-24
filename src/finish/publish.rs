@@ -30,6 +30,8 @@ pub(crate) struct Checks {
     pub passed: usize,
     pub failed: usize,
     pub pending: usize,
+    /// Stopped before they had a result.
+    pub cancelled: usize,
     /// Names of the failed checks.
     pub failures: Vec<String>,
 }
@@ -180,6 +182,7 @@ impl From<PullRequestView> for PullRequest {
                 _ if waiting => checks.pending += 1,
                 None | Some("PENDING" | "EXPECTED") => checks.pending += 1,
                 Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => checks.passed += 1,
+                Some("CANCELLED") => checks.cancelled += 1,
                 Some(_) => {
                     checks.failed += 1;
                     checks.failures.extend(check.name.or(check.context));
