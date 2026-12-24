@@ -165,7 +165,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     entry.dataset.key = p.label + ':' + agent.id;
     entry.title = title + ' · ' + p.name + ' · #' + agent.id + (p.saved ? ' · Saved history' : '');
     if (state) entry.append(node('span', agent.working && !agent.pending_interactions ? 'dot running' : 'dot attention'));
-    entry.append(node('span', 'title', title));
+    entry.append(node('span', 'title', mode === 'search' ? '#' + agent.id + ' · ' + title : title));
     if (state) entry.append(node('span', 'meta-field' + (agent.pending_interactions ? ' attention' : ''), state));
     item.append(entry);
     return item;
@@ -320,12 +320,13 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     const query = filter.value.trim().toLowerCase();
     const focused = document.activeElement?.dataset?.key;
     const groups = mode === 'projects' ? projectChoices(query) : [];
+    const byId = /^#\d+$/.test(query);
     const peers = !switcher || (mode === 'search' && (query || scope !== 'all')) ? projects : [];
     for (const p of peers) {
       if (p.current) continue;
       const all = (p.agents ?? []).filter(a => (scope === 'all' || (!p.saved && !p.loading)) && matchesScope(a, scope));
-      const matches = !query || p.name.toLowerCase().includes(query);
-      const agents = matches ? all : all.filter(a =>
+      const matches = !query || (!byId && p.name.toLowerCase().includes(query));
+      const agents = matches ? all : all.filter(a => byId ? '#' + a.id === query :
         [a.title || 'Session ' + a.id, a.model, '#' + a.id].some(t => t?.toLowerCase().includes(query)));
       if (!matches && !agents.length) continue;
       if (scope !== 'all' && !agents.length) continue;
@@ -428,7 +429,30 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     draw();
     if (mode === 'projects') tree.parentElement.scrollTop = 0;
   });
+  // Local and remote sessions are rendered by different owners. Traverse
+  // their visible search results together, leaving project actions to Tab.
+  if (switcher) panel.addEventListener('keydown', e => {
+    if (mode !== 'search' || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const input = e.target === filter;
+    if (!input && !e.target.matches('.session')) return;
+    if (e.key === 'Escape' && filter.value) {
+      e.preventDefault();
+      filter.value = '';
+      filter.focus();
+      // Both owners must discard their matches, even from a focused row.
+      filter.dispatchEvent(new Event('input'));
+      return;
+    }
+    if (tree.hidden || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    const rows = [...panel.querySelectorAll('.project .session:enabled')].filter(row => !row.closest('[hidden]'));
+    const index = rows.indexOf(e.target);
+    if (!input && index < 0) return;
+    e.preventDefault();
+    const next = e.key === 'ArrowDown' ? rows[index + 1] : input ? rows.at(-1) : rows[index - 1] ?? filter;
+    next?.focus();
+  }, true);
   filter.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.shiftKey) return;
     if (e.key === 'Escape') { requestAnimationFrame(draw); return; }
     if (mode === 'projects') {
       if (!e.isComposing && !e.repeat && ['ArrowDown', 'Enter'].includes(e.key)) {
@@ -450,7 +474,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     else match.focus();
   });
   tree.addEventListener('keydown', e => {
-    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       const header = e.target.closest('.project')?.querySelector('.project-name');
       if (!header) return;

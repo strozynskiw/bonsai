@@ -48,7 +48,12 @@ async function checkProjects(page) {
   const activity = page.locator('#activity-list');
   assert.equal(await activity.locator('.session').count(), 5);
   assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Orchard · Archive/s);
-  await activity.locator('.session').first().click();
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:2');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:1');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
   await picker.click();
   const tree = page.locator('.project-list');
   const position = await tree.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
@@ -72,6 +77,11 @@ async function checkProjects(page) {
   await page.fill('#palette-input', 'switch archive');
   await page.press('#palette-input', 'Enter');
   await page.click('#search-open');
+  await page.fill('#filter', '#2');
+  assert.deepEqual(await page.locator('#project-choices .session').evaluateAll(rows => rows.map(row => row.dataset.key)), ['project-1:2']);
+  await page.press('#filter', 'ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'filter');
   await page.fill('#filter','orchard · archive');
   const peer = page.locator('[data-key="project-1"]');
   await peer.press('ArrowLeft');
@@ -353,6 +363,24 @@ async function check() {
     await visible('.assistant');
     await count(1);
     await page.fill('#message', 'Preserve this draft');
+    if (desktop) {
+      // Session 1 exists both here and in the other projects. Arrow keys
+      // browse chats only. Tab still reaches the project controls.
+      const current = () => page.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.dataset.id);
+      await click('#search-open');
+      await page.fill('#filter', '#1');
+      await key('ArrowDown');
+      assert.equal(await current(), '1');
+      await key('ArrowDown');
+      assert.equal(await current(), 'project-1:1');
+      await key('ArrowUp');
+      assert.equal(await current(), '1');
+      await key('Escape');
+      assert.equal(await page.inputValue('#filter'), '');
+      assert.equal(await page.locator('#project-choices .session').count(), 0);
+      await key('Escape');
+      assert.equal(await page.inputValue('#message'), 'Preserve this draft');
+    }
     await page.focus('#sidebar-more');
     await key('ArrowDown');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'saved-plans');
@@ -471,6 +499,21 @@ async function check() {
     await count(1);
     await page.setViewportSize({width: 390, height: 844});
     await click('#sessions-open');
+    await click('#search-open');
+    await page.fill('#filter', 'Second task');
+    await click('#drawer-close');
+    await click('#sessions-open');
+    await visible('#filter:focus');
+    assert.equal(await page.inputValue('#filter'), 'Second task');
+    await click('#sidebar-back');
+    await click('#activity-open');
+    await click('#drawer-close');
+    await click('#sessions-open');
+    await visible('#sidebar-back:focus');
+    await key('ArrowDown');
+    await visible('#activity-list .session:focus');
+    await key('Escape');
+    await visible('#activity-open:focus');
     await openHistory('All project history');
     assert.match(await page.innerText('#confirm-text'), /1 session\b/);
     await click('#confirm-ok');

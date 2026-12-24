@@ -122,11 +122,12 @@ After an interruption, check the recap in chat and select **Resume** to
 continue with existing changes.
 
 Use the magnifying glass to search across projects by name, chat title,
-model or session number. **Needs you** and **Running** narrow the results
-to live work. **All** includes saved history. Use the arrow keys to
-browse results and Enter to open one. Press **Esc** to clear a query or
-return to chats. The command palette (**⌘K** or **Ctrl+K**) also switches
-projects.
+model or session number. Type `#2` to find session 2 in each project.
+**Needs you** and **Running** narrow the results to live work. **All**
+includes saved history. Press ↑ or ↓ to move between matching chats
+across projects, then Enter to open one. Use Tab to reach project actions.
+Press **Esc** to clear a query or return to chats. The command palette
+(**⌘K** or **Ctrl+K**) also switches projects.
 
 Open **⋯** at the bottom of the sidebar for **Saved plans** and
 **Manage history**. You can also use **⋯** beside a folder in the switcher

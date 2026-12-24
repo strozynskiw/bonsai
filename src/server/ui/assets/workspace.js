@@ -29,7 +29,7 @@ export function createWorkspace({ state, dom, $ }) {
     shell: dom.shell, layout: $('focus-mode'),
     dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
     panels: { sessions: $('session-panel'), context: $('context-panel') },
-    buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.searchOpen,
+    buttons: { sessions: $('sessions-open'), context: $('context-open') }, entry: () => sidebar.entry(),
   });
   // Theme setup can schedule an immediate attention update when a restored
   // project starts hidden, before the first animation frame. The update reads

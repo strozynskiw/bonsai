@@ -399,7 +399,6 @@ option { background: var(--surface); color: var(--text); }
 .sidebar .choice [aria-pressed=true] { color: var(--accent); background: transparent; }
 .choice { margin-bottom: 4px; }
 .choice:has([aria-current=true]) { background: var(--surface-active); }
-.session[aria-current=true] { font-weight: 550; }
 #divider { display: none; }
 @media (min-width: 1101px) {
   .shell > .sidebar #divider { display: block; position: absolute; inset: 0 0 0 auto; width: 7px; z-index: 1; cursor: col-resize; touch-action: none; }
@@ -438,9 +437,11 @@ option { background: var(--surface); color: var(--text); }
 .sidebar :is(.all-sessions,.session,.session-scopes button,.project-row):hover { background: var(--surface); }
 .sidebar :is(.icon-button:hover,[aria-current=page],[aria-pressed=true]),
 .session[aria-current="true"] { background: var(--surface-active); color: var(--text); }
+.session[aria-current=true] { font-weight: 550; }
 .session .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#sidebar-back:not([hidden]) ~ .project-list .session-list .title { margin-block: 4px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .session .meta-field { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; font-size: var(--type-meta); color: var(--meta); white-space: nowrap; }
-.session .meta-field.attention { color: var(--attention); white-space: nowrap; }
+.session .meta-field.attention { color: var(--attention); }
 .session .draft { display: block; text-align: right; color: var(--accent); font-weight: 500; }
 .show-older { padding: 4px 10px; }
 .show-older:hover { color: var(--text); }
@@ -910,7 +911,7 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 #run-details .edit-primary > summary { min-height: 44px; }
 #run-details .edit-card > .open-review { min-height: 44px; }
 #run-details .report-list li { flex-wrap: wrap; }
-.side-drawer .session { height: auto; min-height: 44px; padding-top: 8px; padding-bottom: 8px; }
+.side-drawer .session { padding-block: 8px; }
 .side-drawer button, .side-drawer .all-sessions { min-height: 44px; min-width: 44px; }
 @media (pointer: fine) {
   .side-drawer .ctx-row, .side-drawer .ctx-actions .button, .side-drawer .ctx-list .link-button { min-height: 34px; }

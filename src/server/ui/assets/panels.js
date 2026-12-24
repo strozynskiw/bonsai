@@ -40,8 +40,8 @@ export function wireDivider(shell, handle) {
 }
 
 export class ResponsivePanels {
-  constructor({ dialog, title, host, close, panels, buttons, filter, shell, layout }) {
-    Object.assign(this, { dialog, title, host, panels, buttons, filter, shell, layout });
+  constructor({ dialog, title, host, close, panels, buttons, entry, shell, layout }) {
+    Object.assign(this, { dialog, title, host, panels, buttons, entry, shell, layout });
     this.media = {
       sessions: window.matchMedia('(max-width: 760px)'),
     };
@@ -115,7 +115,7 @@ export class ResponsivePanels {
 
   focus() {
     if (!this.active) return;
-    (this.active.name === 'sessions' ? this.filter : this.title).focus({ preventScroll: true });
+    (this.active.name === 'sessions' ? this.entry() : this.title).focus({ preventScroll: true });
   }
 
   close({ restoreFocus = true } = {}) {
