@@ -363,7 +363,8 @@ struct LiveCommandOutput {
     head_chars: usize,
     tail: VecDeque<char>,
     total_chars: usize,
-    last_emit: Option<std::time::Instant>,
+    last_emit: Option<tokio::time::Instant>,
+    pending: bool,
     head_limit: usize,
     tail_limit: usize,
 }
@@ -380,6 +381,7 @@ impl LiveCommandOutput {
             tail: VecDeque::new(),
             total_chars: 0,
             last_emit: None,
+            pending: false,
             head_limit,
             tail_limit,
         }
@@ -401,13 +403,14 @@ impl LiveCommandOutput {
                 self.tail.push_back(ch);
             }
         }
+        self.pending = true;
         if self.should_emit() {
             self.emit();
         }
     }
 
     fn flush(&mut self) {
-        if self.total_chars > 0 {
+        if self.pending {
             self.emit();
         }
     }
@@ -431,7 +434,8 @@ impl LiveCommandOutput {
         output.extend(self.tail.iter());
         crate::redact::redact_in_place(&mut output);
         self.sink.tool_output(&self.tool_call_id, &output);
-        self.last_emit = Some(std::time::Instant::now());
+        self.pending = false;
+        self.last_emit = Some(tokio::time::Instant::now());
     }
 }
 
@@ -505,6 +509,13 @@ impl OutputAccumulators {
             live_output.push(text);
         }
         Ok(())
+    }
+
+    /// Wake only for an unpublished burst. A quiet process may have printed
+    /// its last progress message well before it exits or writes again.
+    pub(super) fn live_deadline(&self) -> Option<tokio::time::Instant> {
+        let live = self.live_output.as_ref().filter(|live| live.pending)?;
+        Some(live.last_emit? + LIVE_OUTPUT_EMIT_INTERVAL)
     }
 
     pub(super) fn flush_live(&mut self) {

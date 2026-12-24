@@ -3036,6 +3036,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quiet_command_flushes_a_throttled_burst_without_waiting_for_exit() {
+        let fixture = TestFixture::new();
+        let tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+        let sink = Arc::new(CaptureToolOutputSink::default());
+        let shared_sink: crate::output::SharedSink = sink.clone();
+        let handle = tokio::spawn(async move {
+            tool.execute_with_context(
+                json!({
+                    // More than one pipe read, then no further bytes until exit.
+                    "command": "printf '%10000sready to continue\\n' x; while [ ! -f release-output ]; do sleep 0.05; done",
+                    "timeout": 6
+                }),
+                ToolExecutionContext::new("burst".to_owned(), shared_sink),
+            ).await
+        });
+        let received = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !sink
+                .outputs()
+                .iter()
+                .any(|(_, text)| text.contains("ready to continue"))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        std::fs::write(fixture.project_root.join("release-output"), "").unwrap();
+        handle.await.unwrap().unwrap();
+        assert!(received.is_ok(), "the last burst must arrive before exit");
+        let outputs = sink.outputs();
+        assert_eq!(
+            outputs
+                .iter()
+                .filter(|(_, s)| s.contains("ready to continue"))
+                .count(),
+            1,
+            "EOF must not emit an unchanged preview again"
+        );
+    }
+
+    #[tokio::test]
     async fn truncated_live_output_keeps_recent_tail() {
         let fixture = TestFixture::new();
         let tool = BashTool::new(
