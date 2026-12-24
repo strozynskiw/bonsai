@@ -255,7 +255,7 @@ export class FinishPanel {
     this.actions.rerender();
     try {
       const { created } = await this.actions.publish(id, publishRequest(push.to, push.title));
-      push.done = created ? 'Pushed. A draft pull request is open.' : 'Pushed to the open pull request.';
+      push.done = created ? 'Pushed and opened a draft pull request.' : 'Pushed to the pull request.';
       push.busy = '';
       this.actions.pullRequests?.refresh(id);
     } catch (e) {

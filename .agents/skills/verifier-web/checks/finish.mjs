@@ -167,7 +167,7 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   press('finish:push');
   await settle();
   assert.equal(sent[1].revision, 'p2', 'a moved destination is shown again before anything is sent');
-  assert.match(render().text(), /draft pull request is open/);
+  assert.match(render().text(), /opened a draft pull request/);
   assert.equal(render().field('finish:push'), undefined);
 
   destinations.push({ ...to, blocked: 'main is the default branch.' });
