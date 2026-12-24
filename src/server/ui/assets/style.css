@@ -78,7 +78,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .label { margin: 0 0 8px; font-size: var(--type-meta); font-weight: 400; color: var(--meta); display: flex; justify-content: space-between; }
 .spacer { flex: 1; }
 .run-summary { display: none; color: var(--meta); font: var(--type-meta)/1.5 var(--mono); }
-.glyph { width: 18px; height: 18px; display: block; flex: none; }
+.glyph { width: 18px; height: 18px; display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .settings-open { color: var(--meta); text-decoration: none; font-size: var(--type-meta); padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; }
 .settings-open:hover, .settings-open[aria-current="page"] { color: var(--text); border-color: var(--border); }
 
