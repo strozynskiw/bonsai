@@ -492,8 +492,11 @@ option { background: var(--surface); color: var(--text); }
 .chat-dock { position: relative; flex: none; min-width: 0; }
 .jump-latest { display: block; margin: 4px auto; max-width: 100%; min-height: 36px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); color: var(--accent); font-size: var(--type-small); cursor: pointer; }
 .jump-latest:hover { background: var(--surface-active); border-color: currentColor; }
-@media (max-height: 460px) {
-  #chat-find:not([hidden]) ~ .chat-dock .jump-latest { display: none; }
+/* Let short screens show several lines around a match. Keep the draft
+   and Stop accessible, and restore all actions on composer focus. */
+@media (max-height: 600px) {
+  #chat-find:not([hidden]) ~ .composer:not(:focus-within) .composer-actions:has(#stop[hidden]),
+  #chat-find:not([hidden]) ~ .chat-dock :is(.status-line:empty, .jump-latest) { display: none; }
 }
 .transcript { --type-meta: .8125rem; --type-body: 1rem; padding: 34px var(--inset) 24px; display: flex; flex-direction: column; gap: 26px; overflow-wrap: anywhere; }
 .transcript:has(> .empty) { min-height: 100%; }

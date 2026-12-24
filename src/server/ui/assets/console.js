@@ -1208,18 +1208,27 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   let previousTop = Infinity;
   let pinned = null;
 
-  function pin(anchor, y = anchor?.getBoundingClientRect().top) {
-    pinned = anchor?.isConnected ? { session: state.session, top: box.scrollTop, anchor, y } : null;
+  function pin(anchor, align, y = anchor?.getBoundingClientRect().top) {
+    pinned = anchor?.isConnected ? {
+      session: state.session, top: box.scrollTop, anchor,
+      align: align || (() => { box.scrollTop += anchor.getBoundingClientRect().top - y; }),
+    } : null;
+  }
+
+  // A shorter transcript can clamp scrollTop before ResizeObserver runs.
+  function releaseOnScroll() {
+    if (pinned && box.scrollTop !== Math.min(pinned.top, box.scrollHeight - box.clientHeight)) pinned = null;
   }
 
   // Browsers replace estimated row heights as off-screen messages come into
   // view. Follow those changes only until the reader scrolls elsewhere.
   const layout = new ResizeObserver(() => {
+    releaseOnScroll();
     if (pinned && (state.session !== pinned.session || state.followTail || !box.clientHeight ||
-        !pinned.anchor.isConnected || box.scrollTop !== pinned.top)) pinned = null;
+        !pinned.anchor.isConnected)) pinned = null;
     if (state.followTail && box.clientHeight) box.scrollTop = box.scrollHeight;
     else if (pinned) {
-      box.scrollTop += pinned.anchor.getBoundingClientRect().top - pinned.y;
+      pinned.align();
       pinned.top = box.scrollTop;
     }
   });
@@ -1230,7 +1239,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
   function trackReadingPosition(event) {
     if (!box.clientHeight) return;
-    if (pinned && box.scrollTop !== pinned.top) pinned = null;
+    releaseOnScroll();
     // Finding a match at either edge must not silently page or follow a stream.
     if (state.finding && !state.followTail) {
       previousTop = box.scrollTop;
@@ -1285,6 +1294,9 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
   // Keep the first visible turn in place as focus mode changes line wrapping.
   function reflow(anchor) {
+    // When toggling focus, let the observer follow the actual match instead
+    // of replacing it with the top edge of the first visible turn.
+    if (!anchor && state.finding && pinned) return renderWorkspace();
     if (!anchor && !state.followTail && box.clientHeight) {
       const edge = box.getBoundingClientRect().top;
       anchor = Array.from(dom.transcript.children).find(row => row.getBoundingClientRect().bottom > edge);
@@ -1294,7 +1306,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     renderWorkspace();
     if (state.followTail || !box.clientHeight) return;
     box.scrollTop += anchor?.isConnected ? anchor.getBoundingClientRect().top - y : box.scrollHeight - height;
-    pin(anchor, y);
+    pin(anchor, null, y);
   }
 
   // Returning from Review can unhide a transcript at a different width.

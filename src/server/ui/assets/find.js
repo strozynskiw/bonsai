@@ -61,7 +61,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     const capped = hits.length > LIMIT;
     count.textContent = !field.value ? '' : capped ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
     prev.disabled = next.disabled = !hit;
-    if (!hit) return;
+    if (!hit) return scroll && pin(null);
     const { block } = hit;
     const range = matchRange(hit);
     if (range && globalThis.CSS?.highlights && globalThis.Highlight) {
@@ -75,23 +75,21 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
       if (node.tagName === 'DETAILS') node.open = true;
     }
     block.scrollIntoView({ block: 'center', inline: 'nearest' });
-    // A code block or log can be much taller than the viewport.
-    if (range) {
+    // A match can move within a long log as its lines wrap.
+    function align() {
       for (let node = block; node; node = node.parentElement) {
         const area = node.getBoundingClientRect();
         const rect = range.getBoundingClientRect();
-        if (node === dom.conversation) {
-          if (rect.height) node.scrollTop += rect.top - area.top - (node.clientHeight - rect.height) / 2;
-          break;
-        }
-        if (node.scrollHeight > node.clientHeight && (rect.top < area.top || rect.bottom > area.bottom))
-          node.scrollTop += rect.top - area.top - node.clientHeight / 2;
-        if (node.scrollWidth > node.clientWidth && (rect.left < area.left || rect.right > area.right))
+        if (!rect.height) return;
+        if (node === dom.conversation || rect.top < area.top || rect.bottom > area.bottom)
+          node.scrollTop += rect.top - area.top - (node.clientHeight - rect.height) / 2;
+        if (node === dom.conversation) break;
+        if (rect.left < area.left || rect.right > area.right)
           node.scrollLeft += rect.left - area.left - node.clientWidth / 2;
       }
     }
-    // Earlier replies can replace their estimated heights after this frame.
-    pin(block);
+    if (range) align();
+    pin(block, range && align);
     schedule();
   }
 
