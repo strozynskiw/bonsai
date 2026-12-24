@@ -168,8 +168,13 @@ fn detail_area_prompt(item: &DetailModal, area: Rect) -> Rect {
 fn detail_area(item: &DetailModal, area: Rect) -> Rect {
     match item {
         DetailModal::Inspect(_) => area,
-        DetailModal::ToolDetail { .. }
-        | DetailModal::BlockDetail { .. }
+        // The tool reader fills the workspace. A one-column sliver of
+        // transcript on either side used to look like a second frame.
+        DetailModal::ToolDetail { .. } => area.inner(Margin {
+            horizontal: 0,
+            vertical: u16::from(area.height >= 16),
+        }),
+        DetailModal::BlockDetail { .. }
         | DetailModal::PlanFindingDetail { .. }
         | DetailModal::DiffPreview { .. }
         | DetailModal::Context(_)
@@ -340,6 +345,17 @@ fn model_picker_rows(area: Rect, entries: &[ModelOption]) -> u16 {
         .saturating_add(super::model::model_picker_footer_rows(body, inner_width).0);
     let (_, percent_y) = ModalFootprint::Wide.percents();
     rows.min(percentage_rows(area.height, percent_y))
+}
+
+/// Resolve live follow and reflow before clamping. Other dialogs only need
+/// their content-specific upper bound.
+pub(crate) fn modal_scroll_position(app: &AppState, area: Rect) -> Option<u16> {
+    let kind = app.modal.as_ref()?;
+    if let ModalKind::Detail(DetailModal::ToolDetail { tool_id }) = kind {
+        let activity = app.tool_activity(tool_id)?;
+        return Some(tool_detail_scroll(modal_area(area, kind), activity, app));
+    }
+    max_modal_scroll(app, area).map(|limit| app.modal_ui.modal_scroll.min(limit))
 }
 
 pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
@@ -793,8 +809,56 @@ pub(super) fn scroll_text_area(body_area: Rect, lines: &[Line<'static>]) -> Rect
     }
 }
 
-/// Visual rows `lines` take when soft-wrapped at `width`, as
-/// [`prewrap_body`] wraps them.
+/// Map the first visible character to its new visual row. Keep the end
+/// pinned if the reader had reached it. The two viewports must describe
+/// the same logical lines, even when a scrollbar appears or disappears.
+pub(super) fn reflow_scroll(
+    lines: &[Line<'static>],
+    previous: Rect,
+    next: Rect,
+    scroll: u16,
+    max: u16,
+) -> u16 {
+    if scroll == 0 || max == 0 || previous.is_empty() || next.is_empty() {
+        return scroll.min(max);
+    }
+    let old = scroll_text_area(previous, lines);
+    let new = scroll_text_area(next, lines);
+    let from = usize::from(old.width);
+    let to = usize::from(new.width);
+    let end = selectable_rows(lines, from).saturating_sub(usize::from(old.height));
+    if usize::from(scroll) >= end {
+        return max;
+    }
+    if from == to {
+        return scroll.min(max);
+    }
+    let bytes = |row: &Line<'_>| row.spans.iter().map(|s| s.content.len()).sum::<usize>();
+    let mut remaining = usize::from(scroll);
+    let mut target = 0;
+    for line in lines {
+        let rows = wrap_selectable(line, from);
+        if remaining < rows.len() {
+            // Soft breaks preserve the original bytes, including spaces.
+            // Compare whole wrapped rows so no grapheme can be split.
+            let mut offset: usize = rows[..remaining].iter().map(bytes).sum();
+            for row in wrap_selectable(line, to) {
+                let len = bytes(&row);
+                if offset < len || len == 0 {
+                    break;
+                }
+                offset -= len;
+                target += 1;
+            }
+            return target.min(usize::from(max)) as u16;
+        }
+        remaining -= rows.len();
+        target += wrap_selectable(line, to).len();
+    }
+    max
+}
+
+/// Number of rows after soft wrapping.
 fn selectable_rows(lines: &[Line<'static>], width: usize) -> usize {
     lines
         .iter()
@@ -1633,6 +1697,32 @@ mod tests {
             .collect();
         assert_eq!(rows, vec!["  key context", "lifecycle"]);
         assert!(wrapped[1].spans.iter().all(|span| span.style == bold));
+    }
+
+    #[test]
+    fn reflow_keeps_the_first_visible_grapheme_and_end_of_output() {
+        let lines = vec![
+            Line::from("a"),
+            Line::default(),
+            Line::from("界界界界界界界界界界界界"),
+            Line::from("four"),
+            Line::from("five"),
+            Line::from("six"),
+            Line::from("end"),
+        ];
+        // Reserve one column for the scrollbar at all three widths.
+        let wide = Rect::new(0, 0, 25, 3);
+        let small = Rect::new(0, 0, 9, 3);
+        let tiny = Rect::new(0, 0, 5, 3);
+        let resize =
+            |from, to, top| reflow_scroll(&lines, from, to, top, detail_max_scroll(to, &lines));
+        assert_eq!(resize(wide, small, 3), 5); // "four"
+        assert_eq!(resize(small, wide, 5), 3);
+        assert_eq!(resize(small, tiny, 3), 4); // the fifth wide character
+        assert_eq!(resize(tiny, small, 4), 3);
+        assert_eq!(resize(wide, small, 4), 6); // pinned to "end"
+        assert_eq!(resize(wide, small, 1), 1); // blank row
+        assert_eq!(resize(wide, Rect::new(0, 0, 50, 20), 3), 0);
     }
 
     #[test]

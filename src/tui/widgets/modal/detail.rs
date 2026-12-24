@@ -871,12 +871,38 @@ fn terminal_frame(
         .then(|| theme::frame(" Terminal ", false))
 }
 
-pub(super) fn max_tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppState) -> u16 {
+fn tool_body(area: Rect, activity: &ToolActivity, app: &AppState) -> (Rect, Vec<Line<'static>>) {
     let (header, body_lines) = tool_page(app, activity, area.width.saturating_sub(6) as usize);
     let footer_lines = vec![tool_detail_footer(activity)];
     let body = split_scrollable_modal_lines(area, &header, &footer_lines).body;
     let inner = terminal_frame(app, activity, body).map_or(body, |frame| frame.inner(body));
-    detail_max_scroll(inner, &body_lines)
+    (inner, body_lines)
+}
+
+pub(super) fn max_tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppState) -> u16 {
+    let (inner, lines) = tool_body(area, activity, app);
+    detail_max_scroll(inner, &lines)
+}
+
+pub(super) fn tool_detail_scroll(area: Rect, activity: &ToolActivity, app: &AppState) -> u16 {
+    let (inner, lines) = tool_body(area, activity, app);
+    let max = detail_max_scroll(inner, &lines);
+    let ui = &app.modal_ui;
+    if activity.name == "bash"
+        && activity.status == ToolStatus::Running
+        && ui.tool_tab == ToolTab::Results
+        && !ui.tool_paused
+        && ui.modal_selection.is_none()
+    {
+        return max;
+    }
+    if let Some(previous) = ui.modal_body_rect.get()
+        && previous != inner
+        && *ui.modal_body_lines.borrow() == lines
+    {
+        return reflow_scroll(&lines, previous, inner, ui.modal_scroll, max);
+    }
+    ui.modal_scroll.min(max)
 }
 
 pub(super) fn tool_argument_lines(activity: &ToolActivity) -> Vec<Line<'static>> {

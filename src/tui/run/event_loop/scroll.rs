@@ -28,19 +28,8 @@ pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
 
     resolve_question_scroll(app, area);
     reconcile_model_picker_offsets(app, area);
-    if let Some(max_scroll) = crate::tui::widgets::modal::max_modal_scroll(app, area) {
-        let follow = app.modal_ui.tool_tab == crate::tui::event::ToolTab::Results
-            && !app.modal_ui.tool_paused
-            && app.modal_ui.modal_selection.is_none()
-            && matches!(&app.modal, Some(crate::tui::event::ModalKind::Detail(
-                crate::tui::event::DetailModal::ToolDetail {tool_id}))
-                if app.tool_activity(tool_id).is_some_and(|a| a.name == "bash"
-                    && a.status == crate::tui::app::ToolStatus::Running));
-        app.modal_ui.modal_scroll = if follow {
-            max_scroll
-        } else {
-            app.modal_ui.modal_scroll.min(max_scroll)
-        };
+    if let Some(scroll) = crate::tui::widgets::modal::modal_scroll_position(app, area) {
+        app.modal_ui.modal_scroll = scroll;
     }
     resolve_context_scroll(app, area);
     if regions.show_input {

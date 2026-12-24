@@ -28,6 +28,21 @@ pub fn draw(f: &mut Frame, app: &AppState) {
 
     let regions = layout::for_app(area, app);
     draw_header(f, regions.header, app, regions.show_input);
+    // Tool details occupy the workspace between the two status rows.
+    // Avoid painting a covered transcript or exposing a draft underneath.
+    if matches!(
+        app.modal,
+        Some(crate::tui::event::ModalKind::Detail(
+            crate::tui::event::DetailModal::ToolDetail { .. }
+        ))
+    ) {
+        if regions.show_input {
+            let footer = widgets::input::meta_line(app, regions.input_footer.width as usize);
+            f.render_widget(Paragraph::new(footer), regions.input_footer);
+        }
+        widgets::modal::render(f, area, app);
+        return;
+    }
     if !regions.main.is_empty() {
         widgets::transcript::render(f, regions.main, app);
         widgets::transcript::render_jump_to_bottom(f, regions.main, app);
