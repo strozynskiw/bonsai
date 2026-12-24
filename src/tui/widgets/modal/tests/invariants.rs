@@ -203,14 +203,14 @@ fn every_popup_keeps_the_shell_contract_at_four_sizes() {
 #[test]
 fn measured_popups_fit_the_height_they_asked_for() {
     let _guard = crate::tui::theme::TEST_LOCK.blocking_lock();
-    // 160x60 is far larger than any content-sized popup: when the height comes from
-    // the renderer's own builders there is nothing left to scroll. Reading surfaces
-    // report no clamp by design, so they are skipped rather than counted as a fit.
+    // The command and shortcut boards are fixed-width reading surfaces.
+    // Their rosters may need to scroll even on a large terminal.
     let area = Rect::new(0, 0, 160, 60);
     for kind in fixture_kinds() {
-        // The command board keeps the fixed wide footprint and scrolls a roster
-        // that outgrows even this viewport; it measures nothing for itself.
-        if matches!(kind, ModalKind::Detail(DetailModal::CommandHelp)) {
+        if matches!(
+            kind,
+            ModalKind::Detail(DetailModal::CommandHelp | DetailModal::Help)
+        ) {
             continue;
         }
         let app = app_with_modal(kind.clone());
@@ -291,6 +291,7 @@ fn hint_key_events(token: &str) -> Vec<ratatui::crossterm::event::KeyEvent> {
             "Down" | "↓" => KeyCode::Down,
             "Left" | "←" => KeyCode::Left,
             "Right" | "→" => KeyCode::Right,
+            "F7" => KeyCode::F(7),
             "Esc" => KeyCode::Esc,
             "Enter" => KeyCode::Enter,
             "Tab" => KeyCode::Tab,

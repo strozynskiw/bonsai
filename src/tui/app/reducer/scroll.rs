@@ -40,20 +40,35 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
         ScrollAction::ScrollBottom => {
             app.scroll.transcript_autoscroll = true;
         }
+        ScrollAction::MoveSidebarLink { down } => {
+            crate::tui::widgets::sidebar::step_link(app, down)
+        }
+        ScrollAction::FollowSidebar => {
+            if app.plan_run.plan_execution.is_some() {
+                app.plan_run.todo_phase_view = None;
+            }
+            app.scroll.sidebar_nav.clear();
+            app.scroll.sidebar_follow = true;
+        }
         ScrollAction::ScrollSidebar(delta) => {
+            app.scroll.sidebar_nav.clear();
+            app.scroll.sidebar_follow = false;
             app.scroll.sidebar_scroll = clamped_scroll(app.scroll.sidebar_scroll, delta);
         }
         ScrollAction::SetSidebarScroll(scroll) => {
+            app.scroll.sidebar_nav.clear();
+            app.scroll.sidebar_follow = false;
             app.scroll.sidebar_scroll = scroll;
         }
         ScrollAction::MoveTodoPhase(delta) => {
+            app.scroll.sidebar_nav.clear();
             let total = app.plan.phases.len();
             if total > 1 {
                 let current = app.resolved_todo_phase().unwrap_or(0);
                 app.plan_run.todo_phase_view = Some(move_index(current, delta, total - 1));
                 // Land on the newly viewed phase's in-progress item (resolved in
                 // `clamp_scrolls` once the sidebar size is known).
-                app.scroll.scroll_todo_in_progress_into_view = true;
+                app.scroll.sidebar_follow = true;
             }
         }
         ScrollAction::ScrollPlan(delta) => {
@@ -65,6 +80,15 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
         ScrollAction::ScrollModal(delta) => {
             app.modal_ui.modal_scroll = clamped_scroll(app.modal_ui.modal_scroll, delta);
             if delta != 0 {
+                if let Some(find) = &mut app.modal_ui.tool_find {
+                    find.manual_scroll = true;
+                }
+                if app.modal_ui.tool_tab == crate::tui::event::ToolTab::Results {
+                    app.modal_ui.tool_paused = delta != i16::MAX;
+                    if !app.modal_ui.tool_paused {
+                        app.modal_ui.paused_output = None;
+                    }
+                }
                 app.modal_ui.modal_selection = None;
                 if let Some(view) = app.inspector_mut() {
                     view.state.manual_scroll = true;
@@ -112,10 +136,11 @@ mod tests {
     fn move_todo_phase_parks_clamps_and_requests_scroll() {
         let mut app = app_with_phases(3);
         app.focus = Focus::Todo;
+        app.scroll.sidebar_follow = false;
 
         app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, Some(1));
-        assert!(app.scroll.scroll_todo_in_progress_into_view);
+        assert!(app.scroll.sidebar_follow);
 
         // Jump to last, then no wrap past the end.
         app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(i16::MAX)));
@@ -133,8 +158,9 @@ mod tests {
     #[test]
     fn move_todo_phase_inert_for_flat_plan() {
         let mut app = AppState::new("codex", "model".to_string(), "ws".to_string(), None);
+        app.scroll.sidebar_follow = false;
         app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, None);
-        assert!(!app.scroll.scroll_todo_in_progress_into_view);
+        assert!(!app.scroll.sidebar_follow);
     }
 }

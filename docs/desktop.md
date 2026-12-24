@@ -83,12 +83,15 @@ visible. Choose **Show older** to see more. **New chat** opens the composer
 in the current project. Choose a model, set approvals and send the first
 message to start the agent.
 
-Click the project name at the top to find another folder. Each row shows
-the folder path and whether agents there are running or waiting for you.
+Click the project name at the top to find another folder by name or path.
+From the filter, **↓** focuses the first available project and **↑** the last.
+Press **Enter** to open a project or **Esc** to clear the filter.
+When folders share a name, the second line shows the shortest parent path
+that distinguishes them. Hover over the row to see the full path.
+
 Select the star to pin a project at the top of the switcher across restarts.
 Drag pinned projects, or press **Alt+↑** and **Alt+↓**, to put them in your
-own order. Pins are stored by folder path. When two folders have the same name, the labels include the
-shortest parent path that distinguishes them. Choose **+** beside any
+own order. Pins are stored by folder path. Choose **+** beside any
 folder to start a new chat there, or **Add folder** to open a new project.
 Switching preserves drafts while the project stays open.
 
@@ -103,11 +106,15 @@ by outcome. Answer a question or approve a command on its card. For a
 request in another project, **Respond** switches to that project's inbox
 and focuses the agent. Only the owning project reads the prompt and sends
 the decision. Saved projects contribute recorded outcomes only.
-**Summary** shows the last reply, files, checks, caveats and next task when
-recorded. **Review** opens changes. **Ask to fix** drafts a request for failed
-checks without sending it. **Retry** and **Resume** recheck the run before
-continuing. A new run gets its own review status. **Mark reviewed** moves a
-result to **Reviewed** and **Restore** returns it to the active list.
+**Summary** shows recorded errors and caveats first, followed by the reply,
+files, checks and next task. For a failed run with an execution error, expand
+**Summary** to find **Reconnect** and **Switch model**. When checks fail,
+**Ask to fix** drafts a request without sending it. **Review** opens changes.
+**Retry** and **Resume** recheck the run before continuing. A new run gets
+its own review status. **Mark reviewed** moves a result to **Reviewed** and
+**Restore** returns it to the active list.
+Use **J** and **K** to move between rows, **Enter** to open the focused chat
+and **A** to focus the first action.
 The desktop remembers up to 1,000 reviewed results across launches.
 The browser saves this preference locally for the same origin.
 
@@ -122,17 +129,26 @@ After an interruption, check the recap in chat and select **Resume** to
 continue with existing changes.
 
 Use the magnifying glass to search across projects by name, chat title,
-model or session number. **Needs you** and **Running** narrow the results
-to live work. **All** includes saved history. Use the arrow keys to
-browse results and Enter to open one. Press **Esc** to clear a query or
-return to chats. The command palette (**⌘K** or **Ctrl+K**) also switches
-projects.
+model or session number. Type `#2` to find session 2 in each project.
+**Needs you** and **Running** narrow the results to live work. **All**
+includes saved history. Press ↑ or ↓ to move between matching chats
+across projects, then Enter to open one. Use Tab to reach project actions.
+Press **Esc** to clear a query or return to chats. The command palette
+(**⌘K** or **Ctrl+K**) also switches projects.
 
 Open **⋯** at the bottom of the sidebar for **Saved plans** and
 **Manage history**. You can also use **⋯** beside a folder in the switcher
 to manage its history. Choose a session or **All project history** and
 check the folder and session count before confirming. Deletion permanently
 removes the selected history and keeps project files, settings and saved plans.
+
+### Terminal output
+
+Open a **Terminal** card in chat or in **Run details → Activity** to see
+the command and its latest output. Expand the earlier lines to read the
+retained log. The card stays open as new output arrives. If Bonsai saved
+a longer log to disk, the card shows the saved path and the recorded
+ending when available. It never opens that file automatically.
 
 ### Approvals and context
 

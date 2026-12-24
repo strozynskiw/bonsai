@@ -10,7 +10,9 @@ const { chromium } = require(process.env.BONSAI_PLAYWRIGHT_MODULE || 'playwright
 function desktopFixture() {
   const projects = Array.from({length: 20}, (_, i) => ({
     label: 'project-' + i,
-    name: ['Orchard · Work', 'Orchard · Archive'][i] || 'Folder ' + i,
+    name: ['orchard-client-management-frontend · Work', 'orchard-client-management-frontend · Archive'][i] || 'Folder ' + i,
+    path: i < 2 ? '~/projects/' + (i ? 'Archive' : 'Work') + '/orchard-client-management-frontend' : undefined,
+    loading: i === 18,
     current: i === 0,
     saved: i > 1,
     agents: Array.from({length: i === 1 ? 100 : 1}, (_, id) => ({
@@ -31,13 +33,13 @@ function desktopFixture() {
 }
 
 async function checkProjects(page) {
-  const picker = page.getByRole('button', {name:'Switch project · Orchard · Work'});
+  const picker = page.getByRole('button', {name:'Switch project · orchard-client-management-frontend · Work'});
   await picker.waitFor();
   assert.equal(await page.locator('#project-choices button').count(), 0, 'only local sessions are mounted by default');
   assert.match(await page.innerText('#activity-count'), /1 waiting/);
   await page.click('#inbox-open');
   const inbox = page.locator('#unified-inbox');
-  assert.match(await inbox.innerText(), /1 approval.*Orchard · Archive/s);
+  assert.match(await inbox.innerText(), /1 approval.*orchard-client-management-frontend · Archive/s);
   await inbox.getByText('Respond').click();
   assert.deepEqual(await page.evaluate(() => window.switches.pop()), {type:'switch', label:'project-1', destination:{inbox:2}});
   await page.click('#palette-open');
@@ -47,32 +49,82 @@ async function checkProjects(page) {
   await page.click('#activity-open');
   const activity = page.locator('#activity-list');
   assert.equal(await activity.locator('.session').count(), 5);
-  assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Orchard · Archive/s);
-  await activity.locator('.session').first().click();
+  assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Archive › orchard-client-management-frontend/s);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:2');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:1');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
   await picker.click();
   const tree = page.locator('.project-list');
+  const focus = () => page.evaluate(() => document.activeElement.dataset.key || document.activeElement.id);
+  const filter = page.locator('#filter');
+  assert.equal(await picker.locator('.where').innerText(), 'Work');
+  assert.match(await filter.getAttribute('title'), /folder name or path/);
+  await filter.fill('~/projects/');
+  await filter.press('ArrowUp');
+  assert.equal(await focus(), 'project-1');
+  const folder = page.locator('.choice .session[data-key="project-1"]');
+  assert.equal(await folder.locator('.where').innerText(), 'Archive');
+  assert.equal(await folder.locator('.where').evaluate(n => n.scrollWidth <= n.clientWidth), true);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focus(), 'project-1', 'down stops at the last project');
+  await page.keyboard.press('Escape');
+  assert.equal(await focus(), 'filter');
+  assert.equal(await filter.inputValue(), '');
+  await filter.press('ArrowUp');
+  assert.equal(await focus(), 'project-19');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focus(), 'project-17', 'skip the project still opening');
+  await filter.fill('no matching folder');
+  await filter.press('Enter');
+  assert.equal(await focus(), 'filter');
+  await filter.press('Escape');
+  await filter.press('ArrowDown');
+  assert.equal(await focus(), 'project-0');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focus(), 'filter');
+  const star = page.locator('[data-key="project-19:pin"]');
+  await filter.press('ArrowUp');
+  await page.keyboard.press('Tab');
+  assert.equal(await focus(), 'project-19:pin');
+  for (const pressed of [true, false]) {
+    await page.keyboard.press('Enter');
+    await page.locator(`[data-key="project-19:pin"][aria-pressed=${pressed}]`).waitFor({state:'attached'});
+    assert.equal(await focus(), 'project-19:pin', 'keyboard focus follows the pin after reordering');
+    assert.ok(await star.evaluate(n => {
+      const port = n.closest('.project-list').getBoundingClientRect(), rect = n.getBoundingClientRect();
+      return rect.top >= port.top && rect.bottom <= port.bottom;
+    }), 'the moved pin stays in view');
+  }
   const position = await tree.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
   assert.ok(position > 0);
   const search = await page.locator('#filter').boundingBox();
   assert.ok(search.y + search.height <= (await tree.boundingBox()).y);
-  const pin = page.locator('[data-key="project-19:pin"]');
   // The row shows its actions under the pointer.
   const point = () => page.locator('.choice .session[data-key="project-19"]').hover();
   await point();
-  await pin.click();
+  await star.click();
   // It moves up to the other pins, away from the pointer.
   await page.locator('[data-key="project-19:pin"][aria-pressed=true]').waitFor({state:'attached'});
   assert.equal(await page.locator('.choice .session').first().getAttribute('data-key'),'project-19');
+  assert.ok(await tree.evaluate(node => node.scrollTop > 0), 'pointer pinning does not jump to the top');
   await page.click('#sidebar-back');
   await picker.click();
-  assert.equal(await pin.getAttribute('aria-pressed'),'true');
+  assert.equal(await star.getAttribute('aria-pressed'),'true');
   await page.fill('#filter', 'folder 19');
   await page.press('#filter', 'Enter');
   await page.click('#palette-open');
   await page.fill('#palette-input', 'switch archive');
   await page.press('#palette-input', 'Enter');
   await page.click('#search-open');
-  await page.fill('#filter','orchard · archive');
+  await page.fill('#filter', '#2');
+  assert.deepEqual(await page.locator('#project-choices .session').evaluateAll(rows => rows.map(row => row.dataset.key)), ['project-1:2']);
+  await page.press('#filter', 'ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'filter');
+  await page.fill('#filter','orchard-client-management-frontend · archive');
   const peer = page.locator('[data-key="project-1"]');
   await peer.press('ArrowLeft');
   assert.equal(await peer.getAttribute('aria-expanded'), 'false');
@@ -134,6 +186,21 @@ async function checkSupervision(page) {
   await action('Restore').click();
   await key('Escape');
 
+  // Answering in chat should leave an active search ready for its next match.
+  await send('ask format');
+  const choice = page.locator('#pending .option').first();
+  await choice.waitFor();
+  await page.click('#find-open');
+  await page.fill('#find-text', 'ask format');
+  await page.waitForFunction(() => document.querySelector('#find-count').textContent === '2 of 2');
+  await page.waitForTimeout(500); // Let the request card settle before answering.
+  await choice.click();
+  await page.waitForSelector('#find-text:focus');
+  await key('Enter');
+  assert.equal(await page.innerText('#find-count'), '1 of 2');
+  await key('Escape');
+  await page.waitForSelector('#stop', {state:'hidden'});
+
   await send('progress showcase');
   await page.waitForSelector('#stop:visible');
   await page.click('#inbox-open');
@@ -182,9 +249,31 @@ async function checkSupervision(page) {
   assert.equal(messages, before);
   assert.equal(await page.inputValue('#message'), 'Unsent draft');
 
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width:320, height:800});
+  await page.focus('#chat-menu-open');
+  await key('Enter');
+  const menu = page.locator('#chat-menu-list');
+  await menu.waitFor();
+  await key('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.format), 'json');
+  await key('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'fork-open');
+  const bounds = await menu.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, 'Session actions fit on a narrow phone');
+  await key('Escape');
+  await menu.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-menu-open');
+  await page.setViewportSize(desktop);
+
   await page.click('#inbox-open');
+  await action('Retry').waitFor();
+  assert.equal(await action('Reconnect').count(), 0);
+  assert.equal(await action('Switch model').count(), 0);
   await action('Summary').click();
   await inbox.getByText('recovery-proof.txt', {exact:true}).waitFor();
+  await action('Reconnect').waitFor();
+  await action('Switch model').waitFor();
   await page.setViewportSize({width:390, height:844});
   assert.ok(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth));
   await action('Retry').click();
@@ -197,6 +286,33 @@ async function checkSupervision(page) {
   await inbox.getByText(/No completed tool call was replayed/).waitFor();
   assert.equal(recoveries, 2);
   assert.equal(await page.inputValue('#message'), 'Unsent draft');
+
+  // A text-only mock cannot satisfy these requests. Neither is a connection
+  // error. Reviewing one result must not arm Retry on the next one.
+  await key('Escape');
+  await page.setViewportSize(desktop);
+  for (const file of ['one.md', 'two.md']) {
+    await page.click('#new-session');
+    await page.fill('#spawn-text', 'Update the reference guide in ' + file);
+    await page.press('#spawn-text', 'Enter');
+    await page.locator('#resume-turn').waitFor();
+  }
+  await page.click('#inbox-open');
+  await action('Issues 2').click();
+  const issues = inbox.locator('.inbox-result');
+  const first = issues.first();
+  await first.getByRole('button', {name:'Summary'}).click();
+  const notes = first.locator('.result-notes');
+  await notes.getByText('Bonsai could not confirm the requested workspace change.').waitFor();
+  assert.equal(await notes.getByText(/^Update the reference guide/).count(), 0);
+  assert.equal(await action('Reconnect').count(), 0);
+  assert.equal(await action('Switch model').count(), 0);
+  await first.getByRole('button', {name:'Mark reviewed'}).press('Enter');
+  await inbox.locator('.inbox-result:focus').waitFor();
+  await key('Enter');
+  await inbox.waitFor({state:'hidden'});
+  await page.locator('#resume-turn').waitFor();
+  assert.equal(recoveries, 2, 'opening the next issue must not retry it');
 }
 
 async function check() {
@@ -321,6 +437,38 @@ async function check() {
     await visible('.assistant');
     await count(1);
     await page.fill('#message', 'Preserve this draft');
+    if (desktop) {
+      // Session 1 exists both here and in the other projects. Arrow keys
+      // browse chats only. Tab still reaches the project controls.
+      const current = () => page.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.dataset.id);
+      await click('#search-open');
+      await page.fill('#filter', '#1');
+      assert.equal(await page.locator('#project-name .where').innerText(), 'Work');
+      assert.equal(await page.locator('[data-key="project-1"] .where').innerText(), 'Archive');
+      assert.equal(await page.locator('.project-list').evaluate(n => n.scrollWidth <= n.clientWidth), true,
+        'the current project and peer headings fit without horizontal scrolling');
+      await key('ArrowDown');
+      assert.equal(await current(), '1');
+      await key('ArrowDown');
+      assert.equal(await current(), 'project-1:1');
+      await key('ArrowUp');
+      assert.equal(await current(), '1');
+      await key('Escape');
+      assert.equal(await page.inputValue('#filter'), '');
+      assert.equal(await page.locator('#project-choices .session').count(), 0);
+      await key('Escape');
+      assert.equal(await page.inputValue('#message'), 'Preserve this draft');
+    }
+    await page.focus('#sidebar-more');
+    await key('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'saved-plans');
+    await key('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'manage-history');
+    await key('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'sidebar-more');
+    await click('#sidebar-more');
+    await page.focus('#message');
+    assert.ok(await page.locator('#sidebar-options').isHidden());
     await click('#sidebar-more');
     await click('#saved-plans');
     await visible('#plan-library');
@@ -429,6 +577,21 @@ async function check() {
     await count(1);
     await page.setViewportSize({width: 390, height: 844});
     await click('#sessions-open');
+    await click('#search-open');
+    await page.fill('#filter', 'Second task');
+    await click('#drawer-close');
+    await click('#sessions-open');
+    await visible('#filter:focus');
+    assert.equal(await page.inputValue('#filter'), 'Second task');
+    await click('#sidebar-back');
+    await click('#activity-open');
+    await click('#drawer-close');
+    await click('#sessions-open');
+    await visible('#sidebar-back:focus');
+    await key('ArrowDown');
+    await visible('#activity-list .session:focus');
+    await key('Escape');
+    await visible('#activity-open:focus');
     await openHistory('All project history');
     assert.match(await page.innerText('#confirm-text'), /1 session\b/);
     await click('#confirm-ok');

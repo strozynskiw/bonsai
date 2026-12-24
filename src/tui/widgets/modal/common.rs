@@ -139,7 +139,7 @@ pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
         ModalKind::Detail(item) => detail_area(item, area),
         ModalKind::Wizard(item) => wizard_area(item, area),
         ModalKind::Picker(item) => picker_area(item, area),
-        ModalKind::Confirm(item) => confirm_area(item, area),
+        ModalKind::Confirm(item) => Confirmation::new(item).area(area),
         ModalKind::Manager(item) => manager_area(item, area),
     }
 }
@@ -167,8 +167,14 @@ fn detail_area_prompt(item: &DetailModal, area: Rect) -> Rect {
 
 fn detail_area(item: &DetailModal, area: Rect) -> Rect {
     match item {
-        DetailModal::ToolDetail { .. }
-        | DetailModal::BlockDetail { .. }
+        DetailModal::Inspect(_) => area,
+        // The tool reader fills the workspace. A one-column sliver of
+        // transcript on either side used to look like a second frame.
+        DetailModal::ToolDetail { .. } => area.inner(Margin {
+            horizontal: 0,
+            vertical: u16::from(area.height >= 16),
+        }),
+        DetailModal::BlockDetail { .. }
         | DetailModal::PlanFindingDetail { .. }
         | DetailModal::DiffPreview { .. }
         | DetailModal::Context(_)
@@ -224,9 +230,19 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows = model_picker_rows(area, entries);
             ModalFootprint::Wide.area(area, Some(rows))
         }
-        PickerModal::History(_) | PickerModal::SessionPicker(_) => {
-            ModalFootprint::Form.area(area, None)
+        PickerModal::History(state) if state.confirming => Confirmation::history(state).area(area),
+        PickerModal::History(state) => {
+            let frame = ModalFootprint::Form;
+            let width = frame.width(area).saturating_sub(MODAL_FRAME_COLUMNS).max(1) as usize;
+            let footer = action_height(&history_footer(state, width), width);
+            let rows = shell_modal_rows(
+                0,
+                saturating_u16(state.row_count().max(1)),
+                saturating_u16(footer),
+            );
+            frame.area(area, Some(rows))
         }
+        PickerModal::SessionPicker(_) => ModalFootprint::Form.area(area, None),
         PickerModal::PlanPicker { .. } => ModalFootprint::Form.area(area, None),
         PickerModal::PlanOpenChoice { plan, cursor } => {
             let rows = plan_open_choice_rows(area, plan, *cursor);
@@ -261,31 +277,6 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows_height = (rows.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Picker.area(area, Some(rows_height))
         }
-    }
-}
-
-fn confirm_area(item: &ConfirmModal, area: Rect) -> Rect {
-    match item {
-        ConfirmModal::Unauthorize { display_name, .. } => {
-            ModalFootprint::Prompt.area(area, Some(unauthorize_confirm_rows(area, display_name)))
-        }
-        ConfirmModal::PlanDelete { plan } => {
-            ModalFootprint::Prompt.area(area, Some(plan_delete_confirm_rows(area, plan)))
-        }
-        ConfirmModal::SessionDelete { session } => {
-            ModalFootprint::Prompt.area(area, Some(session_delete_confirm_rows(area, session)))
-        }
-        ConfirmModal::PlanDiscard {
-            saved_plan_id,
-            title,
-        } => ModalFootprint::Prompt.area(
-            area,
-            Some(plan_discard_confirm_rows(area, *saved_plan_id, title)),
-        ),
-        ConfirmModal::AgentDelete { name, path } => {
-            ModalFootprint::Prompt.area(area, Some(agent_delete_confirm_rows(area, name, path)))
-        }
-        ConfirmModal::ProviderRemove { .. } => ModalFootprint::Prompt.area(area, None),
     }
 }
 
@@ -365,6 +356,17 @@ fn model_picker_rows(area: Rect, entries: &[ModelOption]) -> u16 {
     rows.min(percentage_rows(area.height, percent_y))
 }
 
+/// Resolve live follow and reflow before clamping. Other dialogs only need
+/// their content-specific upper bound.
+pub(crate) fn modal_scroll_position(app: &AppState, area: Rect) -> Option<u16> {
+    let kind = app.modal.as_ref()?;
+    if let ModalKind::Detail(DetailModal::ToolDetail { tool_id }) = kind {
+        let activity = app.tool_activity(tool_id)?;
+        return Some(tool_detail_scroll(modal_area(area, kind), activity, app));
+    }
+    max_modal_scroll(app, area).map(|limit| app.modal_ui.modal_scroll.min(limit))
+}
+
 pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
     let kind = app.modal.as_ref()?;
     let modal = modal_area(area, kind);
@@ -373,7 +375,7 @@ pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
         ModalKind::Manager(item) => max_manager_scroll(item, app, modal),
         ModalKind::Wizard(item) => max_wizard_scroll(item, modal),
         ModalKind::Picker(item) => max_picker_scroll(item, modal),
-        ModalKind::Confirm(_) => None,
+        ModalKind::Confirm(item) => Some(Confirmation::new(item).scroll_limit(modal)),
     }
 }
 
@@ -406,15 +408,16 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::Context(_) => {
             context_modal_metrics(app, area).map(|metrics| metrics.max_scroll)
         }
+        DetailModal::Inspect(_) => None,
         DetailModal::Episodes { rows, cursor } => {
             Some(max_episode_detail_scroll(modal, rows, *cursor))
         }
         DetailModal::PlainText { lines, .. } => Some(plain_text_max_scroll(modal, lines)),
         DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
         DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),
-        DetailModal::ToolDetail { tool_id } => app.tool_activity(tool_id).map(|activity| {
-            max_tool_detail_scroll(modal, activity, app.subagent_model_for(tool_id))
-        }),
+        DetailModal::ToolDetail { tool_id } => app
+            .tool_activity(tool_id)
+            .map(|activity| max_tool_detail_scroll(modal, activity, app)),
         DetailModal::DiffPreview { tool_id } => app
             .tool_activity(tool_id)
             .and_then(|activity| activity.diff.as_ref())
@@ -429,11 +432,12 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::UsageDashboard { dashboard, tab } => {
             Some(usage_dashboard_max_scroll(modal, dashboard, *tab))
         }
-        DetailModal::Help
-        | DetailModal::BlockDetail { .. }
-        | DetailModal::PlanFindingDetail { .. }
-        | DetailModal::ApiKeyPrompt { .. }
-        | DetailModal::BusyCommand { .. } => None,
+        DetailModal::BlockDetail { item_index } => {
+            Some(max_block_detail_scroll(modal, app, *item_index))
+        }
+        DetailModal::PlanFindingDetail { index } => Some(max_finding_scroll(modal, app, *index)),
+        DetailModal::Help => Some(super::help::shortcut_max_scroll(modal)),
+        DetailModal::ApiKeyPrompt { .. } | DetailModal::BusyCommand { .. } => None,
         DetailModal::QuestionPrompt { .. }
         | DetailModal::PermissionPrompt { .. }
         | DetailModal::SandboxEscalationPrompt { .. }
@@ -532,6 +536,9 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
         // body never scrolls; an explicit zero keeps a stale offset from the
         // modal that preceded it out of the mouse hit-test.
         PickerModal::ModelPicker { .. } => Some(0),
+        PickerModal::History(state) if state.confirming => {
+            Some(Confirmation::history(state).scroll_limit(modal))
+        }
         PickerModal::AuthorizeProviderPicker { .. }
         | PickerModal::UnauthorizeProviderPicker { .. }
         | PickerModal::History(_)
@@ -689,15 +696,23 @@ pub(super) fn modal_heading(text: impl Into<String>) -> Line<'static> {
 /// The filter line every searchable list renders in its header: the live query
 /// and a caret while the user is typing. One implementation, so the provider,
 /// permission, saved-plan and authorize lists cannot drift apart.
-pub(super) fn modal_search_header(query: &str, searching: bool) -> Line<'static> {
-    let mut spans = vec![
-        Span::styled("Search: ", theme::muted()),
-        Span::styled(query.to_string(), theme::body(theme::palette().text)),
-    ];
-    if searching {
-        spans.push(Span::styled("▏", theme::muted()));
-    }
-    Line::from(spans)
+pub(super) fn modal_search_header(area: Rect, query: &str, searching: bool) -> Line<'static> {
+    modal_search_line(area, query, searching.then_some(""))
+}
+
+pub(super) fn modal_search_line(area: Rect, left: &str, right: Option<&str>) -> Line<'static> {
+    use crate::tui::widgets::text::{filter_field, path_suffix};
+    let prefix = "Search: ";
+    let width = area.width.saturating_sub(MODAL_FRAME_COLUMNS) as usize;
+    let room = width.saturating_sub(prefix.len());
+    let field = match right {
+        Some(right) => filter_field((left, right), room),
+        None => path_suffix(left, room),
+    };
+    Line::from(vec![
+        Span::styled(prefix, theme::muted()),
+        Span::styled(field, theme::body(theme::palette().text)),
+    ])
 }
 
 /// The body of an empty list: one dim, actionable sentence instead of a blank
@@ -712,20 +727,29 @@ pub(crate) struct ScrollableRegions {
     pub footer: Rect,
 }
 
-/// The single source of the footer-height and 3-vs-2-region math. Both
-/// [`render_scrollable_modal`] and the scroll-metric helpers derive their
-/// geometry here so the clamp can never disagree with what is drawn.
+/// Split a modal with a pre-sized header and a spacer above the action rows.
 pub(crate) fn split_scrollable_modal(
     area: Rect,
     header_line_count: usize,
     footer_line_count: usize,
 ) -> ScrollableRegions {
     let inner = theme::frame(String::new(), true).inner(area);
+    modal_regions(
+        inner,
+        header_line_count,
+        footer_line_count.saturating_add(1),
+    )
+}
+
+fn modal_regions(
+    inner: Rect,
+    header_line_count: usize,
+    footer_line_count: usize,
+) -> ScrollableRegions {
     // Reserve the action rows first. A long header may consume spare space,
     // but must never displace the body or a way out.
-    let rows = u16::try_from(footer_line_count).unwrap_or(u16::MAX);
-    let footer = rows
-        .saturating_add(u16::from(inner.height > rows.saturating_add(1)))
+    let footer = u16::try_from(footer_line_count)
+        .unwrap_or(u16::MAX)
         .min(inner.height.saturating_sub(1));
     let header = u16::try_from(header_line_count)
         .unwrap_or(u16::MAX)
@@ -751,16 +775,14 @@ pub(crate) fn split_scrollable_modal_lines(
 ) -> ScrollableRegions {
     let inner = theme::frame(String::new(), true).inner(area);
     let width = inner.width.max(1) as usize;
-    // A non-empty header is always followed by one blank row, so the body never
-    // starts flush against it. The same reservation is measured here, which is
-    // why render and scroll metrics cannot disagree.
-    let header_rows = if header_lines.is_empty() {
-        0
-    } else {
-        wrapped_lines_height(header_lines, width) + 1
-    };
-    let footer_rows = action_height(footer_lines, width);
-    split_scrollable_modal(area, header_rows, footer_rows)
+    let header = wrapped_lines_height(header_lines, width);
+    let footer = action_height(footer_lines, width);
+    // Spend spare rows on separation only after reserving three for evidence.
+    // In a 40×10 approval the two gaps can otherwise hide half a command.
+    let spare = usize::from(inner.height).saturating_sub(header + footer + 3);
+    let footer_gap = usize::from(footer > 0 && spare > 0);
+    let header_gap = usize::from(header > 0 && spare > footer_gap);
+    modal_regions(inner, header + header_gap, footer + footer_gap)
 }
 
 pub(super) fn wrapped_lines_height(lines: &[Line<'static>], width: usize) -> usize {
@@ -796,8 +818,81 @@ pub(super) fn scroll_text_area(body_area: Rect, lines: &[Line<'static>]) -> Rect
     }
 }
 
-/// Visual rows `lines` take when soft-wrapped at `width`, as
-/// [`prewrap_body`] wraps them.
+/// Map the first visible character to its new visual row. Keep the end
+/// pinned if the reader had reached it. The two viewports must describe
+/// the same logical lines, even when a scrollbar appears or disappears.
+pub(super) fn reflow_scroll(
+    lines: &[Line<'static>],
+    previous: Rect,
+    next: Rect,
+    scroll: u16,
+    max: u16,
+) -> u16 {
+    if scroll == 0 || max == 0 || previous.is_empty() || next.is_empty() {
+        return scroll.min(max);
+    }
+    let old = scroll_text_area(previous, lines);
+    let new = scroll_text_area(next, lines);
+    let from = usize::from(old.width);
+    let to = usize::from(new.width);
+    let end = selectable_rows(lines, from).saturating_sub(usize::from(old.height));
+    if usize::from(scroll) >= end {
+        return max;
+    }
+    if from == to {
+        return scroll.min(max);
+    }
+    let bytes = |row: &Line<'_>| row.spans.iter().map(|s| s.content.len()).sum::<usize>();
+    let mut remaining = usize::from(scroll);
+    let mut target = 0;
+    for line in lines {
+        let rows = wrap_selectable(line, from);
+        if remaining < rows.len() {
+            // Soft breaks preserve the original bytes, including spaces.
+            // Compare whole wrapped rows so no grapheme can be split.
+            let mut offset: usize = rows[..remaining].iter().map(bytes).sum();
+            for row in wrap_selectable(line, to) {
+                let len = bytes(&row);
+                if offset < len || len == 0 {
+                    break;
+                }
+                offset -= len;
+                target += 1;
+            }
+            return target.min(usize::from(max)) as u16;
+        }
+        remaining -= rows.len();
+        target += wrap_selectable(line, to).len();
+    }
+    max
+}
+
+/// Map a logical line and a byte within it to the same soft-wrapped
+/// row that the tool reader draws, including the scrollbar gutter.
+pub(super) fn match_scroll(
+    body: Rect,
+    lines: &[Line<'static>],
+    line: usize,
+    mut byte: usize,
+    max: u16,
+) -> u16 {
+    let width = usize::from(scroll_text_area(body, lines).width.max(1));
+    let mut row = selectable_rows(&lines[..line], width);
+    if lines[line].width() > width {
+        for part in wrap_selectable(&lines[line], width) {
+            let len = part.spans.iter().map(|s| s.content.len()).sum::<usize>();
+            if byte < len {
+                break;
+            }
+            byte -= len;
+            row += 1;
+        }
+    }
+    row.saturating_sub(usize::from(body.height / 2))
+        .min(usize::from(max)) as u16
+}
+
+/// Number of rows after soft wrapping.
 fn selectable_rows(lines: &[Line<'static>], width: usize) -> usize {
     lines
         .iter()
@@ -811,8 +906,7 @@ fn selectable_rows(lines: &[Line<'static>], width: usize) -> usize {
         .sum()
 }
 
-/// Draw the frame, the wrapped header (plus the blank row that separates it from
-/// the body) and the wrapped footer of a modal, leaving the body to the caller.
+/// Draw the frame, wrapped header and pinned footer, leaving the body to the caller.
 /// Every modal chrome goes through here, so the title, the header gap and the
 /// pinned footer cannot drift per popup.
 pub(super) fn render_modal_chrome(
@@ -841,9 +935,7 @@ pub(super) fn render_modal_chrome(
     }
 
     if regions.footer.height > 0 && !footer_lines.is_empty() {
-        // The footer region reserves one spacer row, so draw the hints at its
-        // bottom: the blank then separates the hints from the body above them
-        // instead of stranding an empty row under the frame.
+        // Bottom-align the hints so any spare row separates them from the body.
         render_actions(f, regions.footer, footer_lines);
     }
 }
@@ -1166,11 +1258,12 @@ fn wrap_selectable(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     // A token that cannot fit even on its own row must be split anyway.
     // Use the available columns beside its line number or diff prefix.
-    if line.spans.iter().any(|span| {
-        span.content
-            .split_whitespace()
-            .any(|word| word.width() > width)
-    }) {
+    // Highlighting may split a long token into several styled spans.
+    if line
+        .to_string()
+        .split_whitespace()
+        .any(|word| word.width() > width)
+    {
         super::super::text::wrap_styled_cells(line, width)
     } else {
         super::super::text::wrap_styled_line(line, width)
@@ -1639,6 +1732,32 @@ mod tests {
             .collect();
         assert_eq!(rows, vec!["  key context", "lifecycle"]);
         assert!(wrapped[1].spans.iter().all(|span| span.style == bold));
+    }
+
+    #[test]
+    fn reflow_keeps_the_first_visible_grapheme_and_end_of_output() {
+        let lines = vec![
+            Line::from("a"),
+            Line::default(),
+            Line::from("界界界界界界界界界界界界"),
+            Line::from("four"),
+            Line::from("five"),
+            Line::from("six"),
+            Line::from("end"),
+        ];
+        // Reserve one column for the scrollbar at all three widths.
+        let wide = Rect::new(0, 0, 25, 3);
+        let small = Rect::new(0, 0, 9, 3);
+        let tiny = Rect::new(0, 0, 5, 3);
+        let resize =
+            |from, to, top| reflow_scroll(&lines, from, to, top, detail_max_scroll(to, &lines));
+        assert_eq!(resize(wide, small, 3), 5); // "four"
+        assert_eq!(resize(small, wide, 5), 3);
+        assert_eq!(resize(small, tiny, 3), 4); // the fifth wide character
+        assert_eq!(resize(tiny, small, 4), 3);
+        assert_eq!(resize(wide, small, 4), 6); // pinned to "end"
+        assert_eq!(resize(wide, small, 1), 1); // blank row
+        assert_eq!(resize(wide, Rect::new(0, 0, 50, 20), 3), 0);
     }
 
     #[test]

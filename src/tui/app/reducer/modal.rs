@@ -30,14 +30,11 @@ fn replace_keeping_selection<T, Id: PartialEq + Clone>(
 
 pub(super) fn handle(app: &mut AppState, action: ModalAction) {
     match action {
-        ModalAction::FilterHelp(input) => {
-            if let Some(ch) = input {
-                app.modal_ui.help_filter.push(ch);
-            } else {
-                app.modal_ui.help_filter.pop();
+        ModalAction::FilterHelp(edit) => {
+            if app.modal_ui.help_filter.edit(edit) {
+                app.modal_ui.help_cursor = Some(0);
+                app.modal_ui.modal_scroll = 0;
             }
-            app.modal_ui.help_cursor = Some(0);
-            app.modal_ui.modal_scroll = 0;
         }
         ModalAction::MoveHelp(delta) => {
             let count = crate::tui::widgets::modal::filtered_help_rows(app).len();
@@ -274,12 +271,17 @@ fn open_task_list(app: &mut AppState) {
 }
 
 fn refresh_task_list(app: &mut AppState, tasks: Vec<crate::background::BackgroundTaskSnapshot>) {
-    app.background_tasks = tasks.clone();
+    app.background_tasks = tasks;
     if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::TaskList {
         tasks: current_tasks,
         cursor,
     })) = &mut app.modal
-        && replace_keeping_selection(current_tasks, cursor, tasks, |task| &task.id)
+        && replace_keeping_selection(
+            current_tasks,
+            cursor,
+            app.background_tasks.clone(),
+            |task| &task.id,
+        )
     {
         app.modal_ui.modal_scroll = 0;
     }

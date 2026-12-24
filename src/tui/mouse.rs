@@ -30,6 +30,9 @@ fn modal_scrim_dismiss(kind: &ModalKind) -> AppAction {
 }
 
 pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAction> {
+    if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state))) = &app.modal {
+        return state.mouse(mouse, area, app);
+    }
     if let Some(kind) = app.modal.as_ref() {
         return match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -63,6 +66,20 @@ pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAct
                         ));
                     }
                     return Some(modal_scrim_dismiss(kind));
+                }
+                if matches!(
+                    kind,
+                    ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { .. })
+                ) && let Some(index) = app
+                    .modal_ui
+                    .tool_tab_targets
+                    .get()
+                    .iter()
+                    .position(|rect| rect.contains((mouse.column, mouse.row).into()))
+                {
+                    return Some(AppAction::Transcript(TranscriptAction::SelectToolTab(
+                        crate::tui::event::ToolTab::ALL[index],
+                    )));
                 }
                 // Try body text selection first (double-click word, triple-click line).
                 if let Some(offset) = modal_body_hit(app, mouse.column, mouse.row) {
@@ -214,8 +231,14 @@ fn down_action(
     if let Some(sidebar) = regions.sidebar
         && sidebar.contains((column, row).into())
     {
-        // The sidebar is the todo card in full; clicking anywhere in it focuses
-        // the todo list. (The context readout moved to the header chip above.)
+        if sidebar::task_jump(app, sidebar)
+            .is_some_and(|(button, _)| button.contains((column, row).into()))
+        {
+            return Some(AppAction::Scroll(ScrollAction::FollowSidebar));
+        }
+        if let Some(target) = sidebar::work_hit(app, sidebar, row) {
+            return Some(target.into());
+        }
         return Some(AppAction::Core(CoreAction::SetFocus(Focus::Todo)));
     }
     if regions.main.contains((column, row).into()) {
@@ -507,17 +530,13 @@ fn scrollbar_action(
     }
 
     let sidebar_area = regions.sidebar?;
-    vertical_scroll_from_point(
-        column,
-        row,
-        sidebar_area.inner(Margin {
-            vertical: 1,
-            horizontal: 1,
-        }),
-        usize::from(sidebar::max_todo_scroll(app, sidebar_area)),
-    )
-    .and_then(|scroll| u16::try_from(scroll).ok())
-    .map(|value| AppAction::Scroll(ScrollAction::SetSidebarScroll(value)))
+    if column != sidebar_area.right().saturating_sub(2) {
+        return None;
+    }
+    let tasks = sidebar::task_scroll(app, sidebar_area);
+    vertical_scroll_from_point(column, row, tasks.track, usize::from(tasks.max))
+        .and_then(|scroll| u16::try_from(scroll).ok())
+        .map(|value| AppAction::Scroll(ScrollAction::SetSidebarScroll(value)))
 }
 
 fn vertical_scroll_from_point(
@@ -978,6 +997,42 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_scrollbar_ends_before_the_clickable_draft_shortcut() {
+        use crate::todo::{TodoItem, TodoStatus};
+        let mut app = app_with_focus();
+        app.todo = (0..40)
+            .map(|id| TodoItem {
+                content: format!("Task {id}"),
+                status: TodoStatus::Pending,
+            })
+            .collect();
+        let area = Rect::new(0, 0, 104, 26);
+        let side = layout::for_app(area, &app).sidebar.unwrap();
+        let col = side.right() - 2;
+        // The last two interior rows hold F8 and F9.
+        let draft_row = side.bottom() - 3;
+        let click = |app: &AppState, row| {
+            map_mouse(
+                mouse(MouseEventKind::Down(MouseButton::Left), col, row),
+                app,
+                area,
+            )
+        };
+        let expected = 40 - (side.height - 4);
+        assert!(matches!(click(&app, draft_row - 1),
+            Some(AppAction::Scroll(ScrollAction::SetSidebarScroll(n))) if n == expected));
+        assert!(matches!(
+            click(&app, draft_row),
+            Some(AppAction::Input(InputAction::DraftNextStep))
+        ));
+        app.scroll.composer_hidden = true;
+        assert!(!matches!(
+            click(&app, draft_row),
+            Some(AppAction::Input(InputAction::DraftNextStep))
+        ));
+    }
+
+    #[test]
     fn left_click_in_todo_sets_todo_focus() {
         let app = app_with_focus();
         let area = Rect::new(0, 0, 120, 32);
@@ -1122,7 +1177,7 @@ mod tests {
             }));
         let area = Rect::new(0, 0, 80, 24);
         let regions = crate::tui::layout::split(area, app.surface());
-        let (col, row) = (regions.main.x + 2, regions.main.y + 3);
+        let (col, row) = (regions.main.x + 2, regions.main.y + 2);
 
         let action = map_mouse(
             mouse(MouseEventKind::Down(MouseButton::Left), col, row),
@@ -1133,6 +1188,63 @@ mod tests {
             action,
             Some(AppAction::Transcript(TranscriptAction::OpenToolDetail(tool_id))) if tool_id == "call-1"
         ));
+    }
+
+    #[test]
+    fn only_visible_tool_tab_labels_receive_clicks() {
+        use crate::tui::event::ToolTab;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = app_with_focus();
+        app.transcript
+            .push(TranscriptItem::ToolActivity(ToolActivity::new(
+                "checks".into(),
+                "bash".into(),
+                r#"{"command":"make test"}"#.into(),
+                std::time::Instant::now(),
+            )));
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+            "checks".into(),
+        )));
+        for (width, height, label) in [(120, 32, "2 Command"), (40, 10, "2 Cmd"), (22, 14, "2 3 4")]
+        {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let frame = terminal
+                .draw(|frame| crate::tui::view::draw(frame, &app))
+                .unwrap();
+            let area = Rect::new(0, 0, width, height);
+            let (x, y) = (0..height)
+                .find_map(|y| {
+                    let row: String = (0..width).map(|x| frame.buffer[(x, y)].symbol()).collect();
+                    row.find(label)
+                        .map(|start| (row[..start].chars().count() as u16, y))
+                })
+                .expect("visible second tab");
+            let click = |col| {
+                map_mouse(
+                    mouse(MouseEventKind::Down(MouseButton::Left), col, y),
+                    &app,
+                    area,
+                )
+            };
+            assert!(matches!(
+                click(x),
+                Some(AppAction::Transcript(TranscriptAction::SelectToolTab(
+                    ToolTab::Command
+                )))
+            ));
+            assert!(click(x - 1).is_none());
+        }
+        let mut tiny = Terminal::new(TestBackend::new(40, 4)).unwrap();
+        tiny.draw(|frame| crate::tui::view::draw(frame, &app))
+            .unwrap();
+        assert!(
+            app.modal_ui
+                .tool_tab_targets
+                .get()
+                .iter()
+                .all(|rect| rect.is_empty())
+        );
     }
 
     #[test]

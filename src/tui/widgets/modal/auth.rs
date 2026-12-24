@@ -320,7 +320,13 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
-            .draw(|frame| render_unauthorize_confirm(frame, area, &app, "OpenCode Go"))
+            .draw(|frame| {
+                Confirmation::new(&ConfirmModal::Unauthorize {
+                    provider_id: "opencode".into(),
+                    display_name: "OpenCode Go".into(),
+                })
+                .render(frame, area, &app)
+            })
             .expect("unauthorize confirm should render");
         let text = rendered_text(&terminal);
         assert!(text.contains("Clear Bonsai auth for OpenCode Go?"));
@@ -340,7 +346,7 @@ pub(super) fn render_authorize_provider_picker(
     query: &str,
     cursor: usize,
 ) {
-    let header = vec![modal_search_header(query, false)];
+    let header = vec![modal_search_header(area, query, false)];
     let footer = vec![
         Line::from(vec![
             Span::styled("Legend: ", theme::dim()),
@@ -400,7 +406,7 @@ pub(super) fn render_unauthorize_provider_picker(
     query: &str,
     cursor: usize,
 ) {
-    let header = vec![modal_search_header(query, false)];
+    let header = vec![modal_search_header(area, query, false)];
     let footer = vec![footer_hint_line(UNAUTHORIZE_PICKER_HINTS)];
     let filtered = crate::tui::pickers::filter_authorize_providers(providers, query);
     render_list_picker(
@@ -436,44 +442,6 @@ pub(super) fn render_unauthorize_provider_picker(
             offset.set(window.start);
             lines[window].to_vec()
         },
-    );
-}
-
-/// The unauthorize confirm's header, body and footer.
-fn unauthorize_confirm_layout(
-    display_name: &str,
-) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
-    let body = vec![
-        Line::from(Span::styled(
-            format!("Clear Bonsai auth for {display_name}?"),
-            theme::body(theme::palette().text),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Stored credentials for this provider will be removed.",
-            theme::dim(),
-        )),
-    ];
-    (Vec::new(), body, vec![confirm_footer_hint()])
-}
-
-pub(super) fn unauthorize_confirm_rows(area: Rect, display_name: &str) -> u16 {
-    let (header, body, footer) = unauthorize_confirm_layout(display_name);
-    decision_rows(&header, &body, &footer, decision_inner_width(area))
-}
-
-pub(super) fn render_unauthorize_confirm(
-    f: &mut Frame,
-    area: Rect,
-    app: &AppState,
-    display_name: &str,
-) {
-    render_decision_popup(
-        f,
-        area,
-        app,
-        "Unauthorize Provider",
-        unauthorize_confirm_layout(display_name),
     );
 }
 

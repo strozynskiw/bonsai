@@ -33,7 +33,8 @@ echo "/autonomy yolo (yolo is a first-class level):"
 tui_keys "/autonomy yolo" Enter
 expect_meta "yolo selectable via /autonomy" "· yolo"
 tui_keys "/autonomy ask" Enter
-forbid_meta "back to quiet"               "· yolo"
+expect_meta "ask restored after yolo"    "· ask"
+forbid_meta "yolo marker removed"         "· yolo"
 
 # Alt+M walks the confined ladder ask -> conservative -> balanced -> auto-accept
 # (never yolo); from `ask` the next step is `conservative`.

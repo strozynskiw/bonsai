@@ -465,6 +465,29 @@ fn tool_detail_summarizes_json_array_arguments_without_dumping_json() {
 }
 
 #[test]
+fn terminal_output_frame_keeps_last_line_reachable() {
+    use crate::tui::event::ToolTab;
+    for (height, tab, framed) in [
+        (22, ToolTab::Results, true),
+        (10, ToolTab::Results, false),
+        (22, ToolTab::Raw, false),
+    ] {
+        let output = format!("{}last line", "wide 界 output\n".repeat(40));
+        let buffer = render_tool_detail_activity_to_buffer(
+            Rect::new(0, 0, 68, height),
+            "bash",
+            r#"{"command":"ls"}"#,
+            &output,
+            tab,
+            u16::MAX,
+        );
+        let text = buffer_text(&buffer);
+        assert_eq!(text.contains("╭ Terminal "), framed, "{text}");
+        assert!(text.contains("last line"), "{text}");
+    }
+}
+
+#[test]
 fn bash_tool_detail_summarizes_command_arguments() {
     let area = Rect::new(0, 0, 100, 24);
     let arguments = serde_json::json!({
@@ -473,7 +496,14 @@ fn bash_tool_detail_summarizes_command_arguments() {
         "run_in_background": true
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "bash", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "bash",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("command"));
@@ -501,8 +531,14 @@ fn question_tool_detail_summarizes_options() {
         "multi_select": false
     })
     .to_string();
-    let buffer =
-        render_tool_detail_activity_to_buffer(area, "question", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "question",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("question"));
@@ -532,7 +568,7 @@ fn plan_tool_detail_summarizes_patch_arguments() {
         "plan_patch_section",
         &arguments,
         "done",
-        None,
+        crate::tui::event::ToolTab::Command,
         0,
     );
     let text = buffer_text(&buffer);
@@ -558,7 +594,14 @@ fn write_tool_detail_summarizes_arguments_without_content_json() {
         "content": "secret\npayload\n"
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "write", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "write",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("src/main.rs"));
@@ -582,7 +625,14 @@ fn edit_tool_detail_summarizes_replacement_arguments() {
         "replace_all": true
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "edit", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "edit",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("src/lib.rs"));
@@ -613,7 +663,14 @@ fn edit_tool_detail_summarizes_multi_region_arguments() {
         ]
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "edit", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "edit",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(text.contains("src/lib.rs"));
@@ -671,6 +728,53 @@ fn edit_argument_summary_names_create_and_delete_variants() {
 }
 
 #[test]
+fn task_results_use_the_recorded_update_and_keep_exceptional_receipts() {
+    let args = r#"{"todos":[{"status":"completed","content":"Built"},{"status":"pending","content":"Check"},{"status":"cancelled","content":"Skip"},{"status":"in_progress","content":" Test "}]}"#;
+    let mut activity = ToolActivity::new(
+        "one".into(),
+        "todo_write".into(),
+        args.into(),
+        std::time::Instant::now(),
+    );
+    let receipt = "Todo list updated:\n- [Completed] Built\n- [Pending] Check\n- [Cancelled] Skip\n- [InProgress] Test";
+    activity.status = ToolStatus::Succeeded;
+    activity.result = Some(receipt.into());
+    let render = |tool: &ToolActivity| {
+        rendered_lines_text(&tool_detail_lines(
+            tool,
+            None,
+            42,
+            std::path::Path::new("."),
+        ))
+    };
+    let view = render(&activity);
+    let groups = [
+        "Active · 1",
+        "Pending · 1",
+        "Completed · 1",
+        "Cancelled · 1",
+    ];
+    let positions = groups.map(|heading| view.find(heading).unwrap());
+    assert!(positions.is_sorted());
+    for name in ["Built", "Check", "Skip", "Test"] {
+        assert_eq!(view.matches(name).count(), 1);
+    }
+    for raw in [
+        format!("{receipt}\n\nNote: dropped 1 unfinished item"),
+        receipt.replace("Built", "Different"),
+        "Todo list unchanged".into(),
+    ] {
+        activity.result = Some(raw.clone());
+        let view = render(&activity);
+        assert!(view.contains(raw.lines().last().unwrap()), "{view}");
+        assert!(!view.contains("Active · 1"));
+    }
+    activity.result = Some(receipt.into());
+    activity.status = ToolStatus::Failed;
+    assert!(render(&activity).contains("Todo list updated"));
+}
+
+#[test]
 fn tool_detail_caps_rendered_diff_rows() {
     let now = std::time::Instant::now();
     let new = (1..=200)
@@ -702,7 +806,12 @@ fn tool_detail_caps_rendered_diff_rows() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 80));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        80,
+        std::path::Path::new("/project"),
+    ));
 
     assert!(
         text.contains("more"),
@@ -717,7 +826,7 @@ fn tool_detail_caps_rendered_diff_rows() {
 #[test]
 fn edit_detail_does_not_repeat_the_diff_in_the_result() {
     let now = std::time::Instant::now();
-    let activity = ToolActivity {
+    let mut activity = ToolActivity {
         id: "call-1".to_string(),
         name: "edit".to_string(),
         arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
@@ -725,11 +834,11 @@ fn edit_detail_does_not_repeat_the_diff_in_the_result() {
         tool_result: None,
         status: ToolStatus::Succeeded,
         result: Some(format!(
-            "File edited successfully: src/lib.rs\nLines added: 1, Lines removed: 1\n\n{}\n  2: unique-excerpt-line",
+            "File edited successfully: /project/src/lib.rs\nLines added: 1, Lines removed: 1\n\n{}\n  2: unique-excerpt-line",
             crate::tool::POST_EDIT_EXCERPT_HEADING
         )),
         diff: Some(Box::new(crate::diff::build_file_diff(
-            "src/lib.rs".to_string(),
+            "/project/src/lib.rs".to_string(),
             Some("old\n"),
             "new\n",
         ))),
@@ -738,8 +847,26 @@ fn edit_detail_does_not_repeat_the_diff_in_the_result() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
-    assert!(text.contains("File edited successfully"), "{text}");
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
+    assert!(!text.contains("File edited successfully"), "{text}");
+    assert!(
+        text.contains("modified src/lib.rs") && !text.contains("/project/"),
+        "{text}"
+    );
+    assert_eq!(text.matches("+1 -1").count(), 1);
+    activity.result = Some("File edited successfully: src/lib.rs\nAdditional diagnostic".into());
+    let warning = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
+    assert!(warning.contains("Additional diagnostic"));
     assert!(
         !text.contains("changed regions") && !text.contains("unique-excerpt-line"),
         "the excerpt duplicates the diff: {text}"
@@ -782,7 +909,14 @@ fn ten_char_argument_label_keeps_space_before_value() {
         "run_in_background": true
     })
     .to_string();
-    let buffer = render_tool_detail_activity_to_buffer(area, "bash", &arguments, "done", None, 0);
+    let buffer = render_tool_detail_activity_to_buffer(
+        area,
+        "bash",
+        &arguments,
+        "done",
+        crate::tui::event::ToolTab::Command,
+        0,
+    );
     let text = buffer_text(&buffer);
 
     assert!(
@@ -814,8 +948,15 @@ fn tool_detail_extracts_authorization_into_its_own_section() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
 
+    let result = text;
+    let text = rendered_lines_text(&access_lines(&activity));
     assert!(text.contains("authorization"), "{text}");
     assert!(
         text.contains("allow  high risk  · network, code-execution"),
@@ -828,13 +969,9 @@ fn tool_detail_extracts_authorization_into_its_own_section() {
     );
     assert!(text.contains("sandbox none:off,network:allow"), "{text}");
     assert!(text.contains("delegated tools retain"), "{text}");
-    assert!(text.contains("test result: ok"), "{text}");
-    // The marker line must not leak into the result section.
-    assert!(!text.contains("[authorization]"), "{text}");
-    // The authorization section renders above the result section.
-    let auth_at = text.find("high risk").expect("decision row");
-    let result_at = text.find("test result: ok").expect("result body");
-    assert!(auth_at < result_at, "{text}");
+    assert!(result.contains("test result: ok"), "{result}");
+    assert!(!result.contains("authorization") && !result.contains("high risk"));
+    assert!(!text.contains("test result: ok") && !text.contains("[authorization]"));
 }
 
 #[test]
@@ -871,18 +1008,11 @@ fn agent_tool_detail_sections_subagent_report() {
         timing: Default::default(),
     };
 
-    let lines = tool_detail_lines(&activity, None, 100);
+    let lines = tool_detail_lines(&activity, None, 100, std::path::Path::new("/project"));
     let text = rendered_lines_text(&lines);
 
     // Every report part lands in its own section, in reading order.
-    let order = [
-        "arguments",
-        "authorization",
-        "subagent run",
-        "prompt",
-        "activity",
-        "subagent response",
-    ];
+    let order = ["subagent run", "prompt", "activity", "subagent response"];
     let mut last = 0;
     for section in order {
         let at = text.find(section).unwrap_or_else(|| {
@@ -945,6 +1075,7 @@ fn agent_tool_detail_shows_adopted_subagent_model_while_running() {
         &activity,
         Some("openrouter:z-ai/glm-4.7"),
         100,
+        std::path::Path::new(""),
     ));
 
     // The row must carry the subagent run's own model — a running call has no
@@ -972,7 +1103,12 @@ fn tool_detail_has_no_model_row_without_a_subagent_run() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
 
     assert!(
         !text.contains("model"),
@@ -997,9 +1133,14 @@ fn agent_tool_detail_shows_placeholder_while_subagent_runs() {
         timing: Default::default(),
     };
 
-    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    let text = rendered_lines_text(&tool_detail_lines(
+        &activity,
+        None,
+        100,
+        std::path::Path::new("/project"),
+    ));
 
-    assert!(text.contains("authorization"), "{text}");
+    assert!(!text.contains("authorization"), "{text}");
     assert!(
         text.contains("subagent still running"),
         "an authorization-only result must still show the running placeholder: {text}"
@@ -1015,7 +1156,7 @@ fn agent_tool_detail_renders_markdown_result() {
         "agent",
         r#"{"prompt":"map"}"#,
         result,
-        None,
+        crate::tui::event::ToolTab::Results,
         0,
     );
     let text = buffer_text(&buffer);
@@ -1364,7 +1505,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
                 frame,
                 area,
                 QuestionPromptView {
-                    prompt: "Project-owned configuration is disabled until trusted.",
+                    prompt: "Project: /tmp/grove\n\nProject-owned configuration is disabled until trusted.",
                     header: Some("Workspace trust"),
                     origin: None,
                     options: &options,
@@ -1388,6 +1529,10 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
         .expect("second option should render");
 
     assert!(buffer_text(&buffer).contains("Workspace trust"));
+    let project = (0..area.height)
+        .find(|&row| row_text(&buffer, row).contains("Project: /tmp/grove"))
+        .expect("project path");
+    assert!(row_text(&buffer, project + 2).contains("Project-owned configuration"));
     assert_eq!(
         first_row.find("Enable"),
         second_row.find("Leave"),
@@ -1423,6 +1568,104 @@ fn permission_prompt_has_a_visible_frame() {
         "╯",
         "bottom-right corner should be a rounded frame border"
     );
+}
+
+#[test]
+fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionFileChange, CompletionReport,
+        CompletionSessionEvidence, CompletionStatus,
+    };
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+    };
+
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[
+            VerificationCheck {
+                name: "test".into(),
+                command: "cargo test _lib_\n\u{1b}[32mecho done".into(),
+            },
+            VerificationCheck {
+                name: "lint".into(),
+                command: "cargo clippy".into(),
+            },
+        ],
+    );
+    run.checks[0].status = VerificationCheckStatus::Failed;
+    run.checks[0].exit_code = Some(2);
+    run.checks[0].attempt_count = 2;
+    let report = CompletionReport::from_evidence(
+        CompletionStatus::Completed,
+        CompletionEvidenceSnapshot {
+            changed_files: vec![CompletionFileChange {
+                path: "src/_lib_.rs".into(),
+                status: crate::diff::DiffStatus::Modified,
+                intent: "File edited successfully: src/_lib_.rs".into(),
+                added_lines: 2,
+                removed_lines: 1,
+            }],
+            ..Default::default()
+        },
+        CompletionSessionEvidence {
+            verification: Some(run),
+            completion_guard: None,
+            review: None,
+            authorization_decisions: &[],
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    );
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::BlockDetail {
+        item_index: 0,
+    }));
+    app.transcript
+        .push(TranscriptItem::CompletionReport(Box::new(report)));
+    let area = Rect::new(0, 0, 112, 31);
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    assert!(
+        text.lines()
+            .any(|line| line.contains("src/_lib_.rs  +2 -1") && !line.contains("Checks")),
+        "{text}"
+    );
+    for row in [
+        "Recorded checks",
+        "failed · exit 2 · 2 attempts",
+        "$ cargo test _lib_",
+        "echo done",
+        "not run",
+        "$ cargo clippy",
+    ] {
+        assert!(text.contains(row), "{row} missing in {text}");
+    }
+    assert!(!text.contains('\u{1b}'));
+    assert_eq!(max_modal_scroll(&app, area), Some(0));
+    assert!(max_modal_scroll(&app, Rect::new(0, 0, 55, 10)).is_some_and(|max| max > 0));
+}
+
+#[test]
+fn end_in_reading_views_leaves_up_one_row_from_the_bottom() {
+    let area = Rect::new(0, 0, 55, 10);
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: format!("{}\n\nLast paragraph", "Some long sentence. ".repeat(50)),
+    });
+    for kind in [
+        DetailModal::BlockDetail { item_index: 0 },
+        DetailModal::Help,
+    ] {
+        app.modal = Some(ModalKind::Detail(kind));
+        app.modal_ui.modal_scroll = u16::MAX;
+        let end = buffer_text(&render_app_to_buffer(area, &app));
+        let max = max_modal_scroll(&app, area).expect("bounded reading view");
+        assert!(max > 1);
+        app.modal_ui.modal_scroll = max;
+        assert_eq!(buffer_text(&render_app_to_buffer(area, &app)), end);
+        app.modal_ui.modal_scroll -= 1;
+        assert_ne!(buffer_text(&render_app_to_buffer(area, &app)), end);
+    }
 }
 
 #[test]
@@ -1588,6 +1831,12 @@ fn plan_finding_detail_lines_render_header_and_sections() {
         task: None,
         resolved: false,
     };
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::PlanFindingDetail {
+        index: 0,
+    }));
+    app.plan.findings.push(finding.clone());
+    assert!(max_modal_scroll(&app, Rect::new(0, 0, 55, 10)).is_some_and(|max| max > 0));
+    assert_eq!(max_modal_scroll(&app, Rect::new(0, 0, 120, 45)), Some(0));
     let text = rendered_lines_text(&plan_finding_detail_lines(&finding, 60));
     assert!(text.contains("severity"), "header shows severity: {text}");
     assert!(text.contains("MAJOR"));

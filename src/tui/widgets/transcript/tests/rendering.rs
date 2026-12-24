@@ -4,6 +4,67 @@ use crate::tui::widgets::transcript::diff_card::diff_line;
 use crate::tui::widgets::transcript::tool_card::arg_summary_lines;
 
 #[test]
+fn completed_run_with_unconfirmed_files_keeps_evidence_on_separate_lines() {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionFileChange, CompletionReport,
+        CompletionSessionEvidence, CompletionStatus,
+    };
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+        VerificationRunStatus, VerificationTerminalReason,
+    };
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[VerificationCheck {
+            name: "test".into(),
+            command: "cargo test".into(),
+        }],
+    );
+    run.status = VerificationRunStatus::Blocked;
+    run.terminal_reason_kind = Some(VerificationTerminalReason::EnvironmentBlocked);
+    run.checks[0].status = VerificationCheckStatus::Passed;
+    run.checks[0].exit_code = Some(0);
+    let report = CompletionReport::from_evidence(
+        CompletionStatus::Completed,
+        CompletionEvidenceSnapshot {
+            changed_files: vec![CompletionFileChange {
+                path: "src/_lib_.rs".into(),
+                status: DiffStatus::Modified,
+                intent: "File edited successfully: src/_lib_.rs".into(),
+                added_lines: 2,
+                removed_lines: 1,
+            }],
+            ..Default::default()
+        },
+        CompletionSessionEvidence {
+            verification: Some(run),
+            completion_guard: None,
+            review: None,
+            authorization_decisions: &[],
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    );
+    let item = TranscriptItem::CompletionReport(Box::new(report));
+    let text = selection_text_for(&item, 120);
+    assert!(
+        text.contains("\n  src/_lib_.rs  +2 -1\nChecks · 1/1 passed · final files unverified"),
+        "{text}"
+    );
+    assert!(!text.contains("Caveats"));
+    let mut app = AppState::new("opencode", "test-model".into(), ".".into(), None);
+    app.transcript.push(item);
+    let lines = rendered_text(transcript_lines(&app, 120));
+    assert!(lines.iter().any(|row| row.contains("! completion")));
+    assert!(
+        lines
+            .iter()
+            .any(|row| row.contains("src/_lib_.rs") && !row.contains("Checks"))
+    );
+}
+
+#[test]
 fn render_block_stays_within_provided_width() {
     let body = "| Col 1 | Col 2 | Col 3 |\n| --- | --- | --- |\n| A | B | C |";
     let lines = render_block(
@@ -181,9 +242,8 @@ fn arg_summary_renders_command_without_json() {
     assert!(!text.contains('{'), "raw JSON must not leak: {text}");
 }
 
-#[test]
-fn tool_card_summarizes_todowrite_in_progress_item() {
-    let activity = ToolActivity {
+fn task_activity() -> ToolActivity {
+    ToolActivity {
             id: "t-1".to_string(),
             name: "todowrite".to_string(),
             arguments: r#"{"todos":[{"content":"Inspect uncommitted changes","status":"in_progress"},{"content":"Run tests","status":"pending"}]}"#
@@ -196,7 +256,63 @@ fn tool_card_summarizes_todowrite_in_progress_item() {
             started_at: std::time::Instant::now(),
             finished_at: Some(std::time::Instant::now()),
             timing: Default::default(),
-        };
+    }
+}
+
+#[test]
+fn task_summary_reports_the_outcome_instead_of_repeating_the_request() {
+    let mut activity = task_activity();
+    activity.name = "todo_write".into();
+    for (status, result, summary) in [
+        (
+            ToolStatus::Succeeded,
+            "Todo list unchanged — identical",
+            "Unchanged",
+        ),
+        (ToolStatus::Succeeded, "Todo list cleared.", "Cleared"),
+        (
+            ToolStatus::Succeeded,
+            "Removed 1 open task\nRun tests",
+            "Removed 1 open task",
+        ),
+        (
+            ToolStatus::Succeeded,
+            "Removed 2 open tasks\nRun tests; Build",
+            "Removed 2 open tasks",
+        ),
+        (
+            ToolStatus::Succeeded,
+            "Todo list updated:\nRemoved 4 open tasks",
+            "Inspect uncommitted changes",
+        ),
+        (
+            ToolStatus::Failed,
+            "Error: only one todo may be in_progress at a time",
+            "Only one task can be active",
+        ),
+        (
+            ToolStatus::Failed,
+            "Todo list cleared.",
+            "Update not applied",
+        ),
+        (
+            ToolStatus::Interrupted,
+            "Todo list unchanged",
+            "Update not applied",
+        ),
+    ] {
+        activity.status = status;
+        activity.result = Some(format!(
+            "[authorization] allow · workspace-write\n\n{result}"
+        ));
+        let text = rendered_text(transcript_lines_for_activity(&activity, 55)).join("\n");
+        assert!(text.contains(&format!("Tasks {summary}")), "{text}");
+    }
+}
+
+#[test]
+fn tool_card_summarizes_todowrite_in_progress_item() {
+    let activity = task_activity();
     let lines = transcript_lines_for_activity(&activity, 120);
     let text: String = lines
         .iter()
@@ -204,7 +320,7 @@ fn tool_card_summarizes_todowrite_in_progress_item() {
         .map(|s| s.content.as_ref())
         .collect();
     assert!(
-        text.contains("Inspect uncommitted changes"),
+        text.contains("Tasks Inspect uncommitted changes"),
         "in_progress item content should appear, got: {text}"
     );
     assert!(!text.contains('{'), "raw JSON must not leak: {text}");
@@ -233,7 +349,7 @@ fn tool_card_summarizes_todowrite_count_when_no_in_progress() {
         .map(|s| s.content.as_ref())
         .collect();
     assert!(
-        text.contains("2 todos"),
+        text.contains("Tasks 2/2 complete"),
         "expected count summary, got: {text}"
     );
     assert!(!text.contains('{'), "raw JSON must not leak: {text}");

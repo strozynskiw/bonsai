@@ -133,6 +133,22 @@ impl<'a> FileMutationGuard<'a> {
         })
     }
 
+    /// Suggest a project path only for unrestricted edits inside the project.
+    /// The suggestion never changes the resolved target or grants read credit.
+    pub(crate) async fn missing_target_hint(&self, target: &ResolvedMutationPath) -> String {
+        let Some(relative) = target.project_relative_path.as_deref() else {
+            return String::new();
+        };
+        if self.review_files.is_some() {
+            return String::new();
+        }
+        let root = self.project_root.to_path_buf();
+        let name = relative.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || super::path_suggest::nearest_path_hint(&root, &name))
+            .await
+            .unwrap_or_default()
+    }
+
     pub(crate) async fn read_existing_content(
         &self,
         canonical_path: &Path,

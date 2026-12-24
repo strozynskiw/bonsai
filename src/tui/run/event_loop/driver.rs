@@ -236,7 +236,7 @@ impl TuiLoop {
                 &mut self.app,
                 &mut self.ctrl_c_prompt,
                 &mut self.terminal,
-                &self.agent,
+                &self.action_deps,
                 &self.tasks,
             )
             .await?
@@ -277,27 +277,7 @@ impl TuiLoop {
             &mut self.deferred_ui_event,
             &mut changed_files,
         );
-        if !changed_files.is_empty() {
-            // Record off the frame path; the upsert is tiny and low-frequency
-            // (one batch per finished edit/write tool).
-            let storage = self.storage.clone();
-            let session_id = self.current_session_id;
-            tokio::spawn(async move {
-                if let Err(panic) = std::panic::AssertUnwindSafe(async {
-                    if let Err(err) = storage
-                        .record_session_file_changes(session_id, &changed_files)
-                        .await
-                    {
-                        tracing::debug!(%err, "file-change ledger write failed");
-                    }
-                })
-                .catch_unwind()
-                .await
-                {
-                    tracing::error!(?panic, "file-change ledger write panicked");
-                }
-            });
-        }
+        record_changed_files(&self.storage, self.current_session_id, changed_files);
         // Outgoing peer messages echo into this session's own chat as blue
         // `you → #N` messages at the send site.
         let peer_echoes = self.peer_bus.drain_echoes();
@@ -361,6 +341,8 @@ impl TuiLoop {
             &mut self.app,
             &self.tasks,
             RuntimeDrainState {
+                ui_receiver: &mut self.ui_receiver,
+                deferred_ui_event: &mut self.deferred_ui_event,
                 current_session_id: &mut self.current_session_id,
                 persisted_signatures: &mut self.persisted_signatures,
                 model_catalog: &mut self.model_catalog,
@@ -589,6 +571,7 @@ impl TuiLoop {
     /// Ticks animations, syncs todo/plan snapshots, flushes persistence and refreshes derived status.
     async fn refresh_snapshots(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
         self.app.reduce(AppAction::Core(CoreAction::Tick));
+        frame.needs_redraw |= crate::tui::inspect::poll(&mut self.app);
         if let Some(extensions) = &self.app.resources.extensions {
             let loading = extensions.loading_mcp_count();
             frame.needs_redraw |= loading != self.app.resources.mcp_loading || loading > 0;
@@ -865,6 +848,23 @@ impl TuiLoop {
     /// Maps one key press to an intent and dispatches it: actions, submits,
     /// command input and plain character insertion.
     async fn on_key_event(&mut self, key: crossterm::event::KeyEvent) -> Result<Option<Flow>> {
+        use crossterm::event::KeyCode;
+        // A resize or the key opening a confirmation may still be waiting for
+        // its first redraw. Never accept a destructive answer in that gap.
+        if matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Y'))
+            && self
+                .app
+                .modal
+                .as_ref()
+                .is_some_and(ModalKind::is_confirmation)
+            && (self.app.modal_ui.modal_body_rect.get().is_none()
+                || crate::tui::widgets::modal::decision_obscured(
+                    &self.app,
+                    self.terminal.terminal_mut().size()?.into(),
+                ))
+        {
+            return Ok(None);
+        }
         let intent = map_key(key, &self.app);
         if matches!(
             intent,
@@ -951,6 +951,7 @@ impl TuiLoop {
             }
             return Ok(Some(Flow::Continue));
         }
+        prepare_inspection(&action, &mut self.app, &self.action_deps).await;
         // The Alt+S keybind opens `/subagents` from the cached
         // snapshot; refresh it first so the modal opens to
         // current data even though live refresh (above) is
@@ -1097,7 +1098,7 @@ impl TuiLoop {
                 &mut self.app,
                 &mut self.ctrl_c_prompt,
                 &mut self.terminal,
-                &self.agent,
+                &self.action_deps,
                 &self.tasks,
             )
             .await?

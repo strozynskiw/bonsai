@@ -1,7 +1,7 @@
 use super::message::*;
 use super::*;
 
-/// `[start, end)` rows of `item_index`, read from the shared layout cache —
+/// Focused rows of `item_index` (the nested call when selected), read from the layout cache —
 /// the same rows the renderer paints. (The pre-cache version re-rendered every
 /// item with neutral options — no selection/focus/permission — whose row
 /// counts could drift from the real render when e.g. an `· awaiting
@@ -198,6 +198,9 @@ fn markdown_hit_offset(
 /// while visible block boundaries remain newlines.
 pub(crate) fn selection_text_for(item: &TranscriptItem, width: usize) -> String {
     let body = crate::copy::body_text_for(item);
+    if matches!(item, TranscriptItem::CompletionReport(_)) {
+        return body.into_owned();
+    }
     let body = if matches!(item, TranscriptItem::ReasoningSummary { .. }) {
         std::borrow::Cow::Owned(strip_html_comments(&body))
     } else {

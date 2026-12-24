@@ -51,6 +51,7 @@ fn surface_name(kind: &ModalKind) -> &'static str {
         ModalKind::Detail(DetailModal::ToolDetail { .. }) => "ToolDetail",
         ModalKind::Detail(DetailModal::BlockDetail { .. }) => "BlockDetail",
         ModalKind::Detail(DetailModal::PlanFindingDetail { .. }) => "PlanFindingDetail",
+        ModalKind::Detail(DetailModal::Inspect(_)) => "Inspect",
         ModalKind::Detail(DetailModal::DiffPreview { .. }) => "DiffPreview",
         ModalKind::Detail(DetailModal::ApiKeyPrompt { .. }) => "ApiKeyPrompt",
         ModalKind::Detail(DetailModal::BusyCommand { .. }) => "BusyCommand",
@@ -481,7 +482,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
         add(
             name,
             ModalKind::Picker(P::History(crate::tui::event::HistoryPicker {
-                projects: vec![vec![hist.clone()]],
+                projects: crate::tui::session_picker::history_projects(vec![hist.clone()]),
                 project,
                 confirming,
                 ..Default::default()
@@ -519,13 +520,25 @@ fn all_surface_states_fit_and_keep_an_exit() {
             }),
         );
     }
+    let session = app_with_modal(ModalKind::Detail(D::Help));
+    for (name, start) in [
+        ("Work", crate::tui::inspect::Start::Work),
+        ("Find", crate::tui::inspect::Start::Find),
+    ] {
+        add(
+            name,
+            ModalKind::Detail(D::Inspect(Box::new(crate::tui::inspect::Inspection::new(
+                &session, start, None,
+            )))),
+        );
+    }
     let mut surfaces = cases
         .iter()
         .map(|(_, k)| surface_name(k))
         .collect::<std::collections::BTreeSet<_>>();
     // These have their own fixtures with backing transcript data below.
     surfaces.extend(["BlockDetail", "ToolDetail", "DiffPreview"]);
-    assert_eq!(surfaces.len(), 55 + usize::from(cfg!(unix)), "{surfaces:?}");
+    assert_eq!(surfaces.len(), 56 + usize::from(cfg!(unix)), "{surfaces:?}");
     let mut missing = Vec::new();
     for (width, height) in [(50, 16), (64, 16), (80, 24), (104, 26), (140, 40), (40, 10)] {
         let area = Rect::new(0, 0, width, height);

@@ -31,6 +31,9 @@ pub(super) fn execute<'a, 'state>(
     match action {
         SubmitAction::Agents => agents(context),
         SubmitAction::Bonsai => bonsai(context),
+        SubmitAction::Work => inspect(context, crate::tui::inspect::Start::Work),
+        SubmitAction::Changes => inspect(context, crate::tui::inspect::Start::Changes),
+        SubmitAction::Find => inspect(context, crate::tui::inspect::Start::Find),
         SubmitAction::Copy => copy(context),
         SubmitAction::Goal => goal(context),
         SubmitAction::Peers => peers(context),
@@ -193,6 +196,24 @@ fn usage<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
                 &format!("Failed to load usage analytics: {err:#}"),
             ),
         }
+    })
+}
+
+/// Consume the local command without starting an agent turn.
+fn inspect<'a, 'state>(
+    context: SubmitContext<'a, 'state>,
+    start: crate::tui::inspect::Start,
+) -> SubmitFuture<'a> {
+    Box::pin(async move {
+        let SubmitContext {
+            input, app, deps, ..
+        } = context;
+        app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+            input.trim().to_owned(),
+        )));
+        let action = crate::tui::inspect::Action::Open(start).into();
+        prepare_inspection(&action, app, &deps).await;
+        app.reduce(action);
     })
 }
 

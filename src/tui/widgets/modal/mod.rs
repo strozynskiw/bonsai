@@ -36,6 +36,8 @@ mod agent_composer;
 mod auth;
 mod busy;
 mod common;
+mod confirm;
+use confirm::Confirmation;
 mod context;
 mod context_turns;
 mod detail;
@@ -125,11 +127,17 @@ pub(crate) fn decision_obscured(app: &AppState, area: Rect) -> bool {
     let Some(kind) = &app.modal else {
         return false;
     };
+    if matches!(kind, ModalKind::Detail(DetailModal::Inspect(_)))
+        || (matches!(kind, ModalKind::Detail(DetailModal::ToolDetail { .. }))
+            && app.modal_ui.tool_find.is_some())
+    {
+        return area.width < 40 || area.height < 10;
+    }
     let decision = crate::tui::event::PromptFamily::of_modal(kind).is_some()
+        || kind.is_confirmation()
         || matches!(
             kind,
-            ModalKind::Confirm(_)
-                | ModalKind::Detail(DetailModal::QuestionPrompt { .. })
+            ModalKind::Detail(DetailModal::QuestionPrompt { .. })
                 | ModalKind::Picker(PickerModal::BudgetWarning { .. })
         )
         || app.modal_ui.confirmation.is_some();
@@ -149,6 +157,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     // body behind, and clicks would resolve against invisible text.
     app.modal_ui.modal_body_lines.borrow_mut().clear();
     app.modal_ui.modal_body_rect.set(None);
+    app.modal_ui.tool_tab_targets.set(Default::default());
 
     if decision_obscured(app, area) {
         let escape = if app.modal_ui.confirmation.is_some() {
@@ -175,7 +184,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
         ModalKind::Wizard(item) => render_wizard(item, f, modal, app),
         ModalKind::Detail(item) => render_detail(item, f, modal, app),
         ModalKind::Picker(item) => render_picker(item, f, modal, app),
-        ModalKind::Confirm(item) => render_confirm(item, f, modal, app),
+        ModalKind::Confirm(item) => Confirmation::new(item).render(f, modal, app),
         ModalKind::Manager(item) => render_manager(item, f, modal, app),
     }
 }
@@ -297,6 +306,7 @@ fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState)
         DetailModal::PlanFindingDetail { index } => {
             render_plan_finding_detail(f, modal, app, *index)
         }
+        DetailModal::Inspect(state) => crate::tui::inspect::render(f, modal, app, state),
         DetailModal::DiffPreview { tool_id } => render_diff_preview(f, modal, app, tool_id),
         DetailModal::BusyCommand {
             input,
@@ -350,6 +360,9 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
                 );
             }
         }
+        PickerModal::History(state) if state.confirming => {
+            Confirmation::history(state).render(f, modal, app)
+        }
         PickerModal::History(state) => render_history(f, modal, state),
         PickerModal::SessionPicker(picker) => render_session_picker(f, modal, picker),
         PickerModal::PlanPicker {
@@ -392,30 +405,6 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
         }
         PickerModal::ThemePicker { cursor, .. } => render_theme_picker(f, modal, *cursor),
         PickerModal::ModePicker { rows, cursor } => render_mode_picker(f, modal, rows, *cursor),
-    }
-}
-
-fn render_confirm(item: &ConfirmModal, f: &mut Frame, modal: Rect, app: &AppState) {
-    match item {
-        ConfirmModal::Unauthorize { display_name, .. } => {
-            render_unauthorize_confirm(f, modal, app, display_name)
-        }
-        ConfirmModal::PlanDelete { plan } => render_plan_delete_confirm(f, modal, app, plan),
-        ConfirmModal::SessionDelete { session } => {
-            render_session_delete_confirm(f, modal, app, session)
-        }
-        ConfirmModal::PlanDiscard {
-            saved_plan_id,
-            title,
-        } => render_plan_discard_confirm(f, modal, app, *saved_plan_id, title),
-        ConfirmModal::ProviderRemove {
-            display_name,
-            disable_builtin,
-            ..
-        } => render_provider_remove_confirm(f, modal, display_name, *disable_builtin),
-        ConfirmModal::AgentDelete { name, path } => {
-            render_agent_delete_confirm(f, modal, app, name, path)
-        }
     }
 }
 

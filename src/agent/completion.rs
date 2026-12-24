@@ -326,6 +326,58 @@ pub enum CompletionGap {
 }
 
 impl CompletionGap {
+    /// Only attribute a stop to tasks when they are the entire final gap.
+    pub(crate) fn open_task_count(gaps: &[Self]) -> Option<usize> {
+        let count = gaps.iter().try_fold(0_usize, |sum, gap| match gap {
+            Self::PendingTodos(n) | Self::InProgressTodos(n) => sum.checked_add(*n),
+            _ => None,
+        })?;
+        (count > 0).then_some(count)
+    }
+
+    /// Keep diagnostic details (including commands and denial subjects) out
+    /// of the short status shown in chat.
+    pub(crate) fn blocker_message(gaps: &[Self]) -> Option<&'static str> {
+        gaps.iter().find_map(|gap| match gap {
+            Self::PermissionDenied(_) => Some("Permission was denied for a required action."),
+            Self::VerificationBlocked(_) => Some("Bonsai could not run the required checks."),
+            Self::ReviewBlocked(_) => Some("Bonsai could not finish the required review."),
+            Self::InteractionPending(_) => Some("Bonsai is waiting for your input."),
+            Self::SubagentPending(_) => Some("A subagent is still working."),
+            Self::BackgroundTaskPending(_) => Some("A background task is still running."),
+            Self::TerminalPending(_) => Some("A terminal command is still running."),
+            Self::ExternalWaitPending(_) => Some("Bonsai is waiting for an external result."),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn unfinished_message(gaps: &[Self]) -> Option<&'static str> {
+        if Self::open_task_count(gaps).is_some() {
+            return Some("Open tasks prevented completion.");
+        }
+        // Open tasks and missing checks can accompany a missing action.
+        // Explain the action first, even if it wasn't the first gap.
+        gaps.iter().find_map(|gap| match gap {
+            Self::RequestedActionMissing => Some("Bonsai could not confirm the requested action."),
+            Self::WorkspaceMutationMissing => {
+                Some("Bonsai could not confirm the requested workspace change.")
+            }
+            Self::PlanMutationMissing => {
+                Some("Bonsai could not confirm the requested plan update.")
+            }
+            Self::ReviewMissing => Some("Bonsai stopped before completing the required review."),
+            Self::ReviewStale => Some("The review predates the latest changes."),
+            Self::ImplementationStall(_) => {
+                Some("Bonsai stopped after several turns without progress.")
+            }
+            Self::GoalWorkRemaining => Some("Work remains on the current goal."),
+            Self::GoalCompletionUnconfirmed => {
+                Some("Bonsai could not confirm the goal was complete.")
+            }
+            _ => None,
+        })
+    }
+
     pub(crate) fn label(&self) -> String {
         match self {
             Self::PendingTodos(count) => format!("{count} todo(s) pending"),
@@ -513,6 +565,22 @@ impl CompletionGuardTrace {
                     | CompletionCheckEvidence::Blocked(_)
             )
         })
+    }
+
+    /// Only the last decision explains why this run stopped. Earlier attempts
+    /// may have open tasks even when a later attempt resolved them.
+    pub(crate) fn failure_message(&self) -> Option<&'static str> {
+        if self.disposition != CompletionGuardDisposition::Failed {
+            return None;
+        }
+        CompletionGap::unfinished_message(&self.attempts.last()?.gaps)
+    }
+
+    pub(crate) fn blocker_message(&self) -> Option<&'static str> {
+        if self.disposition != CompletionGuardDisposition::Blocked {
+            return None;
+        }
+        CompletionGap::blocker_message(&self.attempts.last()?.gaps)
     }
 
     pub(crate) fn stopped_on_unfinished_goal(&self) -> bool {
@@ -2127,6 +2195,74 @@ mod tests {
                 CompletionGap::PendingTodos(2),
                 CompletionGap::InProgressTodos(1)
             ]
+        );
+    }
+
+    #[test]
+    fn report_identifies_open_tasks_only_when_they_explain_the_final_rejection() {
+        use crate::completion_report::{
+            CompletionReport, CompletionSessionEvidence, CompletionStatus,
+        };
+        let contract = TaskCompletionContract::workspace_action();
+        let attempt = CompletionGuardAttempt {
+            ordinal: 1,
+            evidence: evidence(contract),
+            response_signals: CompletionResponseSignals::default(),
+            gaps: vec![
+                CompletionGap::PendingTodos(1),
+                CompletionGap::InProgressTodos(1),
+            ],
+        };
+        let mut trace = CompletionGuardTrace {
+            contract,
+            superseded_goals: 0,
+            attempts: vec![attempt.clone()],
+            disposition: CompletionGuardDisposition::Failed,
+        };
+        let report = CompletionReport::from_evidence(
+            CompletionStatus::Failed,
+            Default::default(),
+            CompletionSessionEvidence {
+                completion_guard: Some(trace.clone()),
+                verification: None,
+                review: None,
+                authorization_decisions: &[],
+                usage: Default::default(),
+                session_budget: Default::default(),
+                budget_exhaustion: None,
+            },
+        );
+        assert_eq!(report.caveats, ["Open tasks prevented completion."]);
+        assert!(
+            !report
+                .render_compact()
+                .contains("Open tasks prevented completion.")
+        );
+        trace.disposition = CompletionGuardDisposition::Continued;
+        assert_eq!(trace.failure_message(), None);
+        trace.disposition = CompletionGuardDisposition::Failed;
+        trace.attempts.push(CompletionGuardAttempt {
+            ordinal: 2,
+            gaps: vec![],
+            ..attempt
+        });
+        assert_eq!(trace.failure_message(), None);
+        trace.attempts[1].gaps = vec![
+            CompletionGap::PendingTodos(1),
+            CompletionGap::WorkspaceMutationMissing,
+        ];
+        assert_eq!(
+            trace.failure_message(),
+            Some("Bonsai could not confirm the requested workspace change.")
+        );
+        trace.attempts[1]
+            .gaps
+            .push(CompletionGap::VerificationBlocked("private command".into()));
+        trace.disposition = CompletionGuardDisposition::Blocked;
+        assert_eq!(trace.failure_message(), None);
+        assert_eq!(
+            trace.blocker_message(),
+            Some("Bonsai could not run the required checks.")
         );
     }
 

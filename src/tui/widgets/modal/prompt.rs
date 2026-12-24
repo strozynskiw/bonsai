@@ -530,7 +530,7 @@ pub(super) fn question_prompt_header_lines(
     } else {
         vec![modal_subtitle("The turn waits for this answer.")]
     };
-    header_lines.push(modal_heading(prompt.to_string()));
+    header_lines.extend(prompt.lines().map(modal_heading));
     header_lines
 }
 

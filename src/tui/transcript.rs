@@ -360,7 +360,53 @@ pub struct ToolActivity {
     pub timing: ToolCallTiming,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileRead {
+    Read,
+    Region,
+    Symbol,
+}
+
+impl FileRead {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Region => "read_region",
+            Self::Symbol => "read_symbol",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::Region => "Region",
+            Self::Symbol => "Symbol",
+        }
+    }
+}
+
 impl ToolActivity {
+    pub(crate) fn file_read(&self) -> Option<FileRead> {
+        [FileRead::Read, FileRead::Region, FileRead::Symbol]
+            .into_iter()
+            .find(|kind| self.name == kind.name())
+    }
+
+    pub(crate) fn is_task_update(&self) -> bool {
+        matches!(self.name.as_str(), "todowrite" | "todo_write")
+    }
+
+    /// A preview is not evidence that a write succeeded. Legacy sessions
+    /// without a structured result retain their terminal activity status.
+    pub(crate) fn accepted_edit(&self) -> bool {
+        self.status == ToolStatus::Succeeded
+            && self.diff.is_some()
+            && self
+                .tool_result
+                .as_deref()
+                .is_none_or(|r| r.status.is_success() && r.denied_request_id.is_none())
+    }
+
     /// Trust the structured tool result, never a line of command output.
     pub(crate) fn failure_label(&self) -> Option<String> {
         use crate::protocol::{ToolExecutionStatus as Status, ToolResultContent};
@@ -532,7 +578,6 @@ pub struct TranscriptModel {
     /// it was built at. Rebuilt only when the content actually changed, so an
     /// unchanged interval hands the writer a refcount bump, never a deep clone.
     shared: std::cell::RefCell<Option<(u64, Arc<Vec<TranscriptItem>>)>>,
-    recent_failures: std::cell::OnceCell<Vec<(String, String)>>,
     changed_files: std::cell::OnceCell<std::collections::BTreeMap<String, (usize, usize)>>,
 }
 
@@ -549,7 +594,6 @@ impl Clone for TranscriptModel {
             assistant_messages: self.assistant_messages,
             revision: self.revision,
             shared: std::cell::RefCell::new(None),
-            recent_failures: Default::default(),
             changed_files: Default::default(),
         }
     }
@@ -599,45 +643,7 @@ impl TranscriptModel {
     /// Mark the content dirty for both the layout cache and the snapshot gate.
     fn touch(&mut self) {
         self.changed_files.take();
-        self.recent_failures.take();
         self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// The two most recent unsuccessful commands are history, never proof
-    /// that a particular revision passed or failed verification.
-    pub(crate) fn recent_failures(&self) -> &[(String, String)] {
-        self.recent_failures.get_or_init(|| {
-            let mut seen = std::collections::HashSet::new();
-            self.items
-                .iter()
-                .rev()
-                .flat_map(|item| {
-                    match item {
-                        TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
-                        TranscriptItem::ExecutionGroup(group) => group.tools.as_slice(),
-                        _ => &[],
-                    }
-                    .iter()
-                    .rev()
-                })
-                .filter_map(|tool| {
-                    if tool.name != "bash" || !seen.insert(tool.id.as_str()) {
-                        return None;
-                    }
-                    let failure = tool.failure_label()?;
-                    let command =
-                        serde_json::from_str::<serde_json::Value>(&tool.arguments).ok()?;
-                    let command = command
-                        .get("command")?
-                        .as_str()?
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    Some((command, failure))
-                })
-                .take(2)
-                .collect()
-        })
     }
 
     /// Aggregate recorded diffs once per revision, shared by sidebar layout
@@ -647,6 +653,10 @@ impl TranscriptModel {
             let mut changed = std::collections::BTreeMap::new();
             let mut seen = std::collections::HashSet::new();
             for item in &self.items {
+                if matches!(item, TranscriptItem::UserMessage { .. } | TranscriptItem::UserImageMessage {..} | TranscriptItem::ReviewMessage {..})
+                    || matches!(item, TranscriptItem::FollowUpMessage(m) if m.state == crate::protocol::FollowUpState::Delivered) {
+                    seen.clear();
+                }
                 let tools = match item {
                     TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
                     TranscriptItem::ExecutionGroup(group) => group.tools.as_slice(),
@@ -655,8 +665,7 @@ impl TranscriptModel {
                 for diff in tools
                     .iter()
                     .filter(|tool| {
-                        tool.status == ToolStatus::Succeeded
-                            && tool.diff.is_some()
+                        tool.accepted_edit()
                             && (tool.id.is_empty() || seen.insert(tool.id.as_str()))
                     })
                     .filter_map(|tool| tool.diff.as_deref())
@@ -943,7 +952,6 @@ impl From<Vec<TranscriptItem>> for TranscriptModel {
             assistant_messages,
             revision: 0,
             shared: std::cell::RefCell::new(None),
-            recent_failures: Default::default(),
             changed_files: Default::default(),
         }
     }

@@ -35,8 +35,8 @@ export function retryTarget(session) {
   if (report?.status !== 'failed') return null;
   const error = tail.findLast(item => item.kind === 'error');
   const runId = session.runId ?? null;
-  const summary = [failureHint(error?.text) || report.caveats?.[0] || 'Check provider access or retry.', remaining].filter(Boolean).join(' · ');
-  return { key: error?.key, summary, runId, token: JSON.stringify([runId, session.items[start]?.text ?? '']) };
+  const summary = [failureHint(error?.text) || 'Retry continues from the current workspace', remaining].filter(Boolean).join(' · ');
+  return { key: error?.key, summary, runId, token: JSON.stringify([runId, request]) };
 }
 
 export function failureHint(message) {
@@ -63,8 +63,8 @@ export function canSendMessage({ selected, text, images = 0, imagesReady = true,
 }
 
 /** Hidden conversations retain the reader's previous follow state. */
-export function nearConversationEnd({ scrollHeight, scrollTop, clientHeight }) {
-  return clientHeight > 0 && scrollHeight - scrollTop - clientHeight < 48;
+export function nearConversationEnd({ scrollHeight, scrollTop, clientHeight }, margin = 48) {
+  return clientHeight > 0 && scrollHeight - scrollTop - clientHeight < margin;
 }
 
 /** Count changed conversation items once, rather than counting streamed tokens. */

@@ -13,6 +13,35 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 
 
+class WindowBoundsTests(unittest.TestCase):
+    def test_openbox_frame_must_fit_the_display(self):
+        if __package__:
+            from .test_linux_desktop import check_window_bounds
+        else:
+            from test_linux_desktop import check_window_bounds
+
+        def check(x, y, edges="_NET_FRAME_EXTENTS(CARDINAL) = 1, 1, 20, 5"):
+            info = f"""
+  Absolute upper-left X:  {x}
+  Absolute upper-left Y:  {y}
+  Relative upper-left X:  1
+  Relative upper-left Y:  20
+  Width: 1334
+  Height: 704
+"""
+            check_window_bounds(info, edges, "1366 768")
+
+        # A centered 1334x704 client reported as +18+72 by old xdotool.
+        check(17, 52)
+        check(1, 20)
+        check(31, 59)
+        for x, y in [(0, 20), (1, 19), (32, 59), (31, 60)]:
+            with self.subTest(x=x, y=y), self.assertRaisesRegex(RuntimeError, "does not fit"):
+                check(x, y)
+        with self.assertRaisesRegex(RuntimeError, "Missing Openbox"):
+            check(17, 52, "_NET_FRAME_EXTENTS: not found.")
+
+
 class DesktopInstallTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

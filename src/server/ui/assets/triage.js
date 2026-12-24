@@ -25,7 +25,8 @@ export function inboxRows(sessions, peers, queue) {
       questions && questions + (questions === 1 ? ' question' : ' questions')].filter(Boolean).join(' · ') : working ? 'Working' : outcomes[status];
     const failedCheck = row.checks_failed || row.completion_verification?.status === 'failed';
     const group = waiting ? 0 : working ? 3 : status === 'completed' && !failedCheck ? 2 : 1;
-    rows.push({ row, peer, time, group, label, reviewId: [row.id, status, time].join(':'), key: [peer?.label, row.id, status, time].join(':') });
+    const reviewId = [row.id, status, time].join(':');
+    rows.push({ row, peer, time, group, label, reviewId, key: [peer?.label, reviewId].join(':') });
   }
   for (const row of sessions) add(row, null);
   for (const peer of peers ?? []) {
@@ -48,12 +49,12 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
   const head = el('div', 'rewind-head');
   const scope = el('select');
   scope.setAttribute('aria-label', 'Filter inbox by project');
-  scope.onchange = () => { limit = 20; body.scrollTop = 0; draw(); };
+  scope.onchange = resetList;
   head.append(title, scope, button('Close', () => dialog.close(), 'link-button'));
   const list = el('div');
   const coverage = el('div', 'meta');
   coverage.setAttribute('role', 'status');
-  const empty = el('p', 'meta', 'You’re all caught up.');
+  const empty = el('p', 'meta');
   const more = button('Show more', () => { limit += 20; draw(); });
   const reviewed = item => (item.group === 1 || item.group === 2) && (preferences().reviewed ?? []).includes(item.reviewId);
   const expanded = new Map(), pending = new Set();
@@ -62,11 +63,14 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
   const labels = ['All', 'Requests', 'Issues', 'Done', 'Working', 'Reviewed'];
   let prefs;
   let filter = 0, limit = 20, target, rows = [], sessions, peers, queue, last, snapshot, scopeKey;
-  labels.forEach((text, i) => filters.append(button(text, () => {
-    filter = i;
+  function resetList() {
     limit = 20;
     body.scrollTop = 0;
     draw();
+  }
+  labels.forEach((text, i) => filters.append(button(text, () => {
+    filter = i;
+    resetList();
   }, '')));
   body.append(coverage, prompts.root, list, more, empty);
   const keys = el('div','meta inbox-keys','J / K Move · Enter Open · A Focus actions · Esc Close');
@@ -90,22 +94,23 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
   });
   dialog.onclose = () => { expanded.clear(); last = null; prompts.leave(); target = null; invalidate(); };
 
-  function result(item) {
-    const {row, group, key, time, peer, label} = item;
+  function result(item, local) {
+    const {row, group, key, time, peer, label, facts} = item;
     const line = el('article','inbox-result');
+    line.dataset.result = key;
     line.tabIndex = -1;
-    line.dataset.group = String(group);
+    line.dataset.group = group;
     const info = el('div');
-    const project = peer?.name || projects?.name || state.about?.workspace?.name || 'This project';
+    const name = sessionTitle(row);
+    const project = peer?.name || local;
     const meta = el('div','meta');
     const age = Date.now() - time;
     const when = age < 86400000 ? ageLabel(age) : new Date(time).toLocaleDateString();
     meta.append(el('strong', group < 2 ? 'attention' : '', label), ' · ' + project);
     if (time && group) meta.append(' · ', group === 3 ? runClock(time) : when);
-    info.append(meta, el('strong','result-name',sessionTitle(row)));
-    const facts = group === 3 ? activityText(row) : group ? resultFacts(row) : '';
+    info.append(meta, el('strong','result-name',name));
     if (facts) info.append(el('div','result-facts',facts));
-    line.setAttribute('aria-label',[project, sessionTitle(row), label, facts].filter(Boolean).join(' · '));
+    line.setAttribute('aria-label',[project, name, label, facts].filter(Boolean).join(' · '));
     const actions = el('div','actions');
     const go = button(group ? 'Open' : 'Respond', () => {
       dialog.close();
@@ -116,44 +121,50 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
     line.append(info, actions);
     if (group === 1 || group === 2) {
       if (!peer) {
-        const run = button(row.completion_status === 'interrupted' ? 'Resume' : 'Retry', async () => {
-          if (pending.has(key)) return;
-          pending.add(key);
-          run.disabled = true;
-          status.textContent = 'Checking the latest run…';
-          try { status.textContent = await recover(row); }
-          catch { status.textContent = 'Could not confirm recovery. Open the chat to check its status.'; }
-          finally { pending.delete(key); run.disabled = false; refresh(); }
-        });
-        run.disabled = pending.has(key);
-        if (['failed','interrupted'].includes(row.completion_status)) actions.append(run);
-        if (row.completion_status === 'failed') {
-          actions.append(button('Reconnect', () => { dialog.close(); reconnect(row); }, 'link-button'),
-            button('Switch model', () => { dialog.close(); switchModel(row); }, 'link-button'));
+        const link = (text, action) => button(text, () => { dialog.close(); action(row); }, 'link-button');
+        const failed = row.completion_status === 'failed';
+        const failedChecks = row.completion_verification?.status === 'failed';
+        if (failedChecks) actions.append(link('Ask to fix', fix));
+        if (failed || row.completion_status === 'interrupted') {
+          const run = button(failed ? 'Retry' : 'Resume', async () => {
+            if (pending.has(key)) return;
+            pending.add(key);
+            run.disabled = true;
+            status.textContent = 'Checking the latest run…';
+            try { status.textContent = await recover(row); }
+            catch { status.textContent = 'Recovery unconfirmed. Open the chat to check.'; }
+            finally { pending.delete(key); run.disabled = false; refresh(); }
+          });
+          run.disabled = pending.has(key);
+          actions.append(run);
         }
-        if (row.completion_verification?.status === 'failed') {
-          actions.append(button('Ask to fix', () => { dialog.close(); fix(row); }, 'link-button'));
-        }
-        if (row.worktree || row.changed_files) actions.append(button('Review', () => { dialog.close(); review(row.id); }, 'link-button'));
+        if (row.worktree || row.changed_files) actions.append(link('Review', review));
         const details = button('Summary', async () => {
           if (expanded.has(key)) expanded.delete(key);
           else {
-            const loading = ['Loading summary…'];
+            const loading = { lines: ['Loading summary…'] };
             expanded.set(key, loading);
             redraw();
-            let lines;
-            try { lines = resultDetails(await state.api.sessionTail(row.id, 16), row.completion_status); }
-            catch { lines = ['Could not load the summary. Close it and try again.']; }
+            let summary;
+            try { summary = resultDetails(await state.api.sessionTail(row.id, 16), row.completion_status, name); }
+            catch { summary = { lines: ['Summary unavailable. Reopen to retry.'] }; }
             if (expanded.get(key) !== loading) return;
-            expanded.set(key, lines);
+            expanded.set(key, summary);
           }
           redraw();
         }, 'link-button');
-        details.setAttribute('aria-expanded', String(expanded.has(key)));
+        const summary = expanded.get(key);
+        details.setAttribute('aria-expanded', !!summary);
         actions.append(details);
-        if (expanded.has(key)) {
+        if (summary) {
           const notes = el('div','result-notes');
-          for (const text of expanded.get(key)) notes.append(el('div','',text));
+          for (const text of summary.lines) notes.append(el('div','',text));
+          // A failed completion alone is not evidence of an execution error.
+          if (summary.error && row.provider_id && failed && !failedChecks) {
+            const repair = el('div','actions');
+            repair.append(link('Reconnect', reconnect), link('Switch model', switchModel));
+            notes.append(repair);
+          }
           line.append(notes);
         }
       }
@@ -164,8 +175,9 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
         try {
           await save({key:'reviewed', project:false, value:{id:item.reviewId, remove:reviewed(item)}});
           draw();
-          (list.children[index]?.querySelector('button') ?? filters.children[filter]).focus();
-        } catch { status.textContent = 'Could not save your review status.'; mark.disabled = false; }
+          // Never move a repeated Enter press onto Retry or Resume.
+          (list.children[index] ?? filters.children[filter]).focus();
+        } catch { status.textContent = 'Could not save review status.'; mark.disabled = false; }
       }, 'link-button');
       actions.append(mark);
     } else actions.append(go);
@@ -178,7 +190,7 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
     const unseen = r => !reviewed(r);
     const count = items => items.reduce((sum, item) => sum + (item.group ? 1 : item.row.pending_interactions), 0);
     const urgent = count(rows.filter(r => r.group < 2 && unseen(r)));
-    badge.textContent = urgent ? String(urgent) : '';
+    badge.textContent = urgent || '';
     if (!dialog.open) return;
     const missing = peers?.filter(p => !p.current && (p.loading || !p.agents)) ?? [];
     coverage.hidden = !missing.length;
@@ -198,27 +210,28 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
     const active = scoped.filter(unseen);
     const counts = [count(active), ...[0,1,2,3].map(n => count(active.filter(r => r.group === n))), scoped.length - active.length];
     for (const [i, tab] of [...filters.children].entries()) {
-      tab.setAttribute('aria-pressed', String(i === filter));
+      tab.setAttribute('aria-pressed', i === filter);
       tab.textContent = labels[i] + (counts[i] ? ' ' + counts[i] : '');
     }
     const show = filter === 5 ? scoped.filter(reviewed)
       : active.filter(r => !filter || r.group === filter - 1);
     const results = show.filter(r => r.group || r.peer);
-    const visible = results.slice(0, limit);
-    const signature = JSON.stringify([filter, projects?.name, Math.floor(Date.now()/60000),
-      visible.map(r => [r.key, r.label, r.group, r.row.title, r.peer?.name, !!r.row.worktree, r.group === 3 ? activityText(r.row) : resultFacts(r.row)])]);
+    const visible = results.slice(0, limit).map(item => ({
+      ...item, facts: item.group === 3 ? activityText(item.row) : item.group ? resultFacts(item.row) : '',
+    }));
+    const signature = JSON.stringify([filter, local, Math.floor(Date.now()/60000),
+      visible.map(r => [r.key, r.label, r.group, r.row.title, r.peer?.name, !!r.row.worktree, r.facts])]);
     if (signature !== last) {
       last = signature;
       const active = document.activeElement;
       const line = active?.closest('.inbox-result');
       const index = line && [...line.querySelectorAll('button')].indexOf(active);
       const key = line?.dataset.result;
-      list.replaceChildren(...visible.map(item => {
-        const node = result(item);
-        node.dataset.result = item.key;
-        return node;
-      }));
-      if (key) ([...list.children].find(r => r.dataset.result === key)?.querySelectorAll('button')[index] ?? [...list.children].find(r => r.dataset.result === key) ?? title).focus({preventScroll:true});
+      list.replaceChildren(...visible.map(item => result(item, local)));
+      if (key) {
+        const row = [...list.children].find(r => r.dataset.result === key);
+        (row?.querySelectorAll('button')[index] ?? row ?? title).focus({preventScroll:true});
+      }
     }
     more.hidden = limit >= results.length;
     const restore = promptFocus(prompts.list, title);
@@ -228,7 +241,7 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
     if ((!entries.length && !state.inbox.listFailed && !state.sessions.some(row => row.pending_interactions)) || filter > 1 || (scope.value && scope.value !== 'local')) prompts.root.hidden = true;
     prompts.count.textContent = entries.length ? entries.length + ' in ' + local : '';
     empty.hidden = !!show.length || !prompts.root.hidden || !coverage.hidden;
-    empty.textContent = ['You’re all caught up.', 'No requests waiting.', 'No issues to inspect.', 'No completed work yet.', 'No agents working.', 'No reviewed results yet.'][filter];
+    empty.textContent = filter ? 'No results in ' + labels[filter] + '.' : 'You’re all caught up.';
     restore?.();
     if (target) {
       const card = prompts.cardNodes.find(node => node.dataset.sessionId === String(target));
@@ -243,12 +256,10 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
       status.textContent = '';
       scope.value = '';
       filter = id ? 1 : 0;
-      limit = 20;
       state.inbox.checkList();
       dialog.showModal();
       title.focus();
-      body.scrollTop = 0;
-      draw();
+      resetList();
       refresh();
     },
     render() {

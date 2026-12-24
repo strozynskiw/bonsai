@@ -5,6 +5,7 @@
 # reads repo-relative paths, so the pane's cwd must be this directory.
 set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+cd "$E2E_LIB_DIR" || exit 1
 E2E_ASSERT_TRIES=120
 e2e_begin "${E2E_BATCHING_CASE_NAME:-12_inspection_batching: declarations, and diagnostics}"
 
@@ -88,9 +89,15 @@ expect_meta "loopback model selected" "Coding · mock-model"
 
 tui_keys "Inspect the e2e scripts and report what you found" Enter
 
+expect "final answer renders" "Inspection batching verified"
+# Successful reads fold together. Inspect the finished group instead of
+# relying on intermediate frames before the scripted provider finishes.
+expect "five inspections collapse into one group" "Inspect · 5 tools"
+tui_keys Tab End Up Enter
 expect "first singleton read renders" "lib.sh"
 expect "batched pair renders" "01_execution_modes.sh"
-expect "final answer renders" "Inspection batching verified"
+tui_keys Escape Escape
+expect_input "back to the composer" "Ask the agent"
 
 # A singleton streak is diagnostic only. Retain the model's own declaration.
 request_assert "no advisory after the streak" 4 \

@@ -1280,6 +1280,10 @@ async fn plan_selection_comments_validate_scope_range_revision_and_retry_without
         completion["data"]["status"], "failed",
         "a text-only model cannot claim the requested canvas change"
     );
+    assert_eq!(
+        completion["data"]["caveats"][0],
+        "Bonsai could not confirm the requested plan update."
+    );
     let replay: Value = h
         .post(&path, input.clone())
         .send()

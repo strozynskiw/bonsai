@@ -15,7 +15,11 @@ assert.equal(panelState(reading, { ...consoleView, sessionId: 8 }, phone).active
 assert.equal(panelState(reading, consoleView, desktop).active, 'context', 'the same context drawer survives resizing');
 for (const surface of ['review', 'plan', 'settings', 'plans']) {
   const next = panelState(reading, { ...consoleView, surface }, phone);
-  assert.equal(next.context, false, `${surface} has no console context drawer`);
+  const meter = surface === 'review' || surface === 'plan';
+  assert.equal(next.chat, false, `${surface} has no docked chat tools`);
+  assert.equal(next.context, meter, 'Only session views expose the context meter');
+  const opened = { ...next, active: 'context' };
+  assert.equal(panelState(opened, { ...consoleView, surface }, phone).active, meter ? 'context' : null);
   assert.equal(next.sessions, true, 'session navigation remains available');
   assert.equal(next.active, null, 'navigation closes the old drawer');
 }
@@ -46,7 +50,7 @@ assert.equal(tiny.active, 'context');
 assert.equal(panelState(tiny, focusView, desktop).focused, true);
 for (const surface of ['home', 'connect', 'settings', 'plans', 'review', 'plan']) {
   const hidden = panelState(inDrawer, { ...focusView, surface }, desktop);
-  assert.deepEqual([hidden.canFocus, hidden.focused, hidden.sessions, hidden.context, hidden.active],
+  assert.deepEqual([hidden.canFocus, hidden.focused, hidden.sessions, hidden.chat, hidden.active],
     [false, false, false, false, null], 'the wide sidebar stays inline on every page');
 }
 console.log('responsive panel checks passed');

@@ -94,6 +94,14 @@ done
 tui_keys Escape
 expect_meta "cancelling preserves the active model" "Coding · mock-model"
 
+tui_keys "/keys" Enter
+expect "shortcut reference opened" "Shortcuts"
+tui_keys End
+expect "End reaches the last shortcut" "jump to the latest message"
+tui_keys Up
+forbid "one Up scrolls back from End" "jump to the latest message"
+tui_keys Escape
+
 resize_terminal 80 10
 tui_keys "visible draft"
 expect_input "draft visible at ten rows" "visible draft"
@@ -145,7 +153,8 @@ tui_keys C-End Tab
 resize_terminal 80 24
 tui_keys "Read src/numbers.txt" Enter
 expect "read tool finishes" "Read finished."
-tui_keys Tab Up Up Enter Enter
+# A single read opens directly. A second Enter would close its details.
+tui_keys Tab Up Up Enter
 expect "opened tool output" "01 | 0123456789"
 if tui_text | python3 -c '
 import re, sys

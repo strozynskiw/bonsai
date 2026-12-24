@@ -36,7 +36,9 @@ pub(crate) fn for_app(area: Rect, app: &crate::tui::app::AppState) -> AppLayout 
     let surface = app.surface();
     if matches!(surface, PersonaView::Todo)
         && area.width >= 104
-        && !crate::tui::widgets::sidebar::has_content(app)
+        && (!crate::tui::widgets::sidebar::has_content(app)
+            || (crate::tui::widgets::sidebar::sidebar_bonsai_active(app)
+                && area.height < crate::tui::widgets::bonsai::MIN_AREA.1 + 9))
     {
         return split(area, PersonaView::Chat);
     }
@@ -129,7 +131,7 @@ fn split_body(main: Rect, width: u16, surface: PersonaView) -> (Rect, Option<Rec
     let (main, sidebar) = if sidebar_visible {
         let body = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(52), Constraint::Length(34)])
+            .constraints([Constraint::Min(52), Constraint::Length(40)])
             .split(main);
         (body[0], Some(body[1]))
     } else {
@@ -156,7 +158,7 @@ mod tests {
         let layout = split(Rect::new(0, 0, 120, 32), PersonaView::Todo);
 
         assert!(layout.sidebar.is_some());
-        assert_eq!(layout.sidebar.unwrap().width, 34);
+        assert_eq!(layout.sidebar.unwrap().width, 40);
     }
 
     #[test]

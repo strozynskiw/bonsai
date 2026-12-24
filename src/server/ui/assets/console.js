@@ -1,20 +1,20 @@
 // Selected session, live events, transcript and composer.
-import { testConnection } from './providers.js';
-import { replyQueue } from './replies.js';
-import { button } from './dom.js';
-import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
-import { chatFind } from './find.js';
-import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { ApiError, requestId } from './api.js';
+import { ApprovalDeck } from './approvals.js';
+import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
-import { readEvents } from './sse.js';
+import { ContextView } from './context.js';
+import { button, wireOptions } from './dom.js';
+import { chatFind } from './find.js';
+import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
 import { holdReason, modelLabel, sendKey } from './mission.js';
 import { effortLabel, sessionSelection } from './models.js';
+import { testConnection } from './providers.js';
+import { replyQueue } from './replies.js';
 import { RewindDialog } from './rewind.js';
-import { ApprovalDeck } from './approvals.js';
-import { ContextView } from './context.js';
+import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { activityText, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { activityText, plural, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -28,33 +28,52 @@ export function createConsole({
 
   // The files link pins a specific turn. The toolbar follows the latest one.
   const tabs = $('run-tabs'), details = $('run-details');
+  const inContext = () => panels.active?.name === 'context';
   const SECTIONS = { Changes: [dom.runFiles, details], Activity: [dom.runActivity, details], Checks: [details], Context: [dom.runContext] };
   let section = 'Activity', pinned, previous;
-  function showSection(name, result = pinned) {
+  function showSection(name, result = pinned, saved = null) {
     section = name;
     pinned = result;
     for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.textContent === name));
     for (const part of new Set(Object.values(SECTIONS).flat())) part.hidden = !SECTIONS[name].includes(part);
     panels.host.scrollTop = 0;
-    previous = null;
+    previous = saved;
     renderDetails(state.session);
     schedule();
   }
 
+  // Review temporarily takes the whole screen. Back should restore the
+  // originating turn, expanded tools and keyboard position at either width.
+  function reviewFromPanel(path, button) {
+    const { origin } = panels.active;
+    const tab = section, turn = pinned, top = panels.host.scrollTop, saved = previous;
+    openReview(path, button, () => {
+      if (panels.active) return;
+      panels.open('context', origin);
+      // Reuse the turn's rows only while the same history is loaded.
+      showSection(tab, turn, saved?.items === state.session.items ? { rows: saved.rows } : null);
+      panels.host.scrollTop = top;
+      if (button.isConnected) {
+        button.focus({ preventScroll: true });
+        button.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
   /** The meter opens its own tab, and closes it again. */
   function toggleContext() {
-    if (panels.active?.name === 'context' && section === 'Context') return panels.close();
+    if (inContext() && section === 'Context') return panels.close();
     panels.open('context', dom.ctxMeter);
     showSection('Context', null);
   }
 
   const deck = new ApprovalDeck({ box: dom.approval, cards: dom.pending, list: dom.pendingQueue,
-    leave: () => dom.conversation.focus({ preventScroll: true }) });
+    leave: () => (state.finding ? $('find-text') : dom.conversation).focus({ preventScroll: true }) });
   const context = new ContextView({ root: dom.runContext, meter: dom.ctxMeter, label: dom.ctxShare,
     api: () => state.api, live: () => ensureLive(), changed: schedule });
 
   function renderDetails(s) {
-    if (!s || panels.active?.name !== 'context' || details.hidden) return;
+    if (!s || !inContext() || details.hidden) return;
     if (previous?.items === s.items && previous.length === s.items.length &&
         previous.version === s.historyVersion) return;
     if (pinned && !s.items.includes(pinned)) {
@@ -66,12 +85,14 @@ export function createConsole({
     const tools = [...reportTools(report, s.items)].reverse();
     const label = pinned ? 'Selected turn' : 'Latest turn';
     const rows = new Map();
+    const saved = previous?.id === s.id && captureToolDisclosures(previous.tools, previous.rows);
     const add = (key, make) => {
-      const row = previous?.rows.get(key);
+      const id = key.key ?? key;
+      const row = previous?.rows.get(id);
       const node = row && row.version === key.version ? row.node : make();
       const position = details.children[rows.size];
       if (node !== position) details.insertBefore(node, position ?? null);
-      rows.set(key, {node, version:key.version});
+      rows.set(id, {node, version:key.version});
     };
     add(label, () => el('div', 'meta', label));
     if (section === 'Checks' && report) {
@@ -97,7 +118,8 @@ export function createConsole({
     if (rows.size === 1) add('empty', () => el('div', 'meta',
       section === 'Checks' ? 'No verification report yet.' : 'No ' + section.toLowerCase() + ' recorded for this turn.'));
     while (details.children.length > rows.size) details.lastChild.remove();
-    previous = {items:s.items, length:s.items.length, version:s.historyVersion, rows};
+    if (saved) restoreToolDisclosures(tools, rows, saved);
+    previous = {id:s.id, items:s.items, length:s.items.length, version:s.historyVersion, rows, tools};
   }
   tabs.addEventListener('click', event => {
     if (event.target.matches('button')) showSection(event.target.textContent);
@@ -105,7 +127,7 @@ export function createConsole({
   $('context-open').addEventListener('click', () => showSection(section, null));
   dom.ctxMeter.addEventListener('click', toggleContext);
   panels.dialog.addEventListener('close', () => {
-    if (panels.active?.name === 'context') return;
+    if (inContext()) return;
     previous = pinned = null;
     details.replaceChildren();
   });
@@ -203,8 +225,7 @@ export function createConsole({
     const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
     dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
-    dom.jumpLatest.setAttribute('aria-label', unread
-      ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
+    dom.jumpLatest.setAttribute('aria-label', unread ? 'Jump to latest, ' + plural(unread, 'new update') : 'Jump to latest');
     const pendingKey = JSON.stringify([s?.id, s?.runId, state.readOnly, pending.map(p => p.request_id)]);
     if (pendingKey !== state.pendingKey) {
       state.pendingKey = pendingKey;
@@ -299,11 +320,11 @@ export function createConsole({
       : '';
     if (contextKey !== state.contextKey) {
       state.contextKey = contextKey;
-      renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview }, { worktree: !!summary?.worktree });
+      renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: reviewFromPanel }, { worktree: !!summary?.worktree });
     }
     renderDetails(s);
-    const shown = panels.active?.name === 'context' && section === 'Context';
-    context.renderMeter(s, shown);
+    const shown = inContext() && section === 'Context';
+    context.renderMeter(panels.state.context ? s : null, shown);
     context.render(s, { visible: shown, readOnly: state.readOnly || rewindBlocked || offline });
     syncGoalTimer(s);
     // Prompt cards shrink the transcript too: re-pin
@@ -742,11 +763,11 @@ export function createConsole({
   function renderRecovery(s) {
     const target = retryTarget(s);
     resume.hidden = !target || !!target.key || !!replies.get(s?.id)?.interrupt;
+    const saved = target && state.retries.get(s.id);
+    const attempt = saved && saved.token === target.token ? saved : null;
     if (!resume.hidden) {
-      const attempt = state.retries.get(s.id);
-      const note = attempt?.token === target.token ? attempt.message : '';
       again.textContent = target.interrupted ? 'Resume' : 'Retry';
-      const text = note || (target.interrupted ? 'Interrupted · ' : 'Failed · ') + target.summary;
+      const text = attempt?.message || (target.interrupted ? 'Interrupted · ' : '') + target.summary;
       if (recap.textContent !== text) recap.textContent = text;
       again.disabled = !canRetryRun(retryPolicy(s, target));
     }
@@ -759,21 +780,19 @@ export function createConsole({
     }
     state.retryButton = button ?? null;
     if (!button) return;
-    const saved = state.retries.get(s.id);
-    const attempt = saved?.token === target.token ? saved : null;
     button.hidden = false;
-    const summary = state.sessions.find(row => row.id === s.id);
+    const sessionRow = () => state.sessions.find(row => row.id === s.id);
     let repair = button.parentNode.querySelector('.repair');
-    if (!repair && summary?.provider_id) {
+    if (!repair && sessionRow()?.provider_id) {
       repair = el('span','repair');
       const connect = el('button','link-button','Reconnect');
-      connect.onclick = () => reconnect(state.sessions.find(row => row.id === s.id));
+      connect.onclick = () => reconnect(sessionRow());
       const change = el('button','link-button','Switch model');
       change.onclick = pickModel;
       const test = el('button','link-button','Test connection');
       const status = el('span','meta');
       status.setAttribute('role','status');
-      test.onclick = () => testConnection(state.api, state.sessions.find(row => row.id === s.id)?.provider_id, test, status);
+      test.onclick = () => testConnection(state.api, sessionRow()?.provider_id, test, status);
       repair.append(test, connect, change, status);
       button.before(repair);
     }
@@ -868,6 +887,7 @@ export function createConsole({
 
   /** Keep an unsent message attached to the session where it was written. */
   function switchDraft(id) {
+    if (id !== state.session?.id) dom.finished.open = false;
     drafts.switchTo(state.session?.id, id);
     state.hintLocked = false;
     dom.hint.classList.remove('flash');
@@ -1035,32 +1055,6 @@ export function createConsole({
     schedule();
   }
 
-  /** Rare chat actions. A plain group of buttons: Tab, arrows and Esc work. */
-  function wireChatMenu() {
-    const { chatMenu: menu, chatMenuOpen: opener, chatMenuList: list } = dom;
-    const toggle = (open, focus = false) => {
-      list.hidden = !open;
-      opener.setAttribute('aria-expanded', String(open));
-      if (focus) (open ? list.querySelector('button:not([hidden])') : opener).focus({ preventScroll: true });
-    };
-    opener.addEventListener('click', event => toggle(list.hidden, event.detail === 0));
-    list.addEventListener('click', event => { if (event.target.closest('button')) toggle(false); });
-    menu.addEventListener('keydown', event => {
-      if (list.hidden) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        return toggle(false, true);
-      }
-      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-      if (!step) return;
-      event.preventDefault();
-      const items = [...list.querySelectorAll('button')].filter(node => node.getClientRects().length);
-      items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
-    });
-    document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) toggle(false); });
-  }
-
   const { trackReadingPosition, loadEarlier, reflow, revealItem, pin } = conversationHistory(state, dom, schedule, renderWorkspace);
   const find = chatFind({ $, state, dom, schedule, loadEarlier, pin });
   $('find-open').title = MAC ? 'Find in chat (⌘F)' : 'Find in chat (Ctrl+F)';
@@ -1072,12 +1066,13 @@ export function createConsole({
       schedule();
     });
     dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
-    // Measure a wrap immediately, before ResizeObserver can pull a reader
-    // past the code. A disclosure needs its lazy output to load first.
-    dom.transcript.addEventListener('click', (event) => {
-      if (!(event.target instanceof Element)) return;
-      if (event.target.closest('.quote-reply')) {
-        const body = event.target.closest('.assistant').querySelector('.body');
+    // Measure disclosures before ResizeObserver follows the new bottom.
+    // The toggle task can run after paint, when lazy output also arrives.
+    dom.transcript.addEventListener('click', ({target}) => {
+      if (!(target instanceof Element)) return;
+      if (target.closest('.retry-run')) return retryFailedRun();
+      if (target.closest('.quote-reply')) {
+        const body = target.closest('.assistant').querySelector('.body');
         const selection = getSelection();
         const own = selection?.rangeCount && body.contains(selection.anchorNode) && body.contains(selection.focusNode);
         const text = own && selection.toString().trim() || body.innerText.trim();
@@ -1088,10 +1083,14 @@ export function createConsole({
         dom.message.setSelectionRange(dom.message.value.length, dom.message.value.length);
         return;
       }
-      const details = event.target.closest('summary')?.parentElement;
-      if (event.target.matches('.snippet-bar [aria-pressed]')) trackReadingPosition();
-      else if (details instanceof HTMLDetailsElement) {
-        details.addEventListener('toggle', () => queueMicrotask(trackReadingPosition), { once: true });
+      const details = target.closest('summary')?.parentElement;
+      if (target.matches('.snippet-bar [aria-pressed]')) trackReadingPosition();
+      else if (details) {
+        // On open keep even short results in place. On close allow for
+        // the mobile Jump to latest button and its margins (52px).
+        const measure = () => trackReadingPosition(null, details.open ? 1 : 56);
+        requestAnimationFrame(measure);
+        details.addEventListener('toggle', measure, { once: true });
       }
     });
     dom.jumpLatest.addEventListener('click', () => {
@@ -1151,7 +1150,7 @@ export function createConsole({
         return;
       }
       const review = event.target.closest('.open-review');
-      if (review && root !== dom.review) openReview(review.dataset.reviewPath ?? null, review);
+      if (review && root !== dom.review) (root === details ? reviewFromPanel : openReview)(review.dataset.reviewPath ?? null, review);
       const key = event.target.dataset.checkTarget;
       if (!key) return;
       const node = state.cache.get(key)?.node;
@@ -1164,14 +1163,11 @@ export function createConsole({
         if (group) group.open = true;
         node.open = true;
         node.firstChild.focus({ preventScroll: true });
-        revealItem(node.firstChild, 'center');
+        revealItem(node.firstChild, 'start');
       });
     });
-    dom.transcript.addEventListener('click', (e) => {
-      if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
-    });
     dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
-    wireChatMenu();
+    wireOptions(dom.chatMenuOpen, dom.chatMenuList);
 
     dom.attach.addEventListener('click', () => dom.imageFiles.click());
     dom.imageFiles.addEventListener('change', () => {
@@ -1207,18 +1203,27 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   let previousTop = Infinity;
   let pinned = null;
 
-  function pin(anchor, y = anchor?.getBoundingClientRect().top) {
-    pinned = anchor?.isConnected ? { session: state.session, top: box.scrollTop, anchor, y } : null;
+  function pin(anchor, align, y = anchor?.getBoundingClientRect().top) {
+    pinned = anchor?.isConnected ? {
+      session: state.session, top: box.scrollTop, anchor,
+      align: align || (() => { box.scrollTop += anchor.getBoundingClientRect().top - y; }),
+    } : null;
+  }
+
+  // A shorter transcript can clamp scrollTop before ResizeObserver runs.
+  function releaseOnScroll() {
+    if (pinned && box.scrollTop !== Math.min(pinned.top, box.scrollHeight - box.clientHeight)) pinned = null;
   }
 
   // Browsers replace estimated row heights as off-screen messages come into
   // view. Follow those changes only until the reader scrolls elsewhere.
   const layout = new ResizeObserver(() => {
+    releaseOnScroll();
     if (pinned && (state.session !== pinned.session || state.followTail || !box.clientHeight ||
-        !pinned.anchor.isConnected || box.scrollTop !== pinned.top)) pinned = null;
+        !pinned.anchor.isConnected)) pinned = null;
     if (state.followTail && box.clientHeight) box.scrollTop = box.scrollHeight;
     else if (pinned) {
-      box.scrollTop += pinned.anchor.getBoundingClientRect().top - pinned.y;
+      pinned.align();
       pinned.top = box.scrollTop;
     }
   });
@@ -1227,15 +1232,15 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   // resizing a single transcript row.
   layout.observe(box);
 
-  function trackReadingPosition(event) {
+  function trackReadingPosition(event, margin) {
     if (!box.clientHeight) return;
-    if (pinned && box.scrollTop !== pinned.top) pinned = null;
+    releaseOnScroll();
     // Finding a match at either edge must not silently page or follow a stream.
     if (state.finding && !state.followTail) {
       previousTop = box.scrollTop;
       return;
     }
-    const following = nearConversationEnd(box);
+    const following = nearConversationEnd(box, margin);
     if (following !== state.followTail) {
       state.followTail = following;
       schedule();
@@ -1284,6 +1289,9 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
   // Keep the first visible turn in place as focus mode changes line wrapping.
   function reflow(anchor) {
+    // When toggling focus, let the observer follow the actual match instead
+    // of replacing it with the top edge of the first visible turn.
+    if (!anchor && state.finding && pinned) return renderWorkspace();
     if (!anchor && !state.followTail && box.clientHeight) {
       const edge = box.getBoundingClientRect().top;
       anchor = Array.from(dom.transcript.children).find(row => row.getBoundingClientRect().bottom > edge);
@@ -1293,7 +1301,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     renderWorkspace();
     if (state.followTail || !box.clientHeight) return;
     box.scrollTop += anchor?.isConnected ? anchor.getBoundingClientRect().top - y : box.scrollHeight - height;
-    pin(anchor, y);
+    pin(anchor, null, y);
   }
 
   // Returning from Review can unhide a transcript at a different width.

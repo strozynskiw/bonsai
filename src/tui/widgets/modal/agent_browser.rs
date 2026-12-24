@@ -62,43 +62,6 @@ pub(super) fn render_agent_browser(
     });
 }
 
-/// The agent-delete confirm's header, body and footer.
-fn agent_delete_layout(
-    name: &str,
-    path: &std::path::Path,
-) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
-    let body = vec![
-        Line::from(vec![
-            Span::styled("Delete ", theme::body(theme::palette().text)),
-            Span::styled(name.to_string(), theme::body(theme::palette().error)),
-            Span::styled("?", theme::body(theme::palette().text)),
-        ]),
-        Line::from(Span::styled(path.display().to_string(), theme::dim())),
-    ];
-    (Vec::new(), body, vec![confirm_footer_hint()])
-}
-
-pub(super) fn agent_delete_confirm_rows(area: Rect, name: &str, path: &std::path::Path) -> u16 {
-    let (header, body, footer) = agent_delete_layout(name, path);
-    decision_rows(&header, &body, &footer, decision_inner_width(area))
-}
-
-pub(super) fn render_agent_delete_confirm(
-    f: &mut Frame,
-    area: Rect,
-    app: &AppState,
-    name: &str,
-    path: &std::path::Path,
-) {
-    render_decision_popup(
-        f,
-        area,
-        app,
-        "Delete Agent",
-        agent_delete_layout(name, path),
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

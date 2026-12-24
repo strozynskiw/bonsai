@@ -125,23 +125,26 @@ impl Tool for TodoWriteTool {
             .collect();
         store.set_todos(items);
 
-        if store.todos().is_empty() {
-            return Ok(ToolOutput::Text("Todo list cleared.".to_string()));
-        }
-
-        let mut result = String::from("Todo list updated:\n");
-        for todo in store.todos() {
-            result.push_str(&format!("- [{:?}] {}\n", todo.status, todo.content));
-        }
-        if !dropped_unfinished.is_empty() {
+        // Lead with the outcome so even a truncated preview explains what
+        // happened. Clearing the entire list is a replacement too.
+        let mut result = String::new();
+        let removed = dropped_unfinished.len();
+        if removed > 0 {
+            let suffix = if removed == 1 { "" } else { "s" };
             result.push_str(&format!(
-                "\nNote: this replaced the whole list and dropped {} unfinished item(s): {}. \
-                 todowrite replaces the entire list — carry unfinished and completed items \
-                 across calls, updating only their statuses. If the drop was intentional \
-                 (replanning), ignore this; otherwise resend the full list.",
-                dropped_unfinished.len(),
+                "Removed {removed} open task{suffix}\n{}\n\
+                 todowrite replaces the entire list. If this was unintentional, \
+                 resend the full list including unfinished and completed tasks.\n\n",
                 dropped_unfinished.join("; ")
             ));
+        }
+        if store.todos().is_empty() {
+            result.push_str("Todo list cleared.");
+        } else {
+            result.push_str("Todo list updated:\n");
+            for todo in store.todos() {
+                result.push_str(&format!("- [{:?}] {}\n", todo.status, todo.content));
+            }
         }
 
         Ok(ToolOutput::Text(result.trim_end().to_string()))
@@ -234,7 +237,7 @@ mod tests {
         // The write applied…
         assert_eq!(store.lock().await.todos().len(), 1);
         // …and the dropped unfinished item is named; the completed one is not.
-        assert!(text.contains("dropped 1 unfinished"), "{text}");
+        assert!(text.starts_with("Removed 1 open task\n"), "{text}");
         assert!(text.contains("Phase 2: rpn"), "{text}");
         assert!(!text.contains("Phase 1: caesar"), "{text}");
 
@@ -250,7 +253,7 @@ mod tests {
         let ToolOutput::Text(text) = result else {
             panic!("expected text output");
         };
-        assert!(!text.contains("dropped"), "{text}");
+        assert!(text.starts_with("Todo list updated:"), "{text}");
     }
 
     #[tokio::test]
@@ -287,14 +290,34 @@ mod tests {
         let store = std::sync::Arc::new(Mutex::new(crate::todo::TodoStore::new()));
         let tool = TodoWriteTool::new(store.clone());
         // Seed with a todo first.
-        tool.execute(serde_json::json!({"todos": [{"content": "x", "status": "pending"}]}))
+        tool.execute(serde_json::json!({"todos": [
+            {"content":"Build", "status":"in_progress"},
+            {"content":"Review", "status":"pending"}
+        ]}))
+        .await
+        .unwrap();
+        let ToolOutput::Text(result) = tool
+            .execute(serde_json::json!({"todos": []}))
+            .await
+            .unwrap()
+        else {
+            panic!("expected text output");
+        };
+        assert!(result.starts_with("Removed 2 open tasks\nBuild; Review\n"));
+        assert!(result.ends_with("Todo list cleared."));
+        assert!(store.lock().await.todos().is_empty());
+
+        tool.execute(serde_json::json!({"todos": [{"content": "Build", "status": "completed"}]}))
             .await
             .unwrap();
-        assert!(!store.lock().await.todos().is_empty());
-        // Empty list clears.
-        let result = tool.execute(serde_json::json!({"todos": []})).await;
-        assert!(result.is_ok());
-        assert!(store.lock().await.todos().is_empty());
+        let ToolOutput::Text(result) = tool
+            .execute(serde_json::json!({"todos": []}))
+            .await
+            .unwrap()
+        else {
+            panic!("expected text output");
+        };
+        assert_eq!(result, "Todo list cleared.");
     }
 
     #[tokio::test]

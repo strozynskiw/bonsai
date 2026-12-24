@@ -3,6 +3,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::AppState;
 use crate::tui::{layout, theme, widgets};
@@ -11,10 +13,36 @@ pub(crate) const UNAUTHORIZED_MODEL_LABEL: &str = "⚠ not authorized";
 
 pub fn draw(f: &mut Frame, app: &AppState) {
     let area = f.area();
+    // Inspection owns every cell. Avoid rendering the covered transcript,
+    // updating its hit targets, or placing a hidden composer cursor.
+    if matches!(
+        app.modal,
+        Some(crate::tui::event::ModalKind::Detail(
+            crate::tui::event::DetailModal::Inspect(_)
+        ))
+    ) {
+        widgets::modal::render(f, area, app);
+        return;
+    }
     f.render_widget(Paragraph::new("").style(theme::base()), area);
 
     let regions = layout::for_app(area, app);
     draw_header(f, regions.header, app, regions.show_input);
+    // Tool details occupy the workspace between the two status rows.
+    // Avoid painting a covered transcript or exposing a draft underneath.
+    if matches!(
+        app.modal,
+        Some(crate::tui::event::ModalKind::Detail(
+            crate::tui::event::DetailModal::ToolDetail { .. }
+        ))
+    ) {
+        if regions.show_input {
+            let footer = widgets::input::meta_line(app, regions.input_footer.width as usize);
+            f.render_widget(Paragraph::new(footer), regions.input_footer);
+        }
+        widgets::modal::render(f, area, app);
+        return;
+    }
     if !regions.main.is_empty() {
         widgets::transcript::render(f, regions.main, app);
         widgets::transcript::render_jump_to_bottom(f, regions.main, app);
@@ -35,7 +63,7 @@ pub fn draw(f: &mut Frame, app: &AppState) {
     widgets::modal::render(f, area, app);
 }
 
-fn draw_header(f: &mut Frame, area: Rect, app: &AppState, show_input: bool) {
+pub(crate) fn draw_header(f: &mut Frame, area: Rect, app: &AppState, show_input: bool) {
     if area.is_empty() {
         return;
     }
@@ -70,48 +98,29 @@ fn header_line(app: &AppState, show_input: bool, width: usize) -> Line<'static> 
     Line::from(spans)
 }
 
-/// The header context chip rendered as a compact fill bar: the leading portion
-/// (proportional to context usage) carries the pressure color, the trailing
-/// "empty" portion sits on the mid-tone `border` color — deliberately lighter
-/// than `panel_dark` so the unfilled track reads as a bar rather than a dark
-/// void. As the single context readout, the chip doubles as a usage gauge.
+/// Keep the text readable at every fill level. Only the meter changes color.
 fn context_chip_spans(report: &crate::agent::ContextReport, width: usize) -> Vec<Span<'static>> {
-    let p = theme::palette();
     let label = context_chip_label(report, width);
-    let total = label.chars().count();
-    let percent = crate::context_view::telemetry::context_percent(report).min(100);
-    let filled = percent.saturating_mul(total) / 100;
-    let fill_color = context_chip_color(report);
-
-    let mut filled_text = String::new();
-    let mut empty_text = String::new();
-    for (idx, ch) in label.chars().enumerate() {
-        if idx < filled {
-            filled_text.push(ch);
+    let p = theme::palette();
+    if let Some((meter, text)) = label.split_once("  ctx ") {
+        let filled = meter.trim_end_matches('░');
+        return vec![
+            Span::styled(filled.to_string(), theme::body(context_chip_color(report))),
+            Span::styled(
+                meter[filled.len()..].to_string(),
+                theme::body(blend_toward_dark(p.muted, p.border, 50)),
+            ),
+            Span::styled(format!("  ctx {text}"), theme::body(p.text)),
+        ];
+    }
+    vec![Span::styled(
+        label,
+        theme::body(if report.budget_tokens == 0 {
+            p.muted
         } else {
-            empty_text.push(ch);
-        }
-    }
-
-    let mut spans = Vec::with_capacity(2);
-    if !filled_text.is_empty() {
-        spans.push(Span::styled(
-            filled_text,
-            Style::default()
-                .fg(p.bg)
-                .bg(fill_color)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    if !empty_text.is_empty() {
-        spans.push(Span::styled(
-            empty_text,
-            Style::default()
-                .fg(p.muted)
-                .bg(blend_toward_dark(p.border, p.panel_dark, 25)),
-        ));
-    }
-    spans
+            context_chip_color(report)
+        }),
+    )]
 }
 
 /// Blend `base` toward `dark` by `pct` percent (0 = pure base, 100 = pure dark).
@@ -210,7 +219,7 @@ fn header_chip_hint(app: &AppState, show_input: bool, width: usize) -> usize {
     natural.extend(header_session_spans(app));
     append_header_workspace_spans(&mut natural, app, usize::MAX);
     let natural_width = spans_width(&natural);
-    [width, 111, 87, 71]
+    [width, 159, 119, 103, 87, 71]
         .into_iter()
         .filter(|hint| *hint <= width)
         .find(|hint| natural_width + 3 + context_chip_label(report, *hint).chars().count() <= width)
@@ -218,17 +227,64 @@ fn header_chip_hint(app: &AppState, show_input: bool, width: usize) -> usize {
 }
 
 fn context_chip_label(report: &crate::agent::ContextReport, width: usize) -> String {
-    crate::context_view::telemetry::CostTelemetry::from_report(report).header_label(report, width)
+    use crate::context_view::telemetry::{compact_tokens, context_percent, session_cost_label};
+    let used = compact_tokens(report.used_tokens());
+    if report.budget_tokens == 0 {
+        return format!(" ctx {used}/? ");
+    }
+    let percent = context_percent(report);
+    let mut label = if width >= 104 {
+        let filled = percent.min(100) / 10;
+        format!(
+            "{}{}  ctx {percent}%",
+            "█".repeat(filled),
+            "░".repeat(10 - filled)
+        )
+    } else {
+        format!(" ctx {percent}%")
+    };
+    if width >= 72 {
+        label.push_str(&format!(" {used}/{}", compact_tokens(report.budget_tokens)));
+    }
+    if width >= 160 {
+        let detail = crate::context_view::telemetry::CostTelemetry::from_report(report)
+            .header_label(report, width);
+        if let Some((_, metrics)) = detail.split_once(" · ") {
+            label.push_str(" · ");
+            label.push_str(metrics.trim_end());
+        }
+    } else if width >= 88
+        && (report.session_input_tokens() > 0 || report.session_completion_tokens > 0)
+    {
+        label.push_str(" · ");
+        if width >= 120 {
+            label.push_str(&session_cost_label(report));
+        } else if report.session_cost_micros.is_some() {
+            label.push_str(session_cost_label(report).trim_start_matches("cost "));
+        } else {
+            label.push_str("cost n/a");
+        }
+    }
+    label.push(' ');
+    label
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(|span| span.content.chars().count()).sum()
+    spans.iter().map(Span::width).sum()
 }
 
 fn header_left_spans(app: &AppState, show_input: bool, width: usize) -> Vec<Span<'static>> {
     let mut spans = header_prefix_spans(app, show_input);
     spans.push(Span::styled("✦ bonsai", theme::title()));
-    spans.extend(header_session_spans(app));
+    if show_input && width < 80 && app.activity.last_incomplete_line.is_none() {
+        if width >= 64
+            && let Some(id) = app.session.id
+        {
+            spans.push(Span::styled(format!("  #{id}"), theme::muted()));
+        }
+    } else {
+        spans.extend(header_session_spans(app));
+    }
     let available_width = app.latest_context_report.as_ref().map_or(width, |report| {
         let hint = header_chip_hint(app, show_input, width);
         width.saturating_sub(context_chip_label(report, hint).chars().count() + 3)
@@ -278,18 +334,27 @@ fn append_header_workspace_spans(spans: &mut Vec<Span<'static>>, app: &AppState,
             )
         },
     );
-    let elapsed_width = elapsed.chars().count().min(40);
-    let elapsed_badge_width = header_badge_width(elapsed_width);
+    let elapsed_width = elapsed.width().min(40);
+    let elapsed_badge_width = if app.session_goal.is_some() || remaining_width >= 44 {
+        header_badge_width(elapsed_width)
+    } else {
+        0
+    };
 
     match (&cwd, &branch) {
+        (Some(_), Some(branch)) if remaining_width < 26 && remaining_width > 8 => {
+            append_header_badge(
+                spans,
+                "⎇",
+                branch,
+                remaining_width.saturating_sub(header_badge_width(0)),
+            );
+        }
         (Some(cwd), Some(branch)) => {
             let available_width =
                 remaining_width.saturating_sub(header_badge_width(0) * 2 + elapsed_badge_width);
-            let (cwd_width, branch_width) = header_workspace_label_widths(
-                cwd.chars().count(),
-                branch.chars().count(),
-                available_width,
-            );
+            let (cwd_width, branch_width) =
+                header_workspace_label_widths(cwd.width(), branch.width(), available_width);
             if cwd_width > 0 {
                 append_header_badge(spans, "⌂", cwd, cwd_width);
             }
@@ -300,7 +365,7 @@ fn append_header_workspace_spans(spans: &mut Vec<Span<'static>>, app: &AppState,
         (Some(cwd), None) => {
             let label_width = remaining_width
                 .saturating_sub(header_badge_width(0) + elapsed_badge_width)
-                .min(cwd.chars().count());
+                .min(cwd.width());
             if label_width > 0 {
                 append_header_badge(spans, "⌂", cwd, label_width);
             }
@@ -308,7 +373,7 @@ fn append_header_workspace_spans(spans: &mut Vec<Span<'static>>, app: &AppState,
         (None, Some(branch)) => {
             let label_width = remaining_width
                 .saturating_sub(header_badge_width(0) + elapsed_badge_width)
-                .min(branch.chars().count());
+                .min(branch.width());
             if label_width > 0 {
                 append_header_badge(spans, "⎇", branch, label_width);
             }
@@ -317,7 +382,7 @@ fn append_header_workspace_spans(spans: &mut Vec<Span<'static>>, app: &AppState,
     }
     remaining_width = width.saturating_sub(spans_width(spans));
 
-    if remaining_width >= elapsed_badge_width {
+    if elapsed_badge_width > 0 && remaining_width >= elapsed_badge_width {
         append_header_badge(spans, "⏱", &elapsed, elapsed_width);
     }
 }
@@ -350,11 +415,16 @@ fn append_header_badge(
     label: &str,
     label_width: usize,
 ) {
+    let accent = if icon == "⎇" {
+        theme::body(theme::palette().peer)
+    } else {
+        theme::muted()
+    };
     spans.extend([
         Span::styled("   ", theme::base()),
-        Span::styled(icon, theme::muted()),
+        Span::styled(icon, accent),
         Span::styled(" ", theme::dim()),
-        Span::styled(truncate_header_workspace(label, label_width), theme::dim()),
+        Span::styled(truncate_header_workspace(label, label_width), accent),
     ]);
 }
 
@@ -373,13 +443,31 @@ fn header_branch_label(branch: Option<&str>) -> Option<String> {
     })
 }
 
-fn truncate_header_workspace(label: &str, max_chars: usize) -> String {
-    if label.chars().count() <= max_chars {
-        label.to_string()
-    } else {
-        let truncated: String = label.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{truncated}…")
+fn truncate_header_workspace(label: &str, width: usize) -> String {
+    if label.width() <= width {
+        return label.to_string();
     }
+    if width == 0 {
+        return String::new();
+    }
+    let mut head = String::new();
+    let mut tail = label.len();
+    let mut budget = width - 1;
+    for g in label.graphemes(true) {
+        if head.width() + g.width() > width / 2 {
+            break;
+        }
+        head.push_str(g);
+        budget = budget.saturating_sub(g.width());
+    }
+    for (i, g) in label.grapheme_indices(true).rev() {
+        let Some(left) = budget.checked_sub(g.width()) else {
+            break;
+        };
+        tail = i;
+        budget = left;
+    }
+    format!("{head}…{}", &label[tail..])
 }
 
 fn truncate_header_session(label: &str, max_chars: usize) -> String {
@@ -1109,8 +1197,8 @@ mod tests {
             .collect::<String>();
 
         assert!(narrow_text.contains("✦ bonsai"), "{narrow_text}");
-        assert!(narrow_text.contains("#42"), "{narrow_text}");
-        assert!(!narrow_text.contains("⌂") && !narrow_text.contains("⎇"));
+        assert!(narrow_text.contains("⎇ main"), "{narrow_text}");
+        assert!(!narrow_text.contains("⌂"));
         assert!(spans_width(&narrow_line.spans) <= 22, "{narrow_text}");
     }
 
@@ -1501,8 +1589,8 @@ mod tests {
             "header chip should carry the context percentage even with the sidebar visible"
         );
         assert!(
-            text.contains("TODO"),
-            "todo card should now own the full sidebar"
+            text.contains("╭Bonsai"),
+            "the welcome tree should own the full sidebar"
         );
     }
 

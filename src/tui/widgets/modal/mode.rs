@@ -22,40 +22,22 @@ pub(super) fn render_mode_picker(f: &mut Frame, area: Rect, rows: &[ModeRow], cu
             })
             .max()
             .unwrap_or(0);
-        let body_width = body_area.width as usize;
-        mode_picker_visible_rows(rows, cursor, body_area.height as usize)
-            .map(|index| (index, &rows[index]))
-            .map(|(index, row)| mode_picker_row_line(row, index == cursor, key_width, body_width))
-            .collect()
+        // A note can wrap even after the options collapse. Count those rows
+        // before windowing, or the next focused setting can disappear.
+        let lines = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                mode_picker_row_line(row, index == cursor, key_width, body_area.width as usize)
+            })
+            .collect::<Vec<_>>();
+        let heights = lines
+            .iter()
+            .map(|line| row_line_height(line, body_area.width, 0))
+            .collect::<Vec<_>>();
+        let visible = sticky_rows(&heights, cursor, 0, body_area.height as usize);
+        lines[visible].to_vec()
     });
-}
-
-fn mode_picker_visible_rows(
-    rows: &[ModeRow],
-    cursor: usize,
-    visible_height: usize,
-) -> std::ops::Range<usize> {
-    if rows.is_empty() {
-        return 0..0;
-    }
-    let visible_height = visible_height.max(1).min(rows.len());
-    let cursor = cursor.min(rows.len().saturating_sub(1));
-    let trailing_start = cursor
-        .saturating_add(1)
-        .saturating_sub(visible_height)
-        .min(rows.len().saturating_sub(visible_height));
-    let section_start = rows[..=cursor]
-        .iter()
-        .rposition(|row| matches!(row, ModeRow::Header(_)))
-        .unwrap_or(cursor);
-    let focused_section_fits = cursor.saturating_sub(section_start) < visible_height;
-    let start = if section_start < trailing_start && focused_section_fits {
-        section_start
-    } else {
-        trailing_start
-    };
-    let end = start.saturating_add(visible_height).min(rows.len());
-    start..end
 }
 
 fn mode_picker_row_line(
@@ -101,7 +83,7 @@ fn mode_picker_row_line(
 fn mode_picker_footer() -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(
-            "Cycle posture axes. Confinement=off makes network a no-op.",
+            "Network rules require confinement.",
             theme::dim(),
         )),
         super::common::footer_hint_line(MODE_HINTS),
@@ -112,59 +94,11 @@ fn mode_picker_footer() -> Vec<Line<'static>> {
 mod tests {
     use super::super::tests::support::rendered_lines_text;
     use super::*;
-    use crate::tui::event::ModeAxisId;
-
-    fn rows() -> Vec<ModeRow> {
-        vec![
-            ModeRow::Header("Autonomy"),
-            ModeRow::Value {
-                axis: ModeAxisId::Autonomy,
-                key: "level",
-                values: &["ask", "balanced"],
-                current: 0,
-                note: None,
-            },
-            ModeRow::Header("Self-review"),
-            ModeRow::Value {
-                axis: ModeAxisId::SelfReview,
-                key: "mode",
-                values: &["auto", "off"],
-                current: 0,
-                note: None,
-            },
-            ModeRow::Header("Sandbox"),
-            ModeRow::Value {
-                axis: ModeAxisId::SandboxConfinement,
-                key: "confinement",
-                values: &["off", "on"],
-                current: 0,
-                note: None,
-            },
-            ModeRow::Value {
-                axis: ModeAxisId::SandboxNetwork,
-                key: "network",
-                values: &["allow", "deny"],
-                current: 0,
-                note: None,
-            },
-        ]
-    }
 
     #[test]
     fn mode_picker_footer_describes_live_cycle_and_close_keys() {
         let footer = rendered_lines_text(&mode_picker_footer());
         assert!(footer.contains("Left/Right cycle"));
         assert!(footer.contains("Enter/Esc close"));
-    }
-
-    #[test]
-    fn constrained_mode_rows_keep_focused_sandbox_section_visible() {
-        let rows = rows();
-        let visible = mode_picker_visible_rows(&rows, 6, 4);
-        assert!(visible.contains(&4), "Sandbox header should remain visible");
-        assert!(
-            visible.contains(&6),
-            "focused Sandbox row should remain visible"
-        );
     }
 }

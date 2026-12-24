@@ -194,7 +194,7 @@ fn bundle(source: &Path) -> Result<String> {
     Ok(body)
 }
 
-// Only skip whitespace between complete rules or declarations. In particular,
+// Trim between rules and declarations and before ordinary values. In particular,
 // keep descendant combinators, calc() operators and custom property values.
 fn compact_stylesheet(source: &str) -> String {
     use cssparser::{ParseError, Parser, Token};
@@ -208,13 +208,28 @@ fn compact_stylesheet(source: &str) -> String {
     ) -> Result<(), ParseError<()>> {
         let mut between = true;
         let mut group = false;
+        let mut trim_space = false;
         loop {
             let start = parser.position().byte_index();
             let Ok(token) = parser.next_including_whitespace_and_comments() else {
                 break;
             };
+            let trim = std::mem::take(&mut trim_space);
             match token {
-                Token::WhiteSpace(_) if between => {}
+                Token::WhiteSpace(_) if between || trim => {}
+                // Selector lists can break across lines. Keep spaces inside
+                // selectors and leave commas in declaration values alone.
+                Token::Comma if rules => {
+                    trim_space = true;
+                    continue;
+                }
+                // Trim leading whitespace only after an ordinary declaration
+                // name. Custom properties keep their exact token stream.
+                Token::Ident(name) if between && !rules && !name.starts_with("--") => {
+                    between = false;
+                    trim_space = parser.try_parse(|p| p.expect_colon()).is_ok();
+                    continue;
+                }
                 Token::Comment(comment)
                     if rules && between && !comment.starts_with(['!', '#', '@']) => {}
                 Token::Comment(_) => continue,
@@ -293,6 +308,9 @@ fn minify(text: &str, unused: CompressOptionsUnused) -> Result<(String, BTreeSet
     let result = Minifier::new(MinifierOptions {
         compress: Some(CompressOptions {
             unused,
+            // Local function and class names are already mangled below.
+            // Allow the compressor to fold such bindings as well.
+            keep_names: CompressOptions::smallest().keep_names,
             ..CompressOptions::safest()
         }),
         mangle: Some(Default::default()),

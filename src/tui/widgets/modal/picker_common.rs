@@ -293,10 +293,68 @@ pub(super) fn relative_age(updated_at_ms: i64) -> String {
     }
 }
 
-/// Frame + optional header + windowed body + pinned footer, rendered inside the
-/// shared modal shell. `body` receives the body rect (so it can window its rows
-/// against the real height with [`visible_picker_rows`]) and returns the lines
-/// to draw; the footer wraps instead of clipping.
+/// Leave room for adjacent choices even when they also have long titles.
+/// A single search result can use the entire available height.
+pub(super) fn title_rows(height: usize, count: usize) -> usize {
+    if count <= 1 {
+        height.max(1)
+    } else {
+        (height / count.min(3)).clamp(1, 3)
+    }
+}
+
+/// Keep both ends of a long title so similar records stay distinguishable.
+pub(super) fn record_title(text: String, width: usize, limit: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    let text = text.replace(['\n', '\r', '\t'], " ");
+    if text.width() <= width {
+        return vec![text];
+    }
+    if limit <= 1 {
+        return vec![short_title(&text, &text, width)];
+    }
+    let wrapped = wrap_line(&Line::raw(text.clone()), width);
+    let mut lines: Vec<_> = wrapped
+        .iter()
+        .take(limit)
+        .map(ToString::to_string)
+        .collect();
+    if wrapped.len() > limit
+        && let Some(last) = lines.last_mut()
+    {
+        *last = short_title(last, &text, width);
+    }
+    lines
+}
+
+fn short_title(start: &str, full: &str, width: usize) -> String {
+    use crate::tui::widgets::text::{excerpt, path_suffix};
+    use unicode_width::UnicodeWidthStr;
+
+    // Prefer a gap between words, falling back to graphemes for long tokens.
+    let prefix = excerpt(start, 0, width - width / 3);
+    let head = prefix.trim_end_matches('…');
+    let head = if start.len() == head.len() || start[head.len()..].starts_with(' ') {
+        head
+    } else {
+        head.rsplit_once(' ').map_or("", |(words, _)| words)
+    }
+    .trim_end();
+    if head.width() >= width / 3 {
+        let suffix = path_suffix(full, width.saturating_sub(head.width()));
+        if let Some((_, words)) = suffix.split_once(' ')
+            && !words.is_empty()
+            && head.width() + 3 + words.width() <= width
+        {
+            return format!("{head} … {words}");
+        }
+    }
+    let head = prefix.trim_end_matches('…').trim_end();
+    let tail = path_suffix(full, width.saturating_sub(head.width()));
+    format!("{head}{tail}")
+}
+
 pub(super) fn compact_records<T>(
     area: Rect,
     rows: &[&T],
@@ -308,31 +366,34 @@ pub(super) fn compact_records<T>(
         return Vec::new();
     };
     let width = usize::from(area.width);
+    let height = usize::from(area.height);
     let summary = wrap_line(&modal_subtitle(detail(row)), width);
-    let selected = wrap_line(&row_line(true, title(row), None, true), width);
-    let budget = usize::from(area.height)
-        .saturating_sub(summary.len() + selected.len())
-        .max(1);
+    let available = height.saturating_sub(summary.len()).max(1);
+    let label_width = width.saturating_sub(2);
+    let mut selected = record_title(title(row), label_width, title_rows(available, rows.len()));
+    let budget = available.saturating_sub(selected.len()) + 1;
     let mut list = Vec::new();
     for i in visible_picker_rows(rows.len(), cursor, budget) {
-        if i == cursor {
-            list.extend(selected.iter().cloned());
+        let labels = if i == cursor {
+            std::mem::take(&mut selected)
         } else {
-            list.push(row_line(
-                false,
-                truncate_ascii(&title(rows[i]), width.saturating_sub(2)),
-                None,
-                true,
-            ));
+            record_title(title(rows[i]), label_width, 1)
+        };
+        for (index, label) in labels.into_iter().enumerate() {
+            list.push(row_line(i == cursor && index == 0, label, None, true));
         }
     }
-    if list.len() + summary.len() < area.height as usize {
+    if list.len() + summary.len() < height {
         list.push(Line::default());
     }
     list.extend(summary);
     list
 }
 
+/// Frame + optional header + windowed body + pinned footer, rendered inside the
+/// shared modal shell. `body` receives the body rect (so it can window its rows
+/// against the real height with [`visible_picker_rows`]) and returns the lines
+/// to draw; the footer wraps instead of clipping.
 pub(super) fn render_list_picker(
     f: &mut Frame,
     area: Rect,
@@ -542,6 +603,26 @@ pub(super) fn visible_weighted_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_title_keeps_whole_graphemes_and_fits_the_cell() {
+        use unicode_width::UnicodeWidthStr;
+        let title = format!("#27  {}終点", "樹🌳e\u{301}".repeat(24));
+        for width in 16..=48 {
+            for limit in 1..=3 {
+                let lines = record_title(title.clone(), width, limit);
+                assert_eq!(lines.len(), limit);
+                assert!(
+                    lines
+                        .iter()
+                        .all(|l| l.width() <= width && !l.starts_with('\u{301}'))
+                );
+                assert!(lines[0].starts_with("#27"));
+                let last = &lines[limit - 1];
+                assert!(last.contains('…') && last.ends_with("終点"), "{lines:?}");
+            }
+        }
+    }
 
     fn field(value: &str, width: u16) -> (Vec<Line<'static>>, (u16, u16)) {
         // 9-column prefix, matching "API key: ".

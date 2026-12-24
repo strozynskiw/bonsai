@@ -34,6 +34,8 @@ pub(super) enum CellRender<T> {
     /// [`TableWidth::Flex`] column: the width comes from the layout, so measuring
     /// the text itself could not size it.
     Wrapped(fn(&T) -> String),
+    /// A saved record's title wraps within a row budget, retaining its suffix.
+    Title(fn(&T) -> String, usize),
 }
 
 /// The style a cell's text carries.
@@ -59,7 +61,7 @@ impl<T> TableColumn<T> {
             CellRender::Value(f) => pad_ascii(&f(item), width),
             // Wrapped cells never reach this path: `table_rows` renders them
             // itself. A silent width mismatch would be worse than a loud bug.
-            CellRender::Wrapped(f) => {
+            CellRender::Wrapped(f) | CellRender::Title(f, _) => {
                 debug_assert!(false, "a wrapped cell is rendered by `table_rows`");
                 f(item)
             }
@@ -77,7 +79,7 @@ pub(super) fn table_widths<T>(total: usize, items: &[T], columns: &[TableColumn<
         // Wrapping decides a column's width from the layout, so a wrapped column
         // measured by its own text would be circular.
         debug_assert!(
-            !matches!(column.render, CellRender::Wrapped(_))
+            matches!(column.render, CellRender::Value(_))
                 || matches!(column.width, TableWidth::Flex { .. }),
             "table column `{}` wraps prose, so it must be TableWidth::Flex",
             column.header
@@ -88,7 +90,7 @@ pub(super) fn table_widths<T>(total: usize, items: &[T], columns: &[TableColumn<
                 // measured by its own text.
                 let value: fn(&T) -> String = match &column.render {
                     CellRender::Value(f) => *f,
-                    CellRender::Wrapped(_) => |_: &T| String::new(),
+                    CellRender::Wrapped(_) | CellRender::Title(_, _) => |_: &T| String::new(),
                 };
                 let w = column_width(items, column.header, cap, value);
                 widths[index] = w;
@@ -178,6 +180,10 @@ pub(super) fn table_rows<T>(
                     .map(|line| pad_line(line, width))
                     .collect::<Vec<_>>()
             }
+            CellRender::Title(text, limit) => record_title(text(item), width, *limit)
+                .into_iter()
+                .map(|line| pad_line(Line::styled(line, style), width))
+                .collect(),
             _ => vec![Line::from(Span::styled(column.value(item, width), style))],
         };
         cells.push(block);
@@ -227,6 +233,12 @@ pub(super) fn table_row_height<T>(item: &T, columns: &[TableColumn<T>], widths: 
                 widths[index].max(1),
             ))
             .max(1),
+            CellRender::Title(_, 1) => 1,
+            CellRender::Title(text, limit) => usize::from(wrapped_line_count(
+                &Line::raw(text(item).replace(['\n', '\r', '\t'], " ")),
+                widths[index].max(1),
+            ))
+            .min(*limit),
             CellRender::Value(_) => 1,
         })
         .max()

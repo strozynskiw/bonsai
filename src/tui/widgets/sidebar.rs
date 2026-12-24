@@ -1,5 +1,6 @@
-use super::text::wrap_text;
+use super::text::{FileLabels, wrap_text};
 use std::borrow::Cow;
+use unicode_width::UnicodeWidthStr;
 
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
@@ -7,10 +8,158 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState};
 
+use self::Link::Open;
 use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
-use crate::tui::event::Focus;
+use crate::tui::event::{AppAction, Focus, InputAction, ScrollAction};
+use crate::tui::inspect::{Section, Start};
 use crate::tui::theme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    Open(Start),
+    DraftNextStep,
+}
+
+impl From<Link> for AppAction {
+    fn from(link: Link) -> Self {
+        match link {
+            Open(start) => crate::tui::inspect::Action::Open(start).into(),
+            Link::DraftNextStep => Self::Input(InputAction::DraftNextStep),
+        }
+    }
+}
+
+// A file's rank can change between keypresses when another edit arrives.
+// Keep the full path, never a clipped label or an index into an old list.
+#[derive(PartialEq, Eq)]
+enum Anchor {
+    File(String),
+    MoreFiles,
+    Action(Link),
+}
+
+#[derive(Default)]
+pub(crate) struct Navigation {
+    area: Rect,
+    max: u16,
+    selected: Option<Anchor>,
+    jump: Option<String>,
+}
+
+type Fact = (Line<'static>, Link);
+
+impl Navigation {
+    pub(crate) fn clear(&mut self) {
+        self.selected = None;
+    }
+
+    /// A review may temporarily occupy the entire terminal. Drop stale hit
+    /// boxes immediately and validate the saved anchor when the panel returns.
+    pub(crate) fn hide(&mut self, returning: bool) {
+        let selected = if returning {
+            self.selected.take()
+        } else {
+            None
+        };
+        *self = Self {
+            selected,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn handles_arrow(&self, scroll: u16, down: bool) -> bool {
+        !self.area.is_empty() && (self.selected.is_some() || (down && scroll >= self.max))
+    }
+
+    fn row(&self, app: &AppState, facts: &[Fact]) -> Option<usize> {
+        let target = match self.selected.as_ref()? {
+            Anchor::Action(link) => *link,
+            Anchor::File(path) => {
+                let rank = app
+                    .transcript
+                    .changed_files()
+                    .keys()
+                    .take(facts.len())
+                    .position(|p| p == path)?;
+                Open(Start::File(rank))
+            }
+            Anchor::MoreFiles => {
+                return facts.iter().enumerate().skip(1).find_map(|(i, (_, link))| {
+                    (*link == Open(Start::Section(Section::Files))).then_some(i)
+                });
+            }
+        };
+        facts.iter().position(|(_, link)| *link == target)
+    }
+}
+
+pub(crate) fn step_link(app: &mut AppState, down: bool) {
+    let nav = &app.scroll.sidebar_nav;
+    let facts = checklist_facts(app, nav.area);
+    let current = nav.row(app, &facts);
+    // A wrapped check summary is one action, even across several lines.
+    let index = match current {
+        None => 0,
+        Some(i) if down => (i + 1..facts.len())
+            .find(|&j| facts[j].1 != facts[i].1)
+            .unwrap_or(i),
+        Some(0) if nav.max > 0 => return app.scroll.sidebar_nav.clear(),
+        Some(i) => i.saturating_sub(1),
+    };
+    let Some((_, link)) = facts.get(index) else {
+        return;
+    };
+    app.scroll.sidebar_nav.selected = match *link {
+        Open(Start::File(rank)) => app
+            .transcript
+            .changed_files()
+            .keys()
+            .nth(rank)
+            .cloned()
+            .map(Anchor::File),
+        Open(Start::Section(Section::Files)) if index > 0 => Some(Anchor::MoreFiles),
+        other => Some(Anchor::Action(other)),
+    };
+}
+
+/// The label and its hit box share the same width, even on a short terminal.
+/// A selected file or shortcut always owns Enter until the selection clears.
+pub(crate) fn task_jump(app: &AppState, area: Rect) -> Option<(Rect, String)> {
+    let nav = &app.scroll.sidebar_nav;
+    if nav.area != area || area.height < 3 || nav.selected.is_some() {
+        return None;
+    }
+    let label = nav.jump.as_ref()?;
+    let key = if app.focus == Focus::Todo {
+        "Enter "
+    } else {
+        ""
+    };
+    let text = format!(" {key}{label} ");
+    if text.width() > usize::from(area.width.saturating_sub(2)) {
+        return None;
+    }
+    Some((
+        Rect::new(area.x + 1, area.bottom() - 1, text.width() as u16, 1),
+        text,
+    ))
+}
+
+pub(crate) fn enter_action(app: &AppState) -> Option<AppAction> {
+    if app.scroll.sidebar_nav.selected.is_some() {
+        return selected_link(app).map(Into::into);
+    }
+    task_jump(app, app.scroll.sidebar_nav.area)?;
+    Some(AppAction::Scroll(ScrollAction::FollowSidebar))
+}
+
+pub(crate) fn selected_link(app: &AppState) -> Option<Link> {
+    let nav = &app.scroll.sidebar_nav;
+    nav.selected.as_ref()?;
+    let facts = checklist_facts(app, nav.area);
+    Some(facts[nav.row(app, &facts)?].1)
+}
 
 // Hide even a historical report after the next turn or transcript change.
 fn reported_check(app: &AppState) -> Option<&'static str> {
@@ -23,28 +172,36 @@ fn has_facts(app: &AppState) -> bool {
         || !app.queue.queued_inputs.is_empty()
         || app.background_tasks.iter().any(|t| !t.status.is_finished())
         || !app.transcript.changed_files().is_empty()
-        || !app.transcript.recent_failures().is_empty()
 }
 
 pub(crate) fn has_content(app: &AppState) -> bool {
-    app.transcript.is_empty()
+    (!app.modes.screen_reader_mode
+        && app.transcript.is_empty()
+        && app.modal_ui.hidden_question.is_none())
         || !app.todo.is_empty()
         || !app.plan.phases.is_empty()
         || has_facts(app)
 }
 
-pub(crate) fn next_task(app: &AppState) -> Option<String> {
-    let tasks = viewed_todo_items(app);
+pub(crate) fn next_item(tasks: &[TodoItem]) -> Option<usize> {
     tasks
         .iter()
-        .find(|t| t.status == TodoStatus::InProgress)
-        .or_else(|| tasks.iter().find(|t| t.status == TodoStatus::Pending))
-        .map(|t| t.content.split_whitespace().collect::<Vec<_>>().join(" "))
+        .position(|t| t.status == TodoStatus::InProgress)
+        .or_else(|| tasks.iter().position(|t| t.status == TodoStatus::Pending))
+}
+
+pub(crate) fn next_task(app: &AppState) -> Option<String> {
+    let tasks = viewed_todo_items(app);
+    let task = &tasks[next_item(&tasks)?];
+    Some(
+        task.content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
-    // The sidebar is now todo-only — the context readout lives in the header
-    // chip (see `view::header_line`), so the todo card owns the whole column.
     render_todo(f, area, app);
 }
 
@@ -74,7 +231,49 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
         return;
     }
     let focused = matches!(app.focus, Focus::Todo);
-    let frame = theme::frame(todo_panel_title(app), focused);
+    let mut title = todo_panel_title(app);
+    let tasks = viewed_todo_items(app);
+    if !tasks.is_empty() && app.plan.phases.len() <= 1 {
+        let done = tasks
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        title = format!("Tasks · {done}/{}", tasks.len());
+    }
+    let facts = checklist_facts(app, area);
+    let selected = app.scroll.sidebar_nav.row(app, &facts);
+    let mut frame = theme::frame(title, focused);
+    if let Some((button, text)) = task_jump(app, area) {
+        let mut footer = vec![Span::styled(text, theme::label(theme::palette().todo))];
+        if focused {
+            let links = if facts.is_empty() {
+                ""
+            } else if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max {
+                " End ↓ links "
+            } else {
+                " ↓ links "
+            };
+            let room = usize::from(area.width.saturating_sub(2 + button.width));
+            if links.width() <= room {
+                footer.push(Span::styled(links, theme::muted()));
+            }
+            let back = " Esc input ";
+            if links.width() + back.width() <= room {
+                footer.push(Span::styled(back, theme::muted()));
+            }
+        }
+        frame = frame.title_bottom(Line::from(footer));
+    } else if focused && !facts.is_empty() {
+        let hint = match selected.map(|i| facts[i].1) {
+            Some(Link::DraftNextStep) => " ↑↓ select  Enter draft  Esc input ",
+            Some(_) => " ↑↓ select  Enter open  Esc input ",
+            None if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max => {
+                " End then ↓ links  Esc input "
+            }
+            None => " ↓ links  Esc input ",
+        };
+        frame = frame.title_bottom(Line::styled(hint, theme::muted()));
+    }
     let inner = frame.inner(area);
     let style = if focused {
         theme::input()
@@ -82,66 +281,203 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
         theme::panel()
     };
     f.render_widget(frame.style(style), area);
-    let facts = checklist_facts(app, area);
     let facts_height = facts.len() as u16;
+    let track = task_track(area, facts_height);
+    let task_rows = track.height;
+    let facts_top = if tasks.is_empty() {
+        inner.y
+    } else {
+        inner.y + task_rows
+    };
     f.render_widget(
-        Paragraph::new(facts),
+        Paragraph::new(
+            facts
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mut line, _))| {
+                    let arrow = if focused && selected == Some(i) {
+                        "> "
+                    } else {
+                        "  "
+                    };
+                    line.spans
+                        .insert(0, Span::styled(arrow, theme::label(theme::palette().todo)));
+                    line
+                })
+                .collect::<Vec<_>>(),
+        ),
         Rect {
+            y: facts_top,
             height: facts_height,
             ..inner
         },
     );
     let content = Rect {
-        y: inner.y + facts_height,
-        height: inner.height.saturating_sub(facts_height),
+        height: if tasks.is_empty() { 0 } else { task_rows },
         ..inner
     };
     let lines = todo_lines(app, content.width as usize);
     let viewport = content.height as usize;
     let max_scroll = lines.len().saturating_sub(viewport) as u16;
     let scroll = app.scroll.sidebar_scroll.min(max_scroll);
+    let used = lines.len().min(viewport) as u16;
     f.render_widget(
         Paragraph::new(lines).style(style).scroll((scroll, 0)),
         content,
     );
 
-    if max_scroll > 0 {
-        let scrollbar_area = Rect {
-            x: area.x + 1,
-            width: area.width.saturating_sub(2),
-            ..content
+    // Draw only in spare rows, after wrapping tasks and reserving the
+    // clickable facts. A static tree needs no animation frames.
+    if !app.modes.screen_reader_mode && (!tasks.is_empty() || facts_height > 0) {
+        let tree = if tasks.is_empty() {
+            Rect {
+                y: inner.y + facts_height,
+                height: task_rows,
+                ..inner
+            }
+        } else {
+            // Keep a gap on each side and anchor above the shortcuts so
+            // adding short tasks doesn't move or resize the tree.
+            let height = task_rows.saturating_sub(used).saturating_sub(2).min(18);
+            Rect {
+                y: facts_top.saturating_sub(height + 1),
+                height,
+                ..inner
+            }
         };
+        app.sidebar_bonsai.render(tree, f.buffer_mut(), 1.0);
+    }
+
+    if max_scroll > 0 {
         let mut state = ScrollbarState::new(max_scroll as usize + 1)
             .position(scroll as usize)
             .viewport_content_length(viewport)
             .content_length(max_scroll as usize + 1);
         let scrollbar = theme::scrollbar(ScrollbarOrientation::VerticalRight);
-        f.render_stateful_widget(scrollbar, scrollbar_area, &mut state);
+        f.render_stateful_widget(scrollbar, track, &mut state);
     }
 }
 
-pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
-    let content_width = area.width.saturating_sub(4) as usize;
-    let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
-    todo_lines(app, content_width)
-        .len()
-        .saturating_sub(viewport) as u16
+pub(crate) fn work_hit(app: &AppState, area: Rect, y: u16) -> Option<Link> {
+    if sidebar_bonsai_active(app) || y <= area.y || y >= area.bottom().saturating_sub(1) {
+        return None;
+    }
+    let facts = checklist_facts(app, area);
+    let top = if viewed_todo_items(app).is_empty() {
+        area.y + 1
+    } else {
+        area.bottom().saturating_sub(1 + facts.len() as u16)
+    };
+    facts
+        .get(y.checked_sub(top)? as usize)
+        .map(|(_, target)| *target)
 }
 
-/// Pin the existing session facts above a scrolling checklist. Keep at least
+/// The scrollbar is in the right padding of the checklist. Pinned links
+/// below it are outside the track, even at their rightmost column.
+fn task_track(area: Rect, facts_height: u16) -> Rect {
+    let mut track = area.inner(Margin {
+        vertical: 1,
+        horizontal: 1,
+    });
+    track.height = track.height.saturating_sub(facts_height);
+    track
+}
+
+pub(crate) struct TaskScroll {
+    pub track: Rect,
+    pub max: u16,
+    pub follow: u16,
+    next_rows: Option<(usize, std::ops::Range<usize>)>,
+}
+
+impl TaskScroll {
+    fn jump_label(&self, app: &AppState) -> Option<String> {
+        if let Some(active) = app.plan_run.plan_execution
+            && let Some(viewed) = app.resolved_todo_phase()
+            && viewed != active.phase_index
+        {
+            return Some(format!("Live phase {}", active.phase_index + 1));
+        }
+        if app.scroll.sidebar_follow || self.track.height == 0 {
+            return None;
+        }
+        let (index, rows) = self.next_rows.as_ref()?;
+        let top = usize::from(app.scroll.sidebar_scroll.min(self.max));
+        let bottom = top + usize::from(self.track.height);
+        // Include clipped labels, but don't offer a no-op for a task
+        // taller than the viewport that's already at its first line.
+        let arrow = if rows.start < top {
+            "↑"
+        } else if rows.start > top && rows.end > bottom {
+            "↓"
+        } else {
+            return None;
+        };
+        Some(format!("{arrow} Task {}", index + 1))
+    }
+}
+
+pub(crate) fn sync_navigation(app: &mut AppState, area: Rect) -> TaskScroll {
+    let facts = checklist_facts(app, area);
+    let tasks = measure_tasks(app, area, facts.len());
+    let selected = app.scroll.sidebar_nav.row(app, &facts);
+    let jump = tasks.jump_label(app);
+    let nav = &mut app.scroll.sidebar_nav;
+    nav.jump = jump;
+    nav.area = area;
+    nav.max = tasks.max;
+    if app.focus != Focus::Modal && (app.focus != Focus::Todo || selected.is_none()) {
+        nav.clear();
+    }
+    tasks
+}
+
+pub(crate) fn task_scroll(app: &AppState, area: Rect) -> TaskScroll {
+    measure_tasks(app, area, checklist_facts(app, area).len())
+}
+
+fn measure_tasks(app: &AppState, area: Rect, facts: usize) -> TaskScroll {
+    let track = task_track(area, facts as u16);
+    let width = area.width.saturating_sub(4) as usize;
+    let items = viewed_todo_items(app);
+    let next = next_item(&items);
+    let mut rows = 0usize;
+    let mut next_rows = None;
+    for (index, item) in items.iter().enumerate() {
+        let start = rows;
+        rows += todo_item(item, width).len();
+        if Some(index) == next {
+            next_rows = Some((index, start..rows));
+        }
+    }
+    let max = rows
+        .saturating_sub(usize::from(track.height))
+        .min(u16::MAX as usize);
+    // Keep the entire task visible when it wraps at the bottom.
+    let follow = next_rows
+        .as_ref()
+        .filter(|(_, range)| range.end > usize::from(track.height))
+        .map_or(0, |(_, range)| range.start);
+    TaskScroll {
+        next_rows,
+        track,
+        max: max as u16,
+        follow: follow.min(max) as u16,
+    }
+}
+
+/// Pin session facts below the scrolling checklist. Keep at least
 /// half the viewport for tasks, and prefer counts to paths on short screens.
-fn checklist_facts(app: &AppState, area: Rect) -> Vec<Line<'static>> {
-    let mut facts = session_fact_lines(app, area.width.saturating_sub(4) as usize);
+fn checklist_facts(app: &AppState, area: Rect) -> Vec<Fact> {
     let limit = if viewed_todo_items(app).is_empty() {
         todo_viewport_height(area)
     } else {
         todo_viewport_height(area) / 2
     };
-    if facts.len() > limit {
-        facts.retain(|line| line.spans.len() == 1 && line.width() > 0);
-        facts.truncate(limit);
-    }
-    facts
+    // Frame and padding use four columns. Reserve two for the arrow so
+    // keyboard focus never shifts the file names or covers change counts.
+    session_fact_lines(app, area.width.saturating_sub(6) as usize, limit)
 }
 
 fn todo_viewport_height(area: Rect) -> usize {
@@ -177,7 +513,7 @@ fn todo_panel_title(app: &AppState) -> String {
 /// Todo items the card should show: the live `app.todo` for the active phase (or
 /// a flat plan), else the viewed phase's checklist derived from the plan canvas.
 /// The common path stays a borrow — only browsing a non-active phase clones.
-fn viewed_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
+pub(crate) fn viewed_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
     match app.resolved_todo_phase() {
         Some(phase) if Some(phase) != app.plan_run.plan_execution.map(|e| e.phase_index) => {
             Cow::Owned(app.plan.phase_todo_items(phase))
@@ -205,32 +541,7 @@ fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// Scroll offset that brings the first in-progress todo item into view in the
-/// todo card, clamped to `[0, max_scroll]`. Returns 0 (top) when nothing is in
-/// progress. Counts rendered lines exactly as [`todo_lines`] does (same content
-/// width and viewport), so the offset lines up with the paragraph scroll.
-pub(crate) fn todo_in_progress_scroll(app: &AppState, area: Rect, max_scroll: u16) -> u16 {
-    let content_width = area.width.saturating_sub(4) as usize;
-    let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
-    let items = viewed_todo_items(app);
-
-    let mut line = 0usize;
-    let mut start = None;
-    for todo in items.iter() {
-        if start.is_none() && todo.status == TodoStatus::InProgress {
-            start = Some(line);
-        }
-        line += todo_item(todo, content_width).len();
-    }
-
-    let Some(start) = start else { return 0 };
-    // Already inside the first viewport: stay at the top; otherwise put the
-    // item's first line at the top of the viewport.
-    let offset = if start < viewport { 0 } else { start };
-    (offset as u16).min(max_scroll)
-}
-
-fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
+pub(super) fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
     let (glyph, color, text_style) = todo_status_style(todo.status);
     let text_width = width.saturating_sub(4).max(1);
     let mut lines = Vec::new();
@@ -261,20 +572,23 @@ fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
 /// viewed list is empty and there is no work to show.
 /// Screen readers always get the textual card — colored half-blocks are noise
 /// to them.
-fn sidebar_bonsai_active(app: &AppState) -> bool {
+pub(crate) fn sidebar_bonsai_active(app: &AppState) -> bool {
     if app.modes.screen_reader_mode {
         return false;
     }
-    viewed_todo_items(app).is_empty() && !has_facts(app)
+    app.transcript.is_empty()
+        && app.modal.is_none()
+        && app.modal_ui.hidden_question.is_none()
+        && app.plan.phases.is_empty()
+        && app.todo.is_empty()
+        && !has_facts(app)
 }
 
-/// The bonsai in the todo card: the procedurally grown tree centered in the
-/// panel, with the site hero's "[ grow again ]" affordance as a dim hint once
-/// growth completes.
+/// The original procedural tree and replant hint on the empty welcome screen.
 fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
     let focused = matches!(app.focus, Focus::Todo);
     let paragraph = Paragraph::new("")
-        .block(theme::frame(todo_panel_title(app), focused))
+        .block(theme::frame("Bonsai", focused))
         .style(if focused {
             theme::input()
         } else {
@@ -289,23 +603,9 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
     if inner.height < 2 {
         return;
     }
-    // Session facts (changed files, background work, queue) take the top of the
-    // card when there is anything to report; the tree keeps the rest.
-    let facts = session_fact_lines(app, inner.width as usize);
-    let facts_height = (facts.len() as u16).min(inner.height.saturating_sub(12));
-    if facts_height > 0 {
-        f.render_widget(
-            Paragraph::new(facts[..facts_height as usize].to_vec()),
-            Rect {
-                height: facts_height,
-                ..inner
-            },
-        );
-    }
-    // Bottom row is reserved for the hint; the tree gets the rest.
+    // The original growth animation only owns an empty welcome panel.
     let tree_area = Rect {
-        y: inner.y + facts_height,
-        height: inner.height - 1 - facts_height,
+        height: inner.height - 1,
         ..inner
     };
     let progress = app.bonsai_progress(&app.sidebar_bonsai);
@@ -331,25 +631,7 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 /// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
-fn path_suffix(path: &str, width: usize) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
-    use unicode_width::UnicodeWidthStr;
-    if path.width() <= width {
-        return path.to_owned();
-    }
-    let mut budget = width.saturating_sub(1);
-    let mut start = path.len();
-    for (i, g) in path.grapheme_indices(true).rev() {
-        let Some(left) = budget.checked_sub(g.width()) else {
-            break;
-        };
-        start = i;
-        budget = left;
-    }
-    format!("…{}", &path[start..])
-}
-
-fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
+fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
     let changed = app.transcript.changed_files();
     let running = app
         .background_tasks
@@ -357,16 +639,11 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         .filter(|task| !task.status.is_finished())
         .count();
     let queued = app.queue.queued_inputs.len();
-    let failures = app.transcript.recent_failures();
     let check = reported_check(app);
-    let offer_draft = !app.task_state.is_busy() && next_task(app).is_some();
-    if changed.is_empty()
-        && running == 0
-        && queued == 0
-        && failures.is_empty()
-        && check.is_none()
-        && !offer_draft
-    {
+    let offer_draft = !app.scroll.composer_hidden
+        && !app.task_state.is_busy()
+        && next_item(&viewed_todo_items(app)).is_some();
+    if changed.is_empty() && running == 0 && queued == 0 && check.is_none() && !offer_draft {
         return Vec::new();
     }
 
@@ -385,52 +662,119 @@ fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         ))
     };
     let mut lines = Vec::new();
-    if !changed.is_empty() {
-        lines.push(heading(&format!("Changed · {}", changed.len())));
-        let cwd = std::env::current_dir().ok();
-        for (path, (added, removed)) in changed.iter().take(5) {
-            let shown = cwd
-                .as_deref()
-                .and_then(|cwd| std::path::Path::new(path).strip_prefix(cwd).ok())
-                .map_or_else(|| path.clone(), |p| p.display().to_string());
-            let stats = format!(" +{added} -{removed}");
-            let room = width.saturating_sub(stats.len() + 1);
-            let name = path_suffix(&shown, room);
-            lines.push(Line::from(vec![
-                Span::styled(name, Style::default().fg(theme::palette().text)),
-                Span::styled(stats, Style::default().fg(theme::palette().dim)),
-            ]));
-        }
-        if changed.len() > 5 {
-            lines.push(body(format!("+{} more", changed.len() - 5)));
-        }
-    }
     if running > 0 {
-        lines.push(heading(&format!("Background · {running}")));
+        lines.push((
+            heading(&format!("Background · {running}")),
+            Open(Start::Section(Section::Background)),
+        ));
     }
     if queued > 0 {
-        lines.push(heading(&format!("Queued · {queued}")));
-    }
-    if !failures.is_empty() {
-        lines.push(heading("Recent failures"));
-        for (command, label) in failures {
-            let room = width.saturating_sub(label.len() + 2);
-            let name = super::modal::truncate_ascii(command, room);
-            lines.push(Line::from(vec![
-                Span::styled(format!("{label}  "), theme::label(theme::palette().error)),
-                Span::raw(name),
-            ]));
-        }
+        lines.push((
+            heading(&format!("Queued · {queued}")),
+            Open(Start::Section(Section::Queue)),
+        ));
     }
     if let Some(summary) = check {
-        lines.push(heading("Last run"));
-        lines.extend(wrap_text(summary, width).into_iter().map(body));
+        lines.extend(
+            wrap_text(&format!("Last run · {summary}"), width)
+                .into_iter()
+                .map(|text| (body(text), Open(Start::Section(Section::Checks)))),
+        );
     }
+    let shortcut = |key: &'static str, action: &'static str| {
+        Line::from(vec![
+            Span::styled(key, theme::body(theme::palette().command)),
+            Span::styled(action, theme::muted()),
+        ])
+    };
     if offer_draft {
-        lines.push(heading("F8 · Draft next step"));
+        lines.push((shortcut("F8", " · Draft next step"), Link::DraftNextStep));
     }
-    lines.push(Line::from(""));
+    lines.push((shortcut("F9", " · Work"), Open(Start::Work)));
+    if !changed.is_empty() {
+        // Budget the file list after the live status and Work link. A short
+        // panel may drop Code first if that fits the entire file list.
+        const PREVIEW_FILES: usize = 3;
+        let room = limit.saturating_sub(lines.len() + 1);
+        let fits_exactly = room == changed.len() && room <= PREVIEW_FILES;
+        let show_changes = room > 0 && !fits_exactly;
+        let slots = room.saturating_sub(usize::from(show_changes));
+        let visible = changed.len().min(PREVIEW_FILES).min(slots);
+        let (added, removed) = changed.values().fold((0usize, 0usize), |(a, r), (da, dr)| {
+            (a.saturating_add(*da), r.saturating_add(*dr))
+        });
+        let mut files = vec![(
+            change_row(
+                &format!("Changed · {}", changed.len()),
+                added,
+                removed,
+                width,
+                None,
+            ),
+            Open(Start::Section(Section::Files)),
+        )];
+        let previews = changed.iter().take(visible).map(|(path, stats)| {
+            (
+                super::text::project_path(path, &app.workspace.project_root),
+                stats,
+            )
+        });
+        let labels = FileLabels::new(previews.clone().map(|(path, _)| path));
+        for (i, (shown, (added, removed))) in previews.enumerate() {
+            files.push((
+                change_row(shown, *added, *removed, width, Some(&labels)),
+                Open(Start::File(i)),
+            ));
+        }
+        let hidden = changed.len() - visible;
+        if hidden > 0 && slots > visible {
+            let noun = if hidden == 1 { "file" } else { "files" };
+            files.push((
+                Line::styled(format!("{hidden} more {noun}"), theme::muted()),
+                Open(Start::Section(Section::Files)),
+            ));
+        }
+        files.append(&mut lines);
+        if show_changes {
+            files.push((shortcut("/changes", " · Code first"), Open(Start::Changes)));
+        }
+        lines = files;
+    }
+    lines.truncate(limit);
     lines
+}
+
+fn change_row(
+    name: &str,
+    added: usize,
+    removed: usize,
+    width: usize,
+    files: Option<&FileLabels>,
+) -> Line<'static> {
+    let heading = files.is_none();
+    let palette = theme::palette();
+    let plus = format!(" +{added}");
+    let minus = format!(" -{removed}");
+    let room = width.saturating_sub(plus.len() + minus.len());
+    let style = if heading {
+        theme::label(palette.tool)
+    } else {
+        theme::body(palette.path)
+    };
+    // Never truncate the count or leave a misleading partial line total.
+    let min_label = if heading { name.width() } else { 6 };
+    let label = |width| files.map_or_else(|| name.to_owned(), |files| files.label(name, width));
+    if room < min_label {
+        return Line::styled(label(width), style);
+    }
+    let label = label(room);
+    let padding = " ".repeat(room.saturating_sub(label.width()));
+    Line::from(vec![
+        Span::styled(label, style),
+        Span::raw(padding),
+        Span::styled(plus, theme::body(palette.added)),
+        Span::styled(minus, theme::body(palette.removed)),
+    ])
 }
 
 fn todo_status_style(status: TodoStatus) -> (&'static str, Color, Style) {
@@ -538,6 +882,160 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_selection_tracks_the_path_and_drops_hidden_links() {
+        use crate::tui::app::{ToolActivity, ToolStatus, TranscriptItem};
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        let edit = |path: &str| {
+            let mut tool = ToolActivity::new(
+                path.into(),
+                "edit".into(),
+                "{}".into(),
+                std::time::Instant::now(),
+            );
+            tool.status = ToolStatus::Succeeded;
+            tool.diff = Some(Box::new(crate::diff::build_file_diff(
+                path.to_owned(),
+                Some("old\n"),
+                "new\n",
+            )));
+            TranscriptItem::ToolActivity(tool)
+        };
+        app.focus = Focus::Todo;
+        app.transcript.push(edit("src/b.rs"));
+        let area = Rect::new(0, 0, 40, 18);
+        sync_navigation(&mut app, area);
+        step_link(&mut app, true);
+        step_link(&mut app, true);
+        assert_eq!(selected_link(&app), Some(Open(Start::File(0))));
+        app.transcript.push(edit("src/a.rs"));
+        // Even before the next draw, Enter follows b.rs, never a.rs.
+        assert_eq!(selected_link(&app), Some(Open(Start::File(1))));
+        sync_navigation(&mut app, area);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        terminal.draw(|frame| render(frame, area, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 3)].symbol(), ">");
+        assert_eq!(buffer[(2, 2)].symbol(), " ");
+        assert_eq!(selected_link(&app), work_hit(&app, area, 3));
+        sync_navigation(&mut app, Rect { height: 4, ..area });
+        assert_eq!(selected_link(&app), None);
+        sync_navigation(&mut app, area);
+        assert_eq!(selected_link(&app), None);
+    }
+
+    #[test]
+    fn short_session_panel_keeps_review_links_and_counts_visible_previews() {
+        use crate::tui::app::{ToolActivity, ToolStatus, TranscriptItem};
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        for id in 0..6 {
+            let mut edit = ToolActivity::new(
+                id.to_string(),
+                "edit".into(),
+                "{}".into(),
+                std::time::Instant::now(),
+            );
+            edit.status = ToolStatus::Succeeded;
+            edit.diff = Some(Box::new(crate::diff::build_file_diff(
+                format!("src/界-{id}.rs"),
+                Some("old\n"),
+                "new\n",
+            )));
+            app.transcript.push(TranscriptItem::ToolActivity(edit));
+        }
+        let area = Rect::new(0, 0, 40, 6);
+        let rows = checklist_facts(&app, area);
+        assert!(rows[0].0.to_string().contains("Changed · 6"));
+        assert!(rows[1].0.to_string().contains("界-0.rs"));
+        assert_eq!(rows[0].0.width(), rows[1].0.width());
+        assert_eq!(work_hit(&app, area, 2), Some(Open(Start::File(0))));
+        assert_eq!(work_hit(&app, area, 3), Some(Open(Start::Work)));
+        assert_eq!(work_hit(&app, area, 4), Some(Open(Start::Changes)));
+        let tall = Rect { height: 24, ..area };
+        let rows = checklist_facts(&app, tall);
+        assert_eq!(rows[4].0.to_string(), "3 more files");
+        assert_eq!(
+            work_hit(&app, tall, 5),
+            Some(Open(Start::Section(Section::Files)))
+        );
+        for height in 3..24 {
+            let rows = checklist_facts(&app, Rect { height, ..area });
+            assert!(rows.len() <= usize::from(height - 2));
+            if rows
+                .iter()
+                .any(|(line, _)| line.to_string().contains("more files"))
+            {
+                assert_eq!(
+                    rows.iter()
+                        .filter(|(_, target)| matches!(target, Open(Start::File(_))))
+                        .count(),
+                    3
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn session_tree_uses_spare_space_without_moving_work_links() {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        app.activity.reported_check =
+            Some((app.session.id, app.transcript.revision(), "Checks passed"));
+        for (height, reader, tree) in [(24, false, true), (12, false, false), (24, true, false)] {
+            app.modes.screen_reader_mode = reader;
+            let area = Rect::new(0, 0, 40, height);
+            let mut term = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            term.draw(|frame| render(frame, area, &app)).unwrap();
+            let text = term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>();
+            assert!(text.contains("This session") && text.contains("Checks passed"));
+            assert_eq!(text.contains(['▀', '▄']), tree);
+            assert_eq!(work_hit(&app, area, 2), Some(Open(Start::Work)));
+            assert_eq!(work_hit(&app, area, 5), None);
+        }
+    }
+
+    #[test]
+    fn checklist_tree_yields_to_wrapped_tasks_and_keeps_shortcuts_clickable() {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        let area = Rect::new(0, 0, 40, 28);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        for (reader, rows, tree) in [
+            (false, 1, true),
+            (true, 1, false),
+            (false, 12, false),
+            (false, 40, false),
+        ] {
+            app.modes.screen_reader_mode = reader;
+            app.todo = vec![TodoItem {
+                content: format!("Run checks{}", "\nmore detail".repeat(rows - 1)),
+                status: TodoStatus::InProgress,
+            }];
+            terminal.draw(|frame| render(frame, area, &app)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(text.contains("Run checks") && text.contains("Draft next step"));
+            assert_eq!(text.contains(['▀', '▄']), tree);
+            assert!(!text.contains("[ /bonsai ]"));
+            assert_eq!(work_hit(&app, area, 25), Some(Link::DraftNextStep));
+            assert_eq!(work_hit(&app, area, 26), Some(Open(Start::Work)));
+            assert_eq!(work_hit(&app, area, 20), None);
+            assert_eq!(
+                task_scroll(&app, area).max,
+                (rows as u16).saturating_sub(24)
+            );
+        }
+    }
+
+    #[test]
     fn empty_todo_shows_bonsai_tree_with_replant_hint() {
         let area = Rect::new(0, 0, 34, 24);
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
@@ -628,7 +1126,7 @@ mod tests {
         });
         for reader in [false, true] {
             app.modes.screen_reader_mode = reader;
-            app.scroll.sidebar_scroll = max_todo_scroll(&app, area);
+            app.scroll.sidebar_scroll = task_scroll(&app, area).max;
             let mut term = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
             term.draw(|frame| render(frame, area, &app)).unwrap();
             let text = term
@@ -731,8 +1229,18 @@ mod tests {
         assert!(text.contains("phase two task"), "{text}");
         assert!(!text.contains("LIVE active item"), "{text}");
 
-        // Following the active phase again shows the live list.
-        app.plan_run.todo_phase_view = None;
+        // Jump back to the live phase even when the checklist fits.
+        let area = Rect::new(0, 0, 40, 20);
+        app.focus = Focus::Todo;
+        sync_navigation(&mut app, area);
+        assert_eq!(
+            task_jump(&app, area).unwrap().1.trim(),
+            "Enter Live phase 1"
+        );
+        app.reduce(enter_action(&app).unwrap());
+        sync_navigation(&mut app, area);
+        assert!(task_jump(&app, area).is_none());
+        assert_eq!(app.plan_run.todo_phase_view, None);
         let text = lines_text(&todo_lines(&app, 40));
         assert!(text.contains("LIVE active item"), "{text}");
     }
@@ -758,16 +1266,14 @@ mod tests {
             })
             .collect();
 
-        let max = max_todo_scroll(&app, area);
-        let offset = todo_in_progress_scroll(&app, area, max);
-        let viewport = todo_viewport_height(area);
+        let scroll = task_scroll(&app, area);
+        let max = scroll.max;
+        let offset = scroll.follow;
+        let viewport = scroll.track.height;
         assert!(offset > 0, "should scroll down to reach a late item");
         assert!(offset <= max, "offset {offset} must stay within max {max}");
         // The in-progress item (line 20) ends up inside the viewport.
-        assert!(
-            offset <= 20 && 20 < offset + viewport as u16,
-            "offset {offset}"
-        );
+        assert!(offset <= 20 && 20 < offset + viewport, "offset {offset}");
     }
 
     /// Flatten rendered todo lines back to text for content assertions.
@@ -803,9 +1309,9 @@ mod tests {
                 },
             ];
             let area = Rect::new(0, 0, 24, 4);
-            let max = max_todo_scroll(&app, area);
-            assert!(max > 0);
-            app.scroll.sidebar_scroll = todo_in_progress_scroll(&app, area, max);
+            let scroll = task_scroll(&app, area);
+            assert!(scroll.max > 0);
+            app.scroll.sidebar_scroll = scroll.follow;
             let mut terminal =
                 Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
             terminal
@@ -843,7 +1349,7 @@ mod tests {
 
         app.scroll.sidebar_scroll = u16::MAX;
         let todo_area = area;
-        let max = max_todo_scroll(&app, todo_area);
+        let max = task_scroll(&app, todo_area).max;
         app.clamp_sidebar_scroll(max);
         assert!(
             app.scroll.sidebar_scroll <= max,

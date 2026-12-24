@@ -334,7 +334,10 @@ impl HeadlessSink {
         &self,
         report: &crate::completion_report::CompletionReport,
     ) {
-        self.recorder.notice(&report.render_compact());
+        self.recorder
+            .push(crate::protocol::TranscriptItem::CompletionReport(Box::new(
+                report.clone(),
+            )));
     }
 
     fn remember_write_error(&self, message: String) {
@@ -752,6 +755,17 @@ mod tests {
                 },
             ),
         }
+    }
+
+    #[test]
+    fn saved_headless_session_keeps_a_structured_completion_report() {
+        let (stdout, _) = BufferWriter::new();
+        let (stderr, _) = BufferWriter::new();
+        let sink = HeadlessSink::new(OutputFormat::Json, Box::new(stdout), Box::new(stderr));
+        let report = sample_final().completion_report;
+        sink.record_completion_report(&report);
+        assert!(matches!(sink.recorder.snapshot().as_slice(),
+            [crate::protocol::TranscriptItem::CompletionReport(saved)] if saved.status == report.status));
     }
 
     #[test]

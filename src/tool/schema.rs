@@ -221,6 +221,17 @@ pub(crate) fn array_property(description: &str, items: Value) -> Value {
     Value::Object(schema)
 }
 
+/// Advertise an optional public annotation only for users who opt in.
+/// It travels with the edit's existing arguments and grants no permissions.
+pub(crate) fn with_change_note(mut schema: Value) -> Value {
+    if std::env::var("BONSAI_CHANGE_NOTES").as_deref() == Ok("1") {
+        schema["properties"]["change_note"] = string_property(
+            "Optional short user-facing reason for this edit and its trade-off. One sentence, no secrets or claims about tests.",
+        );
+    }
+    schema
+}
+
 pub(crate) fn with_property(mut schema: Value, key: &str, value: Value) -> Value {
     if let Value::Object(properties) = &mut schema {
         properties.insert(key.to_string(), value);

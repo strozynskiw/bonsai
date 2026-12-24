@@ -52,9 +52,7 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
                 use crate::tui::event::HistoryAction::*;
                 match action {
                     Move(delta) => {
-                        let len = state
-                            .selected_project()
-                            .map_or(state.projects.len(), |p| p.len());
+                        let len = state.row_count();
                         step_cursor(&mut state.cursor, delta, len);
                     }
                     Enter if state.project.is_none() && !state.projects.is_empty() => {
@@ -62,11 +60,14 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
                         state.cursor = 0;
                     }
                     Back if state.confirming => state.confirming = false,
-                    Back => state.cursor = state.project.take().unwrap_or_default(),
+                    Back if let Some(project) = state.project.take() => state.cursor = project,
                     Delete if !state.projects.is_empty() => state.confirming = true,
                     _ => return,
                 }
                 state.notice.clear();
+                app.modal_ui.modal_scroll = 0;
+                app.modal_ui.modal_selection = None;
+                app.modal_ui.modal_body_rect.set(None);
             }
         }
         PickerAction::SessionBrowse(action) => {

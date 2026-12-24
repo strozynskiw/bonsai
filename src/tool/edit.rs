@@ -462,7 +462,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        object(
+        crate::tool::schema::with_change_note(object(
             [
                 (
                     "path",
@@ -505,7 +505,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
                 ),
             ],
             &["path"],
-        )
+        ))
     }
 
     async fn execute(&self, mut args: serde_json::Value) -> Result<ToolOutput> {
@@ -541,10 +541,11 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
                 )
                 .await;
         }
-        let canonical = resolved_path
-            .canonical_path
-            .as_ref()
-            .with_context(|| format!("File not found: {}", args.path))?;
+        let Some(canonical) = resolved_path.canonical_path.as_ref() else {
+            drop(workspace_lock);
+            let hint = guard.missing_target_hint(&resolved_path).await;
+            anyhow::bail!("File not found: {}{hint}", args.path);
+        };
 
         let old_content = guard.read_existing_content(canonical, &args.path).await?;
 
@@ -622,7 +623,10 @@ fn apply_edit_mode(
                     &region.new_string,
                     region.replace_all,
                     on_ambiguous,
-                )?;
+                )
+                .map_err(|error| {
+                    anyhow::anyhow!("edits[{i}] failed. No changes written. {error}")
+                })?;
             }
             Ok(content)
         }
@@ -840,56 +844,27 @@ fn collapsed_whitespace_hint(
     None
 }
 
-/// The plain not-found error, with an already-applied or nearest-match note.
+/// Missing old text alone cannot establish that a deletion succeeded.
+/// A replacement elsewhere can be useful evidence, but is no proof either.
 fn not_found_message(content: &str, args_path: &str, old_string: &str, new_string: &str) -> String {
     let mut msg = format!("old_string not found in file '{args_path}'.");
-    // Already-applied guard: no `old_string`, but the file already contains
-    // your `new_string` (or, for a deletion, the target text is simply
-    // gone) — the change looks already done. Say so plainly so the model
-    // continues instead of re-reading the file in circles to "re-check".
-    // This is common when a task overlaps existing uncommitted work
-    // (observed live: the target files were already edited by other in-flight
-    // work, so its edits missed and it looped re-reading rather than moving
-    // on). The read now returns real bytes, but the model still needs a
-    // clear "done, move on" signal to stop re-orienting.
-    if edit_appears_already_applied(content, old_string, new_string) {
-        msg.push_str(
-            "\nThe file already contains your new_string and not your old_string, so this change appears already applied. Treat it as done and move on to the next change — do not re-read the file to re-verify.",
-        );
+    // Avoid directing the agent to common punctuation or tiny fragments.
+    let replacement = new_string.trim();
+    if replacement.chars().count() >= 8
+        && replacement.chars().filter(|c| c.is_alphanumeric()).count() >= 4
+        && content.contains(replacement)
+    {
+        let lines = edit_recovery::occurrence_lines_label(content, replacement);
+        msg.push_str(&format!(
+            "\nReplacement text found at line(s) {lines}. Check the intended location before retrying."
+        ));
+    } else if let Some(hint) = edit_recovery::nearest_match_hint(content, old_string) {
+        msg.push_str("\n\n");
+        msg.push_str(&hint);
     } else {
-        match edit_recovery::nearest_match_hint(content, old_string) {
-            Some(hint) => {
-                msg.push_str("\n\n");
-                msg.push_str(&hint);
-            }
-            None => msg
-                .push_str("\nMake sure it matches exactly, including whitespace and line breaks."),
-        }
+        msg.push_str("\nCheck the path and search for the current text before retrying.");
     }
     msg
-}
-
-/// Heuristic for a no-op edit whose result is already present: `old_string` is
-/// absent but the `new_string` already appears (or, for a deletion, the target
-/// text is simply gone). Conservative — a non-deletion match requires a
-/// multi-line or reasonably long `new_string` so a short common replacement
-/// (e.g. `});`) can't spuriously read as "already applied".
-fn edit_appears_already_applied(content: &str, old_string: &str, new_string: &str) -> bool {
-    if content.contains(old_string) {
-        return false;
-    }
-    let trimmed = new_string.trim();
-    if trimmed.is_empty() {
-        // Deletion whose target text is already gone.
-        return true;
-    }
-    // Distinctive enough that finding it in the file is real evidence the change
-    // landed, not a coincidental substring — guards against short punctuation
-    // replacements like `}` or `});` reading as "already applied" (a false
-    // positive would wrongly tell the model to skip a real edit).
-    let distinctive = trimmed.chars().count() >= 8
-        && trimmed.chars().filter(|c| c.is_alphanumeric()).count() >= 4;
-    distinctive && content.contains(trimmed)
 }
 
 /// Build an intent-specific error for the single-edit form (no `edits` array)
@@ -1358,45 +1333,52 @@ mod tests {
     }
 
     #[test]
-    fn already_applied_edit_says_so_instead_of_a_bare_not_found() {
-        // old_string absent, but new_string already present → "already applied".
-        let content = "fn f() {\n    let x = 2;\n}\n";
-        let err = apply_region(
-            content,
-            "f.txt",
-            "    let x = 1;",
-            "    let x = 2;",
-            false,
-            OnAmbiguous::Reject,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("appears already applied"), "{err}");
-        assert!(err.contains("do not re-read"), "{err}");
+    fn missing_text_does_not_prove_a_deletion_or_replacement_landed() {
+        let content = "fn check() {\n    let debug_mode = true;\n    check_user();\n}\n";
+        for replacement in ["", "  ", "});"] {
+            let msg = apply_region(
+                content,
+                "src/policy.rs",
+                "    let debug_mode = false;\n",
+                replacement,
+                false,
+                OnAmbiguous::Reject,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(msg.contains("Closest match at line 2"), "{msg}");
+            assert!(msg.contains("Re-read lines 1-3"), "{msg}");
+            assert!(!msg.contains("already applied"), "{msg}");
+        }
+        let msg = not_found_message(content, "src/policy.rs", "missing", "    check_user();");
+        assert!(msg.contains("line(s) 3"), "{msg}");
+        assert!(!msg.contains("already applied"), "{msg}");
+        assert!(!msg.contains("Treat it as done"), "{msg}");
+        let msg = not_found_message("", "empty", "obsolete", "");
+        assert!(msg.contains("Check the path"), "{msg}");
     }
 
-    #[test]
-    fn edit_appears_already_applied_is_conservative() {
-        // Multi-line replacement already present → applied.
-        assert!(edit_appears_already_applied(
-            "a\nnew line one\nnew line two\n",
-            "old\nblock",
-            "new line one\nnew line two"
-        ));
-        // Deletion whose target is already gone → applied.
-        assert!(edit_appears_already_applied("kept\n", "removed line", ""));
-        // Short replacement that merely happens to appear → NOT flagged.
-        assert!(!edit_appears_already_applied(
-            "});\nother\n",
-            "missing",
-            "});"
-        ));
-        // old_string actually present → not applied (handled by the exact path).
-        assert!(!edit_appears_already_applied(
-            "has old\n",
-            "old",
-            "new value here"
-        ));
+    #[tokio::test]
+    async fn missing_edit_suggests_only_project_files_without_reading_or_writing_them() {
+        let fixture = TestFixture::new();
+        let real = fixture
+            .create_file("src/policy.rs", "original")
+            .canonicalize()
+            .unwrap();
+        fixture.create_file("src/.polcy.rs", "hidden");
+        let tool = balanced_tool(&fixture);
+        let args = json!({"path":"src/polcy.rs","old_string":"original","new_string":"updated"});
+        let error = tool.execute(args.clone()).await.unwrap_err().to_string();
+        assert!(error.contains("Did you mean: src/policy.rs?"), "{error}");
+        assert!(!fixture.read_tracker.is_read(&real).await);
+        assert_eq!(std::fs::read_to_string(real).unwrap(), "original");
+        assert!(!fixture.project_root.join("src/polcy.rs").exists());
+
+        let scoped = tool
+            .for_review_files(Arc::new([PathBuf::from("src/polcy.rs")].into()))
+            .unwrap();
+        let error = scoped.execute(args).await.unwrap_err().to_string();
+        assert!(!error.contains("policy.rs"), "{error}");
     }
 
     #[test]
@@ -2047,6 +2029,10 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("old_string not found"));
+        assert!(
+            err.contains("edits[1] failed. No changes written."),
+            "{err}"
+        );
         // File is unchanged because the whole edit aborted before writing.
         assert_eq!(std::fs::read_to_string(file_path).unwrap(), "alpha\nbeta\n");
     }

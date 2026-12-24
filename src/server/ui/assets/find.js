@@ -3,7 +3,11 @@
 import { prepareSearch } from './view.js';
 
 const CHAT = '.user .body, .review-request .open-review, .assistant .md :is(p,li,h1,h2,h3,h4,h5,h6,pre,td,th), .edit-head .path, .edit-preview-row, .run-error-message';
-const TOOLS = '.tool:not(.activity-card) > pre, .command-overflow pre, .context-content, .tool:not(.activity-card, :has(> .command-line)) > summary .subject';
+// Only local outcomes. Opening a background task or agent would request an inspection.
+const WITH_TOOLS = CHAT
+  + ', .tool:is(.failed,.skipped,.context-result) > summary .tool-state'
+  + ', .tool .todos li, .tool > pre, .command-overflow pre'
+  + ', .tool:not(.background_task, .subagent, :has(> .command-line, > .todos)) > summary .subject';
 const LIMIT = 5000;
 
 // Keep offsets in the original UTF-16 text for DOM ranges. Treat the query
@@ -44,71 +48,69 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
   const next = $('find-next');
   const earlier = $('find-earlier');
   const trigger = $('find-open');
-  let session, origin, timer, hits = [], index = -1;
+  const highlights = globalThis.CSS?.highlights;
+  let session, origin, timer, range, hits = [], index = -1;
   const observer = new MutationObserver(() => {
-    if (!timer && field.value) timer = setTimeout(() => refresh(false), 150);
+    // A replacement discards the highlight. Rebind it before the next paint.
+    if (hits[index]?.block.isConnected === false) refresh(false);
+    else if (!timer && field.value) timer = setTimeout(() => refresh(false), 150);
   });
 
-  function clearMark() {
+  function show(position, scroll, matches = hits) {
     hits[index]?.block.classList.remove('find-active');
-    globalThis.CSS?.highlights?.delete('chat-match');
-  }
-
-  function show(position, scroll) {
-    clearMark();
+    highlights?.delete('chat-match');
+    hits = matches;
     index = position;
     const hit = hits[index];
-    const capped = hits.length > LIMIT;
-    count.textContent = !field.value ? '' : capped ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
+    count.textContent = !field.value ? '' : hits.length > LIMIT ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
     prev.disabled = next.disabled = !hit;
-    if (!hit) return;
+    if (!hit) return scroll && pin(null);
     const { block } = hit;
-    const range = matchRange(hit);
-    if (range && globalThis.CSS?.highlights && globalThis.Highlight) {
-      CSS.highlights.set('chat-match', new Highlight(range));
+    range = matchRange(hit);
+    if (range && highlights && globalThis.Highlight) {
+      highlights.set('chat-match', new Highlight(range));
     } else block.classList.add('find-active');
     if (!scroll) return;
     state.followTail = false;
     // Reserve the return row before centering the match.
     dom.jumpLatest.hidden = false;
-    for (let node = block.parentElement; node && node !== dom.transcript; node = node.parentElement) {
-      if (node.tagName === 'DETAILS') node.open = true;
+    for (let node = block.parentElement?.closest('details'); node; node = node.parentElement?.closest('details')) {
+      node.open = true;
     }
     block.scrollIntoView({ block: 'center', inline: 'nearest' });
-    // A code block or log can be much taller than the viewport.
-    if (range) {
-      for (let node = block; node; node = node.parentElement) {
-        const area = node.getBoundingClientRect();
-        const rect = range.getBoundingClientRect();
-        if (node === dom.conversation) {
-          if (rect.height) node.scrollTop += rect.top - area.top - (node.clientHeight - rect.height) / 2;
-          break;
-        }
-        if (node.scrollHeight > node.clientHeight && (rect.top < area.top || rect.bottom > area.bottom))
-          node.scrollTop += rect.top - area.top - node.clientHeight / 2;
-        if (node.scrollWidth > node.clientWidth && (rect.left < area.left || rect.right > area.right))
-          node.scrollLeft += rect.left - area.left - node.clientWidth / 2;
-      }
-    }
-    // Earlier replies can replace their estimated heights after this frame.
-    pin(block);
+    align();
+    // Pin the stable parent. align reads the latest range even when the
+    // selected card is replaced, until a manual scroll releases the pin.
+    pin(dom.transcript, align);
     schedule();
+  }
+
+  // A match can move within a long log as its lines wrap.
+  function align() {
+    for (let node = hits[index]?.block; node && range; node = node.parentElement) {
+      const area = node.getBoundingClientRect();
+      const rect = range.getBoundingClientRect();
+      if (!rect.height) return;
+      if (node === dom.conversation || rect.top < area.top || rect.bottom > area.bottom)
+        node.scrollTop += rect.top - area.top - (node.clientHeight - rect.height) / 2;
+      if (node === dom.conversation) break;
+      if (rect.left < area.left || rect.right > area.right)
+        node.scrollLeft += rect.left - area.left - node.clientWidth / 2;
+    }
   }
 
   function refresh(scroll, previousFirst = null) {
     clearTimeout(timer);
     timer = null;
     const active = hits[index];
-    clearMark();
     if (field.value) prepareSearch(dom.transcript, tools.checked);
-    const selector = tools.checked ? CHAT + ', ' + TOOLS : CHAT;
-    hits = findMatches(dom.transcript.querySelectorAll(selector), field.value);
-    index = -1;
-    const locate = target => target ? hits.findIndex(hit => hit.block === target.block && hit.start === target.start) : -1;
-    const same = locate(active);
+    const matches = findMatches(dom.transcript.querySelectorAll(tools.checked ? WITH_TOOLS : CHAT), field.value);
+    const locate = target => target ? matches.findIndex(hit => hit.block === target.block && hit.start === target.start) : -1;
+    // Appending output rebuilds the command card but keeps earlier offsets.
+    const same = active?.block.isConnected === false && matches[index]?.start === active.start ? index : locate(active);
     const first = locate(previousFirst);
-    const position = first > 0 ? first - 1 : same >= 0 && !scroll ? same : hits.length - 1;
-    show(hits.length > LIMIT ? -1 : position, scroll || first > 0);
+    const position = first > 0 ? first - 1 : same >= 0 && !scroll ? same : matches.length - 1;
+    show(matches.length > LIMIT ? -1 : position, scroll || first > 0, matches);
   }
 
   function move(step) {
@@ -120,16 +122,14 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     observer.disconnect();
     clearTimeout(timer);
     timer = null;
-    clearMark();
-    hits = [];
-    index = -1;
+    field.value = '';
+    show(-1, false, []);
     bar.hidden = true;
     state.finding = false;
     trigger.setAttribute('aria-expanded', 'false');
-    field.value = '';
     tools.checked = false;
     if (restore) (origin?.isConnected ? origin : dom.conversation).focus({preventScroll:true});
-    origin = session = null;
+    origin = session = range = null;
   }
 
   function sync() {
@@ -152,7 +152,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
       state.finding = true;
       trigger.setAttribute('aria-expanded', 'true');
       sync();
-      refresh(false);
+      show(-1, false);
       observer.observe(dom.transcript, { childList: true, subtree: true, characterData: true });
     }
     field.focus({preventScroll:true});

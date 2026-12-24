@@ -223,9 +223,10 @@ pub(super) async fn dispatch(
     match action {
         AppAction::Picker(PickerAction::History(
             action @ (crate::tui::event::HistoryAction::Open
+            | crate::tui::event::HistoryAction::Sessions
             | crate::tui::event::HistoryAction::Confirm),
         )) => {
-            if let Err(error) = manage_history(app, deps, action).await {
+            if let Err(error) = manage_history(app, deps, *state.current_session_id, action).await {
                 app.reduce(AppAction::Modal(ModalAction::CloseModal));
                 push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
             }
@@ -269,10 +270,26 @@ pub(super) async fn dispatch(
 async fn manage_history(
     app: &mut AppState,
     deps: &RuntimeActionDeps,
+    current: SessionId,
     action: crate::tui::event::HistoryAction,
 ) -> anyhow::Result<()> {
     use crate::tui::event::{HistoryAction, HistoryPicker, PickerModal};
-    let mut next = HistoryPicker::default();
+    let parent = match &app.modal {
+        Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) => picker.position(),
+        Some(ModalKind::Picker(PickerModal::History(state))) => state.parent.clone(),
+        _ => return Ok(()),
+    };
+    if matches!(action, HistoryAction::Sessions) {
+        let rows = SessionPicker::load(&deps.storage, &deps.session_project_root, current).await?;
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+            PickerModal::SessionPicker(SessionPicker::restore(rows, parent)),
+        ))));
+        return Ok(());
+    }
+    let mut next = HistoryPicker {
+        parent,
+        ..Default::default()
+    };
     let mut restore = None;
     if let HistoryAction::Confirm = action {
         let Some(ModalKind::Picker(PickerModal::History(state))) = &app.modal else {
@@ -305,19 +322,15 @@ async fn manage_history(
         restore = state.project.map(|_| first.project);
         next.cursor = state.cursor;
     }
-    let mut indexes = std::collections::HashMap::new();
-    for row in crate::storage::Storage::desktop_history(deps.storage.db_path()).await? {
-        let index = indexes.entry(row.project).or_insert_with(|| {
-            next.projects.push(Vec::new());
-            next.projects.len() - 1
-        });
-        next.projects[*index].push(row);
-    }
-    next.project = restore.and_then(|id| indexes.get(&id).copied());
-    let len = next
-        .selected_project()
-        .map_or(next.projects.len(), |p| p.len());
-    next.cursor = next.cursor.min(len.saturating_sub(1));
+    next.projects = crate::tui::session_picker::history_projects(
+        crate::storage::Storage::desktop_history(deps.storage.db_path()).await?,
+    );
+    next.project = restore.and_then(|id| {
+        next.projects
+            .iter()
+            .position(|group| group.entries[0].project == id)
+    });
+    next.cursor = next.cursor.min(next.row_count().saturating_sub(1));
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         PickerModal::History(next),
     ))));

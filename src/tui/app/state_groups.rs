@@ -21,6 +21,7 @@ pub(crate) struct ScrollState {
     /// Last measured viewport minus two rows of reading overlap.
     pub(crate) transcript_page_rows: i16,
     pub(crate) sidebar_scroll: u16,
+    pub(crate) sidebar_nav: crate::tui::widgets::sidebar::Navigation,
     pub(crate) plan_scroll: u16,
     pub(crate) composer_scroll: u16,
     pub(crate) composer_follow: bool,
@@ -36,11 +37,9 @@ pub(crate) struct ScrollState {
     /// arrived while they were reading back — drives the jump-to-latest pill.
     pub(crate) transcript_seen_messages: usize,
     pub(crate) scroll_transcript_focus_into_view: bool,
-    /// Pending request to scroll the in-progress todo item into view, resolved in
-    /// `clamp_scrolls` once the sidebar `Rect` is known. Mirrors
-    /// `scroll_transcript_focus_into_view`. Set when the model rewrites the todo
-    /// list or the user browses to another phase.
-    pub(crate) scroll_todo_in_progress_into_view: bool,
+    /// Follow the current task through resizes until the user scrolls.
+    /// A new checklist or phase resumes following.
+    pub(crate) sidebar_follow: bool,
 }
 
 /// Queued follow-up inputs, deferred commands and peer/background wait bookkeeping.
@@ -103,17 +102,52 @@ pub(crate) struct PlanRunState {
     pub(crate) resting_todo_phase: Option<usize>,
 }
 
+/// A tab stores only its viewport, never a second copy of the tool output.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ToolTabPosition {
+    pub(crate) scroll: u16,
+    pub(crate) body: Option<ratatui::layout::Rect>,
+}
+
+impl ModalUiState {
+    /// A tab switch or an interrupt can precede the next draw. Keep the
+    /// previous dimensions until the tab has actually rendered again.
+    pub(super) fn remember_tool_position(&mut self) {
+        let position = &mut self.tool_positions[self.tool_tab as usize];
+        position.scroll = self.modal_scroll;
+        if let Some(body) = self.modal_body_rect.take() {
+            position.body = Some(body);
+        }
+    }
+}
+
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
     /// Set from the same terminal dimensions as the rendered decision.
     pub(crate) decision_obscured: bool,
     pub(crate) picker_parent: Option<Box<crate::tui::event::ModalKind>>,
-    pub(crate) help_filter: String,
+    pub(crate) help_filter: crate::tui::filter::Filter,
     pub(crate) help_cursor: Option<usize>,
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) hidden_question: Option<u64>,
     pub(crate) modal_return_focus: Option<Focus>,
+    /// Only the rendered split view navigates aligned rows. Narrow windows
+    /// and screen readers show the unified patch even when split is preferred.
+    pub(crate) split_patch_visible: std::cell::Cell<bool>,
+    pub(crate) review_drafts: crate::tui::inspect::ReviewDrafts,
+    pub(crate) last_patch: Option<crate::tui::inspect::Bookmark>,
+    pub(crate) workspace_scan: Option<crate::tui::inspect::Scan>,
+    pub(crate) suspended_inspection: Option<Box<crate::tui::inspect::Inspection>>,
+    pub(super) suspended_tool: Option<Box<super::tool_activity::SuspendedTool>>,
+    pub(crate) tool_tab: crate::tui::event::ToolTab,
+    pub(crate) tool_find: Option<crate::tui::tool_find::ToolFind>,
+    pub(crate) tool_paused: bool,
+    /// Only the bounded preview displaced while the user was reading it.
+    pub(crate) paused_output: Option<String>,
+    pub(crate) tool_positions: [ToolTabPosition; crate::tui::event::ToolTab::ALL.len()],
+    pub(crate) tool_tab_targets:
+        std::cell::Cell<[ratatui::layout::Rect; crate::tui::event::ToolTab::ALL.len()]>,
     pub(crate) modal_scroll: u16,
     pub(crate) usage_offsets: [u16; crate::tui::event::UsageTab::ALL.len()],
     /// Active text selection inside the modal body. `None` when no selection
@@ -158,6 +192,12 @@ pub(crate) struct ModeFlags {
     pub(crate) approval_level: crate::tool::ApprovalLevel,
 }
 
+impl RunActivity {
+    pub(crate) fn work_changed(&mut self) {
+        self.work_revision = self.work_revision.wrapping_add(1);
+    }
+}
+
 /// Timing and progress of the current (or last finished) agent run.
 #[derive(Default)]
 pub(crate) struct RunActivity {
@@ -166,6 +206,9 @@ pub(crate) struct RunActivity {
     pub(crate) rejected: Option<super::ComposerContent>,
     pub(super) submitted_recovery: Option<super::composer::RecoveryId>,
     pub(super) rejected_recovery: Option<super::composer::RecoveryId>,
+    /// Snapshot invalidation for jobs, checks and tasks outside the transcript.
+    pub(crate) work_revision: u64,
+    pub(crate) checks: Vec<crate::tui::inspect::Check>,
     pub(crate) reported_check: Option<(Option<SessionId>, u64, &'static str)>,
     pub(crate) check_summary: Option<(crate::verification::VerificationRunStatus, &'static str)>,
     pub(crate) started_at: Option<Instant>,
@@ -298,6 +341,7 @@ pub(crate) struct WorkspaceInfo {
     /// display tool paths under it as root-relative (`src/foo.rs`) instead of the
     /// full absolute path. Empty until set (e.g. in tests) — paths show as-is.
     pub(crate) project_root: std::path::PathBuf,
+    pub(crate) trusted: bool,
     pub(crate) branch: Option<String>,
 }
 
@@ -421,6 +465,7 @@ impl Default for ScrollState {
             transcript_scroll: 0,
             transcript_page_rows: 8,
             sidebar_scroll: 0,
+            sidebar_nav: Default::default(),
             plan_scroll: 0,
             composer_scroll: 0,
             composer_follow: true,
@@ -430,7 +475,7 @@ impl Default for ScrollState {
             transcript_autoscroll: true,
             transcript_seen_messages: 0,
             scroll_transcript_focus_into_view: false,
-            scroll_todo_in_progress_into_view: false,
+            sidebar_follow: true,
         }
     }
 }

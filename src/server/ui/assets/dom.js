@@ -29,6 +29,39 @@ export function button(text, onClick, className = 'button') {
   return node;
 }
 
+// The desktop bridge can add actions after startup. Resolve the visible
+// buttons when moving focus so a hidden action is never a keyboard stop.
+export function wireOptions(trigger, list) {
+  function show(open) {
+    list.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+  }
+  function move(step) {
+    show(true);
+    const items = [...list.querySelectorAll('button:enabled')].filter(b => b.getClientRects().length);
+    const index = items.indexOf(document.activeElement);
+    const next = index < 0 && step < 0 ? -1 : (index + step) % items.length;
+    items.at(next)?.focus();
+  }
+  trigger.onkeydown = list.onkeydown = e => {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.key === 'Escape' && !list.hidden) {
+      show(false);
+      trigger.focus();
+    } else if (e.key === 'ArrowDown') move(1);
+    else if (e.key === 'ArrowUp') move(-1);
+    else return;
+    e.preventDefault();
+  };
+  trigger.onclick = () => list.hidden ? move(1) : show(false);
+  list.onclick = e => { if (e.target.closest('button')) show(false); };
+  function outside(e) {
+    if (!list.hidden && !list.contains(e.target) && !trigger.contains(e.target)) show(false);
+  }
+  document.addEventListener('pointerdown', outside);
+  document.addEventListener('focusin', outside);
+}
+
 /** @typedef {Record<string, HTMLElement> & {
   model: HTMLButtonElement, mode: HTMLSelectElement,
   filter: HTMLInputElement, composer: HTMLFormElement, message: HTMLTextAreaElement,

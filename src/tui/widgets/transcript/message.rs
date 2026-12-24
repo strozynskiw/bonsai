@@ -7,12 +7,13 @@ pub(super) fn render_transcript_item(
     item: &TranscriptItem,
     width: usize,
     options: TranscriptRenderOptions<'_>,
+    tool_starts: &mut Vec<usize>,
 ) -> Vec<Line<'static>> {
     if item.is_suppressed() {
         return Vec::new();
     }
     if options.linear_output {
-        return render_linear_transcript_item(item, width, options);
+        return render_linear_transcript_item(item, width, options, tool_starts);
     }
 
     let palette = theme::palette();
@@ -36,22 +37,58 @@ pub(super) fn render_transcript_item(
         }
         TranscriptItem::AssistantMessage { text } => assistant_card(text, width, options),
         TranscriptItem::ReasoningSummary { text } => reasoning_summary_card(text, width, options),
-        TranscriptItem::ToolActivity(activity) => render_tool_activity(
-            activity,
-            width,
-            options.selected,
-            options.focused,
-            options.permission_command,
-            options.tick,
-        ),
-        TranscriptItem::ExecutionGroup(group) => render_execution_group(group, width, options),
+        TranscriptItem::ToolActivity(activity) => render_tool_activity(activity, width, options),
+        TranscriptItem::ExecutionGroup(group) => {
+            render_execution_group(group, width, options, tool_starts)
+        }
         TranscriptItem::CommandOutput { kind, text } => {
+            // Keep the full audit notice in the recorded block and linear view.
+            if matches!(kind, CommandOutputKind::Status)
+                && [
+                    "⚠ Sandbox escape approved (",
+                    "⚠ Command and sandbox escape approved (",
+                    "⚠ Network only, filesystem confined approved (",
+                ]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+                && let Some((notice, _)) = text.split_once("): ")
+            {
+                return vec![Line::styled(
+                    format!("  {notice})"),
+                    theme::body(palette.todo),
+                )];
+            }
             let (title, accent, bg) = command_card_style(kind);
             card(title, text, accent, bg)
         }
         TranscriptItem::CompletionReport(report) => {
-            let (title, accent, bg) = completion_card_style(report.status);
-            card(title, &report.render_compact(), accent, bg)
+            let (title, accent, bg) = if report.status
+                == crate::completion_report::CompletionStatus::Completed
+                && report.final_files_unconfirmed()
+            {
+                ("! completion", palette.progress, palette.assistant_block)
+            } else {
+                completion_card_style(report.status)
+            };
+            // Report rows are already formatted. Markdown joins them and can
+            // interpret punctuation in filenames as markup.
+            render_block_lines(
+                title,
+                report
+                    .render_compact()
+                    .lines()
+                    .map(|line| Line::from(line.to_owned()))
+                    .collect(),
+                BlockStyle {
+                    accent,
+                    body_style: theme::block(palette.text, bg),
+                    block_bg: bg,
+                },
+                width,
+                options.selected,
+                true,
+                options.focused,
+            )
         }
         TranscriptItem::Error { error } => card(
             &format!("✗ {}", error.title),
@@ -298,6 +335,7 @@ fn render_linear_transcript_item(
     item: &TranscriptItem,
     width: usize,
     options: TranscriptRenderOptions<'_>,
+    tool_starts: &mut Vec<usize>,
 ) -> Vec<Line<'static>> {
     match item {
         TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
@@ -332,11 +370,14 @@ fn render_linear_transcript_item(
             options,
         ),
         TranscriptItem::ToolActivity(activity) => render_linear_tool(activity, width, options),
-        TranscriptItem::ExecutionGroup(group) => group
-            .tools
-            .iter()
-            .flat_map(|activity| render_linear_tool(activity, width, options))
-            .collect(),
+        TranscriptItem::ExecutionGroup(group) => {
+            let mut lines = Vec::new();
+            for activity in &group.tools {
+                tool_starts.push(lines.len());
+                lines.extend(render_linear_tool(activity, width, options));
+            }
+            lines
+        }
         TranscriptItem::CommandOutput { kind, text } => {
             let label = match kind {
                 CommandOutputKind::Status => "Status",

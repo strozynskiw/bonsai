@@ -338,6 +338,7 @@ impl AppState {
             return false;
         }
         self.sidebar_bonsai.is_growing()
+            && crate::tui::widgets::sidebar::sidebar_bonsai_active(self)
     }
 
     /// Growth progress for a bonsai, snapping straight to the fully grown
@@ -375,6 +376,7 @@ impl AppState {
             workspace: WorkspaceInfo {
                 cwd,
                 project_root: std::path::PathBuf::new(),
+                trusted: false,
                 branch,
             },
             session_goal: None,
@@ -421,11 +423,49 @@ impl AppState {
     /// Opens `kind` as the active modal: resets the body scroll, records where focus returns on close, and moves focus into
     /// the modal.
     pub(crate) fn open_modal(&mut self, kind: ModalKind, return_to: ModalReturn) {
+        use crate::tui::event::{DetailModal, PromptFamily};
+        let interrupt = PromptFamily::of_modal(&kind).is_some()
+            || matches!(kind, ModalKind::Detail(DetailModal::QuestionPrompt { .. }));
+        let inspect_child =
+            matches!(
+                kind,
+                ModalKind::Detail(DetailModal::ToolDetail { .. } | DetailModal::PlainText { .. })
+            ) && matches!(self.modal, Some(ModalKind::Detail(DetailModal::Inspect(_))));
+        if interrupt || inspect_child {
+            match self.modal.take() {
+                Some(ModalKind::Detail(DetailModal::Inspect(state))) => {
+                    self.modal_ui.suspended_inspection = Some(state);
+                }
+                Some(ModalKind::Detail(DetailModal::ToolDetail { tool_id })) => {
+                    self.suspend_tool(tool_id);
+                }
+                _ => {}
+            }
+        } else {
+            self.modal_ui.suspended_inspection = None;
+            self.modal_ui.suspended_tool = None;
+        }
+        // A second permission prompt may replace the first. Preserve the
+        // reader and its original return pane through the entire sequence.
+        let return_to = if self.modal_ui.suspended_inspection.is_some()
+            || self.modal_ui.suspended_tool.is_some()
+        {
+            ModalReturn::Caller
+        } else {
+            return_to
+        };
         self.modal_ui.confirmation = None;
         self.modal_ui.picker_parent = None;
-        self.modal_ui.help_filter.clear();
+        self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
+        self.modal_ui.tool_tab = Default::default();
+        self.modal_ui.tool_find = None;
+        self.modal_ui.paused_output = None;
+        self.modal_ui.tool_paused = false;
+        self.modal_ui.tool_positions = Default::default();
+        self.modal_ui.tool_tab_targets.set(Default::default());
         self.modal_ui.modal_scroll = 0;
+        self.modal_ui.modal_body_rect.set(None);
         self.modal_ui.modal_selection = None;
         self.modal_ui.usage_offsets.fill(0);
         self.modal_ui.modal_return_focus = match return_to {
@@ -445,11 +485,21 @@ impl AppState {
     /// Closes the active modal and returns focus to the target recorded by
     /// [`Self::open_modal`]. Drops the modal draft and clears its body caches.
     pub(crate) fn dismiss_modal(&mut self) {
+        let returning_to_tool = matches!(&self.modal, Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::ToolDetail { tool_id }
+        )) if self.inline_selection_matches_tool(tool_id));
+        let resume = self
+            .modal_ui
+            .suspended_inspection
+            .take()
+            .filter(|s| s.same_session(self));
         self.modal_ui.confirmation = None;
         self.modal_ui.picker_parent = None;
-        self.modal_ui.help_filter.clear();
+        self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
         self.modal = None;
+        self.modal_ui.tool_find = None;
+        self.modal_ui.paused_output = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_selection = None;
         self.modal_ui.modal_body_lines.borrow_mut().clear();
@@ -459,6 +509,19 @@ impl AppState {
             .modal_return_focus
             .take()
             .unwrap_or(Focus::Input);
+        if returning_to_tool && self.focus == Focus::Transcript && resume.is_none() {
+            // The viewport may have shrunk while the detail was open.
+            self.scroll.scroll_transcript_focus_into_view = true;
+        }
+        if self.resume_tool() {
+            // Work is still the parent of the restored tool, if present.
+            self.modal_ui.suspended_inspection = resume;
+        } else if let Some(state) = resume {
+            self.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::Inspect(state)),
+                ModalReturn::Caller,
+            );
+        }
     }
 
     pub(crate) fn next_local_model_wizard_request_id(&mut self) -> u64 {
@@ -509,6 +572,9 @@ impl AppState {
     /// longer matches), so a command cancelled with Ctrl+C can't apply its
     /// result after the fact. Called on the command-cancel path.
     pub(crate) fn invalidate_pending_commands(&mut self) {
+        self.modal_ui.last_patch = None;
+        self.modal_ui.review_drafts = Default::default();
+        self.modal_ui.workspace_scan = None;
         self.command_generation = self.command_generation.wrapping_add(1);
     }
 
@@ -815,6 +881,18 @@ impl AppState {
     /// state without writing a mirror goes stale for at most one turn instead
     /// of forever.
     pub(crate) fn refresh_agent_mirrors(&mut self, agent: &crate::agent::Agent) {
+        let checks: Vec<_> = agent
+            .verification_runs()
+            .iter()
+            .rev()
+            .flat_map(crate::tui::inspect::project_checks)
+            .collect();
+        if self.activity.checks != checks {
+            self.activity.checks = checks;
+            self.activity.work_changed();
+        }
+        self.workspace.trusted =
+            agent.workspace_trust() == crate::workspace_trust::WorkspaceTrust::Trusted;
         self.resources.mcp_hub = agent.mcp_hub().cloned();
         self.resources.extensions = Some(agent.extensions().clone());
         self.resources.mcp_loading = agent.extensions().loading_mcp_count();
@@ -1310,7 +1388,7 @@ mod tests {
                 ))));
             }
             assert_eq!(app.transcript.iter().filter(|item| matches!(item,
-                TranscriptItem::CommandOutput { text, .. } if text.contains("requested action not observed")
+                TranscriptItem::CommandOutput { text, .. } if text == "Bonsai could not confirm the requested action."
             )).count(), expected);
         }
     }
@@ -4456,9 +4534,12 @@ mod tests {
         app.reduce(AppAction::ExecutionGroup(
             ExecutionGroupAction::OpenSelectedExecutionGroupDiff,
         ));
-        assert!(
-            matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { ref tool_id })) if tool_id == "call-1")
-        );
+        assert!(matches!(
+            app.modal,
+            Some(ModalKind::Detail(crate::tui::event::DetailModal::Inspect(
+                _
+            )))
+        ));
         app.reduce(AppAction::Modal(ModalAction::CloseModal));
         assert_eq!(app.focus, Focus::Transcript);
         assert!(matches!(

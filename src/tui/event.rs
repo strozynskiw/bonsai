@@ -209,6 +209,7 @@ pub enum ConfirmModal {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailModal {
+    Inspect(Box<crate::tui::inspect::Inspection>),
     PlainText {
         title: &'static str,
         lines: Vec<String>,
@@ -428,6 +429,17 @@ impl SubtaskListPane {
 }
 
 impl ModalKind {
+    pub(crate) fn is_confirmation(&self) -> bool {
+        matches!(
+            self,
+            Self::Confirm(_)
+                | Self::Picker(PickerModal::History(HistoryPicker {
+                    confirming: true,
+                    ..
+                }))
+        )
+    }
+
     pub(crate) fn perf_report(title: impl Into<String>, text: &str) -> Self {
         let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
         if lines.is_empty() {
@@ -904,7 +916,8 @@ impl AgentRunOutcome {
                     "Agent stopped: reported cancellation."
                 }
                 crate::agent::CompletionFailureOutcome::Blocked => {
-                    "Agent stopped: unresolved blocker."
+                    crate::agent::CompletionGap::blocker_message(&failure.gaps)
+                        .unwrap_or("Agent stopped: unresolved blocker.")
                 }
                 crate::agent::CompletionFailureOutcome::Unverified => {
                     if failure
@@ -922,6 +935,11 @@ impl AgentRunOutcome {
                     }
                 }
                 crate::agent::CompletionFailureOutcome::Failed => {
+                    if let Some(count) = crate::agent::CompletionGap::open_task_count(&failure.gaps)
+                    {
+                        let noun = if count == 1 { "task" } else { "tasks" };
+                        return Some(format!("Stopped with {count} open {noun} · F9 Work"));
+                    }
                     match failure.gaps.iter().find_map(|gap| match gap {
                         crate::agent::CompletionGap::ImplementationStall(turns) => Some(*turns),
                         _ => None,
@@ -931,16 +949,8 @@ impl AgentRunOutcome {
                                 "Agent stopped after {turns} turns without progress."
                             ));
                         }
-                        None => match failure.gaps.first() {
-                            // Name the first gap so the line says what is left.
-                            Some(gap) => {
-                                return Some(format!(
-                                    "Agent stopped with work still unfinished: {}.",
-                                    gap.label()
-                                ));
-                            }
-                            None => "Agent stopped with work still unfinished.",
-                        },
+                        None => crate::agent::CompletionGap::unfinished_message(&failure.gaps)
+                            .unwrap_or("Agent stopped with work still unfinished."),
                     }
                 }
             },
@@ -1490,6 +1500,11 @@ pub enum ScrollAction {
     ScrollTop,
     ScrollBottom,
     ScrollSidebar(i16),
+    /// Resume following the live phase and its active or first pending task.
+    FollowSidebar,
+    MoveSidebarLink {
+        down: bool,
+    },
     SetSidebarScroll(u16),
     /// Browse phases in the todo card while it has focus. Sign = direction;
     /// `i16::MIN`/`MAX` jump to the first/last phase. No wrap; inert unless the
@@ -1500,14 +1515,30 @@ pub enum ScrollAction {
     ScrollModal(i16),
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ToolTab {
+    #[default]
+    Results,
+    Command,
+    Access,
+    Raw,
+}
+
+impl ToolTab {
+    pub(crate) const ALL: [Self; 4] = [Self::Results, Self::Command, Self::Access, Self::Raw];
+}
+
 /// Actions handled by the transcript reducer.
 #[derive(Debug, Clone)]
 pub enum TranscriptAction {
+    Inspect(crate::tui::inspect::Action),
     MoveTranscriptFocus(i16),
     FocusTranscriptFirst,
     FocusTranscriptLast,
     OpenFocusedDetail,
     OpenToolDetail(String),
+    SelectToolTab(ToolTab),
+    ToolFind(crate::tui::tool_find::Action),
     /// Open the findings detail modal at the most-severe finding.
     OpenPlanFindings,
     /// Move between findings within the open findings modal (clamped).
@@ -1583,7 +1614,7 @@ pub enum ContextAction {
 /// Actions handled by the modal reducer.
 #[derive(Debug, Clone)]
 pub enum ModalAction {
-    FilterHelp(Option<char>),
+    FilterHelp(crate::tui::filter::Edit),
     MoveHelp(i16),
     InsertHelpCommand,
     EpisodesMove(i16),
@@ -1848,7 +1879,8 @@ impl DetailModal {
 /// Project groups ordered by their most recently updated task.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryPicker {
-    pub projects: Vec<Vec<crate::storage::HistoryEntry>>,
+    pub projects: Vec<crate::tui::session_picker::HistoryProject>,
+    pub parent: crate::tui::session_picker::SessionPosition,
     pub project: Option<usize>,
     pub cursor: usize,
     pub confirming: bool,
@@ -1858,7 +1890,12 @@ pub struct HistoryPicker {
 impl HistoryPicker {
     /// The open project’s sessions, or None in the project list.
     pub fn selected_project(&self) -> Option<&[crate::storage::HistoryEntry]> {
-        self.projects.get(self.project?).map(Vec::as_slice)
+        Some(&self.projects.get(self.project?)?.entries)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.selected_project()
+            .map_or(self.projects.len(), <[_]>::len)
     }
 
     /// The exact rows covered by a deletion at the current cursor.
@@ -1871,7 +1908,7 @@ impl HistoryPicker {
             None => self
                 .projects
                 .get(self.cursor)
-                .map(Vec::as_slice)
+                .map(|project| project.entries.as_slice())
                 .unwrap_or_default(),
         }
     }
@@ -1881,6 +1918,7 @@ impl HistoryPicker {
 #[derive(Debug, Clone, Copy)]
 pub enum HistoryAction {
     Open,
+    Sessions,
     Move(i16),
     Enter,
     Back,
@@ -1993,6 +2031,32 @@ mod tests {
     }
 
     #[test]
+    fn stop_lines_distinguish_missing_changes_from_denied_actions() {
+        let missing = CompletionGap::WorkspaceMutationMissing;
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Failed,
+                vec![missing.clone(), CompletionGap::VerificationMissing]
+            )
+            .status_line()
+            .as_deref(),
+            Some("Bonsai could not confirm the requested workspace change.")
+        );
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Blocked,
+                vec![
+                    missing,
+                    CompletionGap::PermissionDenied("private command".into())
+                ]
+            )
+            .status_line()
+            .as_deref(),
+            Some("Permission was denied for a required action.")
+        );
+    }
+
+    #[test]
     fn implementation_stall_line_interpolates_the_gap_count() {
         assert_eq!(
             incomplete(
@@ -2009,7 +2073,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_guard_without_a_stall_gap_prints_the_generic_unfinished_line() {
+    fn unfinished_status_counts_open_tasks_and_keeps_other_failures_distinct() {
         assert_eq!(
             incomplete(
                 CompletionFailureOutcome::Failed,
@@ -2017,7 +2081,19 @@ mod tests {
             )
             .status_line()
             .as_deref(),
-            Some("Agent stopped with work still unfinished: 1 todo(s) pending.")
+            Some("Stopped with 1 open task · F9 Work")
+        );
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Failed,
+                vec![
+                    CompletionGap::PendingTodos(2),
+                    CompletionGap::InProgressTodos(1)
+                ],
+            )
+            .status_line()
+            .as_deref(),
+            Some("Stopped with 3 open tasks · F9 Work")
         );
         // An empty gap list must not degrade into an empty line.
         assert_eq!(

@@ -74,12 +74,42 @@ def xdo(*args):
     return subprocess.check_output(["xdotool", *args], text=True, timeout=5).strip()
 
 
+def check_window_bounds(info, extents, display):
+    """Check the Openbox frame, including its decorations, in root pixels."""
+    def field(name):
+        match = re.search(rf"^\s*{name}:\s*(-?\d+)\s*$", info, re.MULTILINE)
+        if not match:
+            raise RuntimeError(f"Missing xwininfo field {name}")
+        return int(match[1])
+
+    edges = re.fullmatch(r"_NET_FRAME_EXTENTS\(CARDINAL\) = (\d+), (\d+), (\d+), (\d+)", extents.strip())
+    if not edges:
+        raise RuntimeError(f"Missing Openbox frame extents: {extents.strip()}")
+    left, right, top, bottom = map(int, edges.groups())
+    x = field("Absolute upper-left X") - left
+    y = field("Absolute upper-left Y") - top
+    width = field("Width") + left + right
+    height = field("Height") + top + bottom
+    display_width, display_height = map(int, display.split())
+    if x < 0 or y < 0 or x + width > display_width or y + height > display_height:
+        raise RuntimeError(
+            f"Bonsai frame {width}x{height}{x:+d}{y:+d} does not fit "
+            f"{display_width}x{display_height}")
+
+
 def command(visible, name):
     xdo("key", "ctrl+k")
     # WebKitGTK exposes focus on the active result inside the dialog.
     visible("Command palette")
     xdo("type", name)
     xdo("key", "Return")
+
+
+def wait_for_file_approval(visible, *, focused=False):
+    visible("Allow these file changes?", focused=focused)
+    # ApprovalDeck ignores clicks for 400 ms after a card appears, even
+    # when AT-SPI already reports the buttons as enabled. Answer only once.
+    time.sleep(0.5)
 
 
 def review_chat(visible, click, project):
@@ -92,8 +122,8 @@ def review_chat(visible, click, project):
     visible("What should the agent work on?", focused=True)
     xdo("type", "split showcase")
     xdo("key", "ctrl+Return")
-    visible("Allow these file changes?")
-    click("Allow once")
+    wait_for_file_approval(visible)
+    click("Allow once", enabled=True)
     visible("Open the calc.py diff to compare the changes.")
     edited = source.read_text()
     if "return result" not in edited:
@@ -105,7 +135,7 @@ def review_chat(visible, click, project):
     xdo("type", "hello desktop")
     # Completed tool calls collapse into a summary with a variable duration.
     visible("Review changes")
-    click(re.compile(r"(?:›\s*)?2 tool calls · 1 file edited.*"))
+    click(re.compile(r"(?:›\s*)?Read 1 file · Edited 1 file.*"))
     click(re.compile(r"(?:›\s*)?calc\.py Modified .*"))
     click("Comment on calc.py, line 2")
     visible("Comment", focused=True)
@@ -125,8 +155,8 @@ def review_chat(visible, click, project):
     visible("Comment", focused=True)
     xdo("type", "simplify return")
     click("Send now", enabled=True)
-    visible("Allow these file changes?")
-    click("Allow once")
+    wait_for_file_approval(visible)
+    click("Allow once", enabled=True)
     visible("Updated calc.py to return the sum directly. Please review the second edit.")
     if source.read_text() != original:
         raise RuntimeError("The approved fix did not restore the direct return")
@@ -147,13 +177,21 @@ def wayland_alert(visible, mock, project, mako):
     def open_request():
         visible("Allow once")
         visible("Deny")
-        visible("Allow these file changes?", focused=True)
+        wait_for_file_approval(visible, focused=True)
         if (project / "notes.txt").exists():
             raise RuntimeError("Opening the request approved the write")
 
-    if not visible("Alerts off").queryAction().doAction(0):
+    import pyatspi
+
+    command(visible, "settings notifications")
+    # The checkbox label also includes its help text in WebKitGTK.
+    alerts = visible(re.compile(r"Desktop alerts.*", re.S),
+                     role=pyatspi.ROLE_CHECK_BOX, enabled=True)
+    if alerts.getState().contains(pyatspi.STATE_CHECKED):
+        raise RuntimeError("Desktop alerts unexpectedly enabled in a fresh profile")
+    if not alerts.queryAction().doAction(0):
         raise RuntimeError("Could not enable native notifications")
-    visible("Alerts on")
+    visible("Send test alert", enabled=True)
     command(visible, "new agent")
     visible("What should the agent work on?", focused=True)
     # Hold the reply until Settings is in front. A foreground approval
@@ -177,7 +215,7 @@ def wayland_alert(visible, mock, project, mako):
     xdo("mousemove", "1460", "34", "sleep", "0.5", "click", "1")
     open_request()
     command(visible, "settings notifications")
-    if not visible("Send test alert").queryAction().doAction(0):
+    if not visible("Send test alert", enabled=True).queryAction().doAction(0):
         raise RuntimeError("Could not request a test alert")
     test = wait_for("test alert", lambda: next(
         (n for n in mako.ListNotifications() if n["body"] == "This is a test alert from Bonsai."), None))
@@ -309,6 +347,13 @@ def smoke():
                 review_trust("trusted", "Restrict and reopen")
                 print("Verified cancellation, restricted startup, provider setup, trust and revocation")
                 window = xdo("getactivewindow")
+                # Ubuntu 24.04's xdotool 3.20160805 translates the client
+                # offset twice for reparented windows. Read root coordinates
+                # directly, then count the Openbox decorations exactly once.
+                info = subprocess.check_output(["xwininfo", "-id", window], text=True, timeout=5)
+                extents = subprocess.check_output(
+                    ["xprop", "-id", window, "_NET_FRAME_EXTENTS"], text=True, timeout=5)
+                check_window_bounds(info, extents, xdo("getdisplaygeometry"))
 
                 def active():
                     return root_property("_NET_ACTIVE_WINDOW").endswith(" " + hex(int(window)))
@@ -350,8 +395,11 @@ def main():
             env.update(GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland", WLR_BACKENDS="x11",
                        WLR_RENDERER="pixman")
         # Keep Xvfb alive between the first xprop probe and Openbox connecting.
+        # Match the Sway output on Wayland; X11 uses a smaller screen that the
+        # default window would overflow without the work-area clamp.
+        screen = "1536x960" if args.wayland else "1366x768"
         subprocess.run([
-            "xvfb-run", "-a", "-s", "-noreset -screen 0 1536x960x24", "dbus-run-session", "--",
+            "xvfb-run", "-a", "-s", f"-noreset -screen 0 {screen}x24", "dbus-run-session", "--",
             sys.executable, "-B", "-c", "from test_linux_desktop import smoke; smoke()", app,
         ], cwd=ROOT / "scripts", env=env, check=True, timeout=120)
 

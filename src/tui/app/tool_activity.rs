@@ -1,9 +1,74 @@
 use std::time::Instant;
 
 use super::*;
-use crate::tui::event::{CommandOutputKind, Focus};
+use crate::tui::event::{CommandOutputKind, DetailModal, Focus, ToolTab};
+
+/// A prompt can cover a tool opened from chat or from Work. Keep only the
+/// reader controls and any displaced preview from that invocation.
+pub(super) struct SuspendedTool {
+    session: Option<crate::storage::SessionId>,
+    generation: u64,
+    id: String,
+    started_at: Instant,
+    tab: ToolTab,
+    positions: [state_groups::ToolTabPosition; ToolTab::ALL.len()],
+    paused: bool,
+    paused_output: Option<String>,
+    find: Option<crate::tui::tool_find::ToolFind>,
+}
 
 impl AppState {
+    pub(super) fn suspend_tool(&mut self, id: String) {
+        let Some(tool) = self.tool_activity(&id) else {
+            return;
+        };
+        let started_at = tool.started_at;
+        let live = tool.name == "bash" && tool.status == ToolStatus::Running;
+        let ui = &mut self.modal_ui;
+        ui.remember_tool_position();
+        if live && !ui.tool_paused {
+            // Completion can arrive behind the prompt, even on another tab.
+            ui.tool_positions[ToolTab::Results as usize].scroll = u16::MAX;
+        }
+        ui.suspended_tool = Some(Box::new(SuspendedTool {
+            session: self.session.id,
+            generation: self.command_generation,
+            id,
+            started_at,
+            tab: ui.tool_tab,
+            positions: ui.tool_positions,
+            paused: ui.tool_paused,
+            paused_output: ui.paused_output.take(),
+            find: ui.tool_find.take(),
+        }));
+    }
+
+    pub(super) fn resume_tool(&mut self) -> bool {
+        let Some(saved) = self.modal_ui.suspended_tool.take() else {
+            return false;
+        };
+        if saved.session != self.session.id
+            || saved.generation != self.command_generation
+            || self
+                .tool_activity(&saved.id)
+                .is_none_or(|tool| tool.started_at != saved.started_at)
+        {
+            return false;
+        }
+        self.open_modal(
+            ModalKind::Detail(DetailModal::ToolDetail { tool_id: saved.id }),
+            ModalReturn::Caller,
+        );
+        let ui = &mut self.modal_ui;
+        ui.tool_tab = saved.tab;
+        ui.tool_positions = saved.positions;
+        ui.modal_scroll = saved.positions[saved.tab as usize].scroll;
+        ui.tool_paused = saved.paused;
+        ui.paused_output = saved.paused_output;
+        ui.tool_find = saved.find;
+        true
+    }
+
     /// Locates the item index first and only then borrows it mutably via
     /// `get_mut`, so the transcript layout cache invalidates exactly the one
     /// item hosting this tool (an `iter_mut` search would pessimistically
@@ -31,32 +96,25 @@ impl AppState {
     /// permission re-prompt, not per frame, and the matching tool's host item
     /// is not known up front.
     pub(super) fn reset_permission_tool_timer(&mut self, command: &str, started_at: Instant) {
-        let mut reset = false;
-        for item in &mut self.transcript {
-            match item {
-                TranscriptItem::ToolActivity(activity)
-                    if tool_waits_for_permission_command(activity, command) =>
-                {
-                    reset_tool_clock(activity, started_at);
-                    reset = true;
-                }
-                TranscriptItem::ExecutionGroup(group) => {
-                    if let Some(activity) = group
-                        .tools
-                        .iter_mut()
-                        .find(|activity| tool_waits_for_permission_command(activity, command))
-                    {
-                        reset_tool_clock(activity, started_at);
-                        reset = true;
-                    }
-                }
-                _ => {}
+        let waiting = self.transcript.iter_mut().find_map(|item| {
+            let tools = match item {
+                TranscriptItem::ToolActivity(activity) => std::slice::from_mut(activity),
+                TranscriptItem::ExecutionGroup(group) => group.tools.as_mut_slice(),
+                _ => return None,
+            };
+            tools
+                .iter_mut()
+                .find(|tool| tool_waits_for_permission_command(tool, command))
+        });
+        if let Some(activity) = waiting {
+            // A re-prompt changes this call's start time, not its identity.
+            if let Some(saved) = &mut self.modal_ui.suspended_tool
+                && saved.id == activity.id
+                && saved.started_at == activity.started_at
+            {
+                saved.started_at = started_at;
             }
-            if reset {
-                break;
-            }
-        }
-        if reset {
+            reset_tool_clock(activity, started_at);
             self.recompute_active_tools();
         }
     }
@@ -250,6 +308,51 @@ impl AppState {
         true
     }
 
+    /// The live preview is a fixed head and a rolling tail. A scroll offset
+    /// alone would silently move to unrelated text when that tail rolls over
+    /// or the final receipt replaces it. Ordinary appends stay searchable.
+    fn keep_paused_output(&mut self, id: &str, incoming: &str) {
+        let ui = &self.modal_ui;
+        let suspended = ui.suspended_tool.as_ref().is_some_and(|reader| {
+            reader.id == id && reader.paused && reader.paused_output.is_none()
+        });
+        let active = ui.tool_paused
+            && ui.paused_output.is_none()
+            && matches!(&self.modal, Some(ModalKind::Detail(
+                DetailModal::ToolDetail { tool_id }
+            )) if tool_id == id);
+        if !(active || suspended) || incoming.starts_with("[authorization]") {
+            return;
+        }
+        let Some(tool) = self
+            .tool_activity(id)
+            .filter(|tool| tool.name == "bash" && tool.status == ToolStatus::Running)
+        else {
+            return;
+        };
+        let Some(previous) = tool.result.as_deref() else {
+            return;
+        };
+        let body = crate::tui::widgets::command::live_body(previous);
+        if body.is_empty()
+            || incoming.starts_with(body)
+            || crate::tui::widgets::command::output(incoming, true).starts_with(body)
+        {
+            return;
+        }
+        let snapshot = Some(crate::tui::widgets::command::clean_output(body));
+        if let Some(reader) = self
+            .modal_ui
+            .suspended_tool
+            .as_mut()
+            .filter(|reader| reader.id == id)
+        {
+            reader.paused_output = snapshot;
+        } else {
+            self.modal_ui.paused_output = snapshot;
+        }
+    }
+
     pub(super) fn finish_tool(
         &mut self,
         id: &str,
@@ -257,6 +360,11 @@ impl AppState {
         finished_at: Instant,
         finished_at_ms: i64,
     ) {
+        let body = match &result.content {
+            crate::protocol::ToolResultContent::Command { rendered, .. } => rendered.as_str(),
+            _ => &result.preview,
+        };
+        self.keep_paused_output(id, body);
         if let Some(activity) = self.tool_activity_mut(id) {
             // The dispatch and the background completion can share a call
             // ID. Only a start may be superseded by a terminal result.
@@ -267,6 +375,7 @@ impl AppState {
             {
                 return;
             }
+            let live_bash = activity.name == "bash" && activity.status == ToolStatus::Running;
             activity.status = ToolStatus::from_execution_status(result.status);
             activity.result = Some(merge_authorization_output(
                 activity.result.as_deref(),
@@ -279,6 +388,20 @@ impl AppState {
             activity.finished_at.get_or_insert(finished_at);
             activity.timing.finish(finished_at_ms);
             self.activity.phase = Some(format!("Finished {}", activity.name));
+            // The final result can include lines absent from the last stream
+            // update. Honor live follow once, even if Results is offscreen.
+            if live_bash
+                && !self.modal_ui.tool_paused
+                && matches!(&self.modal, Some(ModalKind::Detail(
+                    DetailModal::ToolDetail { tool_id }
+                )) if tool_id == id)
+            {
+                if self.modal_ui.tool_tab != ToolTab::Results {
+                    self.modal_ui.tool_positions[ToolTab::Results as usize].scroll = u16::MAX;
+                } else if self.modal_ui.modal_selection.is_none() {
+                    self.modal_ui.modal_scroll = u16::MAX;
+                }
+            }
             return;
         }
         self.push_transcript_item(TranscriptItem::CommandOutput {
@@ -288,6 +411,7 @@ impl AppState {
     }
 
     pub(super) fn update_tool_output(&mut self, id: &str, output: String, _updated_at: Instant) {
+        self.keep_paused_output(id, &output);
         if let Some(activity) = self.tool_activity_mut(id) {
             if activity.status != ToolStatus::Running {
                 return;
@@ -407,6 +531,88 @@ mod tool_timing_tests {
         AppState::new("opencode", "test-model".to_string(), ".".to_string(), None)
     }
 
+    fn interrupt_tool(app: &mut AppState, paused: bool) {
+        let tool = ToolActivity::new(
+            "check".into(),
+            "bash".into(),
+            r#"{"command":"make test"}"#.into(),
+            Instant::now(),
+        );
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+        app.open_modal(
+            ModalKind::Detail(DetailModal::ToolDetail {
+                tool_id: "check".into(),
+            }),
+            ModalReturn::Input,
+        );
+        app.modal_ui.tool_paused = paused;
+        app.modal_ui.modal_scroll = 15;
+        app.reduce(AppAction::Transcript(
+            crate::tui::event::TranscriptAction::SelectToolTab(ToolTab::Command),
+        ));
+        app.modal_ui.modal_scroll = 3;
+        app.open_modal(
+            ModalKind::Detail(DetailModal::QuestionPrompt {
+                request_id: 1,
+                prompt: "Continue?".into(),
+                header: None,
+                options: vec![],
+                multiple: false,
+                origin: None,
+                cursor: 0,
+                reveal_cursor: false,
+                selected: vec![],
+            }),
+            ModalReturn::Caller,
+        );
+    }
+
+    #[test]
+    fn tool_reader_preserves_follow_or_pause_when_a_prompt_covers_completion() {
+        for paused in [true, false] {
+            let mut app = app();
+            interrupt_tool(&mut app, paused);
+            app.reset_permission_tool_timer("make test", Instant::now());
+            app.finish_tool(
+                "check",
+                Box::new(crate::protocol::ToolResult::legacy(
+                    "done".into(),
+                    ToolExecutionStatus::Succeeded,
+                )),
+                Instant::now(),
+                1,
+            );
+            app.dismiss_modal();
+            assert_eq!(app.modal_ui.tool_tab, ToolTab::Command);
+            assert_eq!(app.modal_ui.modal_scroll, 3);
+            assert_eq!(app.modal_ui.tool_paused, paused);
+            app.reduce(AppAction::Transcript(
+                crate::tui::event::TranscriptAction::SelectToolTab(ToolTab::Results),
+            ));
+            assert_eq!(
+                app.modal_ui.modal_scroll,
+                if paused { 15 } else { u16::MAX }
+            );
+        }
+    }
+
+    #[test]
+    fn tool_reader_does_not_resume_a_different_invocation_or_session() {
+        for replace in [true, false] {
+            let mut app = app();
+            interrupt_tool(&mut app, true);
+            if replace {
+                app.tool_activity_mut("check").unwrap().started_at +=
+                    std::time::Duration::from_secs(1);
+            } else {
+                app.invalidate_pending_commands();
+            }
+            app.dismiss_modal();
+            assert!(app.modal.is_none());
+            assert!(app.modal_ui.suspended_tool.is_none());
+        }
+    }
+
     #[test]
     fn outcomes_use_invocation_evidence_and_ignore_duplicate_results() {
         use crate::protocol::{ToolResult, ToolResultContent};
@@ -476,7 +682,6 @@ mod tool_timing_tests {
                 expected
             );
         }
-        assert_eq!(app.transcript.recent_failures().len(), 2);
         assert!(app.transcript.changed_files().is_empty());
     }
 

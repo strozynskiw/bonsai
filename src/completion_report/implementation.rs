@@ -15,6 +15,7 @@ use crate::verification::{VerificationRunRecord, VerificationRunStatus};
 
 const MAX_INTENT_CHARS: usize = 240;
 const MAX_RENDERED_FILES: usize = 5;
+const FILES_UNCONFIRMED: &str = "Bonsai could not confirm which files the checks covered.";
 
 /// Terminal state described by a completion report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,12 +51,15 @@ impl CompletionStatus {
         }
     }
 
-    const fn caveat(self) -> Option<&'static str> {
+    fn caveat(self, guard: Option<&crate::agent::CompletionGuardTrace>) -> Option<&'static str> {
         match self {
             Self::Completed => None,
             Self::Unverified => Some("Work completed; verification not confirmed."),
-            Self::Blocked => Some("Run stopped with structured work still blocked."),
-            Self::Failed => Some("Run finished with unresolved tool or verification failures."),
+            Self::Blocked => guard
+                .and_then(crate::agent::CompletionGuardTrace::blocker_message)
+                .or(Some("A blocker prevented completion.")),
+            // Tool errors and check results have their own evidence below.
+            Self::Failed => guard.and_then(crate::agent::CompletionGuardTrace::failure_message),
             Self::Interrupted => Some("Run was interrupted; partial work may remain."),
             Self::BudgetExhausted => {
                 Some("Run stopped at a configured or provider-enforced limit.")
@@ -219,11 +223,17 @@ impl CompletionReport {
                 .filter(|record| record.created_at_ms >= evidence.started_at_ms),
         );
         let mut caveats = Vec::new();
-        if let Some(caveat) = status.caveat() {
+        if let Some(caveat) = status.caveat(session.completion_guard.as_ref()) {
             caveats.push(caveat.to_string());
         }
         if evidence.unresolved_tool_failure {
-            caveats.push("At least one tool operation remains failed or interrupted.".to_string());
+            // Only an identical retry clears the evidence. A different approach
+            // may have succeeded, so describe attempts without claiming the
+            // task is still blocked.
+            caveats.push(match evidence.failed_tool_attempts {
+                1 => "One tool call failed or was interrupted.".to_string(),
+                count => format!("{count} tool calls failed or were interrupted."),
+            });
         }
         let verification_unresolved = session
             .completion_guard
@@ -283,6 +293,9 @@ impl CompletionReport {
         match verification {
             None if !evidence.changed_files.is_empty() => {
                 caveats.push("No verification run observed after file changes.".to_string());
+            }
+            Some(run) if run.final_files_unconfirmed() => {
+                caveats.push(FILES_UNCONFIRMED.to_string())
             }
             Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
                 "Latest {} verification is {}.",
@@ -348,10 +361,15 @@ impl CompletionReport {
         self.append_verification(&mut lines);
         self.append_usage(&mut lines);
         self.append_budget(&mut lines);
+        let headline_caveat = self.status.caveat(self.completion_guard.as_ref());
         let caveats = self
             .caveats
             .iter()
-            .filter(|caveat| Some(caveat.as_str()) != self.status.caveat())
+            .filter(|caveat| Some(caveat.as_str()) != headline_caveat)
+            // The checks row already explains this limitation.
+            .filter(|caveat| {
+                caveat.as_str() != FILES_UNCONFIRMED || !self.final_files_unconfirmed()
+            })
             .map(String::as_str)
             .collect::<Vec<_>>();
         if !caveats.is_empty() {
@@ -389,7 +407,16 @@ impl CompletionReport {
         }
         if !self.changed_files.is_empty() {
             for change in self.changed_files.iter().take(MAX_RENDERED_FILES) {
-                lines.push(format!("  {} · {}", change.path, change.intent));
+                if change.intent.starts_with("File edited successfully: ")
+                    || change.intent.starts_with("File successfully written: ")
+                {
+                    lines.push(format!(
+                        "  {}  +{} -{}",
+                        change.path, change.added_lines, change.removed_lines
+                    ));
+                } else {
+                    lines.push(format!("  {} · {}", change.path, change.intent));
+                }
             }
             if self.changed_files.len() > MAX_RENDERED_FILES {
                 lines.push(format!(
@@ -401,8 +428,23 @@ impl CompletionReport {
 
         lines
     }
+    pub(crate) fn final_files_unconfirmed(&self) -> bool {
+        self.verification
+            .as_ref()
+            .is_some_and(VerificationRunRecord::final_files_unconfirmed)
+    }
+
     fn append_verification(&self, lines: &mut Vec<String>) {
-        if let Some(run) = self.verification.as_ref() {
+        if let Some(run) = self
+            .verification
+            .as_ref()
+            .filter(|run| run.final_files_unconfirmed())
+        {
+            lines.push(format!(
+                "Checks · {0}/{0} passed · final files unverified",
+                run.checks.len()
+            ));
+        } else if let Some(run) = self.verification.as_ref() {
             let mut summary = format!(
                 "Checks · {} {} · {}/{} passed",
                 run.kind.label(),
@@ -858,6 +900,9 @@ fn normalized_tool_arguments(name: &str, arguments: &str) -> String {
 }
 
 fn compact_intent(result: &str) -> String {
+    let result = result
+        .split_once(crate::tool::POST_EDIT_EXCERPT_HEADING)
+        .map_or(result, |(summary, _)| summary);
     let redacted = crate::redact::redact(result);
     let normalized = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut compact = normalized
@@ -925,7 +970,7 @@ mod tests {
         );
         assert_eq!(CompletionStatus::Unverified.headline(), "Unverified");
         assert_eq!(
-            CompletionStatus::Unverified.caveat(),
+            CompletionStatus::Unverified.caveat(None),
             Some("Work completed; verification not confirmed.")
         );
         let looping = CompletionEvidenceSnapshot {
@@ -936,6 +981,15 @@ mod tests {
             classify_completion_status(CompletionStatus::Unverified, &looping, None),
             CompletionStatus::Failed
         );
+    }
+
+    #[test]
+    fn edit_intent_omits_the_source_excerpt() {
+        let result = format!(
+            "Update parser\n\n{}\n  2: code",
+            crate::tool::POST_EDIT_EXCERPT_HEADING
+        );
+        assert_eq!(compact_intent(&result), "Update parser");
     }
 
     #[test]
@@ -1171,7 +1225,7 @@ mod tests {
             report
                 .caveats
                 .iter()
-                .any(|value| value.contains("tool operation"))
+                .any(|value| value == "One tool call failed or was interrupted.")
         );
         assert!(
             report

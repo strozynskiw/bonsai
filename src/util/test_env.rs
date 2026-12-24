@@ -32,6 +32,24 @@ where
     temp_env::async_with_vars([(key, value)], future).await
 }
 
+/// Give Git fixtures a controlled global config while retaining repository
+/// settings such as the filter and fsmonitor probes under test. Hosted
+/// runners often install Git LFS filters even for brand new repositories.
+pub(crate) async fn with_git_config(config: &str, future: impl Future<Output = ()>) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), config).unwrap();
+    temp_env::async_with_vars(
+        [
+            ("GIT_CONFIG_GLOBAL", Some(file.path().as_os_str())),
+            ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
+            ("GIT_CONFIG_COUNT", None),
+            ("GIT_CONFIG_PARAMETERS", None),
+        ],
+        future,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

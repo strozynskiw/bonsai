@@ -5,8 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::tui::app::AppState;
 use crate::tui::event::{
-    AppAction, ConfirmModal, DetailModal, Focus, ManagerModal, ModalKind, PickerModal, TaskState,
-    View, WizardModal,
+    AppAction, DetailModal, Focus, ManagerModal, ModalKind, PickerModal, TaskState, View,
+    WizardModal,
 };
 
 /// Modal/picker key mappers, routed to by `map_key`. Glob-re-exported so the
@@ -164,6 +164,24 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 /// matched exhaustively so a new variant must choose its bindings; detail and
 /// wizard modals without dedicated keys use [`map_generic_modal_key`].
 fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
+    if modal.is_confirmation()
+        && let Some(body) = app.modal_ui.modal_body_rect.get()
+    {
+        // Keep one line of context when paging through a long deletion target.
+        let page = i16::try_from(body.height.saturating_sub(1).max(1)).unwrap_or(i16::MAX);
+        let delta = match key.code {
+            KeyCode::Up => Some(-1),
+            KeyCode::Down => Some(1),
+            KeyCode::PageUp => Some(-page),
+            KeyCode::PageDown => Some(page),
+            KeyCode::Home => Some(i16::MIN),
+            KeyCode::End => Some(i16::MAX),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(delta)));
+        }
+    }
     if let ModalKind::Wizard(wizard) = modal
         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
     {
@@ -186,10 +204,17 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
     }
     match modal {
         ModalKind::Detail(detail) => match detail {
+            DetailModal::ToolDetail { .. } => crate::tui::tool_find::key(key, app)
+                .unwrap_or_else(|| map_generic_modal_key(key, app)),
+            DetailModal::Inspect(state) => state.key(key, app.modal_ui.modal_body_rect.get()),
             DetailModal::CommandHelp => {
                 let action = match key.code {
                     KeyCode::Esc => ModalAction::CloseModal,
-                    KeyCode::Char('q' | 'Q') if app.modal_ui.help_filter.is_empty() => {
+                    KeyCode::Char('q' | 'Q')
+                        if app.modal_ui.help_filter.text.is_empty()
+                            && key.kind == KeyEventKind::Press
+                            && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
+                    {
                         ModalAction::CloseModal
                     }
                     KeyCode::Up => ModalAction::MoveHelp(-1),
@@ -198,15 +223,15 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
                     KeyCode::PageDown => ModalAction::MoveHelp(8),
                     KeyCode::Home => ModalAction::MoveHelp(i16::MIN),
                     KeyCode::End => ModalAction::MoveHelp(i16::MAX),
-                    KeyCode::Backspace => ModalAction::FilterHelp(None),
-                    KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                    KeyCode::Enter
+                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                    {
                         ModalAction::InsertHelpCommand
                     }
-                    _ => {
-                        return typed_char(key).map_or(KeyIntent::Noop, |ch| {
-                            KeyIntent::Action(AppAction::Modal(ModalAction::FilterHelp(Some(ch))))
-                        });
-                    }
+                    _ => match crate::tui::filter::Edit::from_key(key) {
+                        Some(edit) => ModalAction::FilterHelp(edit),
+                        None => return KeyIntent::Noop,
+                    },
                 };
                 KeyIntent::Action(AppAction::Modal(action))
             }
@@ -238,20 +263,14 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::ThemePicker { .. } => map_theme_picker_key(key),
             PickerModal::ModePicker { .. } => map_mode_picker_key(key),
         },
-        ModalKind::Confirm(confirm) => match confirm {
-            ConfirmModal::Unauthorize { .. } => map_unauthorize_confirm_key(key),
-            ConfirmModal::ProviderRemove { .. } => map_provider_remove_confirm_key(key),
-            ConfirmModal::AgentDelete { .. } => map_agent_delete_confirm_key(key),
-            ConfirmModal::PlanDelete { .. } => map_plan_delete_confirm_key(key),
-            ConfirmModal::SessionDelete { .. } => map_session_delete_confirm_key(key),
-            ConfirmModal::PlanDiscard { .. } => map_plan_discard_confirm_key(key),
-        },
+        ModalKind::Confirm(confirm) => map_confirm_key(key, confirm),
         ModalKind::Wizard(wizard) => match wizard {
             WizardModal::LocalModelWizard { .. } => map_local_model_wizard_key(key, app),
             WizardModal::MemoryAddWizard { .. } => map_memory_add_wizard_key(key, app),
             WizardModal::AgentComposer { .. } => map_agent_composer_key(key, app),
             _ => map_generic_modal_key(key, app),
         },
+        ModalKind::Manager(manager) if !manager_key_allowed(manager, key) => KeyIntent::Noop,
         ModalKind::Manager(manager) => match manager {
             ManagerModal::AgentBrowser { .. } => map_agent_browser_key(key),
             ManagerModal::ProviderManager { .. } => map_provider_manager_key(key, app),
@@ -374,6 +393,15 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
         return (chord.intent)(app);
     }
+    // A sidebar shortcut can move focus to the composer. Sending or
+    // discarding the draft always requires another press.
+    if app.focus == Focus::Input
+        && matches!(key.code, KeyCode::Enter | KeyCode::Esc)
+        && key.kind == KeyEventKind::Repeat
+        && key.modifiers.is_empty()
+    {
+        return KeyIntent::Noop;
+    }
     if app.scroll.composer_hidden && app.focus == Focus::Input {
         // Route paging to the transcript without changing a hidden selection,
         // cursor or completion. Global cancel and quit still work above.
@@ -401,6 +429,17 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(intent) = map_active_completion(key, app) {
         return intent;
     }
+    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
+        use crate::tui::inspect::{Action, Start};
+        let start = match key.code {
+            KeyCode::F(7) => Some(Start::Find),
+            KeyCode::F(9) => Some(Start::Work),
+            _ => None,
+        };
+        if let Some(start) = start {
+            return KeyIntent::Action(Action::Open(start).into());
+        }
+    }
     if key.code == KeyCode::Esc && app.has_copyable_selection() {
         if app.focus == Focus::Transcript {
             if let Some(intent) = map_group_key(key, app) {
@@ -412,8 +451,11 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         }
         return KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection));
     }
+    // In the task sidebar and plan canvas Esc returns to the composer.
+    // It must never interrupt a run just because a message is waiting.
     if key.code == KeyCode::Esc
         && key.kind == KeyEventKind::Press
+        && matches!(app.focus, Focus::Input | Focus::Transcript)
         && matches!(app.task_state, TaskState::Running)
         && app.last_queued_input().is_some()
     {
@@ -1018,6 +1060,30 @@ fn map_transcript_navigation(key: KeyEvent, app: &AppState) -> Option<KeyIntent>
 /// The todo card in the agent-view sidebar.
 fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     let action = match key {
+        KeyEvent {
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            ..
+        } => {
+            return Some(
+                crate::tui::widgets::sidebar::enter_action(app)
+                    .map_or(KeyIntent::Noop, KeyIntent::Action),
+            );
+        }
+        KeyEvent {
+            code: code @ (KeyCode::Up | KeyCode::Down),
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if app
+            .scroll
+            .sidebar_nav
+            .handles_arrow(app.scroll.sidebar_scroll, code == KeyCode::Down) =>
+        {
+            AppAction::Scroll(ScrollAction::MoveSidebarLink {
+                down: code == KeyCode::Down,
+            })
+        }
         KeyEvent {
             code: KeyCode::Esc, ..
         } => AppAction::Core(CoreAction::SetFocus(Focus::Input)),
@@ -2741,6 +2807,54 @@ mod tests {
     }
 
     #[test]
+    fn picker_shortcuts_ignore_control_chords_and_repeated_actions() {
+        let repeat = |code| KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+        let ctrl_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        for key in [
+            ctrl_a,
+            repeat(KeyCode::Char('a')),
+            repeat(KeyCode::Enter),
+            repeat(KeyCode::Delete),
+        ] {
+            assert!(matches!(
+                map_session_picker_key(key, false),
+                KeyIntent::Noop
+            ));
+        }
+        assert!(matches!(
+            map_session_picker_key(ctrl_a, true),
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionBrowse(
+                crate::tui::session_picker::BrowserAction::Change(crate::tui::filter::Edit::Start)
+            )))
+        ));
+        assert!(matches!(
+            map_session_picker_key(repeat(KeyCode::Char('a')), true),
+            KeyIntent::Action(_)
+        ));
+        assert!(matches!(
+            map_session_picker_key(repeat(KeyCode::Down), false),
+            KeyIntent::Action(_)
+        ));
+
+        let mut picker = crate::tui::app::ModelPickerState::default();
+        assert!(matches!(
+            map_model_picker_key(ctrl_a, &picker),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_model_picker_key(repeat(KeyCode::Char('a')), &picker),
+            KeyIntent::Action(_)
+        ));
+        picker.active_pane = ModelPickerPane::Reasoning;
+        for key in [ctrl_a, repeat(KeyCode::Char('a')), repeat(KeyCode::Enter)] {
+            assert!(matches!(
+                map_model_picker_key(key, &picker),
+                KeyIntent::Noop
+            ));
+        }
+    }
+
+    #[test]
     fn session_picker_keys_resume_and_delete() {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
@@ -2794,7 +2908,7 @@ mod tests {
         for ch in "/apq".chars() {
             press(&mut app, KeyCode::Char(ch));
         }
-        assert_eq!(picker(&app).query, "apq");
+        assert_eq!(picker(&app).query.text, "apq");
         assert_eq!(picker(&app).rows().len(), 19);
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::PageDown);
@@ -2805,12 +2919,12 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 20);
         press(&mut app, KeyCode::Tab);
-        assert_eq!(picker(&app).query, "apq");
+        assert_eq!(picker(&app).query.text, "apq");
         assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 2);
         press(&mut app, KeyCode::Tab);
         for (query, expected) in [("unique", 10), ("#10", 10), ("#1", 1)] {
             press(&mut app, KeyCode::Char('/'));
-            while !picker(&app).query.is_empty() {
+            while !picker(&app).query.text.is_empty() {
                 press(&mut app, KeyCode::Backspace);
             }
             for ch in query.chars() {
@@ -2819,6 +2933,90 @@ mod tests {
             press(&mut app, KeyCode::Enter);
             assert_eq!(picker(&app).rows().len(), 1);
             assert_eq!(picker(&app).selected().unwrap().id.as_i64(), expected);
+        }
+    }
+
+    #[test]
+    fn session_filter_edits_keep_navigation_and_cancel_independent() {
+        let mut app = app();
+        let sessions = vec![
+            session_summary(1, "Release"),
+            session_summary(2, "Release notes"),
+        ];
+        app.modal = Some(ModalKind::Picker(PickerModal::SessionPicker(
+            crate::tui::session_picker::SessionPicker::new(sessions),
+        )));
+        let mut press = |code| {
+            let KeyIntent::Action(action) = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app)
+            else {
+                panic!("unexpected key {code:?}")
+            };
+            app.reduce(action);
+        };
+        for ch in "/relase".chars() {
+            press(KeyCode::Char(ch));
+        }
+        for _ in 0..3 {
+            press(KeyCode::Left);
+        }
+        press(KeyCode::Char('e'));
+        press(KeyCode::Down);
+        press(KeyCode::Right);
+        press(KeyCode::Enter);
+        press(KeyCode::Char('/'));
+        press(KeyCode::Left);
+        press(KeyCode::Delete);
+        press(KeyCode::Esc);
+        let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = app.modal else {
+            panic!("expected sessions")
+        };
+        assert!(!picker.editing());
+        assert_eq!(picker.query.text, "release");
+        assert_eq!(picker.selected().unwrap().id.as_i64(), 2);
+    }
+
+    #[test]
+    fn command_filter_paste_stops_at_newline_and_caret_motion_keeps_selection() {
+        use crate::tui::filter::Edit;
+        let mut app = app();
+        app.modal = Some(ModalKind::Detail(DetailModal::CommandHelp));
+        let edit = |app: &mut AppState, change| {
+            app.reduce(AppAction::Modal(ModalAction::FilterHelp(change)))
+        };
+        edit(&mut app, Edit::Paste("moels".into()));
+        app.modal_ui.help_cursor = Some(1);
+        for _ in 0..3 {
+            edit(&mut app, Edit::Left);
+        }
+        assert_eq!(app.modal_ui.help_cursor, Some(1));
+        edit(&mut app, Edit::Paste("d\n/quit".into()));
+        assert_eq!(app.modal_ui.help_filter.parts(), ("mod", "els"));
+        assert_eq!(app.modal_ui.help_cursor, Some(0));
+        assert!(app.input().is_empty());
+    }
+
+    #[test]
+    fn destructive_prompts_ignore_chords_and_repeats() {
+        let mut app = app();
+        for modal in [
+            ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete {
+                session: session_summary(1, "Test session"),
+            }),
+            ModalKind::Picker(PickerModal::History(crate::tui::event::HistoryPicker {
+                confirming: true,
+                ..Default::default()
+            })),
+        ] {
+            app.modal = Some(modal);
+            for code in [KeyCode::Char('y'), KeyCode::Enter] {
+                for key in [
+                    KeyEvent::new(code, KeyModifiers::CONTROL),
+                    KeyEvent::new(code, KeyModifiers::ALT),
+                    KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat),
+                ] {
+                    assert!(matches!(map_key(key, &app), KeyIntent::Noop), "{key:?}");
+                }
+            }
         }
     }
 
@@ -3430,6 +3628,41 @@ mod tests {
     }
 
     #[test]
+    fn live_settings_require_fresh_presses_but_navigation_repeats() {
+        let mut app = app();
+        for modal in [
+            ModalKind::Manager(ManagerModal::Settings {
+                rows: vec![],
+                cursor: 0,
+            }),
+            ModalKind::Manager(ManagerModal::SandboxStatus { cursor: 0 }),
+            ModalKind::Picker(PickerModal::ModePicker {
+                rows: vec![],
+                cursor: 0,
+            }),
+        ] {
+            app.modal = Some(modal);
+            let held =
+                |code| KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+            assert!(matches!(
+                map_key(held(KeyCode::Down), &app),
+                KeyIntent::Action(_)
+            ));
+            for code in [KeyCode::Left, KeyCode::Right] {
+                assert!(matches!(map_key(held(code), &app), KeyIntent::Noop));
+                assert!(matches!(
+                    map_key(KeyEvent::new(code, KeyModifiers::CONTROL), &app),
+                    KeyIntent::Noop
+                ));
+                assert!(matches!(
+                    map_key(KeyEvent::new(code, KeyModifiers::NONE), &app),
+                    KeyIntent::Action(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn permissions_manager_slash_toggles_search_mode_routing() {
         use crate::tui::permissions_manager::{PermissionRuleRow, RuleLane};
         let manager = |filter: &str, searching: bool| {
@@ -3451,8 +3684,34 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Modal;
 
+        let held_d =
+            KeyEvent::new_with_kind(KeyCode::Char('d'), KeyModifiers::NONE, KeyEventKind::Repeat);
+        let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        app.modal = manager("make", false);
+        for key in [
+            held_d,
+            ctrl_d,
+            KeyEvent::new_with_kind(KeyCode::Delete, KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            assert!(matches!(map_key(key, &app), KeyIntent::Noop));
+        }
+        app.modal = manager("make", true);
+        assert!(matches!(map_key(ctrl_d, &app), KeyIntent::Noop));
+        assert!(matches!(
+            map_key(held_d, &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
+                crate::tui::event::PermissionsManagerAction::SearchChar('d')
+            )))
+        ));
+
         // Idle: `d` deletes the selected rule, `/` begins search.
         app.modal = manager("", false);
+        assert!(matches!(
+            map_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::SHIFT), &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
+                crate::tui::event::PermissionsManagerAction::BeginSearch
+            )))
+        ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app),
             KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
@@ -3665,6 +3924,19 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 
         assert!(matches!(intent, KeyIntent::Steer));
+        for pane in [Focus::Todo, Focus::Plan] {
+            app.focus = pane;
+            let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+            let KeyIntent::Action(action) = map_key(esc, &app) else {
+                panic!("Esc must leave {pane:?} without steering");
+            };
+            app.reduce(action);
+            assert_eq!(app.focus, Focus::Input);
+            let repeat =
+                KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+            assert!(matches!(map_key(repeat, &app), KeyIntent::Noop));
+            assert!(app.last_queued_input().is_some());
+        }
         app.focus = Focus::Transcript;
         app.selection.transcript_focus = Some(0);
         let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);

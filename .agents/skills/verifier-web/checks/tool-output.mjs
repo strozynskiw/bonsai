@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
 const { emptySession, applyEvent, applySnapshot, prependTranscript } = await import(`${dir}/store.js`);
-const { commandDetails } = await import(`${dir}/view.js`);
+const { commandDuration } = await import(`${dir}/view.js`);
+const commandDetails = item => ({
+  content: item.content, args: item.args, duration: commandDuration(item.timing),
+});
 
 // The live sink emits replacement previews, including its rolling head/tail.
 const live = emptySession(4);
@@ -26,12 +29,12 @@ applyEvent(live, {kind:'tool_result',id:'terminal',result,timing});
 const transcript = [{type:'execution_group',data:{tools:[{id:'terminal',name:'bash',arguments:'{}',status:'succeeded',tool_result:result,timing}]}}];
 const saved = applySnapshot(emptySession(4), {transcript});
 assert.deepEqual(commandDetails(live.items[0]), commandDetails(saved.items[0]), 'live and reconnected commands show the same duration');
-assert.match(commandDetails(saved.items[0]).meta, /1.3 s/);
+assert.equal(commandDetails(saved.items[0]).duration, '1.3 s');
 const paged = emptySession(4);
 prependTranscript(paged, transcript, 0);
 assert.deepEqual(commandDetails(paged.items[0]), commandDetails(saved.items[0]), 'older pages preserve command chronology');
 applyEvent(live, {kind:'tool_started',id:'terminal',name:'bash',arguments:'{}'});
 assert.equal(live.items[1].timing, null, 'a reused provider call id cannot inherit the prior duration');
 applyEvent(live, {kind:'tool_result',id:'terminal',result});
-assert.match(commandDetails(live.items[1]).meta, /duration unavailable/, 'older live servers do not fabricate elapsed time');
+assert.equal(commandDetails(live.items[1]).duration, null, 'older live servers do not fabricate elapsed time');
 console.log('replacement tool output checks passed');

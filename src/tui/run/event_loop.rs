@@ -368,18 +368,23 @@ fn draw_tui_frame(terminal: &mut TerminalSession, app: &mut AppState) -> Result<
         tracing::debug!(%err, "failed to reconcile mouse capture to copy-mode flag");
     }
 
-    let terminal_area: ratatui::layout::Rect = terminal.terminal_mut().size()?.into();
-    app.scroll.composer_hidden = !crate::tui::layout::composer_visible(terminal_area);
-    clamp_scrolls(app, terminal_area);
-
     terminal
         .terminal_mut()
-        .draw(|f| crate::tui::view::draw(f, app))?;
+        .draw(|frame| draw_app_frame(frame, app))?;
     terminal.record_first_frame();
 
     let title = crate::tui::view::terminal_title(app);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title.as_str()));
     Ok(())
+}
+
+fn draw_app_frame(frame: &mut ratatui::Frame, app: &mut AppState) {
+    // Terminal::draw auto-resizes before calling us. A separate size query
+    // can race that resize and apply an old scroll offset to new line wraps.
+    let area = frame.area();
+    app.scroll.composer_hidden = !crate::tui::layout::composer_visible(area);
+    clamp_scrolls(app, area);
+    crate::tui::view::draw(frame, app);
 }
 
 fn should_auto_open_plan_findings(
@@ -504,11 +509,12 @@ fn sync_todo_snapshot(app: &mut AppState, todo_store: &SharedTodoStore) -> bool 
         return false;
     }
     app.todo = guard.todos().to_vec();
+    app.activity.work_changed();
     // The model rewrote the list: stop browsing, follow the active phase again,
     // and bring its in-progress item into view at clamp time (resolved once the
     // sidebar size is known).
     app.plan_run.todo_phase_view = None;
-    app.scroll.scroll_todo_in_progress_into_view = true;
+    app.scroll.sidebar_follow = true;
     true
 }
 
@@ -560,6 +566,18 @@ fn mirror_run_status(
     false
 }
 
+/// Jobs normally refresh only while /tasks is open. Capture the registries
+/// once when building a review, even if the user has never opened /tasks.
+async fn prepare_inspection(action: &AppAction, app: &mut AppState, deps: &RuntimeActionDeps) {
+    use crate::tui::{event::TranscriptAction, inspect::Action};
+    if matches!(
+        action,
+        AppAction::Transcript(TranscriptAction::Inspect(Action::Open(_) | Action::Refresh))
+    ) {
+        refresh_background_task_list(app, &deps.background_tasks, &deps.terminals).await;
+    }
+}
+
 /// Handle a terminal mouse event for the frame: clear any pending Ctrl+C prompt,
 /// map the event to an action against the current layout, and apply it (opening
 /// the context modal with a live preview when that's the mapped action). One of
@@ -569,7 +587,7 @@ async fn handle_mouse_event(
     app: &mut AppState,
     ctrl_c_prompt: &mut Option<CtrlCExitPrompt>,
     terminal: &mut TerminalSession,
-    agent: &Arc<Mutex<Agent>>,
+    deps: &RuntimeActionDeps,
     tasks: &TaskController,
 ) -> Result<Option<crossterm::event::MouseEvent>> {
     clear_ctrl_c_prompt(app, ctrl_c_prompt);
@@ -580,8 +598,9 @@ async fn handle_mouse_event(
     let selection_scroll_before = selection_auto_scroll_surface(&action)
         .map(|surface| (surface, selection_surface_scroll(app, surface)));
     if matches!(action, AppAction::Context(ContextAction::OpenContextModal)) {
-        open_context_modal_with_preview(app, agent.clone(), tasks.is_busy(), true).await;
+        open_context_modal_with_preview(app, deps.agent.clone(), tasks.is_busy(), true).await;
     } else {
+        prepare_inspection(&action, app, deps).await;
         apply_action_with_task_side_effects(action, app, tasks);
     }
     let progressed = selection_scroll_before
@@ -701,7 +720,33 @@ fn handle_paste_event(
         app.reduce(AppAction::Picker(PickerAction::AgentComposer(
             crate::tui::event::AgentComposerAction::Paste(text),
         )));
-    } else if app.modal.is_none() && !app.scroll.composer_hidden {
+    } else if let Some(modal) = &mut app.modal {
+        use crate::tui::event::{DetailModal, PickerModal};
+        use crate::tui::filter::Edit;
+        use crate::tui::session_picker::BrowserAction;
+
+        // A pasted line belongs only to a visible, active filter. Never let
+        // the rest of the paste reach shortcuts or the composer underneath.
+        if app.modal_ui.decision_obscured {
+            return;
+        }
+        match modal {
+            ModalKind::Detail(DetailModal::Inspect(state)) => state.paste(&text),
+            ModalKind::Detail(DetailModal::ToolDetail { .. })
+                if app.modal_ui.tool_find.is_some() =>
+            {
+                app.reduce(crate::tui::tool_find::Action::Edit(Edit::Paste(text)).into());
+            }
+            ModalKind::Detail(DetailModal::CommandHelp) => {
+                app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
+            }
+            ModalKind::Picker(PickerModal::SessionPicker(picker)) if picker.editing() => {
+                let edit = BrowserAction::Change(Edit::Paste(text));
+                app.reduce(AppAction::Picker(PickerAction::SessionBrowse(edit)));
+            }
+            _ => {}
+        }
+    } else if !app.scroll.composer_hidden {
         // Only a visible composer may receive an unclaimed paste.
         if matches!(app.focus, Focus::Input) && text.trim().is_empty() {
             // Some terminals send an empty bracketed paste for a clipboard image.
@@ -2013,6 +2058,8 @@ impl<'a> RuntimeEventDrainDeps<'a> {
 
 /// Mutable loop state bundled for [`drain_runtime_events_for_frame`].
 struct RuntimeDrainState<'a> {
+    ui_receiver: &'a mut mpsc::UnboundedReceiver<UiEvent>,
+    deferred_ui_event: &'a mut Option<UiEvent>,
     current_session_id: &'a mut SessionId,
     persisted_signatures: &'a mut PersistedSnapshotSignatures,
     model_catalog: &'a mut Arc<crate::model_catalog::ModelCatalog>,
@@ -2074,6 +2121,10 @@ async fn drain_runtime_events_for_frame(
             continue;
         }
         if let RuntimeEvent::Run(RunEvent::Finished(result)) = &event {
+            // Completion travels on a separate channel. Never reconcile running
+            // tools or close the group ahead of their already queued results.
+            let files = flush_finished_run_output(app, state.ui_receiver, state.deferred_ui_event);
+            record_changed_files(deps.storage, *state.current_session_id, files);
             if let Some(title) = app.activity.pending_title.take()
                 && (result.is_ok()
                     || matches!(result, Err(error) if error.title == UiError::AFTER_TOOLS))
@@ -2885,6 +2936,43 @@ async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, title: 
     app.session.summary = title;
 }
 
+fn record_changed_files(storage: &Storage, session_id: SessionId, changed_files: Vec<String>) {
+    if !changed_files.is_empty() {
+        // Record off the frame path; the upsert is tiny and low-frequency
+        // (one batch per finished edit/write tool).
+        let storage = storage.clone();
+        tokio::spawn(async move {
+            if let Err(panic) = std::panic::AssertUnwindSafe(async {
+                if let Err(err) = storage
+                    .record_session_file_changes(session_id, &changed_files)
+                    .await
+                {
+                    tracing::debug!(%err, "file-change ledger write failed");
+                }
+            })
+            .catch_unwind()
+            .await
+            {
+                tracing::error!(?panic, "file-change ledger write panicked");
+            }
+        });
+    }
+}
+
+fn flush_finished_run_output(
+    app: &mut AppState,
+    receiver: &mut mpsc::UnboundedReceiver<UiEvent>,
+    deferred: &mut Option<UiEvent>,
+) -> Vec<String> {
+    let mut files = Vec::new();
+    loop {
+        apply_ui_events_for_frame(app, receiver, deferred, &mut files);
+        if deferred.is_none() {
+            return files;
+        }
+    }
+}
+
 fn apply_ui_events_for_frame(
     app: &mut AppState,
     ui_receiver: &mut mpsc::UnboundedReceiver<UiEvent>,
@@ -3323,7 +3411,7 @@ async fn maybe_advance_plan_phase(
     // item into view, even if the user had been browsing another phase.
     app.plan_run.todo_phase_view = None;
     app.plan_run.resting_todo_phase = None;
-    app.scroll.scroll_todo_in_progress_into_view = true;
+    app.scroll.sidebar_follow = true;
 
     let next_name = plan
         .phases

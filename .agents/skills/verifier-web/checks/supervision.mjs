@@ -101,8 +101,18 @@ const transcript = [{type:'assistant_message',data:{text:'another turn'}},
   {type:'user_message',data:{text:'fix the bug'}},
   {type:'completion_report',data:{status:'interrupted',changed_files:[{path:'app.js'}]}}];
 assert.deepEqual(resultDetails({transcript,todos:[{status:'pending',content:'Verify'}]},'interrupted'),
-  ['fix the bug','app.js','Next · Verify']);
-assert.match(resultDetails({transcript},'completed')[0],/changed/);
+  {lines:['fix the bug','app.js','Next · Verify'], error:false});
+assert.match(resultDetails({transcript},'completed').lines[0],/changed/);
+const missing = {type:'completion_report',data:{status:'failed',caveats:['Missing edit']}};
+const failed = {type:'error',data:{error:{detail:'HTTP 401'}}};
+const request = transcript[1];
+const reply = {type:'assistant_message',data:{text:'I will check.'}};
+assert.deepEqual(resultDetails({transcript:[failed,request,reply,missing]},'failed','fix the bug'),
+  {lines:['Missing edit','I will check.'],error:false}, 'an earlier error cannot offer provider repair');
+const repair = resultDetails({transcript:[request,failed,missing]},'failed');
+assert.equal(repair.error,true);
+assert.match(repair.lines[0],/reconnect/);
+assert.ok(!resultDetails({transcript:[request,failed,missing,request]},'failed').error);
 assert.match(failureHint('HTTP 401'),/reconnect/);
 assert.match(failureHint('HTTP 429'),/Wait/);
 const probe = {}, status = {};

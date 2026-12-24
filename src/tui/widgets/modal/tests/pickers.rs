@@ -288,6 +288,59 @@ fn model_picker_shows_shortcut_badges_for_assigned_letters() {
 }
 
 #[test]
+fn compact_permission_shows_both_commands_and_the_decision_keys() {
+    let area = Rect::new(0, 0, 40, 10);
+    let text = buffer_text(&render_to_buffer(
+        area,
+        "echo EXACT_APPROVAL_A && echo EXACT_APPROVAL_B",
+        0,
+    ));
+    for part in [
+        "EXACT_APPROVAL_A",
+        "EXACT_APPROVAL_B",
+        "this directory.",
+        "D/Esc deny",
+        "N never",
+    ] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+}
+
+#[test]
+fn compact_help_keeps_filter_tail_and_complete_key_hints() {
+    let area = Rect::new(0, 0, 40, 10);
+    let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+    app.modal = Some(ModalKind::Detail(
+        crate::tui::event::DetailModal::CommandHelp,
+    ));
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    for part in [
+        "Slash commands",
+        "results",
+        "Enter insert",
+        "Esc close",
+        "/keys shortcuts",
+    ] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+    app.modal_ui
+        .help_filter
+        .insert(&format!("{}tail", "界".repeat(40)));
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    for part in ["tail▏", "0 results", "No matches", "Esc close"] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+}
+
+#[test]
+fn compact_search_keeps_the_caret_in_one_row() {
+    let area = Rect::new(0, 0, 40, 10);
+    let line = modal_search_header(area, &format!("{}tail", "界".repeat(40)), true);
+    assert!(line.width() <= 36);
+    assert!(line.to_string().ends_with("tail▏"));
+}
+
+#[test]
 fn command_help_renders_command_board_with_provider_manager() {
     // Keep the entire command board visible in the test viewport.
     let area = Rect::new(0, 0, 160, 48);
@@ -599,6 +652,49 @@ fn session_picker_wraps_a_long_title_instead_of_clipping_it() {
             "a wrapped row never runs past the frame: {row:?}"
         );
     }
+}
+
+#[test]
+fn oversized_titles_keep_neighbors_and_metadata_in_both_pickers() {
+    let title = format!("{}END-42", "Release notes ".repeat(35));
+    let titles = ["Earlier", &title, "Later"];
+    let sessions: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, name)| session_summary(41 + i as i64, name, "test", "mock-model", "completed", 2))
+        .collect();
+    let plans: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, name)| saved_plan(41 + i as i64, name, Some("main"), "draft"))
+        .collect();
+    for (width, height) in [(45, 12), (80, 20), (106, 14), (144, 25)] {
+        let area = Rect::new(0, 0, width, height);
+        let sessions = buffer_text(&render_sessions_to_buffer(area, &sessions, 1));
+        let plans = buffer_text(&render_plans_to_buffer(area, &plans, "", 1));
+        for text in [&sessions, &plans] {
+            for part in ["Earlier", "Release notes", "…", "END-42", "Later", "Esc"] {
+                assert!(
+                    text.contains(part),
+                    "missing {part} at {width}x{height}: {text}"
+                );
+            }
+        }
+        assert!(sessions.contains("completed"), "{sessions}");
+        assert!(plans.contains("draft") && plans.contains("main"), "{plans}");
+    }
+}
+
+#[test]
+fn single_row_plan_picker_shows_selected_record_instead_of_headers() {
+    let area = Rect::new(0, 0, 112, 6);
+    let plans = [saved_plan(42, "Selected plan", Some("main"), "draft")];
+    let text = buffer_text(&render_plans_to_buffer(area, &plans, "", 0));
+    assert!(
+        text.contains("> 42") && text.contains("Selected plan"),
+        "{text}"
+    );
+    assert!(text.contains("Esc"), "{text}");
 }
 
 #[test]
@@ -927,7 +1023,6 @@ fn mode_picker_renders_axes_with_headers_and_value_rows() {
 
 #[test]
 fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
-    let area = Rect::new(0, 0, 60, 9);
     let rows = vec![
         ModeRow::Header("Autonomy"),
         ModeRow::Value {
@@ -943,7 +1038,7 @@ fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
             key: "mode",
             values: &["auto", "off"],
             current: 0,
-            note: None,
+            note: Some("off by default"),
         },
         ModeRow::Header("Sandbox"),
         ModeRow::Value {
@@ -961,18 +1056,25 @@ fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
             note: None,
         },
     ];
-    let buffer = render_mode_picker_to_buffer(area, &rows, 6);
-    let text = buffer_text(&buffer);
-
-    assert!(text.contains("Sandbox"), "missing focused section: {text}");
-    let focused = text
-        .lines()
-        .find(|line| line.contains("network"))
-        .expect("focused Sandbox row should be visible");
-    assert!(
-        focused.contains('>'),
-        "focused row missing marker: {focused}"
-    );
+    for (width, height) in [(40, 10), (42, 10), (60, 9)] {
+        for (cursor, key) in [
+            (1, "level"),
+            (3, "mode"),
+            (5, "confinement"),
+            (6, "network"),
+        ] {
+            let area = Rect::new(0, 0, width, height);
+            let text = buffer_text(&render_mode_picker_to_buffer(area, &rows, cursor));
+            assert!(
+                text.lines()
+                    .any(|line| line.contains('>') && line.contains(key)),
+                "{text}"
+            );
+            if cursor >= 5 {
+                assert!(text.contains("Sandbox"), "{text}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1392,4 +1494,219 @@ fn subtask_override_block_is_reachable_at_max_scroll() {
         text.contains("Override (all explorer") && text.contains("opus [default]"),
         "wrapped override should be reachable at max scroll:\n{text}"
     );
+}
+
+#[test]
+fn confirmation_pages_keep_the_consequence_and_keys_visible() {
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    let area = Rect::new(0, 0, 40, 10);
+    let long = format!("{}LAST-TARGET", "wide 界 release ".repeat(48));
+    for (item, impact) in [
+        (
+            ConfirmModal::SessionDelete {
+                session: session_summary(21, &long, "codex", "m", "completed", 2),
+            },
+            "Permanently deletes",
+        ),
+        (
+            ConfirmModal::PlanDelete {
+                plan: saved_plan(22, &long, None, "draft"),
+            },
+            "transcripts stay",
+        ),
+        (
+            ConfirmModal::ProviderRemove {
+                connection_id: "custom".into(),
+                display_name: long.clone(),
+                disable_builtin: false,
+            },
+            "Deletes catalog files",
+        ),
+        (
+            ConfirmModal::AgentDelete {
+                name: "test".into(),
+                path: long.clone().into(),
+            },
+            "deletes the agent file",
+        ),
+        (
+            ConfirmModal::Unauthorize {
+                provider_id: "custom".into(),
+                display_name: long.clone(),
+            },
+            "Removes stored credentials",
+        ),
+    ] {
+        app.modal = Some(ModalKind::Confirm(item));
+        app.modal_ui.modal_scroll = 0;
+        let first = buffer_text(&render_app_to_buffer(area, &app));
+        let body = app.modal_ui.modal_body_rect.get().unwrap();
+        let limit = max_modal_scroll(&app, area).unwrap();
+        assert!(
+            limit > body.height && !first.contains("LAST-TARGET"),
+            "{first}"
+        );
+        for (code, expected) in [
+            (KeyCode::PageDown, body.height - 1),
+            (KeyCode::End, limit),
+            (KeyCode::Home, 0),
+        ] {
+            let KeyIntent::Action(action) = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app)
+            else {
+                panic!("missing {code:?}")
+            };
+            app.reduce(action);
+            app.modal_ui.modal_scroll = app.modal_ui.modal_scroll.min(limit);
+            assert_eq!(app.modal_ui.modal_scroll, expected);
+            let text = buffer_text(&render_app_to_buffer(area, &app));
+            assert_eq!(text.contains("LAST-TARGET"), code == KeyCode::End, "{text}");
+            for label in [impact, "Enter/Y confirm", "Esc/N cancel", "scroll"] {
+                assert!(text.contains(label), "missing {label}: {text}");
+            }
+        }
+        assert_eq!(max_modal_scroll(&app, Rect::new(0, 0, 180, 55)), Some(0));
+    }
+}
+
+#[test]
+fn history_distinguishes_projects_and_keeps_each_outcome_on_its_row() {
+    use crate::tui::event::HistoryPicker;
+    use crate::tui::session_picker::history_projects;
+
+    let entry = |project, id, path: &str, status: &str| crate::storage::HistoryEntry {
+        project,
+        path: path.into(),
+        agent: crate::storage::HistoryAgent {
+            id,
+            title: "整理 long session title ".repeat(9),
+            model: "test-model".into(),
+            working: id == 10,
+            completion_status: Some(status.into()),
+            task_ended_at_ms: None,
+            checks_failed: id == 11,
+            updated_at_ms: 0,
+        },
+    };
+    let projects = history_projects(vec![
+        entry(1, 10, "/one/src/grove", "completed"),
+        entry(2, 20, "/two/src/grove", "failed"),
+        entry(1, 11, "/one/src/grove", "failed"),
+        entry(3, 30, "/one/orchard", "completed"),
+        entry(1, 12, "/one/src/grove", "unverified"),
+    ]);
+    assert_eq!(
+        projects
+            .iter()
+            .map(|p| p.label.as_str())
+            .collect::<Vec<_>>(),
+        ["one/src/grove", "two/src/grove", "orchard"]
+    );
+    let state = HistoryPicker {
+        projects,
+        project: Some(0),
+        cursor: 1,
+        ..Default::default()
+    };
+    assert_eq!(state.targets()[0].agent.id, 11);
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    app.modal = Some(ModalKind::Picker(PickerModal::History(state)));
+    for width in [44, 80, 144] {
+        let area = Rect::new(0, 0, width, 36);
+        assert!(modal_area(area, app.modal.as_ref().unwrap()).height < 16);
+        let text = buffer_text(&render_app_to_buffer(area, &app));
+        for (marker, outcome) in [
+            ("#10 ", "Running"),
+            ("> #11 ", "Checks failed"),
+            ("#12 ", "Unverified"),
+        ] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(marker) && line.contains(outcome)),
+                "{text}"
+            );
+        }
+        assert!(!text.contains("Completed"), "{text}");
+    }
+}
+
+#[test]
+fn history_return_reselects_the_same_session_after_changes() {
+    use crate::tui::session_picker::SessionPicker;
+    let row = |id| session_summary(id, "parser", "codex", "m", "completed", 1);
+    let mut picker = SessionPicker::new(vec![row(10), row(11)]);
+    picker.cursor = 1;
+    let position = picker.position();
+    let refreshed = SessionPicker::restore(vec![row(12), row(10), row(11)], position.clone());
+    assert_eq!(refreshed.selected().unwrap().id.as_i64(), 11);
+    let removed = SessionPicker::restore(vec![row(10)], position);
+    assert_eq!(removed.selected().unwrap().id.as_i64(), 10);
+}
+
+#[test]
+fn project_history_cannot_be_deleted_under_a_resize_message() {
+    use crate::tui::event::{AppAction, HistoryAction, HistoryPicker, PickerAction};
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    let entry = crate::storage::HistoryEntry {
+        project: 1,
+        path: format!("/work/{}/grove", "very-long-directory/".repeat(12)),
+        agent: crate::storage::HistoryAgent {
+            id: 12,
+            title: "Test session".into(),
+            model: "model".into(),
+            working: false,
+            completion_status: None,
+            task_ended_at_ms: None,
+            checks_failed: false,
+            updated_at_ms: 0,
+        },
+    };
+    for project in [None, Some(0)] {
+        app.modal = Some(ModalKind::Picker(PickerModal::History(HistoryPicker {
+            projects: crate::tui::session_picker::history_projects(vec![entry.clone()]),
+            project,
+            confirming: true,
+            ..Default::default()
+        })));
+        let tiny = Rect::new(0, 0, 24, 4);
+        app.modal_ui.decision_obscured = decision_obscured(&app, tiny);
+        let text = buffer_text(&render_app_to_buffer(tiny, &app));
+        assert!(text.contains("Esc cancel"), "{text}");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(matches!(
+            map_key(press(KeyCode::Char('y')), &app),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_key(press(KeyCode::Esc), &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::History(
+                HistoryAction::Back
+            )))
+        ));
+        let area = Rect::new(0, 0, 40, 10);
+        app.modal_ui.decision_obscured = decision_obscured(&app, area);
+        let text = buffer_text(&render_app_to_buffer(area, &app));
+        assert!(
+            text.contains(if project.is_some() {
+                "session #12"
+            } else {
+                "the only session"
+            }),
+            "{text}"
+        );
+        assert!(
+            text.contains("Project files stay") && text.contains("delete permanently"),
+            "{text}"
+        );
+        assert!(max_modal_scroll(&app, area).unwrap() > 0);
+        assert!(matches!(
+            map_key(press(KeyCode::Char('y')), &app),
+            KeyIntent::Action(AppAction::Picker(PickerAction::History(
+                HistoryAction::Confirm
+            )))
+        ));
+    }
 }

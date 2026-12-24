@@ -8,6 +8,7 @@ use super::super::{
 
 pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
     match action {
+        TranscriptAction::Inspect(action) => crate::tui::inspect::handle(app, action),
         TranscriptAction::TranscriptClick {
             position,
             kind,
@@ -47,6 +48,17 @@ pub(super) fn handle(app: &mut AppState, action: TranscriptAction) {
         TranscriptAction::OpenPlanFindings => open_plan_findings(app),
         TranscriptAction::CyclePlanFinding(delta) => cycle_plan_finding(app, delta),
         TranscriptAction::OpenFindingEvidence => open_finding_evidence(app),
+        TranscriptAction::ToolFind(action) => crate::tui::tool_find::handle(app, action),
+        TranscriptAction::SelectToolTab(tab) => {
+            let ui = &mut app.modal_ui;
+            if ui.tool_tab != tab {
+                ui.tool_find = None;
+                ui.remember_tool_position();
+                ui.tool_tab = tab;
+                ui.modal_scroll = ui.tool_positions[tab as usize].scroll;
+                ui.modal_selection = None;
+            }
+        }
         TranscriptAction::OpenToolDetail(tool_id) => open_tool_detail(app, tool_id),
         TranscriptAction::OpenDiffPreview(tool_id) => open_diff_preview(app, tool_id),
     }
@@ -310,6 +322,18 @@ fn open_focused_detail(app: &mut AppState) {
             .filter(|index| *index < app.transcript.len())
     {
         let group_id = match &app.transcript[index] {
+            TranscriptItem::ExecutionGroup(group)
+                if !app.modes.serenity_mode
+                    && group.tools.len() == 1
+                    && crate::tui::widgets::transcript::compact_call(&group.tools[0]) =>
+            {
+                let tool_id = group.tools[0].id.clone();
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id }),
+                    ModalReturn::Pane(Focus::Transcript),
+                );
+                return;
+            }
             TranscriptItem::ExecutionGroup(group) => Some(group.id),
             _ => None,
         };
@@ -324,18 +348,14 @@ fn open_focused_detail(app: &mut AppState) {
                 app.set_execution_group_tool_selection(group_id, 0);
             }
         } else {
-            app.modal_ui.modal_scroll = 0;
-            app.modal_ui.modal_return_focus = Some(Focus::Transcript);
-            app.modal = if let Some(tool_id) = tool_id {
-                Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::ToolDetail { tool_id },
-                ))
-            } else {
-                Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::BlockDetail { item_index: index },
-                ))
+            let detail = match tool_id {
+                Some(tool_id) => crate::tui::event::DetailModal::ToolDetail { tool_id },
+                None => crate::tui::event::DetailModal::BlockDetail { item_index: index },
             };
-            app.focus = Focus::Modal;
+            app.open_modal(
+                ModalKind::Detail(detail),
+                ModalReturn::Pane(Focus::Transcript),
+            );
         }
     }
 }
@@ -405,9 +425,24 @@ fn open_tool_detail(app: &mut AppState, tool_id: String) {
 }
 
 fn open_diff_preview(app: &mut AppState, tool_id: String) {
+    if let Some(selected) = app
+        .tool_activity(&tool_id)
+        .filter(|tool| tool.accepted_edit())
+    {
+        let state = crate::tui::inspect::Inspection::new(
+            app,
+            crate::tui::inspect::Start::Changes,
+            Some(selected),
+        );
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::Inspect(Box::new(state))),
+            ModalReturn::Caller,
+        );
+        return;
+    }
     if app
         .tool_activity(&tool_id)
-        .and_then(|activity| activity.diff.clone())
+        .and_then(|activity| activity.diff.as_ref())
         .is_some()
     {
         let return_to = if app.inline_selection_matches_tool(&tool_id) {

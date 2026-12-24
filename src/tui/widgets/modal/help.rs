@@ -57,7 +57,7 @@ pub(crate) fn filtered_help_rows(app: &AppState) -> Vec<HelpRow> {
                 .map(|(label, description)| HelpRow { label, description }),
         );
     }
-    let query = app.modal_ui.help_filter.trim_start_matches('/');
+    let query = app.modal_ui.help_filter.text.trim_start_matches('/');
     if query.is_empty() {
         return rows;
     }
@@ -109,7 +109,7 @@ fn command_help_regions(area: Rect) -> (Rect, Rect, Rect) {
 /// Each column's area and its fully laid-out lines. The columns scroll together
 /// under one offset, so the taller column decides how far the board scrolls.
 fn command_help_columns(rows: &[HelpRow], body: Rect) -> Vec<(Rect, Vec<Line<'static>>)> {
-    if body.width < TWO_COLUMN_MIN_WIDTH {
+    if rows.len() < 2 || body.width < TWO_COLUMN_MIN_WIDTH {
         return vec![(body, command_help_lines(rows, body.width as usize))];
     }
     let columns = Layout::default()
@@ -145,20 +145,29 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
     let rows = display_rows(app);
     f.render_widget(theme::frame("Commands", true).style(theme::panel()), area);
     let (title, body, footer) = command_help_regions(area);
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("Slash commands", theme::label(theme::palette().tool)),
-            Span::styled(
-                format!(
-                    "  Filter /{} · {} results",
-                    app.modal_ui.help_filter.trim_start_matches('/'),
-                    rows.len()
-                ),
-                theme::dim(),
-            ),
-        ])),
-        title,
-    );
+    let query = &app.modal_ui.help_filter;
+    let count = if rows.len() == 1 {
+        "1 result".to_owned()
+    } else {
+        format!("{} results", rows.len())
+    };
+    let label = if query.text.is_empty() {
+        "Slash commands"
+    } else {
+        "Filter"
+    };
+    let mut heading = Line::from(Span::styled(label, theme::label(theme::palette().tool)));
+    if !query.text.is_empty() {
+        let room = usize::from(title.width)
+            .saturating_sub(label.len() + count.len() + "   · ".chars().count());
+        let field = crate::tui::widgets::text::filter_field(query.parts(), room);
+        heading.push_span(Span::styled(
+            format!("  {field}"),
+            theme::body(theme::palette().text),
+        ));
+    }
+    heading.push_span(Span::styled(format!(" · {count}"), theme::dim()));
+    f.render_widget(Paragraph::new(heading), title);
 
     let columns = command_help_columns(&rows, body);
     let mut scroll = app.modal_ui.modal_scroll;
@@ -188,19 +197,24 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
         );
     }
 
-    f.render_widget(
-        Paragraph::new(vec![
-            footer_hint_line(COMMAND_HELP_HINTS),
-            Line::from(Span::styled(
-                "Type to filter · Enter inserts into composer · /keys for shortcuts",
-                theme::dim(),
-            )),
-        ]),
-        footer,
-    );
+    let mut keys = footer_hint_line(COMMAND_HELP_HINTS);
+    if keys.width() > usize::from(footer.width) {
+        keys = footer_hint_line(&[("↑↓", "move"), ("Enter", "insert"), ("Esc", "close")]);
+    }
+    let mut tip = "Type to filter · Enter inserts into composer · /keys for shortcuts";
+    if tip.chars().count() > usize::from(footer.width) {
+        tip = "Type to filter · /keys shortcuts";
+    }
+    if !query.text.is_empty() {
+        tip = "←→ edit · Ctrl+U clear";
+    }
+    f.render_widget(Paragraph::new(vec![keys, modal_subtitle(tip)]), footer);
 }
 
 pub(super) fn command_help_lines(commands: &[HelpRow], width: usize) -> Vec<Line<'static>> {
+    if commands.is_empty() {
+        return vec![modal_subtitle("No matches. Backspace to edit.")];
+    }
     // Fit the label column to the longest command usage so hints are not cut
     // while the description column has room to spare; cap it so descriptions
     // keep at least ~45% of the pane.
@@ -263,7 +277,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Run",
         &[
             ("Enter", "send; queue while a run is active"),
-            ("Esc", "steer the queued message"),
+            (
+                "Esc",
+                "return from sidebar or plan, steer queued messages in chat",
+            ),
             ("Shift+Tab", "switch agent"),
             ("Tab", "complete / cycle focus"),
         ],
@@ -274,6 +291,12 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Alt+Enter", "newline (also Shift+Enter)"),
             ("Ctrl+P / Ctrl+N", "input history"),
             ("F2", "preview pasted text and attachment sizes"),
+            ("F7", "find messages, edits and tool output"),
+            ("F9", "inspect session work and recorded changes"),
+            (
+                "F5 in Work or Find",
+                "refresh the list and keep the selection",
+            ),
             ("F3", "restore the last undelivered follow-up"),
             (
                 "F8",
@@ -292,6 +315,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Navigation",
         &[
             ("↑ / ↓", "move or scroll where available"),
+            (
+                "Enter in sidebar",
+                "open a link or return to an offscreen task",
+            ),
             ("PgUp / PgDn", "page the chat, a long draft, or a view"),
             ("Type anywhere", "text goes to the composer"),
             ("Click outside", "dismiss with that modal's Esc action"),
@@ -327,7 +354,7 @@ fn key_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
     groups
 }
 
-pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
+fn shortcut_lines() -> Vec<Line<'static>> {
     let groups = key_groups();
     let key_width = groups
         .iter()
@@ -356,6 +383,20 @@ pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
         }
     }
 
+    lines
+}
+
+pub(super) fn shortcut_max_scroll(area: Rect) -> u16 {
+    scrollable_modal_max_scroll(
+        area,
+        &[],
+        &[footer_hint_line(HELP_KEYS_HINTS)],
+        &shortcut_lines(),
+    )
+}
+
+pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
+    let lines = shortcut_lines();
     // Render through the shared scrollable-modal path so the shortcut text is
     // mouse-selectable like every other reading surface (and the scroll is
     // clamped to the content).

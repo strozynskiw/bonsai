@@ -100,7 +100,11 @@ fn render_compact_picker(
         "No matches · Backspace to edit".into()
     };
     let tip = if picker.active_pane == ModelPickerPane::Reasoning {
-        "Letter assigns shortcut"
+        if width < 49 {
+            "Letter assigns key"
+        } else {
+            "Letter assigns shortcut"
+        }
     } else {
         "Type to filter"
     };
@@ -119,10 +123,11 @@ fn render_compact_picker(
         lines.push(modal_subtitle(truncate_ascii(&info, width)));
     }
     if layout.footer.height >= 2 {
-        lines.push(footer_hint_line(&[(
-            tip,
-            if width < 49 { " · Enter select" } else { "" },
-        )]));
+        lines.push(if width < 49 {
+            footer_hint_line(&[(tip, ""), ("Enter", "select")])
+        } else {
+            footer_hint_line(&[(tip, "")])
+        });
     }
     lines.push(navigation);
     f.render_widget(Paragraph::new(lines).style(theme::panel()), layout.footer);
@@ -506,16 +511,14 @@ fn model_picker_filter_line(filter: &str, width: usize) -> Line<'static> {
     let legend = "icons: ⚒︎ tools  ◉ vision  ∴ thinking";
     let prefix_width = UnicodeWidthStr::width(prefix);
     let legend_width = UnicodeWidthStr::width(legend);
-    let minimum_filter_width = 8;
+    let minimum_filter_width = 8.max(filter.width());
 
     if width >= prefix_width + minimum_filter_width + legend_width + 2 {
-        let filter_width = width.saturating_sub(prefix_width + legend_width + 2);
-        let filter = truncate_ascii(filter, filter_width);
-        let used_width = prefix_width + UnicodeWidthStr::width(filter.as_str()) + legend_width;
+        let used_width = prefix_width + filter.width() + legend_width;
         let gap = width.saturating_sub(used_width).max(2);
         return Line::from(vec![
             Span::styled(prefix, theme::muted()),
-            Span::styled(filter, theme::body(theme::palette().text)),
+            Span::styled(filter.to_owned(), theme::body(theme::palette().text)),
             Span::styled(" ".repeat(gap), theme::dim()),
             Span::styled(legend, theme::dim()),
         ]);
@@ -525,7 +528,7 @@ fn model_picker_filter_line(filter: &str, width: usize) -> Line<'static> {
     Line::from(vec![
         Span::styled(prefix, theme::muted()),
         Span::styled(
-            truncate_ascii(filter, filter_width),
+            crate::tui::widgets::text::path_suffix(filter, filter_width),
             theme::body(theme::palette().text),
         ),
     ])

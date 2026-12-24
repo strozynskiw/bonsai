@@ -109,6 +109,28 @@ fn reduced_motion_keeps_running_items_stable_across_ticks() {
 }
 
 #[test]
+fn pending_interpreter_invalidates_the_live_console_without_animation() {
+    let _guard = theme_guard();
+    let mut app = test_app();
+    app.modes.reduced_motion = true;
+    app.transcript
+        .push(TranscriptItem::ToolActivity(running_tool("running")));
+    assert_eq!(fill(&app, 80), 1);
+    app.modal = Some(crate::tui::event::ModalKind::Detail(
+        crate::tui::event::DetailModal::PermissionPrompt {
+            request_id: 8,
+            command: "sleep 1\nAlways ask · segment 1 · example".into(),
+            origin: None,
+            scope: crate::interaction::ApprovalScope::Once,
+        },
+    ));
+    assert_eq!(fill(&app, 80), 1);
+    assert_eq!(fill(&app, 80), 0);
+    app.modal = None;
+    assert_eq!(fill(&app, 80), 1);
+}
+
+#[test]
 fn streaming_append_rerenders_only_the_tail() {
     let _guard = theme_guard();
     let mut app = test_app();
@@ -169,9 +191,7 @@ fn focus_move_rerenders_exactly_both_items() {
 fn group_expansion_and_inline_selection_are_item_precise() {
     let _guard = theme_guard();
     let mut app = test_app();
-    // Expansion only gates rendering in serenity mode — outside it every
-    // group reports expanded (`execution_group_is_expanded`), so the toggle
-    // below would be a visual no-op and, correctly, also a cache no-op.
+    // Serenity uses explicit expansion even for single calls.
     app.modes.serenity_mode = true;
     app.transcript
         .push(TranscriptItem::ExecutionGroup(execution_group(
@@ -310,6 +330,7 @@ fn finished_tool_ignores_pending_permission() {
     let _guard = theme_guard();
     let item = TranscriptItem::ToolActivity(finished_tool("t"));
     let options = |permission_command| TranscriptRenderOptions {
+        project_root: std::path::Path::new(""),
         selected: ItemSelection::None,
         focused: false,
         active_group_tool_selection: None,
@@ -321,8 +342,8 @@ fn finished_tool_ignores_pending_permission() {
         tick: 0,
     };
     assert_eq!(
-        render_transcript_item(&item, 60, options(None)),
-        render_transcript_item(&item, 60, options(Some("cargo test"))),
+        render_transcript_item(&item, 60, options(None), &mut Vec::new()),
+        render_transcript_item(&item, 60, options(Some("cargo test")), &mut Vec::new()),
         "permission prompts must not affect finished tools"
     );
 }
@@ -382,7 +403,7 @@ fn spans_partition_the_rows_and_locate_agrees() {
         for row in start..end {
             assert_eq!(
                 app.transcript_layout.locate_row(&app, width, row),
-                Some((index, row - start))
+                Some((index, row - start, None))
             );
         }
         expected_start = end;

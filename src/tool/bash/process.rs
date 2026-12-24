@@ -541,6 +541,7 @@ async fn drain_output_pipes(
     let mut stderr_open = true;
     while stdout_open || stderr_open {
         tokio::select! {
+            () = wait_for_preview(accumulators.live_deadline()) => accumulators.flush_live(),
             result = stdout_pipe.read(&mut stdout_buf), if stdout_open => match result {
                 Ok(0) | Err(_) => stdout_open = false,
                 Ok(n) => {
@@ -580,6 +581,13 @@ enum Termination {
     Finished(std::result::Result<ProcessExit, anyhow::Error>),
     TimedOut,
     Cancelled,
+}
+
+async fn wait_for_preview(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Resolve once the caller's cancellation token fires. Without a token this

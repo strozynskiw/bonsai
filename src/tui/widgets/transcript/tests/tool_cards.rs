@@ -78,28 +78,64 @@ fn diff_tool_activity_renders_comparison_view() {
             timing: Default::default(),
         }));
 
-    let rendered = rendered_text(transcript_lines(&app, 80));
+    let rows = transcript_lines(&app, 80);
+    for row in rows.iter().filter(|row| row.width() > 0) {
+        assert!(row.to_string().starts_with("┃ "));
+        assert_eq!(row.style.bg, Some(theme::palette().tool_block));
+    }
+    let rendered = rendered_text(rows);
 
-    // Tool calls are one-liners: name, primary arg, +added -removed, and
-    // duration on a single line; the diff body lives in the detail modal.
+    // Keep the summary intact above the compact patch excerpt.
     assert!(
-        rendered.iter().any(|line| line.contains("✓ write")
+        rendered.iter().any(|line| line.contains("✓ edited")
             && line.contains("src/main.rs")
             && line.contains("+1 -1")),
-        "tool one-liner should carry name, path, and diff counts: {rendered:?}"
+        "edit heading should carry status, path, and diff counts: {rendered:?}"
     );
     assert!(
-        !rendered.iter().any(|line| line.contains("- old")),
-        "diff rows must not render inline: {rendered:?}"
+        rendered.iter().any(|line| line.contains("- old")),
+        "accepted patch should include a short excerpt: {rendered:?}"
     );
     assert!(
-        !rendered.iter().any(|line| line.contains("+ new")),
-        "diff rows must not render inline: {rendered:?}"
+        rendered.iter().any(|line| line.contains("+ new")),
+        "accepted patch should include a short excerpt: {rendered:?}"
     );
 }
 
 #[test]
-fn wrapped_tool_card_paints_every_row_with_block_background() {
+fn compact_search_shows_query_and_filters_without_leaking_other_arguments() {
+    let now = std::time::Instant::now();
+    for (name, pattern, expected) in [
+        (
+            "grep",
+            "can_write",
+            r#"grep "can_write" in src · !**/tests/** · rust"#,
+        ),
+        ("glob", "**/*.rs", r#"glob "**/*.rs" in src"#),
+    ] {
+        let mut tool = ToolActivity::new(
+            "search".into(),
+            name.into(),
+            serde_json::json!({"path":"src","pattern":pattern,"glob":"!**/tests/**",
+                "type":"rust","extra":"unrelated"})
+            .to_string(),
+            now,
+        );
+        tool.status = ToolStatus::Succeeded;
+        tool.finished_at = Some(now);
+        let text = rendered_text(transcript_lines_for_activity(&tool, 84)).join("\n");
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("unrelated"));
+        tool.arguments =
+            serde_json::json!({"path":"src","pattern":"权限🌳".repeat(32)}).to_string();
+        let lines = transcript_lines_for_activity(&tool, 36);
+        assert!(lines.iter().all(|row| row.width() <= 36));
+        assert!(lines.iter().any(|row| row.to_string().contains("in src")));
+    }
+}
+
+#[test]
+fn long_read_path_keeps_the_filename_on_one_card_row() {
     let activity = ToolActivity {
         id: "tool-1".to_string(),
         name: "read".to_string(),
@@ -114,25 +150,13 @@ fn wrapped_tool_card_paints_every_row_with_block_background() {
         finished_at: Some(std::time::Instant::now()),
         timing: Default::default(),
     };
-    let block_bg = theme::palette().tool_block;
-
     let lines = transcript_lines_for_activity(&activity, 36);
-    let card_rows: Vec<&Line<'static>> = lines
-        .iter()
-        .filter(|line| line.spans.iter().any(|s| s.style.bg == Some(block_bg)))
-        .collect();
-    assert!(
-        card_rows.len() >= 2,
-        "expected a wrapped card with >= 2 painted rows, got {}",
-        card_rows.len()
-    );
-    for (index, row) in card_rows.iter().enumerate() {
-        assert!(
-            row.spans.iter().any(|s| s.style.bg == Some(block_bg)),
-            "row {index}: missing block background, spans={:?}",
-            row.spans
-        );
-    }
+    let rows: Vec<_> = lines.iter().filter(|l| l.width() > 0).collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].to_string().contains("transcript.rs"));
+    assert!(rows[0].width() <= 36);
+    assert_eq!(rows[0].style.bg, Some(theme::palette().tool_block));
+    assert!(rows[0].to_string().starts_with("┃ "));
 }
 
 fn transcript_lines_for_activity(activity: &ToolActivity, width: usize) -> Vec<Line<'static>> {
@@ -480,12 +504,13 @@ fn execution_group_renders_summary_and_nested_tool_rows() {
         .expect("read tool row should render with path");
 
     assert!(
-        rendered.iter().any(|line| line.contains("Verify")
-            && line.contains("2 tools")
-            && line.contains("read src/main.rs")
-            && line.contains("cmds: test")
-            && !line.contains("tests failed")),
-        "group summary should render semantic details above nested rows: {rendered:?}"
+        rendered.iter().any(|line| line.contains("1 ok / 1 failed"))
+            && rendered
+                .iter()
+                .filter(|line| line.contains("$ cargo test"))
+                .count()
+                == 1,
+        "expanded groups should not repeat commands above the rows: {rendered:?}"
     );
     assert!(
         read_row < bash_row,
@@ -634,7 +659,54 @@ fn failed_tool_row_hides_reason_and_authorization() {
 }
 
 #[test]
-fn large_successful_execution_group_shows_nested_rows() {
+fn similar_reads_show_distinct_sources_without_changing_their_targets() {
+    let now = std::time::Instant::now();
+    let mut app = AppState::new("opencode", "test-model".into(), ".".into(), None);
+    let paths = ["client", "server"]
+        .map(|folder| format!("crates/{folder}/src/settings/authorization/permissions.rs"));
+    let tools = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let key = if i == 0 { "path" } else { "file_path" };
+            let mut tool = ToolActivity::new(
+                format!("call-{i}"),
+                "read".into(),
+                serde_json::json!({(key):path}).to_string(),
+                now,
+            );
+            tool.status = ToolStatus::Succeeded;
+            tool.finished_at = Some(now);
+            tool
+        })
+        .collect();
+    app.transcript
+        .push(TranscriptItem::ExecutionGroup(execution_group(
+            1,
+            now,
+            tools,
+            Some(now),
+        )));
+    app.selection.transcript_focus = Some(0);
+    app.selection.group_tool = Some(InlineToolSelection {
+        group_id: 1,
+        selected_tool: 1,
+    });
+    let lines = transcript_lines(&app, 48);
+    let rows = lines
+        .iter()
+        .filter(|l| l.to_string().contains("✓ read"))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].to_string().contains("client/…/permissions.rs"));
+    assert!(rows[1].to_string().contains("server/…/permissions.rs"));
+    assert!(rows.iter().all(|l| l.width() <= 48));
+    let wide = rendered_text(transcript_lines(&app, 120)).join("\n");
+    assert!(paths.iter().all(|path| wide.contains(path)));
+}
+
+#[test]
+fn large_successful_inspection_folds_until_selected() {
     let now = std::time::Instant::now();
     let tools = (0..8)
         .map(|index| ToolActivity {
@@ -671,8 +743,8 @@ fn large_successful_execution_group_shows_nested_rows() {
         "group should not hide nested rows behind a more-tools footer: {rendered}"
     );
     assert!(
-        rendered.matches("✓ read").count() >= 8,
-        "successful nested rows should render by default: {rendered}"
+        !rendered.contains("✓ read") && rendered.contains("▸"),
+        "routine calls should fold by default: {rendered}"
     );
 }
 
@@ -1045,7 +1117,13 @@ fn running_bash_row_surfaces_live_output_preview() {
             None,
         )));
 
-    let rendered = rendered_text(transcript_lines(&app, 120));
+    let lines = transcript_lines(&app, 120);
+    for line in lines.iter().filter(|line| line.width() > 0) {
+        assert_eq!(line.width(), 120);
+        assert!(line.to_string().starts_with("┃ "));
+        assert_eq!(line.style.bg, Some(theme::palette().tool_block));
+    }
+    let rendered = rendered_text(lines);
     assert!(
         rendered.iter().any(|line| line.contains("copy this code")),
         "running bash row should surface live output: {rendered:?}"
@@ -1123,7 +1201,7 @@ fn finished_successful_bash_row_shows_command_summary() {
         "finished bash row should use a typed workflow label: {rendered}"
     );
     assert!(
-        rendered.contains("passed · 1.2s · out 12KB err 0B"),
+        rendered.contains("1.2s") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "finished bash row should use the footer summary: {rendered}"
     );
 }
@@ -1160,7 +1238,7 @@ fn cargo_fmt_bash_row_shows_format_workflow() {
         "format row should carry a typed workflow label and command: {rendered}"
     );
     assert!(
-        rendered.contains("passed · 420ms · out 0B err 0B"),
+        rendered.contains("420ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "format row should carry a compact status summary: {rendered}"
     );
 }
@@ -1198,13 +1276,13 @@ fn cargo_clippy_bash_row_shows_lint_failure() {
     );
     assert!(!rendered.contains("exit 101"), "{rendered}");
     assert!(
-        !rendered.contains("error: lint failed"),
-        "typed command rows should keep raw output secondary: {rendered}"
+        rendered.contains("error: lint failed"),
+        "failed commands keep the diagnostic visible: {rendered}"
     );
 }
 
 #[test]
-fn failed_bash_row_shows_exit_summary_instead_of_first_output_line() {
+fn failed_bash_row_shows_diagnostic_without_inventing_exit_code() {
     let now = std::time::Instant::now();
     let activity = ToolActivity {
         id: "call-bash".to_string(),
@@ -1235,8 +1313,8 @@ fn failed_bash_row_shows_exit_summary_instead_of_first_output_line() {
     );
     assert!(!rendered.contains("exit 42"), "{rendered}");
     assert!(
-        !rendered.contains("compiler failed loudly"),
-        "failed bash row should not fall back to the first output line: {rendered}"
+        rendered.contains("compiler failed loudly"),
+        "failed bash row should preserve the error: {rendered}"
     );
 }
 
@@ -1306,8 +1384,8 @@ fn generic_bash_command_keeps_bash_label() {
         "generic shell commands should keep the bash label: {rendered}"
     );
     assert!(
-        rendered.contains("exit 0 · 120ms · out 2B err 0B"),
-        "generic shell commands should keep the generic exit summary: {rendered}"
+        rendered.contains("120ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        "generic shell commands should show elapsed time without byte counts: {rendered}"
     );
 }
 
@@ -1342,8 +1420,8 @@ fn compound_raw_bash_command_overrides_compact_footer_workflow() {
         "compound raw bash commands should keep the generic bash label: {rendered}"
     );
     assert!(
-        rendered.contains("exit 0 · 1.2s · out 12B err 0B"),
-        "compound raw bash commands should keep the generic exit summary: {rendered}"
+        rendered.contains("1.2s") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        "compound raw bash commands should show elapsed time without byte counts: {rendered}"
     );
     assert!(
         !rendered.contains("passed · 1.2s"),
@@ -1455,7 +1533,7 @@ fn warning_bash_row_keeps_warning_suffix_with_command_summary() {
 
     let rendered = rendered_text(transcript_lines_for_activity(&activity, 220)).join("\n");
     assert!(
-        rendered.contains("passed · 1.2s · out 64B err 0B · warning: unused import: Foo"),
+        rendered.contains("1.2s") && rendered.contains("warning: unused import: Foo"),
         "warning should remain visible beside the footer summary: {rendered}"
     );
 }
@@ -1487,7 +1565,7 @@ fn bash_row_ignores_command_summary_marker_in_last_output() {
 
     let rendered = rendered_text(transcript_lines_for_activity(&activity, 180)).join("\n");
     assert!(
-        rendered.contains("exit 0 · 120ms · out 128B err 0B"),
+        rendered.contains("120ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "literal footer markers in command output should not hide the real summary: {rendered}"
     );
 }
@@ -1611,7 +1689,7 @@ fn inline_group_selection_highlights_only_selected_nested_tool_row() {
     };
     let summary = lines
         .iter()
-        .find(|line| line_text(line).contains("Verify · 2 tools"))
+        .find(|line| line_text(line).contains("2 calls"))
         .expect("summary row should render");
     let selected = lines
         .iter()
@@ -1757,7 +1835,8 @@ fn denied_permission_renders_as_failed_tool_row() {
 
     let rendered = rendered_text(transcript_lines(&app, 120)).join("\n");
     assert!(rendered.contains("✗ bash"), "got: {rendered}");
-    assert!(!rendered.contains("Permission denied"), "got: {rendered}");
+    assert!(rendered.contains("Permission denied"), "got: {rendered}");
+    assert_eq!(rendered.matches("sleep 5").count(), 1);
     assert!(
         !rendered.contains("[permission]"),
         "permission decision should not render as a separate status line: {rendered}"
@@ -1815,6 +1894,7 @@ fn delegated_agent_model_renders_in_nested_collapsed_and_linear_rows() {
     };
     let item = TranscriptItem::ExecutionGroup(execution_group(1, now, vec![activity], Some(now)));
     let options = |serenity_mode, linear_output| TranscriptRenderOptions {
+        project_root: std::path::Path::new(""),
         selected: ItemSelection::None,
         focused: false,
         active_group_tool_selection: None,
@@ -1835,6 +1915,7 @@ fn delegated_agent_model_renders_in_nested_collapsed_and_linear_rows() {
             &item,
             30,
             options(serenity_mode, linear_output),
+            &mut Vec::new(),
         ))
         .join("\n");
         assert!(text.contains("agent:self-review"), "{label}: {text}");
@@ -1842,4 +1923,46 @@ fn delegated_agent_model_renders_in_nested_collapsed_and_linear_rows() {
         assert!(!text.contains("codex"), "{label}: {text}");
         assert!(!text.contains("openai/"), "{label}: {text}");
     }
+}
+
+#[test]
+fn live_console_reserves_elapsed_time_and_never_wraps_wide_text() {
+    let now = std::time::Instant::now();
+    let mut activity = ToolActivity {
+        id: "stream".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command":format!("echo {}", "森".repeat(90))}).to_string(),
+        status: ToolStatus::Running,
+        delegated_model: None,
+        tool_result: None,
+        diff: None,
+        started_at: now,
+        finished_at: None,
+        timing: Default::default(),
+        result: Some(format!(
+            "[authorization] allow\nold\none\ntwo\nthree\nfour\nprogress 1%\rprogress 99% {}",
+            "本".repeat(60)
+        )),
+    };
+    for width in [32, 68, 140] {
+        let rows = transcript_lines_for_activity(&activity, width);
+        assert!(rows.iter().all(|l| l.width() <= width));
+        let content = rendered_text(rows).join("\n");
+        assert!(
+            content.contains("live") && content.contains("progress 99%") && content.contains("one")
+        );
+        assert!(
+            !content.contains("old")
+                && !content.contains("authorization")
+                && !content.contains("progress 1%")
+        );
+    }
+    activity.status = ToolStatus::Succeeded;
+    activity.finished_at = Some(now);
+    let completed = rendered_text(transcript_lines_for_activity(&activity, 68)).join("\n");
+    assert!(!completed.contains("progress"));
+    assert_eq!(
+        completed.lines().filter(|l| !l.trim().is_empty()).count(),
+        1
+    );
 }

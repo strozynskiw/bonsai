@@ -21,11 +21,8 @@
 //! - **Animated items**: items whose output depends on time — running tool
 //!   spinners and live durations, active serenity reasoning — carry the
 //!   current animation tick in their key unless reduced motion is active.
-//!   `permission_command` is deliberately NOT a key input:
-//!   it only alters items hosting a `Running` tool (`tool_waits_for_permission`
-//!   requires `Running`), and those are animated, hence tick-keyed, hence
-//!   refreshed next frame anyway. A test pins that finished tools render
-//!   identically with and without a pending permission.
+//!   Waiting for permission changes both the status and the number of
+//!   console rows, even with reduced motion or within a single tick.
 //!
 //! Global inputs — content width, presentation/accessibility modes, and theme
 //! generation — form a fingerprint; when any changes the whole cache drops
@@ -98,6 +95,7 @@ struct ItemKey {
     selected: ItemSelection,
     focused: bool,
     expanded: bool,
+    waiting: bool,
     reasoning_active: bool,
     /// The inline tool selection resolved against this item's group id, so
     /// moving the selection from group A to group B invalidates exactly A
@@ -114,6 +112,9 @@ struct ItemLayout {
     key: Option<ItemKey>,
     /// Rendered lines while the item is resident; empty once evicted.
     lines: Vec<Line<'static>>,
+    /// Local row offsets for unfolded calls, shared by mouse and focus.
+    /// Keep these with the row count when the rendered text is evicted.
+    tool_starts: Box<[usize]>,
     /// Post-wrap row count, kept across eviction so the row map stays exact.
     rows: usize,
     /// Whether `lines` holds the rendering for `key`. An evicted item keeps its
@@ -127,6 +128,7 @@ impl ItemLayout {
             id,
             key: None,
             lines: Vec::new(),
+            tool_starts: Box::default(),
             rows: 0,
             resident: false,
         }
@@ -328,7 +330,7 @@ impl TranscriptLayoutCache {
         })
     }
 
-    /// `(item index, row offset within the item)` for an absolute transcript
+    /// `(item index, row within item, optional nested tool)` for a transcript
     /// row, or `None` past the end. Zero-row (suppressed) items are never
     /// returned; the row belongs to the item that actually paints it.
     pub(super) fn locate_row(
@@ -336,11 +338,18 @@ impl TranscriptLayoutCache {
         app: &AppState,
         width: usize,
         row: usize,
-    ) -> Option<(usize, usize)> {
-        self.with(app, width, |state| state.locate(row))
+    ) -> Option<(usize, usize, Option<usize>)> {
+        self.with(app, width, |state| {
+            let (index, offset) = state.locate(row)?;
+            let tool = state.items[index]
+                .tool_starts
+                .partition_point(|&start| start <= offset)
+                .checked_sub(1);
+            Some((index, offset, tool))
+        })
     }
 
-    /// `[start, end)` rows occupied by `item_index`, or `None` out of range.
+    /// `[start, end)` for the selected nested call or the whole item.
     pub(super) fn item_row_span(
         &self,
         app: &AppState,
@@ -350,6 +359,17 @@ impl TranscriptLayoutCache {
         self.with(app, width, |state| {
             let start = *state.row_offsets.get(item_index)?;
             let end = *state.row_offsets.get(item_index + 1)?;
+            let entry = &state.items[item_index];
+            if let Some(selected) = entry.key?.group_tool_selected
+                && let Some(&offset) = entry.tool_starts.get(selected)
+            {
+                let next = entry
+                    .tool_starts
+                    .get(selected + 1)
+                    .copied()
+                    .unwrap_or(entry.rows);
+                return Some((start + offset, start + next));
+            }
             Some((start, end))
         })
     }
@@ -586,6 +606,15 @@ fn item_key(
         selected: item_selection_state(app, index, width),
         focused: app.selection.transcript_focus == Some(index),
         expanded: execution_group_expanded_for_item(app, item),
+        waiting: pending_permission_command(app).is_some_and(|command| {
+            let waits =
+                |a: &ToolActivity| super::tool_card::tool_waits_for_permission(a, Some(command));
+            match item {
+                TranscriptItem::ToolActivity(a) => waits(a),
+                TranscriptItem::ExecutionGroup(group) => group.tools.iter().any(waits),
+                _ => false,
+            }
+        }),
         reasoning_active,
         group_tool_selected: group_tool_selection(app, item),
         animated_tick: (!app.modes.reduced_motion && item_is_animated(item, reasoning_active))
@@ -603,11 +632,13 @@ fn render_item(
     width: usize,
 ) -> Vec<Line<'static>> {
     state.count_render();
-    enforce_line_width(
+    let mut starts = Vec::new();
+    let lines = enforce_line_width(
         render_transcript_item(
             item,
             width,
             TranscriptRenderOptions {
+                project_root: &app.workspace.project_root,
                 selected: item_selection_state(app, index, width),
                 focused: app.selection.transcript_focus == Some(index),
                 active_group_tool_selection: app.selection.group_tool.as_ref(),
@@ -618,9 +649,12 @@ fn render_item(
                 permission_command: pending_permission_command(app),
                 tick: app.animation_tick(),
             },
+            &mut starts,
         ),
         width,
-    )
+    );
+    state.items[index].tool_starts = starts.into_boxed_slice();
+    lines
 }
 
 /// Whether the item's rendered output depends on time. Decides per-tool

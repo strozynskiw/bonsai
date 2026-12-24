@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn diff_header_line(diff: &crate::diff::FileDiff) -> Line<'static> {
+pub(crate) fn diff_header_line(diff: &crate::diff::FileDiff, path: &str) -> Line<'static> {
     let (word, color) = match diff.status {
         crate::diff::DiffStatus::Created => ("created", theme::palette().added),
         crate::diff::DiffStatus::Modified => ("modified", theme::palette().edit),
@@ -13,7 +13,7 @@ pub(crate) fn diff_header_line(diff: &crate::diff::FileDiff) -> Line<'static> {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            diff.path.clone(),
+            path.to_owned(),
             Style::default()
                 .fg(theme::palette().path)
                 .add_modifier(Modifier::BOLD),

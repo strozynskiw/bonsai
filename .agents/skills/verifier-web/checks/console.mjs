@@ -242,7 +242,7 @@ assert.equal(earlier('failed').disabled, false);
 assert.match(earlier('failed').textContent, /Retry loading earlier/);
 {
   const { renderContext } = await import(`${dir}/view.js`);
-  const context = { goal: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element() };
+  const context = { goal: new Element(), activeStepSection: {}, tasks: {}, finished: {}, completed: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element() };
   let opened;
   const actions = { review: path => { opened = path; } };
   renderContext(context, { offset: 15 }, actions);
@@ -257,7 +257,7 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
 // Current step reflects stored todos, handles several active items and hides when idle.
 {
   const { renderContext } = await import(`${dir}/view.js`);
-  const context = { goal: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element(), currentStep: new Element(), activeStepSection: {} };
+  const context = { goal: new Element(), tasks: {}, finished: {}, completed: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element(), currentStep: new Element(), activeStepSection: {} };
   const active = { state:'running', todos:[
     {content:'Finished',status:'completed'}, {content:'First active',status:'in_progress'},
     {content:'Second active',status:'in_progress'}, {content:'Skipped',status:'cancelled'},
@@ -269,18 +269,49 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
   assert.equal(context.currentStep.firstChild.textContent,'Check the boundary');
   renderContext(context, {state:'idle'}, {});
   assert.equal(context.activeStepSection.hidden,true);
+  assert.ok(context.tasks.hidden);
+  const completed = Array.from({length: 4}, (_, i) => ({content: 'Step ' + i, status:'completed'}));
+  renderContext(context, {todos:[...completed, ...active.todos]}, {});
+  assert.equal(context.finished.hidden, false);
+  assert.equal(context.todoCount.textContent, '5 of 8');
+  assert.deepEqual(context.todos.children.map(li => li.children[1].textContent), ['First active', 'Second active', 'Skipped']);
+  assert.equal(context.completed.children.length, 5);
+  renderContext(context, active, {});
+  assert.equal(context.finished.hidden, true);
+  assert.equal(context.completed.children.length, 0);
+  assert.equal(context.todos.children.length, 4);
   renderContext(context, null, {});
+  assert.ok(context.tasks.hidden);
   assert.equal(context.activeStepSection.hidden,true);
 }
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });
-assert.deepEqual(labels(result.all('span')), ['No edits recorded', 'Not verified']);
-assert.equal(result.all('button').length, 0);
+assert.equal(result.hidden, true);
+for (const extra of [
+  { status: 'interrupted' }, { status: 'failed' }, { status: 'unverified' },
+  { verification: { status: 'failed' } }, { verification_evidence: { reason: 'blocked' } },
+  { caveats: ['One tool call failed or was interrupted.'] },
+]) {
+  const visible = render({ kind: 'completion', report: { status: 'completed', changed_files: [], ...extra } });
+  assert.ok(!visible.hidden);
+  assert.equal(visible.all('span')[0].textContent, 'No edits recorded');
+}
 const changed = render({ kind: 'completion', report: {
   status: 'completed', changed_files: [{path:'a'}], caveats: ['Check manually'], verification: { status: 'failed' },
 } });
 assert.deepEqual(labels(changed.all('span')), ['Verification failed']);
 assert.deepEqual(labels(changed.all('li')), ['Check manually']);
 assert.deepEqual(labels(changed.all('button')), ['1 file changed', 'Review changes']);
+{
+  const result = render({kind:'completion', report:{
+    status:'completed', verification:{status:'blocked',checks:[
+      {command:'cargo test',status:'passed',exit_code:0,terminal_reason_kind:'environment_blocked'},
+    ]}, verification_evidence:{freshness:'blocked',reason:'environment_blocked'},
+  }});
+  const spans = labels(result.all('span'));
+  assert.ok(spans.includes('Final files unverified'));
+  assert.ok(spans.includes('passed · exit 0'));
+  assert.ok(labels(result.all('div')).includes('Verification · environment blocked'));
+}
 const { completionLinks } = await import(`${dir}/view.js`);
 for (const button of changed.all('button')) assert.equal(completionLinks.get(button).key, 'one');
 {
@@ -316,8 +347,122 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
     [{...tool,id:'unrelated'}],
   ]) assert.equal(review(...history).all('button').length, 0, 'only link unambiguous output from the same run');
 }
+{
+  const update = {kind:'tool', name:'todowrite', status:'succeeded', args:JSON.stringify({todos:[
+    {content:'Run tests', status:'completed'}, {content:'Review changes', status:'in_progress'},
+  ]})};
+  assert.deepEqual(labels(render(update).all('span')), ['Tasks', 'Review changes', 'Done']);
+  assert.deepEqual(labels(render({...update, name:'todo_write', status:'failed', args:'{"todos":[null]}'}).all('span')), ['Tasks', 'Update not applied', 'Failed']);
+  const output = 'Todo list updated:\n- [Completed] Run tests\n- [InProgress] Review changes';
+  const unchanged = {...update, preview:'Todo list unchanged — identical', timing:{legacy_duration_ms:42}};
+  assert.deepEqual(labels(render(unchanged).all('span')), ['Tasks', 'Unchanged', 'Done']);
+  assert.ok(labels(render({...unchanged,timing:{legacy_duration_ms:100}}).all('span')).includes('100 ms'));
+  const removed = {...update,output:'Removed 2 open tasks\nRun tests; Build\nTodo list cleared.'};
+  assert.deepEqual(labels(render(removed).all('span')), ['Tasks', 'Removed 2 open tasks', 'Done']);
+  assert.deepEqual(labels(render(removed).all('pre')), [removed.output]);
+  assert.deepEqual(labels(render({...update,output:'Todo list cleared.'}).all('span')), ['Tasks', 'Cleared', 'Done']);
+  assert.deepEqual(labels(render({...update,output:output+'\nRemoved 2 open tasks'}).all('span')), ['Tasks', 'Review changes', 'Done']);
+  assert.deepEqual(labels(render({...update,status:'failed',output:'Error: only one todo may be in_progress at a time'}).all('span')),
+    ['Tasks','Only one task can be active','Failed']);
+  const mixed = new Element('div');
+  renderTranscript(mixed, {items:[update, update, unchanged, removed, update]
+    .map((item, key) => ({...item, key:String(key), version:1}))}, new Map());
+  assert.equal(mixed.children.length, 4);
+  assert.ok(labels(mixed.children[0].all('span')).includes('2 task updates'));
+  assert.ok(labels(mixed.children[1].all('span')).includes('Unchanged'));
+  assert.ok(labels(mixed.children[2].all('span')).includes('Removed 2 open tasks'));
+  const recorded = render({...update, output});
+  assert.deepEqual(labels(recorded.all('span')).slice(-2), ['Active','Review changes']);
+  const history = recorded.querySelector('.command-overflow');
+  assert.equal(history.firstChild.textContent, '1 completed');
+  history.open = true;
+  history.toggle();
+  history.toggle();
+  assert.equal(recorded.all('li').length, 2);
+  assert.equal(labels(recorded.all('span')).at(-1), 'Run tests');
+  for (const call of [
+    {...update, output:output + '\n\nNote: dropped 1 unfinished item'},
+    {...update, output:'Todo list unchanged'},
+    {...update, output:output.slice(0,40)},
+    {...update, output, status:'failed'},
+    {...update, output, args:'{"todos":[null]}'},
+    {...update, output, name:'other'},
+  ]) assert.deepEqual(labels(render(call).all('pre')), [call.output]);
+  const transcript = new Element('div');
+  renderTranscript(transcript, { items: [update, {...update, name:'other'}, {...update, status:'failed'}]
+    .map((item, key) => ({...item, key:String(key), version:1})) }, new Map());
+  assert.equal(transcript.children.length, 2);
+  assert.ok(labels(transcript.children[0].all('span')).includes('1 task update · 1 tool call'));
+  assert.ok(labels(transcript.children[1].all('span')).includes('Failed'));
+}
+
+const readTiming = {kind:'tool', name:'read', args:'{"path":"src/a.rs"}', status:'failed'};
+for (const ms of [0, 99, 100]) {
+  const node = render({...readTiming, timing:{legacy_duration_ms:ms}});
+  assert.equal(labels(node.all('span')).includes(ms + ' ms'), ms >= 100);
+  assert.ok(labels(node.all('span')).includes('Failed'));
+}
+const fastShell = render({kind:'tool',name:'bash',status:'succeeded',timing:{legacy_duration_ms:8}});
+assert.ok(labels(fastShell.all('span')).includes('8 ms'));
+
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
-assert.deepEqual(labels(command.all('span')), ['Terminal', '$', 'cargo test', 'Done']);
+assert.deepEqual(labels(command.all('span')), ['Terminal', 'cargo test', 'Done']);
+
+const mixed = render({kind:'tool', name:'bash', status:'failed', args:'{"command":"make"}',
+  content:{type:'command',stdout:'building',stderr:'<script>inert</script>',exit_code:2}});
+assert.deepEqual(labels(mixed.all('pre')), ['$ make','building','<script>inert</script>']);
+assert.ok(labels(mixed.all('div')).includes('Standard error'));
+const streaming = render({kind:'tool',name:'bash',status:'running',output:'begin\n1\n2\n3\n4\n'});
+assert.ok(labels(streaming.all('span')).includes('1\n2\n3\n4'));
+assert.deepEqual(labels(streaming.all('pre')), ['begin\n1\n2\n3\n4']);
+
+// Expanding a terminal should keep the latest status in view. Find and
+// selection should see each retained row exactly once, in reading order.
+{
+  const log = {kind:'tool', name:'bash', status:'running', args:'{"command":"git status --short"}'};
+  const output = Array.from({length:25}, (_,i) => 'line ' + (i + 1));
+  for (const n of [0, 2, 8, 9, 25]) {
+    const rows = output.slice(0,n);
+    const card = render({...log,output:rows.join('\r\n') + (n ? '\r\n' : '')});
+    assert.equal(card.all('pre')[0].textContent, '$ git status --short');
+    const more = card.querySelector('.command-overflow');
+    assert.equal(!!more, n > 8);
+    if (!n) assert.ok(labels(card.all('div')).includes('Waiting for output…'));
+    else assert.equal(card.all('pre').at(-1).textContent, rows.slice(-8).join('\n'));
+    if (more) {
+      assert.equal(more.firstChild.textContent, n === 9 ? '1 earlier line' : '17 earlier lines');
+      more.open = true;
+      more.toggle();
+      assert.equal(labels(card.all('pre')).slice(1).join('\n'), rows.join('\n'));
+    }
+  }
+  const progress = render({...log,output:'building\rtesting\rdone\r\n'});
+  assert.equal(progress.all('span').at(-1).textContent, 'done');
+  assert.equal(progress.all('pre').at(-1).textContent, 'building\ntesting\ndone');
+  const content = {type:'command',stdout:' M calc.py\n',stderr:'',exit_code:0,rendered:'ignored'};
+  const done = render({...log,status:'succeeded',content});
+  assert.deepEqual(labels(done.all('pre')), ['$ git status --short',' M calc.py']);
+  assert.ok(labels(done.all('div')).includes('exit 0'));
+  const failed = render({...log,status:'failed',args:'{partial',timing:{legacy_duration_ms:1250},
+    content:{...content,stdout:'<script>inert</script>',stderr:'error',exit_code:null,timed_out:true,
+      truncation:{original_bytes:100}}});
+  assert.deepEqual(labels(failed.all('pre')), ['<script>inert</script>','error']);
+  assert.ok(labels(failed.all('div')).includes('exit ? · timed out · output truncated'));
+  assert.ok(labels(failed.all('span')).includes('1.3 s'));
+  const truncated = { ...content, truncation:{path:'log.txt'},
+    rendered:'head\n[Command summary]\ncommand: test\nsaved_output: log.txt\nlast_output:\nAll checks finished' };
+  const last = render({...log,status:'succeeded',content:truncated});
+  assert.ok(labels(last.all('div')).includes('exit 0 · output truncated\nlog.txt'));
+  assert.equal(last.all('pre').at(-1).textContent, 'All checks finished');
+  const more = last.querySelector('.command-overflow');
+  more.open = true;
+  more.toggle();
+  assert.deepEqual(labels(last.all('pre')).slice(1), [' M calc.py','All checks finished']);
+  for (const truncation of [null,{path:'different.txt'}]) {
+    const other = render({...log,status:'succeeded',content:{...truncated,truncation}});
+    assert.deepEqual(labels(other.all('pre')).slice(1), [' M calc.py']);
+  }
+}
 
 // A local batch decorates only the exact, unambiguous user message. The full
 // prompt remains available. A private note can never turn into a chat link.
@@ -360,6 +505,7 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   const redraw = () => renderTranscript(transcript, session, cache, null, null, index);
   redraw();
   const result = cache.get('end').node;
+  assert.equal(result.hidden, false, 'keep review actions even on a reply without edits');
   const [panel] = result.all('details');
   assert.equal(panel.open, true);
   const summary = panel.children[0];
@@ -499,6 +645,18 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.equal(buttons.find(n => n.textContent === 'Check in Review').dataset.reviewTarget, 'comment:f');
   assert.ok(!buttons.some(n => n.textContent === 'Accept fix'));
 }
+// Compact edit cards may clip the folder. Preserve the filename, searchable
+// path and exact review target, including when two edits share a basename.
+for (const parent of ['', 'crates/client/src/settings/', 'crates/server/src/settings/']) {
+  const file = parent + 'permissions.rs';
+  const card = render({kind:'tool', name:'edit', status:'succeeded', diff:{path:file,hunks:[]}});
+  const path = card.all('span').find(node => node.className === 'path');
+  assert.equal(path.title, file);
+  assert.equal(path.firstChild.textContent, parent);
+  assert.equal(path.children.at(-1), 'permissions.rs');
+  assert.equal(card.all('button')[0].dataset.reviewPath, file);
+}
+
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
 {
@@ -513,7 +671,7 @@ assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one
       assert.equal(details.childElementCount, 2, 'reopening a preview never duplicates its contents');
     }
   }
-  assert.equal(more.firstChild.textContent, 'Show fewer lines');
+  assert.equal(more.firstChild.textContent, '18 earlier lines');
   assert.equal(extra.firstChild.textContent, 'Preview other');
 }
 
@@ -521,7 +679,11 @@ const removed = {kind:'removed', old_line:8, content:'before'};
 const added = {kind:'added', new_line:8, content:'after'};
 const source = {path:'a.py', hunks:[{lines:[removed, added]}]};
 const item = {key:'one',kind:'tool',name:'edit',status:'succeeded',diff:source};
-const [, oldLine, newLine] = render(item).all('button');
+const [, oldLine, newLine, askLine, fixLine] = render(item).all('button');
+assert.equal(askLine.dataset.reviewIntent, 'ask');
+assert.equal(fixLine.dataset.reviewIntent, 'fix');
+assert.deepEqual(previewComment(askLine, [item]), previewComment(newLine, [item]));
+assert.equal(previewComment(fixLine, [structuredClone(item)]), null);
 assert.equal(oldLine['aria-label'], 'Comment on a.py, old line 8');
 assert.equal(newLine['aria-label'], 'Comment on a.py, line 8');
 assert.deepEqual([oldLine.tabIndex, newLine.tabIndex], [0, -1]);

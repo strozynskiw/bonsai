@@ -196,21 +196,33 @@ pub(super) async fn drain_background_and_terminal_channels(
 ) -> bool {
     let mut changed = false;
     let mut refresh_task_list = false;
+    // Keep the sidebar count current without copying output on every chunk.
+    let mut lifecycle_changed = false;
     let mut wake_candidate = false;
     while let Ok(event) = background_events.try_recv() {
         changed = true;
+        lifecycle_changed |= !matches!(event, BackgroundTaskEvent::Output { .. });
         let effect = apply_background_task_event(app, event);
         refresh_task_list |= effect.refresh_task_list;
         wake_candidate |= effect.wake_candidate;
     }
     while let Ok(event) = terminal_events.try_recv() {
         changed |= event.is_semantic_change();
+        lifecycle_changed |= matches!(
+            event,
+            TerminalEvent::Started { .. }
+                | TerminalEvent::Finished { .. }
+                | TerminalEvent::Removed { .. }
+        );
         let effect = apply_terminal_event(app, event);
         refresh_task_list |= effect.refresh_task_list;
         wake_candidate |= effect.wake_candidate;
     }
-    if refresh_task_list && app.is_task_list_open() {
-        refresh_background_task_list(app, background_tasks, terminals).await;
+    if refresh_task_list {
+        app.activity.work_changed();
+        if lifecycle_changed || app.is_task_list_open() {
+            refresh_background_task_list(app, background_tasks, terminals).await;
+        }
     }
     if wake_candidate
         && (background_tasks.agent_wake_ready().await || terminals.agent_wake_ready().await)

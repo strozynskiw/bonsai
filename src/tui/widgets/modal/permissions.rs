@@ -30,7 +30,7 @@ pub(super) fn render_permissions_manager(
     // Search box header, shown only once search is engaged (`/`) or a filter is
     // applied — otherwise the list keeps its full row budget.
     let header = if searching || !filter.is_empty() {
-        vec![modal_search_header(filter, searching)]
+        vec![modal_search_header(area, filter, searching)]
     } else {
         Vec::new()
     };

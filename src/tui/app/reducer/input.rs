@@ -133,8 +133,6 @@ fn preview_paste(app: &mut AppState) {
 }
 
 fn draft_next_step(app: &mut AppState) {
-    use crate::tui::app::ModalReturn;
-    use crate::tui::event::{DetailModal, ModalKind};
     if app.scroll.composer_hidden || app.modal.is_some() || app.task_state.is_busy() {
         return;
     }
@@ -142,22 +140,34 @@ fn draft_next_step(app: &mut AppState) {
         app.set_session_toast("No open task to resume.");
         return;
     };
-    let draft = format!(
-        "Continue the open task “{task}”. Check the current files and report what you verified."
-    );
-    if !app.input().is_empty() || !app.composer.chips.is_empty() {
-        app.open_modal(
-            ModalKind::Detail(DetailModal::PlainText {
-                title: "Next step · draft preserved",
-                lines: vec![draft],
-            }),
-            ModalReturn::Caller,
+    app.draft_task(&task);
+}
+
+impl AppState {
+    /// Called only from the idle composer or a current Work selection.
+    pub(crate) fn draft_task(&mut self, task: &str) {
+        use crate::tui::app::ModalReturn;
+        use crate::tui::event::{DetailModal, ModalKind};
+        let draft = format!(
+            "Continue the open task “{task}”. Check the current files and report what you verified."
         );
-    } else {
-        app.composer.reset_navigation();
-        app.composer.insert_text(&draft);
-        app.focus = Focus::Input;
-        app.recompute_completion();
+        if !self.input().is_empty() || !self.composer.chips.is_empty() {
+            self.open_modal(
+                ModalKind::Detail(DetailModal::PlainText {
+                    title: "Next step · draft preserved",
+                    lines: vec![draft],
+                }),
+                ModalReturn::Caller,
+            );
+        } else {
+            if self.modal.is_some() {
+                self.dismiss_modal();
+            }
+            self.composer.reset_navigation();
+            self.composer.insert_text(&draft);
+            self.focus = Focus::Input;
+            self.recompute_completion();
+        }
     }
 }
 

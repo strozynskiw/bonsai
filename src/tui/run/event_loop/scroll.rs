@@ -14,25 +14,27 @@ pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
         app.clamp_plan_scroll(plan_max);
     }
 
-    // Take the request unconditionally so it never lingers when the sidebar is
-    // hidden (it would otherwise fire on a later frame against a stale list).
-    let scroll_todo = std::mem::take(&mut app.scroll.scroll_todo_in_progress_into_view);
     app.todo_focus_available = regions.sidebar.is_some();
     if let Some(sidebar) = regions.sidebar {
-        let sidebar_max = crate::tui::widgets::sidebar::max_todo_scroll(app, sidebar);
-        app.clamp_sidebar_scroll(sidebar_max);
-        if scroll_todo {
-            app.scroll.sidebar_scroll =
-                crate::tui::widgets::sidebar::todo_in_progress_scroll(app, sidebar, sidebar_max);
+        let tasks = crate::tui::widgets::sidebar::sync_navigation(app, sidebar);
+        if app.scroll.sidebar_follow {
+            app.scroll.sidebar_scroll = tasks.follow;
+        } else {
+            app.clamp_sidebar_scroll(tasks.max);
         }
-    } else if app.focus == Focus::Todo {
-        app.focus = Focus::Input;
+    } else {
+        let returning =
+            app.focus == Focus::Modal && app.modal_ui.modal_return_focus == Some(Focus::Todo);
+        app.scroll.sidebar_nav.hide(returning);
+        if app.focus == Focus::Todo {
+            app.focus = Focus::Input;
+        }
     }
 
     resolve_question_scroll(app, area);
     reconcile_model_picker_offsets(app, area);
-    if let Some(max_scroll) = crate::tui::widgets::modal::max_modal_scroll(app, area) {
-        app.modal_ui.modal_scroll = app.modal_ui.modal_scroll.min(max_scroll);
+    if let Some(scroll) = crate::tui::widgets::modal::modal_scroll_position(app, area) {
+        app.modal_ui.modal_scroll = scroll;
     }
     resolve_context_scroll(app, area);
     if regions.show_input {
@@ -141,7 +143,9 @@ fn scroll_transcript_focus_into_view(app: &mut AppState, area: Rect, max_scroll:
         return;
     }
     let current = app.scroll.transcript_scroll;
-    let next = if start < current {
+    let next = if start < current
+        || (app.selection.group_tool.is_some() && end.saturating_sub(start) > viewport)
+    {
         start
     } else if end > current.saturating_add(viewport) {
         end.saturating_sub(viewport)

@@ -1,6 +1,7 @@
 // Project focus keeps local keyboard travel in session order. The desktop
 // bridge resolves cross-project navigation in the owning window.
 import { loadBriefs, matchesSession } from './mission.js';
+import { wireOptions } from './dom.js';
 import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle, activityText, runClock } from './view.js';
 
@@ -70,36 +71,25 @@ export class SessionSidebar {
     });
     // Save scroll before the desktop bridge replaces matching peer rows.
     filter.addEventListener('input', () => this.search(), true);
-    filter.addEventListener('keydown', e => this.navigate(e));
-    sessions.addEventListener('keydown', e => this.navigate(e));
+    const navigate = e => this.navigate(e);
+    filter.addEventListener('keydown', navigate);
+    sessions.addEventListener('keydown', navigate);
     if (!dom.sessionPanel) return;
     this.views = {projects:dom.projectSwitch, search:dom.searchOpen, activity:dom.activityOpen};
     if (!projects?.mode) dom.projectSwitch.before(project);
     for (const [view, control] of Object.entries(this.views)) {
       control.onclick = () => this.show(view === this.mode ? '' : view);
     }
-    dom.sidebarMore.onclick = () => {
-      this.options(dom.sidebarOptions.hidden);
-      if (!dom.sidebarOptions.hidden) dom.savedPlans.focus();
-    };
-    document.addEventListener('pointerdown', event => {
-      if (!dom.sidebarOptions.hidden && !dom.sidebarOptions.contains(event.target) && !dom.sidebarMore.contains(event.target)) this.options(false);
-    });
+    wireOptions(dom.sidebarMore, dom.sidebarOptions);
     dom.sidebarBack.onclick = () => this.show();
+    dom.sidebarBack.onkeydown = dom.activityList.onkeydown = navigate;
     dom.sessionPanel.addEventListener('keydown', e => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
-      if (!dom.sidebarOptions.hidden) {
-        this.options(false);
-        dom.sidebarMore.focus();
-      } else if (this.mode) this.show();
-      else return;
-      e.preventDefault();
+      if (this.mode) {
+        this.show();
+        e.preventDefault();
+      }
     });
-  }
-
-  options(visible) {
-    this.dom.sidebarOptions.hidden = !visible;
-    this.dom.sidebarMore.setAttribute('aria-expanded', String(visible));
   }
 
   show(view = '') {
@@ -108,7 +98,6 @@ export class SessionSidebar {
     if (!this.mode) this.savedScroll = scroll.scrollTop;
     this.mode = view;
     this.foldSearch = false;
-    this.options(false);
     this.filter.value = this.query = '';
     this.filter.placeholder = view === 'projects' ? 'Find a project' : 'Search chats';
     d.sideTools.hidden = !!view;
@@ -124,7 +113,11 @@ export class SessionSidebar {
     if (this.scope !== 'all') this.setScope('all');
     else this.draw();
     scroll.scrollTop = view ? 0 : this.savedScroll ?? 0;
-    (view ? d.sideSearch.hidden ? d.sidebarBack : this.filter : old)?.focus({preventScroll:true});
+    (view ? this.entry() : old)?.focus({preventScroll:true});
+  }
+
+  entry() {
+    return this.mode === 'activity' ? this.dom.sidebarBack : this.mode ? this.filter : this.dom.searchOpen;
   }
 
   search() {
@@ -147,7 +140,15 @@ export class SessionSidebar {
 
   navigate(e) {
     if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (this.mode === 'projects') return;
+    const delta = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (this.mode === 'activity') {
+      if (!delta) return;
+      e.preventDefault();
+      const rows = [this.dom.sidebarBack, ...this.dom.activityList.querySelectorAll('button')];
+      rows[rows.indexOf(e.target) + delta]?.focus();
+      return;
+    }
+    if (this.mode === 'projects' || e.target === this.dom.sidebarBack) return;
     const input = e.target === this.filter;
     if (e.key === 'Escape') {
       if (this.filter.value) {
@@ -161,19 +162,18 @@ export class SessionSidebar {
       }
       return;
     }
-    if (input && this.list.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) this.project.click();
+    if (input && this.list.hidden && delta) this.project.click();
     if (this.list.hidden) return;
     if (input && e.key === 'Enter' && (this.query || this.scope !== 'all') && this.ids.length) {
       e.preventDefault();
       if (!e.repeat) this.open(this.ids[0]);
       return;
     }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    if (!input && !e.target.dataset.id) return;
+    if (!delta || (!input && !e.target.dataset.id)) return;
     e.preventDefault();
     const current = input ? null : Number(e.target.dataset.id);
-    if (current === this.ids[0] && e.key === 'ArrowUp') (this.dom.sideSearch?.hidden ? this.dom.activityOpen : this.filter).focus();
-    else this.step(current, e.key === 'ArrowDown' ? 1 : -1, true);
+    if (current === this.ids[0] && delta < 0) (this.dom.sideSearch?.hidden ? this.dom.activityOpen : this.filter).focus();
+    else this.step(current, delta, true);
   }
 
   step(current, delta, browse = false) {
@@ -221,7 +221,8 @@ export class SessionSidebar {
         row.dataset.chat = (peer?.label ?? '') + ':' + session.id;
         row.title = sessionTitle(session);
         row.setAttribute('aria-current', String(!peer && session.id === this.current));
-        row.append(el('span', 'title', row.title), el('span', 'meta', peer?.name ?? name));
+        const folder = projects?.activityName?.(peer) ?? peer?.name ?? name;
+        row.append(el('span', 'title', row.title), el('span', 'meta', '#' + session.id + ' · ' + folder));
         if (label === 'Running' || label === 'Needs you') {
           const live = !peer && session.id === this.current && this.live;
           const task = activityText(session, live || null);
@@ -254,9 +255,8 @@ export class SessionSidebar {
     const name = workspace?.name || 'This workspace';
     const queued = new Map(this.queue.map(entry => [entry.id, entry]));
     this.activity(name, queued);
-    if (this.projects?.mode) {
-      project.hidden = this.mode !== 'search' || (!query && this.scope === 'all');
-    }
+    const filtered = query || this.scope !== 'all';
+    if (this.projects?.mode) project.hidden = this.mode !== 'search' || !filtered;
     const briefs = query ? loadBriefs() : {};
     const scoped = this.sessions.filter(s => matchesSessionScope(s.id === current && this.live
       ? { working: this.live.running, pending_interactions: this.live.pending.length } : s, this.scope));
@@ -268,11 +268,11 @@ export class SessionSidebar {
     const focused = document.activeElement;
     const focusId = !toggledOlder && list.contains(focused) && focused.dataset.id ? Number(focused.dataset.id) : null;
     const onMore = this.more && focused === this.more;
-    list.hidden = query || this.scope !== 'all' ? this.foldSearch : !project.hidden && this.collapsed;
+    list.hidden = filtered ? this.foldSearch : !project.hidden && this.collapsed;
     project.title = workspace?.path || name;
     project.setAttribute('aria-expanded', String(!list.hidden));
-    project.replaceChildren(el('span', '', name));
-    if (query || this.scope !== 'all') project.append(el('span', 'meta', String(matching.length)));
+    project.replaceChildren(this.projects?.currentLabel?.() ?? el('span', '', name));
+    if (filtered) project.append(el('span', 'meta', String(matching.length)));
     this.rows.clear();
     const nodes = [];
     let hidden = 0, firstOlder, previousDay;
@@ -289,8 +289,8 @@ export class SessionSidebar {
         if (!this.older) continue;
         firstOlder ??= s.id;
       }
-      if (!query && this.scope === 'all' && day) {
-        if (day !== previousDay) nodes.push(el('li', 'side-label', day));
+      if (!filtered && day && day !== previousDay) {
+        nodes.push(el('li', 'side-label', day));
         previousDay = day;
       }
       const meta = sessionMeta(s, active ? this.live : null, this.now);
@@ -304,7 +304,7 @@ export class SessionSidebar {
       if (status) button.title += ' · ' + status;
       const field = el('span', `meta-field ${meta.tone}`, showStatus ? status : '');
       if (draft) field.append(el('span', 'draft', 'Draft'));
-      button.append(el('span', `dot ${meta.dot}`), el('span', 'title', title), field);
+      button.append(el('span', `dot ${meta.dot}`), el('span', 'title', this.mode === 'search' ? '#' + s.id + ' · ' + title : title), field);
       button.addEventListener('click', () => this.open(s.id));
       this.rows.set(s.id, button);
       const li = el('li');

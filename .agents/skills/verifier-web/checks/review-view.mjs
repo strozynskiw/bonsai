@@ -62,7 +62,11 @@ class Element extends EventTarget {
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
 }
 globalThis.HTMLTextAreaElement = class extends Element {
-  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  setSelectionRange(start, end, direction) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction;
+  }
   input(value) { this.value = value; this.dispatchEvent(new Event('input')); }
   press(key, flags = {}) {
     this.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key, ...flags }));
@@ -116,6 +120,10 @@ const line = code => {
 };
 open(1);
 line('one').input('Why?');
+assert.ok(find('1 comment · 1 unsaved'));
+assert.ok(root.all().some(n => n['aria-description'] === 'a, 1 open comment'));
+document.activeElement.setSelectionRange(1, 3, 'backward');
+document.activeElement.dispatchEvent(new Event('blur'));
 find('Fix').dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowLeft' }));
 assert.equal(document.activeElement, find('Ask'));
 assert.equal(find('Ask').tabIndex, 0);
@@ -137,6 +145,11 @@ const commentRow = title => root.all().find(node => node.classList.contains('com
   node.all().some(n => n.textContent === title));
 commentRow('Why?').click();
 assert.equal(document.activeElement.value, 'Why?');
+const caret = () => {
+  const { selectionStart, selectionEnd, selectionDirection } = document.activeElement;
+  return [selectionStart, selectionEnd, selectionDirection];
+};
+assert.deepEqual(caret(), [1, 3, 'backward'], 'a selection stays with its draft across intent and file changes');
 assert.equal(find('Ask')['aria-checked'], 'true');
 document.activeElement.press('Enter', { ctrlKey: true, isComposing: true });
 assert.equal(view.openComments().length, 0);
@@ -157,8 +170,12 @@ questionDialog.close();
 click('Edit');
 assert.equal(view.openComments().length, 0, 'exclude originals while editing');
 document.activeElement.input('discard');
+assert.ok(find('2 comments · 1 note · 1 unsaved'), 'editing replaces the saved entry in the count');
+document.activeElement.setSelectionRange(2, 2, 'none');
 document.activeElement.press('Escape');
 assert.ok(commentRow('discard'), 'Escape leaves unfinished text available');
+commentRow('discard').click();
+assert.deepEqual(caret(), [2, 2, 'none'], 'Escape preserves the caret before rebuilding the row');
 click('Cancel');
 assert.equal(view.openComments()[0].text, 'Why?');
 click('Edit');
@@ -244,7 +261,7 @@ const views = createSessionViews({
   schedule: () => views.render(state.session, null, false),
   chat: { rewindBlocked: () => false, ensureLive: () => new Promise(resolve => { resume = resolve; }),
     revealItem: node => { restoredPosition = node; },
-    focusConsole: () => { state.reviewing = false; } },
+    focusConsole: action => { state.reviewing = false; globalThis.requestAnimationFrame?.(action); } },
 });
 views.openReview('a');
 line('one').input('Follow up');
@@ -400,6 +417,20 @@ views.closeReview();
 delete globalThis.requestAnimationFrame;
 assert.equal(document.activeElement, origin);
 assert.equal(restoredPosition, origin, 'Back reveals the original control after a reflow');
+let returns = 0, afterFrame;
+globalThis.requestAnimationFrame = callback => { afterFrame = callback; };
+views.openReview('a', origin, () => returns++);
+views.closeReview();
+assert.equal(returns, 0, 'wait for chat to render before opening the panel');
+afterFrame();
+assert.equal(returns, 1);
+views.openReview('a', origin, () => returns++);
+views.closeReview();
+state.session = { ...session, id: session.id + 1 };
+afterFrame();
+assert.equal(returns, 1, 'a previous session must never reopen its run details');
+state.session = session;
+delete globalThis.requestAnimationFrame;
 views.openReview('a');
 session.items.pop();
 views.render(session, null, false);
@@ -768,7 +799,28 @@ Object.assign(view.diffBody, { clientHeight: 420, scrollTop: 265 });
 click('Files');
 view.diffBody.clientHeight = 0;
 view.diffBody.scrollTop = 0;
+const navigateFiles = (key, flags = {}) => {
+  const button = document.activeElement;
+  const source = button === search() ? button : button.parentElement.parentElement;
+  const event = new Event('keydown', { cancelable: true });
+  Object.defineProperty(event, 'target', { value:button });
+  source.dispatchEvent(Object.assign(event, {key, ...flags}));
+  return document.activeElement;
+};
+typeFilter('calc');
+search().focus();
+assert.equal(navigateFiles('ArrowUp', { isComposing:true }), search());
+assert.equal(navigateFiles('ArrowDown', { shiftKey:true }), search());
+assert.equal(navigateFiles('ArrowDown').dataset.reviewFocus, 'file:src/calc.py');
+assert.equal(navigateFiles('ArrowDown').dataset.reviewFocus, 'file:tests/calc.py');
+assert.equal(view.path, 'src/calc.py', 'focus alone never opens another file');
+navigateFiles('ArrowUp');
+assert.equal(navigateFiles('ArrowUp'), search());
+typeFilter('tests');
+assert.equal(navigateFiles('ArrowUp').dataset.reviewFocus, 'file:tests/calc.py');
+assert.equal(navigateFiles('ArrowUp'), search(), 'filtered files are skipped');
 typeFilter('not found');
+assert.equal(navigateFiles('ArrowDown'), search());
 assert.equal(find('No matching files.').hidden, false);
 pressFilter('Enter');
 assert.equal(root.dataset.pane, 'files');
@@ -811,7 +863,7 @@ items[0].diff.additional_files[0] = file('tests/calc.py', 'new test');
 render();
 assert.equal(view.diffBody.scrollTop, 0, 'a revised diff starts at the top');
 assert.equal(find('Viewed')['aria-pressed'], 'false', 'same counts, different content');
-assert.ok(byLabel('src/calc.py, viewed'), 'a sibling edit leaves this file alone');
+assert.ok(byLabel('src/calc.py, 1 open comment, viewed'), 'a sibling edit preserves the draft and viewed state');
 scrollDiff(94);
 open(15);
 assert.ok(find('0 of 2 viewed'));

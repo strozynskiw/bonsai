@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use crate::tui::app::{ExecutionGroup, ToolActivity, ToolStatus};
 
 use super::{
-    CommandWorkflow, bash_command_from_args, classify_command_workflow, compact_text,
-    meaningful_duration, primary_arg_value, tool_activity_display_name,
+    CommandWorkflow, bash_command_from_args, classify_command_workflow, meaningful_duration,
+    primary_arg_value, tool_activity_display_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +71,12 @@ impl ExecutionGroupSemantics {
             parts.push(file_summary("edited", &self.edited_files));
         }
         if !self.command_labels.is_empty() {
-            parts.push(command_summary(&self.command_labels));
+            let commands = command_summary(&self.command_labels);
+            parts.push(if hidden_tools == self.total {
+                commands
+            } else {
+                format!("cmds: {commands}")
+            });
         }
         if self.added_lines > 0 || self.removed_lines > 0 {
             parts.push(format!("+{} -{}", self.added_lines, self.removed_lines));
@@ -116,7 +121,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         all_questions &= activity.name == "question";
 
         if succeeded_call
-            && activity.name == "read"
+            && activity.file_read().is_some()
             && let Some(path) = path_arg(&activity.arguments)
         {
             read_files.insert(path);
@@ -198,7 +203,9 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
         has_command: activity.name == "bash",
         has_edit: matches!(activity.name.as_str(), "edit" | "write") || activity.diff.is_some(),
         has_verify: matches!(activity.name.as_str(), "diagnostics"),
-        is_summary: is_summary_tool(&activity.name),
+        is_summary: activity.is_task_update()
+            || activity.name == "set_session_title"
+            || activity.name.starts_with("plan_"),
     };
 
     if activity.name == "bash"
@@ -224,12 +231,6 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
     }
 
     class
-}
-
-fn is_summary_tool(name: &str) -> bool {
-    matches!(name, "todowrite" | "todo_write")
-        || name == "set_session_title"
-        || name.starts_with("plan_")
 }
 
 fn path_arg(arguments: &str) -> Option<String> {
@@ -326,14 +327,19 @@ fn file_summary(verb: &str, files: &BTreeSet<String>) -> String {
     if files.len() == 1
         && let Some(path) = files.iter().next()
     {
-        return format!("{verb} {}", compact_text(&project_relative(path), 48));
+        let path = project_relative(path);
+        let path = crate::redact::redact(&path).replace(char::is_control, " ");
+        return format!(
+            "{verb} {}",
+            crate::tui::widgets::text::path_heading(&path, 48)
+        );
     }
     format!("{verb} {}", plural_count(files.len(), "file", "files"))
 }
 
 fn command_summary(labels: &[String]) -> String {
     let shown = labels.iter().take(2).cloned().collect::<Vec<_>>();
-    let mut summary = format!("cmds: {}", shown.join(", "));
+    let mut summary = shown.join(", ");
     let hidden = labels.len().saturating_sub(shown.len());
     if hidden > 0 {
         summary.push_str(&format!(" +{hidden}"));

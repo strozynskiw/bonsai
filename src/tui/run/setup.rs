@@ -621,22 +621,26 @@ impl OutputSink for TuiSink {
 }
 
 pub(in crate::tui::run) fn git_branch(project_root: &std::path::Path) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(project_root)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
-        .ok()?;
+    // A symbolic ref exists even before the first commit. A detached
+    // checkout still has an identity worth showing in the header.
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(project_root)
+            .args(args)
+            .output()
+            .ok()
+    };
+    let mut output = git(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    if output.status.code() == Some(1) {
+        output = git(&["rev-parse", "--short", "HEAD"])?;
+    }
     if !output.status.success() {
         return None;
     }
-    let branch = String::from_utf8(output.stdout).ok()?;
-    let branch = branch.trim();
-    if branch.is_empty() || branch == "HEAD" {
-        None
-    } else {
-        Some(branch.to_string())
-    }
+    let label = String::from_utf8(output.stdout).ok()?;
+    let label = label.trim();
+    (!label.is_empty()).then(|| label.to_owned())
 }
 
 #[cfg(test)]

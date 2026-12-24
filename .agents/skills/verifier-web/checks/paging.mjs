@@ -25,7 +25,13 @@ const { ConversationUpdates } = await import(`${dir}/chat.js`);
   }}], 0));
   assert.equal(updates.observe(session.items, [], false), 0, 'revealing a log is not a new message');
   assert.notEqual(completion.version, before);
-  assert.equal(reportVerification(report, session.items).checks[0].target,session.items[1].key);
+  assert.equal(reportVerification(report, session.items).checks[0].target, session.items[1].key);
+  for (const owner of [report.verification, report.verification.checks[0]]) {
+    owner.shared_job_key = 'another-run';
+    assert.equal(reportVerification(report, session.items).checks[0].target, null,
+      'a shared check cannot claim local output with the same call ID and command');
+    delete owner.shared_job_key;
+  }
 }
 
 // A long session arrives as its newest entries, with where they start.
@@ -83,16 +89,19 @@ const page = (offset, length = 100) => ({
 conversation.clientHeight = 480;
 resized();
 assert.equal(conversation.scrollTop, conversation.scrollHeight);
-scroll(1520);
-conversation.scrollHeight += 180;
-trackReadingPosition();
-assert.equal(state.followTail, false);
-conversation.clientHeight -= 42; // space for Jump to latest
-resized();
-assert.equal(conversation.scrollTop, 1520, 'keep reading at the same line');
-conversation.scrollHeight -= 180;
-trackReadingPosition();
-assert.equal(state.followTail, true, 'collapsing back to the end resumes following');
+for (const [growth, button] of [[44, 52], [180, 44]]) {
+  scroll(1520);
+  conversation.scrollHeight += growth;
+  trackReadingPosition(null, 1);
+  assert.equal(state.followTail, false);
+  conversation.clientHeight -= button;
+  resized();
+  assert.equal(conversation.scrollTop, 1520, 'keep reading at the same line');
+  conversation.scrollHeight -= growth;
+  trackReadingPosition(null, 56);
+  assert.equal(state.followTail, true, 'collapsing back to the end resumes following');
+  conversation.clientHeight += button;
+}
 conversation.clientHeight = 600;
 
 // Only scrolling up near the top starts a request. Double clicks and

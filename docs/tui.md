@@ -21,8 +21,10 @@ moves the status to the header and pauses input until the composer fits.
 - **Chat** uses the full width for the transcript.
 - **Agent** can show a sidebar starting at 104 columns. After the welcome
   screen, the transcript expands when there is no work to show. The sidebar
-  brings together tasks, recorded file changes, recent command failures,
-  active background jobs and queued messages. A check summary comes from
+  brings together tasks, recorded file changes,
+  active background jobs and queued messages. The original tree uses
+  spare rows below short checklists and disappears when space is tight
+  or screen-reader mode is on. A check summary comes from
   the last verification report and disappears when the transcript changes.
 - **Plan** shows the canvas beside chat. Below 96 columns the two share a
   single pane. Press `Tab` to cycle from the composer to chat, the canvas
@@ -54,6 +56,106 @@ new persona — and its [per-mode model](models.md#per-mode-models) — applies
 when the run finishes or is interrupted, and the next message you send runs
 under it.
 
+## Classic Bonsai and Code first
+
+Classic Bonsai is the default conversation layout. The branch takes priority
+on narrow screens. Wider headers include token counts beside the context
+meter. The original growing tree appears on the empty welcome screen and
+gives its space to tasks and activity when work starts. Successful edits
+show up to two changed lines in the transcript.
+
+- `F9` or `/work` opens tasks, recorded files, verification checks, results,
+  background jobs and queued messages. `Tab` and `Shift+Tab` move between
+  populated sections. Select a row with the arrow keys and press Enter to
+  inspect it. Click a sidebar file to review its patch. Failed commands stay in Work under Results.
+  `f` filters recorded edits by path, newest first within each file. Work
+  counts each path once and totals its recorded changes across operations.
+- In Work, press `g` for a separate, read-only Git snapshot. Press `g` again
+  to refresh. The two status columns show staged and unstaged changes.
+  `??` marks untracked files. This is Git's view of the project, excluding
+  submodules. It cannot establish authorship. A file can have several
+  recorded edits and no net change in Git.
+- Work opens on the active task or the first pending task. The sidebar
+  keeps that task in view as you resize. Scroll manually to read another
+  task. When the current task scrolls out of view, click its number on the
+  bottom border or press Enter with the sidebar focused and no link selected.
+  The same control returns to the live phase while browsing a different phase.
+  A new checklist or phase also resumes following.
+- Tab to the sidebar and press ↓ after the last task to select its links.
+  For a long checklist, press End then ↓. Use ↑ and ↓ to choose a file,
+  check, or shortcut and Enter to open it. Esc returns from a patch to
+  the selected link. Press Esc again to return to the composer.
+- Click `F8 · Draft next step` or press F8 to prepare a message. If a draft
+  is already open, Bonsai previews the suggestion separately. In Work,
+  select any active or pending task and press F8 or click the F8 hint to
+  draft that task instead. Esc returns from the preview to your selection.
+  Drafts stay in the composer until you send them.
+- A check shows its recorded outcome, attempts and input comparison at
+  delivery. Wide screens preview the recorded command output. `o` opens it
+  at full width when the invocation and command match uniquely. A shell exit
+  status alone cannot establish what was verified. For checks with a recorded
+  input fingerprint, `b` compares those inputs with the current workspace
+  and timestamps the result. It never reruns a check.
+- `F7` or `/find` searches retained messages, tool output and patches in
+  this session. Type a case-insensitive filter. Find underlines the first
+  match on each line and shows up to 500 results.
+  Press Enter to read the match, then `n` for the next result or `N` for
+  the previous one. Both wrap around. `Esc` returns to the selected result.
+- `/changes` reopens **Code first** at the last inspected line in this
+  session, or the latest recorded edit on the first visit. Switching files
+  preserves each position during the visit. With no patch it opens Work.
+  Click `/changes · Code first` in the sidebar or press `d` on a selected
+  transcript edit to open a patch. Use `[` and `]` to move between hunks,
+  `←` and `→` to pan, and `c` to copy the selected source line.
+- At 104 columns or more, `v` switches between unified and split views.
+  In split view, `↑`, `↓`, `Page Up` and `Page Down` follow the aligned rows.
+  Use `Tab` or `Shift+Tab` to switch between Before and After. Narrowing
+  the terminal keeps the selected source line in the unified patch.
+- Select a diff line and press `Enter` or `a` to ask a question. Press `r`
+  to request a fix. You can also click **Ask** or **Fix** in the footer.
+  Type your comment and use `Tab` to switch intent without losing the text.
+  `Esc` keeps a nonempty comment in memory on its original diff line, marked
+  with `*`. In a patch, `d` jumps to the next unfinished comment and `D` to
+  the previous one, wrapping across files and revisions. The `f` picker marks
+  those edits **Draft**. Press `Enter` on the marked line to resume typing
+  at the same caret.
+  `Ctrl+U` clears the comment. Press `Esc` after clearing to discard it.
+  `Enter` in the comment prepares a chat draft with the file, line and nearby diff.
+  Review it and press `Enter` in chat to send it under your current permissions.
+  Ask requests an explanation without edits. If the composer already has a
+  draft, `Ctrl+Y` copies the review instead of replacing that draft.
+- `w` opens **Why this change?**. If available, `s` opens the earlier request.
+  With a retained hunk, `q` previews a question with up to 12 lines around
+  the selected line. Copy it with `c` or press `i` to insert it into an empty,
+  visible, idle composer.
+  Sending the draft is a separate action and may incur model charges.
+
+In Find and the recorded file picker, `←` and `→` move the filter cursor.
+Hold `Ctrl` to move by word. `Ctrl+A` and `Ctrl+E` jump to either end of
+the filter. `Backspace` and `Delete` remove text on either side of the cursor,
+`Ctrl+W` removes the previous word, and `Ctrl+U` clears the filter.
+Pasting inserts the first line at the cursor. `↑`, `↓`, `Home` and `End`
+still move through results.
+
+`Esc` goes back one level. Work and Find take snapshots so fresh output
+cannot move the line you are reading. Press `F5` in either list to refresh.
+Find keeps the query and cursor. Work keeps the selected record when it is still
+available. Jobs open at the end of their captured output. Use `Home` for
+details and `End` for the last line. `F5` is local to these lists and does
+not retry a request, run Git or repeat an input comparison.
+
+Browsing recorded work is local. Only explicit Git inspection and input
+comparisons read the workspace. Both require a trusted project and skip
+repositories with external clean or process filters.
+Input comparison also skips configured filesystem monitors. Neither action
+sends a model request. `/review` still starts the separate agent review workflow.
+
+Start Bonsai with `BONSAI_CHANGE_NOTES=1` to let the model include a short,
+public `change_note` with `edit` and `write` calls. The optional note belongs
+to the whole operation and is stored with its arguments. It provides no
+verification of the current code. An edit without a note shows “No saved
+explanation”.
+
 ## Transcript
 
 Use `/goal <objective>` for work with a persistent objective. `/goal status`
@@ -74,21 +176,60 @@ reports, errors, and blue peer-message cards.
 
 - **Tool cards** show a status glyph (`?` awaiting permission, spinner,
   `✓`/`✗`), per-tool argument previews, live durations, and workflow
-  classification (format/lint/test/build/check/git). File edits
-  (`edit`/`write`/`apply_patch`) show the target path, or `first · N files`
-  for multi-file patches, instead of the raw patch; long commands are cut to
-  the free width so duration and result stay on one line. A failed command
+  classification (format/lint/test/build/check/git). Consecutive successful edits to
+  one file share a heading with the project-relative path and cumulative
+  line counts. Each preview shows a removed and added line when available.
+  Click a preview for that call or use `/changes` to review the patch.
+  Long commands are cut to the free width so duration and result stay on one line. A failed command
   can show an exit code, a timeout or an interruption. Only an explicit
   refusal tied to that call gets a denied label. A refused edit adds no
   changed file or line count.
-- **Execution groups** fold a multi-tool turn into one card with a summary
-  row (`done/failed/running`, `+N more tools`); Enter expands, arrow keys
-  select a tool inside, Enter opens its detail, `d` opens its diff.
-- **Detail views** — Enter on any focused block opens the full scrollable
-  text (complete reasoning, full tool output, diff preview). A tool's detail
-  modal leads with a one-line status header and, for edits, the changes
-  (file count and +/− totals) before anything else; authorization shows as
-  one verdict line rather than the raw audit record.
+- **Live Bash output** shows up to five recent lines under the command.
+  Click the command or its output to follow the retained stream in Results.
+  Scroll up or press Home to pause following. End resumes it. A successful
+  call collapses to a row. A failed call keeps recent diagnostics visible.
+  This view is read-only and the composer keeps your draft.
+- **Execution groups** fold successful read-only inspections. Enter expands
+  a group, arrow keys select a call, and Enter opens its details. Edits,
+  running calls and failures stay visible in Classic Bonsai.
+  Grep and Glob show the search pattern and directory. Grep includes
+  file filters such as `!**/tests/**`. Find (`F7`) searches these fields
+  even when the query returned no matches. The Results tab groups matches
+  by file and marks external data as untrusted. Raw keeps the full warning.
+  Work and Find identify failed Edit and Write requests by filename.
+  These requests stay out of the changed files list.
+  File reads show the requested lines (`L7–9`, or `L7+` for an open-ended
+  request) or symbol beside the path. Work (`F9`) keeps that information
+  beside failed reads. Find (`F7`) searches those labels and accepts exact
+  outcomes such as `failed`, `denied`, `interrupted` or `exit 1`.
+  The output can cover a different range. Its original line numbers stay
+  intact, and `Output 2/5` means the second row of the recorded result.
+- **Tool details** open on `1 Results`, including recorded changes for edits.
+  A recorded task update groups active and pending tasks above completed
+  and cancelled ones. Warnings and partial updates stay in their original form.
+  Use `2 Command` for the full shell command or other tool arguments,
+  `3 Access` for permission records and the call ID, and `4 Raw` for the
+  retained text with its original framing. Click a tab, use Left/Right,
+  or cycle with Tab and Shift+Tab. Each tab keeps its reading position
+  until you close the details. Checking Command or Access leaves a paused
+  Results view paused. If the live preview rolls past the text you were
+  reading, Results keeps that preview even after the command finishes.
+  Press End in Results to follow again or jump to the finished output.
+  Truncated commands show the recorded last lines below the saved file path.
+  Press `F7` or `/` to find text within the current tab. The search treats
+  punctuation literally and ignores case. Use `Enter` or `↓` for the next
+  match and `Shift+Enter` or `↑` for the previous one. `Esc` leaves Find
+  at the selected line. Switching tabs closes the search.
+  If a permission prompt or question interrupts you, answering it returns
+  to the same tool tab and search. Live output keeps following unless you
+  paused it.
+  Press `d` to open an available diff. In `F9` Work, Enter on a completed
+  Bash call opens the same details. Esc returns to the selected row.
+- **Completion reports** keep the file list and check summary on separate
+  lines. Select a report in Chat and press Enter to inspect each recorded
+  command, its status, exit code if available, and any retries. A passing
+  command can still leave the final files unverified. Use F9 → Checks
+  to inspect the recorded inputs and available output.
 - **Run endings** — a turn that ends normally adds nothing. A run that is
   interrupted, blocked, or fails ends with one plain-language status line
   saying what happened; the technical detail stays in the completion report
@@ -165,10 +306,11 @@ brackets mark the current value. Changes apply immediately.
   levels, and more. `Tab` accepts; `Enter` on a fully-typed command submits
   as typed.
 - **While the agent runs** — `Enter` queues the draft for the next turn. Once a
-  message is queued, `Esc` promotes the newest queued message to a steer, stops
-  only the foreground turn, and continues under a fresh foreground turn;
-  detached subagents keep running. `Esc` never submits the live draft and does
-  not stop a run when no message is queued. `Ctrl+C` cancels the whole run tree.
+  message is queued, `Esc` in the composer or transcript interrupts the
+  foreground turn and sends the queued messages in order. Detached subagents
+  keep running. In the sidebar or plan canvas, `Esc` returns to the composer.
+  `Esc` never submits the live draft and does not stop a run when no message
+  is queued. `Ctrl+C` cancels the whole run tree.
   Withdraw a pending message with `Up` on an empty composer, or cancel a focused
   pending item with `Delete`. Busy-incompatible slash commands open the
   busy-command modal
@@ -192,8 +334,10 @@ Keybindings are fixed (no user keymap file). The essentials:
 | `Ctrl+G` (or `/select`) | copy mode: release mouse capture for native terminal text selection (toggle; a `⊙ select` marker shows while it's on) |
 | `Ctrl+T` | cycle focus pane |
 | `Ctrl+End` | jump transcript to latest |
+| `F7` | find text in the current session |
+| `F9` | inspect session work |
 | `F8` while idle | draft the active or next pending task. With an existing draft or attachment, preview the suggestion separately. Nothing is sent. |
-| `Esc` while running | if a message is queued, steer it by stopping only the foreground turn; never submits the live draft |
+| `Esc` while running | leave the sidebar or plan canvas, clear a selection, or steer queued messages from chat. The draft stays unsent |
 | `Esc` otherwise | progressive: dismiss popup → clear selection → clear draft → close modal |
 
 Full editing/selection/scroll tables are in `/keys` inside the app.
