@@ -728,6 +728,53 @@ fn edit_argument_summary_names_create_and_delete_variants() {
 }
 
 #[test]
+fn task_results_use_the_recorded_update_and_keep_exceptional_receipts() {
+    let args = r#"{"todos":[{"status":"completed","content":"Built"},{"status":"pending","content":"Check"},{"status":"cancelled","content":"Skip"},{"status":"in_progress","content":" Test "}]}"#;
+    let mut activity = ToolActivity::new(
+        "one".into(),
+        "todo_write".into(),
+        args.into(),
+        std::time::Instant::now(),
+    );
+    let receipt = "Todo list updated:\n- [Completed] Built\n- [Pending] Check\n- [Cancelled] Skip\n- [InProgress] Test";
+    activity.status = ToolStatus::Succeeded;
+    activity.result = Some(receipt.into());
+    let render = |tool: &ToolActivity| {
+        rendered_lines_text(&tool_detail_lines(
+            tool,
+            None,
+            42,
+            std::path::Path::new("."),
+        ))
+    };
+    let view = render(&activity);
+    let groups = [
+        "Active · 1",
+        "Pending · 1",
+        "Completed · 1",
+        "Cancelled · 1",
+    ];
+    let positions = groups.map(|heading| view.find(heading).unwrap());
+    assert!(positions.is_sorted());
+    for name in ["Built", "Check", "Skip", "Test"] {
+        assert_eq!(view.matches(name).count(), 1);
+    }
+    for raw in [
+        format!("{receipt}\n\nNote: dropped 1 unfinished item"),
+        receipt.replace("Built", "Different"),
+        "Todo list unchanged".into(),
+    ] {
+        activity.result = Some(raw.clone());
+        let view = render(&activity);
+        assert!(view.contains(raw.lines().last().unwrap()), "{view}");
+        assert!(!view.contains("Active · 1"));
+    }
+    activity.result = Some(receipt.into());
+    activity.status = ToolStatus::Failed;
+    assert!(render(&activity).contains("Todo list updated"));
+}
+
+#[test]
 fn tool_detail_caps_rendered_diff_rows() {
     let now = std::time::Instant::now();
     let new = (1..=200)

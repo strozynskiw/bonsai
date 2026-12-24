@@ -298,10 +298,12 @@ fn execution_group_summary_style() -> (Color, Color) {
 /// Short in-place preview. Retain the original ordering and show how to open
 /// the recorded patch if there are additional files or lines.
 pub(crate) fn compact_call(activity: &ToolActivity) -> bool {
-    matches!(
-        activity.name.as_str(),
-        "bash" | "read" | "grep" | "glob" | "git"
-    ) && activity.diff.is_none()
+    (activity.is_task_update()
+        || matches!(
+            activity.name.as_str(),
+            "bash" | "read" | "grep" | "glob" | "git"
+        ))
+        && activity.diff.is_none()
 }
 
 pub(super) fn render_tool_activity(
@@ -914,6 +916,9 @@ impl CommandWorkflow {
 }
 
 pub(super) fn tool_activity_display_name(activity: &ToolActivity) -> String {
+    if activity.is_task_update() {
+        return "Tasks".to_string();
+    }
     if activity.name == "bash"
         && let Some(command) = bash_command_from_args(&activity.arguments)
         && let Some(workflow) = classify_command_workflow(&command)
@@ -1263,28 +1268,23 @@ pub(super) fn primary_arg_spans(key: &str, value: &serde_json::Value) -> Vec<Spa
 /// in progress. Falls back to a count for malformed arrays.
 pub(super) fn todo_summary_text(value: &serde_json::Value) -> String {
     let Some(items) = value.as_array() else {
-        return "updating todos".to_string();
+        return "updating".to_string();
     };
+    if let Some(content) = items.iter().find_map(|item| {
+        let content = item.get("content")?.as_str()?.trim();
+        (item.get("status")? == "in_progress" && !content.is_empty()).then_some(content)
+    }) {
+        return content.to_string();
+    }
+    let done = items
+        .iter()
+        .filter(|item| item["status"] == "completed")
+        .count();
     if items.is_empty() {
-        return "updating todos".to_string();
+        "empty list".to_string()
+    } else {
+        format!("{done}/{} complete", items.len())
     }
-    let in_progress = items.iter().find_map(|item| {
-        let obj = item.as_object()?;
-        let status = obj.get("status")?.as_str()?;
-        if status == "in_progress" {
-            obj.get("content")?.as_str().map(|s| s.to_string())
-        } else {
-            None
-        }
-    });
-    if let Some(content) = in_progress {
-        return content;
-    }
-    format!(
-        "{} todo{}",
-        items.len(),
-        if items.len() == 1 { "" } else { "s" }
-    )
 }
 
 pub(super) fn json_value_text(value: &serde_json::Value) -> String {

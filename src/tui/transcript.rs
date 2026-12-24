@@ -361,6 +361,10 @@ pub struct ToolActivity {
 }
 
 impl ToolActivity {
+    pub(crate) fn is_task_update(&self) -> bool {
+        matches!(self.name.as_str(), "todowrite" | "todo_write")
+    }
+
     /// A preview is not evidence that a write succeeded. Legacy sessions
     /// without a structured result retain their terminal activity status.
     pub(crate) fn accepted_edit(&self) -> bool {

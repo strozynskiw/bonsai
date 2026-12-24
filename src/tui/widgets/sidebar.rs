@@ -287,7 +287,7 @@ fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
+pub(super) fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
     let (glyph, color, text_style) = todo_status_style(todo.status);
     let text_width = width.saturating_sub(4).max(1);
     let mut lines = Vec::new();

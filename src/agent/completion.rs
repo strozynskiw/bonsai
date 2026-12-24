@@ -326,6 +326,15 @@ pub enum CompletionGap {
 }
 
 impl CompletionGap {
+    /// Only attribute a stop to tasks when they are the entire final gap.
+    pub(crate) fn open_task_count(gaps: &[Self]) -> Option<usize> {
+        let count = gaps.iter().try_fold(0_usize, |sum, gap| match gap {
+            Self::PendingTodos(n) | Self::InProgressTodos(n) => sum.checked_add(*n),
+            _ => None,
+        })?;
+        (count > 0).then_some(count)
+    }
+
     pub(crate) fn label(&self) -> String {
         match self {
             Self::PendingTodos(count) => format!("{count} todo(s) pending"),
@@ -519,15 +528,10 @@ impl CompletionGuardTrace {
     /// may have open tasks even when a later attempt resolved them.
     pub(crate) fn stopped_on_open_tasks(&self) -> bool {
         self.disposition == CompletionGuardDisposition::Failed
-            && self.attempts.last().is_some_and(|attempt| {
-                !attempt.gaps.is_empty()
-                    && attempt.gaps.iter().all(|gap| {
-                        matches!(
-                            gap,
-                            CompletionGap::PendingTodos(_) | CompletionGap::InProgressTodos(_)
-                        )
-                    })
-            })
+            && self
+                .attempts
+                .last()
+                .is_some_and(|attempt| CompletionGap::open_task_count(&attempt.gaps).is_some())
     }
 
     pub(crate) fn stopped_on_unfinished_goal(&self) -> bool {

@@ -203,7 +203,9 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
         has_command: activity.name == "bash",
         has_edit: matches!(activity.name.as_str(), "edit" | "write") || activity.diff.is_some(),
         has_verify: matches!(activity.name.as_str(), "diagnostics"),
-        is_summary: is_summary_tool(&activity.name),
+        is_summary: activity.is_task_update()
+            || activity.name == "set_session_title"
+            || activity.name.starts_with("plan_"),
     };
 
     if activity.name == "bash"
@@ -229,12 +231,6 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
     }
 
     class
-}
-
-fn is_summary_tool(name: &str) -> bool {
-    matches!(name, "todowrite" | "todo_write")
-        || name == "set_session_title"
-        || name.starts_with("plan_")
 }
 
 fn path_arg(arguments: &str) -> Option<String> {

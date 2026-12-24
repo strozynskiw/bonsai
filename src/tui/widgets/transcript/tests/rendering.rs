@@ -265,7 +265,7 @@ fn tool_card_summarizes_todowrite_in_progress_item() {
         .map(|s| s.content.as_ref())
         .collect();
     assert!(
-        text.contains("Inspect uncommitted changes"),
+        text.contains("Tasks Inspect uncommitted changes"),
         "in_progress item content should appear, got: {text}"
     );
     assert!(!text.contains('{'), "raw JSON must not leak: {text}");
@@ -294,7 +294,7 @@ fn tool_card_summarizes_todowrite_count_when_no_in_progress() {
         .map(|s| s.content.as_ref())
         .collect();
     assert!(
-        text.contains("2 todos"),
+        text.contains("Tasks 2/2 complete"),
         "expected count summary, got: {text}"
     );
     assert!(!text.contains('{'), "raw JSON must not leak: {text}");

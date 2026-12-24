@@ -934,6 +934,11 @@ impl AgentRunOutcome {
                     }
                 }
                 crate::agent::CompletionFailureOutcome::Failed => {
+                    if let Some(count) = crate::agent::CompletionGap::open_task_count(&failure.gaps)
+                    {
+                        let noun = if count == 1 { "task" } else { "tasks" };
+                        return Some(format!("Stopped with {count} open {noun} · F9 Work"));
+                    }
                     match failure.gaps.iter().find_map(|gap| match gap {
                         crate::agent::CompletionGap::ImplementationStall(turns) => Some(*turns),
                         _ => None,
@@ -2036,7 +2041,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_guard_without_a_stall_gap_prints_the_generic_unfinished_line() {
+    fn unfinished_status_counts_open_tasks_and_keeps_other_failures_distinct() {
         assert_eq!(
             incomplete(
                 CompletionFailureOutcome::Failed,
@@ -2044,7 +2049,19 @@ mod tests {
             )
             .status_line()
             .as_deref(),
-            Some("Agent stopped with work still unfinished: 1 todo(s) pending.")
+            Some("Stopped with 1 open task · F9 Work")
+        );
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Failed,
+                vec![
+                    CompletionGap::PendingTodos(2),
+                    CompletionGap::InProgressTodos(1)
+                ],
+            )
+            .status_line()
+            .as_deref(),
+            Some("Stopped with 3 open tasks · F9 Work")
         );
         // An empty gap list must not degrade into an empty line.
         assert_eq!(

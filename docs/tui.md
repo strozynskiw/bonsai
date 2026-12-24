@@ -178,6 +178,8 @@ reports, errors, and blue peer-message cards.
   a group, arrow keys select a call, and Enter opens its details. Edits,
   running calls and failures stay visible in Classic Bonsai.
 - **Tool details** open on `1 Results`, including recorded changes for edits.
+  A recorded task update groups active and pending tasks above completed
+  and cancelled ones. Warnings and partial updates stay in their original form.
   Use `2 Command` for the full shell command or other tool arguments,
   `3 Access` for permission records and the call ID, and `4 Raw` for the
   retained text with its original framing. Tab and Shift+Tab cycle views.

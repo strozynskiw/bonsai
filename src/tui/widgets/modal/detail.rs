@@ -15,7 +15,7 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
         return;
     };
 
-    let title = format!("Tool: {}", activity.name);
+    let title = tool_title(activity);
     let body_width = area.width.saturating_sub(6) as usize;
     let (header, body_lines) = tool_page(app, activity, body_width);
     let footer_lines = vec![tool_detail_footer(activity)];
@@ -322,7 +322,7 @@ pub(super) fn block_detail_title(item: &TranscriptItem) -> String {
         },
         TranscriptItem::AssistantMessage { .. } => "Assistant Message".to_string(),
         TranscriptItem::ReasoningSummary { .. } => "Thinking".to_string(),
-        TranscriptItem::ToolActivity(activity) => format!("Tool: {}", activity.name),
+        TranscriptItem::ToolActivity(activity) => tool_title(activity),
         TranscriptItem::ExecutionGroup { .. } => "Execution Group".to_string(),
         TranscriptItem::CommandOutput { kind, .. } => match kind {
             crate::tui::event::CommandOutputKind::Status => "Status".to_string(),
@@ -429,6 +429,14 @@ fn single_file_diff_lines(diff: &FileDiff) -> Vec<Line<'static>> {
     lines.push(Line::from(""));
     lines.extend(transcript::diff_lines(diff, DIFF_PREVIEW_MAX_ROWS));
     lines
+}
+
+fn tool_title(activity: &ToolActivity) -> String {
+    if activity.is_task_update() {
+        format!("Tasks · {}", activity.name)
+    } else {
+        format!("Tool: {}", activity.name)
+    }
 }
 
 fn tool_page(
@@ -617,6 +625,22 @@ pub(super) fn tool_detail_lines(
             theme::muted(),
         )];
     }
+    if activity.is_task_update()
+        && activity.status == ToolStatus::Succeeded
+        && activity.diff.is_none()
+        && activity
+            .tool_result
+            .as_ref()
+            .is_none_or(|r| r.status.is_success() && r.denied_request_id.is_none())
+        && let Some(tasks) = task_results(
+            &activity.arguments,
+            result_body.as_deref().unwrap_or_default(),
+            body_width,
+        )
+    {
+        lines.extend(tasks);
+        return lines;
+    }
     // The post-edit excerpt restates the diff above for the model's benefit;
     // the reader already has the diff.
     let result_body = result_body.map(|body| match activity.diff {
@@ -656,6 +680,46 @@ pub(super) fn tool_detail_lines(
         body_width,
     ));
     lines
+}
+
+/// Only reorganize a complete, matching receipt. Partial results, unchanged
+/// lists and warnings about dropped tasks must remain visible as recorded.
+fn task_results(arguments: &str, body: &str, width: usize) -> Option<Vec<Line<'static>>> {
+    use crate::todo::{TodoItem, TodoStatus};
+    #[derive(serde::Deserialize)]
+    struct Update {
+        todos: Vec<TodoItem>,
+    }
+    let mut tasks = serde_json::from_str::<Update>(arguments).ok()?.todos;
+    let mut receipt = "Todo list updated:".to_string();
+    for task in &mut tasks {
+        task.content = command::clean(task.content.trim());
+        receipt.push_str(&format!("\n- [{:?}] {}", task.status, task.content));
+    }
+    if tasks.is_empty() || receipt != body {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for (status, title) in [
+        (TodoStatus::InProgress, "Active"),
+        (TodoStatus::Pending, "Pending"),
+        (TodoStatus::Completed, "Completed"),
+        (TodoStatus::Cancelled, "Cancelled"),
+    ] {
+        let group = tasks.iter().filter(|task| task.status == status);
+        let count = group.clone().count();
+        if count == 0 {
+            continue;
+        }
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.push(section_header(&format!("{title} · {count}")));
+        for task in group {
+            lines.extend(crate::tui::widgets::sidebar::todo_item(task, width));
+        }
+    }
+    Some(lines)
 }
 
 fn append_tool_diff(
