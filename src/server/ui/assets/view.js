@@ -1153,7 +1153,8 @@ export function reportVerification(report, items = []) {
   return { ...summary, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
     checks: checks.map(check => {
       const { name, command, status, exit_code, attempt_count, tool_call_id } = check;
-      const item = tools.get(tool_call_id);
+      // Shared jobs may have run in a different process with the same call ID.
+      const item = !report.verification.shared_job_key && !check.shared_job_key && tools.get(tool_call_id);
       const terminal = item?.content?.type === 'command' && commandDetails(item);
       const target = terminal && terminal.command === command && terminal.output &&
         item.content.exit_code === exit_code ? item.key : null;

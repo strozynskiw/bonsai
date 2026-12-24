@@ -25,7 +25,13 @@ const { ConversationUpdates } = await import(`${dir}/chat.js`);
   }}], 0));
   assert.equal(updates.observe(session.items, [], false), 0, 'revealing a log is not a new message');
   assert.notEqual(completion.version, before);
-  assert.equal(reportVerification(report, session.items).checks[0].target,session.items[1].key);
+  assert.equal(reportVerification(report, session.items).checks[0].target, session.items[1].key);
+  for (const owner of [report.verification, report.verification.checks[0]]) {
+    owner.shared_job_key = 'another-run';
+    assert.equal(reportVerification(report, session.items).checks[0].target, null,
+      'a shared check cannot claim local output with the same call ID and command');
+    delete owner.shared_job_key;
+  }
 }
 
 // A long session arrives as its newest entries, with where they start.
