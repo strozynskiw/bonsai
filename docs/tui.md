@@ -184,6 +184,9 @@ reports, errors, and blue peer-message cards.
   can show an exit code, a timeout or an interruption. Only an explicit
   refusal tied to that call gets a denied label. A refused edit adds no
   changed file or line count.
+- **Permission prompts and questions** open once typing has paused for a second,
+  so a letter meant for the draft never answers one. The tool card shows `?` in
+  the meantime.
 - **Live Bash output** shows up to five recent lines under the command.
   Click the command or its output to follow the retained stream in Results.
   Scroll up or press Home to pause following. End resumes it. A successful

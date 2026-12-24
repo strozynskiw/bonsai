@@ -141,6 +141,7 @@ e2e/
     42_recovery_and_help.sh # command insertion, explicit retry
     43_accessibility.sh    # labelled screen-reader output at 220×65
     51_first_start.sh      # setup, and a task held until a provider is connected
+    54_prompt_while_typing.sh # letters of a draft never answer a prompt
   mock_streaming_provider.py # deterministic loopback SSE provider
   mock_context_provider.py   # finite context-continuity and oversized-summary scenarios
 ```

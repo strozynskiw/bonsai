@@ -2895,6 +2895,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         repo_map,
         initial_tokenizer,
         ctrl_c_prompt,
+        last_typed: None,
         deferred_ui_event,
         terminal_input,
         terminal_input_health,

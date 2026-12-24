@@ -81,6 +81,8 @@ pub(super) struct TuiLoop {
     pub(super) repo_map: RepoMapInjector,
     pub(super) initial_tokenizer: Option<tokio::task::JoinHandle<()>>,
     pub(super) ctrl_c_prompt: Option<CtrlCExitPrompt>,
+    /// The last edit of a draft that has not been sent since.
+    pub(super) last_typed: Option<Instant>,
     pub(super) deferred_ui_event: Option<UiEvent>,
     pub(super) terminal_input: TerminalInput,
     pub(super) terminal_input_health: TerminalInputHealth,
@@ -440,7 +442,10 @@ impl TuiLoop {
             self.app.modal_ui.hidden_question = None;
             frame.needs_redraw = true;
         }
-        frame.needs_redraw |= apply_interaction_request(&mut self.app, &mut self.interaction_rx);
+        if !is_typing(self.last_typed, Instant::now()) {
+            frame.needs_redraw |=
+                apply_interaction_request(&mut self.app, &mut self.interaction_rx);
+        }
         frame.needs_redraw |= super::goal::maybe_start_goal(
             &mut self.app,
             &mut self.tasks,
@@ -901,6 +906,13 @@ impl TuiLoop {
         if clears_ctrl_c_prompt(&intent) {
             clear_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt);
         }
+        if requires_composer(&intent) {
+            let edits = matches!(
+                intent,
+                KeyIntent::Insert(_) | KeyIntent::Action(AppAction::Input(_))
+            );
+            self.last_typed = edits.then(Instant::now);
+        }
         match intent {
             KeyIntent::Action(action) => {
                 if let Some(flow) = self.on_key_action(action).await? {
@@ -1193,6 +1205,14 @@ impl TuiLoop {
 /// These intents edit or send the draft or cycle the autonomy indicator.
 /// Drop them when the terminal cannot draw the composer and its footer
 /// (see [`crate::tui::layout::composer_visible`]).
+/// How long typing must pause before a prompt may open. A prompt answers to
+/// single letters, so one opening mid-word would read the next as its answer.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
+
+fn is_typing(last_typed: Option<Instant>, now: Instant) -> bool {
+    last_typed.is_some_and(|at| now.saturating_duration_since(at) < TYPING_PAUSE)
+}
+
 fn requires_composer(intent: &KeyIntent) -> bool {
     matches!(
         intent,
@@ -1209,6 +1229,14 @@ fn requires_composer(intent: &KeyIntent) -> bool {
 #[cfg(test)]
 mod hidden_composer_tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_waits_for_typing_to_pause() {
+        let now = Instant::now();
+        assert!(!is_typing(None, now), "nothing typed since the last send");
+        assert!(is_typing(Some(now), now + TYPING_PAUSE / 2));
+        assert!(!is_typing(Some(now), now + TYPING_PAUSE));
+    }
 
     #[test]
     fn composer_edits_are_classified() {
