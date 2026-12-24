@@ -426,9 +426,12 @@ impl AppState {
         use crate::tui::event::{DetailModal, PromptFamily};
         let interrupt = PromptFamily::of_modal(&kind).is_some()
             || matches!(kind, ModalKind::Detail(DetailModal::QuestionPrompt { .. }));
-        let inspect_call = matches!(kind, ModalKind::Detail(DetailModal::ToolDetail { .. }))
-            && matches!(self.modal, Some(ModalKind::Detail(DetailModal::Inspect(_))));
-        if interrupt || inspect_call {
+        let inspect_child =
+            matches!(
+                kind,
+                ModalKind::Detail(DetailModal::ToolDetail { .. } | DetailModal::PlainText { .. })
+            ) && matches!(self.modal, Some(ModalKind::Detail(DetailModal::Inspect(_))));
+        if interrupt || inspect_child {
             if let Some(ModalKind::Detail(DetailModal::Inspect(state))) = self.modal.take() {
                 self.modal_ui.suspended_inspection = Some(state);
             }

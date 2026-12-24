@@ -215,7 +215,7 @@ fn clean(text: &str) -> String {
     value
 }
 
-fn single_line(text: &str) -> String {
+pub(super) fn single_line(text: &str) -> String {
     clean(text).replace(['\n', '\t'], " ")
 }
 

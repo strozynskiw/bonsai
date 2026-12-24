@@ -626,6 +626,81 @@ fn work_starts_at_the_next_task_and_respects_manual_selection_on_refresh() {
     assert_eq!(inspection(&app).page.cursor, 1);
 }
 
+fn selected_task() -> AppState {
+    use crate::todo::{TodoItem, TodoStatus};
+    let mut app = session();
+    app.todo = vec![
+        TodoItem {
+            content: "Check parser".into(),
+            status: TodoStatus::InProgress,
+        },
+        TodoItem {
+            content: "Review tabs".into(),
+            status: TodoStatus::Pending,
+        },
+    ];
+    app.reduce(Action::Open(Start::Work).into());
+    key(&mut app, KeyCode::Down);
+    app
+}
+
+#[test]
+fn work_drafts_the_selected_task_instead_of_the_active_one() {
+    let mut app = selected_task();
+    let view = screen(&app, 120, 26);
+    assert!(view.contains("F8 draft"));
+    assert_eq!(view.matches("Review tabs").count(), 2, "{view}");
+    key(&mut app, KeyCode::F(8));
+    assert!(app.modal.is_none());
+    assert!(app.input().contains("Review tabs"));
+    assert!(!app.input().contains("Check parser"));
+}
+
+#[test]
+fn work_click_previews_the_open_task_and_restores_the_selection() {
+    let mut app = selected_task();
+    app.composer.insert_text("Keep my draft");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 104, 26).contains("F8 preview"));
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 10,
+        row: 24,
+        modifiers: KeyModifiers::NONE,
+    };
+    let action = inspection(&app)
+        .mouse(click, Rect::new(0, 0, 104, 26), &app)
+        .unwrap();
+    app.reduce(action);
+    assert!(
+        matches!(&app.modal, Some(ModalKind::Detail(DetailModal::PlainText { lines, .. })) if lines[0].contains("Review tabs"))
+    );
+    app.dismiss_modal();
+    assert!(matches!(inspection(&app).page.view, View::Read(_)));
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(inspection(&app).page.cursor, 1);
+    assert_eq!(app.input(), "Keep my draft");
+}
+
+#[test]
+fn work_never_drafts_hidden_completed_or_outdated_tasks() {
+    use crate::todo::TodoStatus;
+    let mut app = selected_task();
+    app.scroll.composer_hidden = true;
+    key(&mut app, KeyCode::F(8));
+    app.scroll.composer_hidden = false;
+    app.todo[1].status = TodoStatus::Completed;
+    key(&mut app, KeyCode::F(8));
+    app.todo[1].status = TodoStatus::Pending;
+    app.todo[1].content = "Replacement".into();
+    key(&mut app, KeyCode::F(8));
+    app.todo[1].content = "Review tabs".into();
+    app.activity.work_changed();
+    key(&mut app, KeyCode::F(8));
+    assert!(!screen(&app, 104, 26).contains("F8 draft"));
+    assert!(app.input().is_empty());
+}
+
 #[test]
 fn work_reanchors_edits_by_identity_after_new_tasks_and_files_arrive() {
     let mut app = session();

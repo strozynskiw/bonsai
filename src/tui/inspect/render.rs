@@ -382,6 +382,7 @@ fn title(state: &Inspection, width: usize) -> String {
                     path_suffix(&doc.title, width.saturating_sub(13))
                 ),
                 Kind::Workspace => format!("Git · {}", doc.title),
+                Kind::Task => "Task".to_string(),
                 Kind::Check => format!("Check · {}", doc.title),
                 Kind::Job => format!("Job snapshot · {}", doc.title),
                 Kind::Queue => format!("Queue snapshot · {}", doc.title),
@@ -654,6 +655,21 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
                 Line::from("Esc returns to recorded work."),
             ],
         )
+    } else if state.page.view == View::Work && doc.kind == Kind::Task {
+        let color = match doc.summary.as_str() {
+            "active" => p.todo,
+            "done" => p.success,
+            _ => p.muted,
+        };
+        let mut lines = vec![
+            Line::styled(
+                format!("Task {} · {}", state.page.cursor + 1, doc.summary),
+                theme::label(color),
+            ),
+            Line::default(),
+        ];
+        lines.extend(doc.rows.iter().map(|row| Line::from(row.text.clone())));
+        ("Selected task", lines)
     } else if state.page.view == View::Work
         && matches!(doc.kind, Kind::Result | Kind::Failure)
         && let Some(cmd) = doc.title.strip_prefix("$ ")
@@ -773,6 +789,15 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
         lines.push(Line::styled("w  Read full note", theme::body(p.path)));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+pub(super) fn task_hint(state: &Inspection, app: &AppState) -> Option<&'static str> {
+    state.open_task(app)?;
+    Some(if app.input().is_empty() && app.composer.chips.is_empty() {
+        "F8 draft"
+    } else {
+        "F8 preview"
+    })
 }
 
 fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
@@ -910,7 +935,16 @@ pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspecti
         );
     }
     let hints = Line::styled(
-        format!(" {}", hints(state, area.width, app)),
+        if let Some(label) = task_hint(state, app) {
+            let rest = match state.page.view {
+                View::Work if area.width >= 76 => hints(state, area.width, app),
+                View::Work => "Esc  Tab  Enter  f  g  F5",
+                _ => "Esc back  c copy  ←→ pan",
+            };
+            format!(" {label}  {rest}")
+        } else {
+            format!(" {}", hints(state, area.width, app))
+        },
         theme::body(theme::palette().path),
     );
     f.render_widget(Paragraph::new(hints), row(area.bottom() - 2));

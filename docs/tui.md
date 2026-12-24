@@ -77,7 +77,10 @@ show up to two changed lines in the transcript.
   keeps that task in view as you resize. Scroll manually to read another
   task. A new checklist or phase resumes following.
 - Click `F8 · Draft next step` or press F8 to prepare a message. If a draft
-  is already open, Bonsai previews the suggestion separately.
+  is already open, Bonsai previews the suggestion separately. In Work,
+  select any active or pending task and press F8 or click the F8 hint to
+  draft that task instead. Esc returns from the preview to your selection.
+  Drafts stay in the composer until you send them.
 - A check shows its recorded outcome, attempts and input comparison at
   delivery. Wide screens preview the recorded command output. `o` opens it
   at full width when the invocation and command match uniquely. A shell exit

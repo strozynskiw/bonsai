@@ -61,6 +61,7 @@ pub(crate) enum Action {
     Ask,
     Comment(ReviewIntent),
     InsertDraft,
+    DraftTask,
     Copy,
 }
 
@@ -347,6 +348,33 @@ impl Inspection {
 
     pub(crate) fn same_session(&self, app: &AppState) -> bool {
         self.generation == app.command_generation() && self.session == app.session.id
+    }
+
+    /// Work lists the viewed checklist first, in its original order. Use the
+    /// frozen, sanitized text only if that task still occupies the same row.
+    fn open_task(&self, app: &AppState) -> Option<&str> {
+        use crate::todo::TodoStatus;
+        if !self.same_session(app)
+            || self.revision != app.transcript.revision()
+            || self.work_revision != app.activity.work_revision
+            || app.modal_ui.decision_obscured
+            || app.scroll.composer_hidden
+            || app.task_state.is_busy()
+        {
+            return None;
+        }
+        let index = match self.page.view {
+            View::Work => self.page.cursor,
+            View::Read(_) => self.parents.last().filter(|p| p.view == View::Work)?.cursor,
+            _ => return None,
+        };
+        let doc = self.current().filter(|d| d.kind == Kind::Task)?;
+        let tasks = crate::tui::widgets::sidebar::viewed_todo_items(app);
+        let task = tasks.get(index)?;
+        (matches!(task.status, TodoStatus::InProgress | TodoStatus::Pending)
+            && records::single_line(&task.content) == doc.title
+            && !doc.title.trim().is_empty())
+        .then_some(doc.title.as_str())
     }
 
     fn patch(&self) -> bool {
@@ -771,6 +799,9 @@ impl Inspection {
         let action = match key.code {
             Esc if plain && press => A::Back,
             F(5) if plain && press && self.refreshable() => A::Refresh,
+            F(8) if plain && press && self.current().is_some_and(|doc| doc.kind == Kind::Task) => {
+                A::DraftTask
+            }
             Tab if plain && press && self.patch() => A::SwitchSide,
             BackTab if press && self.patch() => A::SwitchSide,
             Tab if plain && press => A::NextSection(false),
@@ -820,6 +851,14 @@ impl Inspection {
             return None;
         }
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left)
+                if mouse.row == area.bottom() - 2
+                    && render::task_hint(self, app).is_some_and(|label| {
+                        (1..=label.len() as u16).contains(&mouse.column.saturating_sub(area.x))
+                    }) =>
+            {
+                Some(Action::DraftTask.into())
+            }
             MouseEventKind::ScrollUp => Some(Action::Move(-3).into()),
             MouseEventKind::ScrollDown => Some(Action::Move(3).into()),
             MouseEventKind::Down(MouseButton::Left)
@@ -861,6 +900,14 @@ pub(crate) fn handle(app: &mut AppState, action: Action) {
                 ModalKind::Detail(DetailModal::Inspect(Box::new(state))),
                 ModalReturn::Caller,
             );
+        }
+        return;
+    }
+    if matches!(action, Action::DraftTask) {
+        if let Some(ModalKind::Detail(DetailModal::Inspect(state))) = &app.modal
+            && let Some(task) = state.open_task(app).map(str::to_owned)
+        {
+            app.draft_task(&task);
         }
         return;
     }
