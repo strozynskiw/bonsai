@@ -194,7 +194,7 @@ fn bundle(source: &Path) -> Result<String> {
     Ok(body)
 }
 
-// Only skip whitespace between complete rules or declarations. In particular,
+// Trim between rules and declarations and before ordinary values. In particular,
 // keep descendant combinators, calc() operators and custom property values.
 fn compact_stylesheet(source: &str) -> String {
     use cssparser::{ParseError, Parser, Token};
@@ -208,13 +208,22 @@ fn compact_stylesheet(source: &str) -> String {
     ) -> Result<(), ParseError<()>> {
         let mut between = true;
         let mut group = false;
+        let mut property_value = false;
         loop {
             let start = parser.position().byte_index();
             let Ok(token) = parser.next_including_whitespace_and_comments() else {
                 break;
             };
+            let after_colon = std::mem::take(&mut property_value);
             match token {
-                Token::WhiteSpace(_) if between => {}
+                Token::WhiteSpace(_) if between || after_colon => {}
+                // Trim leading whitespace only after an ordinary declaration
+                // name. Custom properties keep their exact token stream.
+                Token::Ident(name) if between && !rules && !name.starts_with("--") => {
+                    between = false;
+                    property_value = parser.try_parse(|p| p.expect_colon()).is_ok();
+                    continue;
+                }
                 Token::Comment(comment)
                     if rules && between && !comment.starts_with(['!', '#', '@']) => {}
                 Token::Comment(_) => continue,

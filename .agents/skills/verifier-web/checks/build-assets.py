@@ -75,7 +75,7 @@ globalThis.fire = () => globalThis.events.push("click");
 assert b"test-only-marker" in linked["peer.js"]
 assert b"test-only-marker" not in linked["app.js"]
 subprocess.run(["node", "--input-type=module"], input=linked["app.js"], check=True, timeout=10)
-# Trim between rules and declarations without changing selectors or values.
+# Trim between rules and before ordinary values. Keep selectors, custom properties and strings intact.
 css = """/*! license */
 /* top level
    explanation */
@@ -83,11 +83,13 @@ css = """/*! license */
 @media screen { .c { color: red } }
 """.replace("\n", "\r\n")
 compiled = build({**base, "style.css": css})[0]["style.css"].decode()
-assert compiled == ('/*! license */.a/**/.b {content: "/* literal */";--theme: /**/ green;}'
-                    '@media screen {.c {color: red }}')
+assert compiled == ('/*! license */.a/**/.b {content:"/* literal */";--theme: /**/ green;}'
+                    '@media screen {.c {color:red }}')
 nested = """@container (width > 20px) {
   .a .b:hover {
     --tokens: { one; two } three;
+    --empty: ;
+    color: var(--theme);
     padding: calc(2px + 3px);
     content: "; }";
     background: url("data:text/plain; hello");
@@ -95,8 +97,8 @@ nested = """@container (width > 20px) {
 }
 """
 assert build({**base, "style.css": nested})[0]["style.css"].decode() == (
-    '@container (width > 20px) {.a .b:hover {--tokens: { one; two } three;'
-    'padding: calc(2px + 3px);content: "; }";background: url("data:text/plain; hello");}}'
+    '@container (width > 20px) {.a .b:hover {--tokens: { one; two } three;--empty: ;color:var(--theme);'
+    'padding:calc(2px + 3px);content:"; }";background:url("data:text/plain; hello");}}'
 )
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
