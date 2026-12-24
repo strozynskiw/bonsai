@@ -14,7 +14,7 @@ import { replyQueue } from './replies.js';
 import { RewindDialog } from './rewind.js';
 import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { activityText, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { activityText, plural, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -225,8 +225,7 @@ export function createConsole({
     const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
     dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
-    dom.jumpLatest.setAttribute('aria-label', unread
-      ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
+    dom.jumpLatest.setAttribute('aria-label', unread ? 'Jump to latest, ' + plural(unread, 'new update') : 'Jump to latest');
     const pendingKey = JSON.stringify([s?.id, s?.runId, state.readOnly, pending.map(p => p.request_id)]);
     if (pendingKey !== state.pendingKey) {
       state.pendingKey = pendingKey;
@@ -764,11 +763,11 @@ export function createConsole({
   function renderRecovery(s) {
     const target = retryTarget(s);
     resume.hidden = !target || !!target.key || !!replies.get(s?.id)?.interrupt;
+    const saved = target && state.retries.get(s.id);
+    const attempt = saved && saved.token === target.token ? saved : null;
     if (!resume.hidden) {
-      const attempt = state.retries.get(s.id);
-      const note = attempt?.token === target.token ? attempt.message : '';
       again.textContent = target.interrupted ? 'Resume' : 'Retry';
-      const text = note || (target.interrupted ? 'Interrupted · ' : '') + target.summary;
+      const text = attempt?.message || (target.interrupted ? 'Interrupted · ' : '') + target.summary;
       if (recap.textContent !== text) recap.textContent = text;
       again.disabled = !canRetryRun(retryPolicy(s, target));
     }
@@ -781,21 +780,19 @@ export function createConsole({
     }
     state.retryButton = button ?? null;
     if (!button) return;
-    const saved = state.retries.get(s.id);
-    const attempt = saved?.token === target.token ? saved : null;
     button.hidden = false;
-    const summary = state.sessions.find(row => row.id === s.id);
+    const sessionRow = () => state.sessions.find(row => row.id === s.id);
     let repair = button.parentNode.querySelector('.repair');
-    if (!repair && summary?.provider_id) {
+    if (!repair && sessionRow()?.provider_id) {
       repair = el('span','repair');
       const connect = el('button','link-button','Reconnect');
-      connect.onclick = () => reconnect(state.sessions.find(row => row.id === s.id));
+      connect.onclick = () => reconnect(sessionRow());
       const change = el('button','link-button','Switch model');
       change.onclick = pickModel;
       const test = el('button','link-button','Test connection');
       const status = el('span','meta');
       status.setAttribute('role','status');
-      test.onclick = () => testConnection(state.api, state.sessions.find(row => row.id === s.id)?.provider_id, test, status);
+      test.onclick = () => testConnection(state.api, sessionRow()?.provider_id, test, status);
       repair.append(test, connect, change, status);
       button.before(repair);
     }
@@ -1069,12 +1066,13 @@ export function createConsole({
       schedule();
     });
     dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
-    // Measure a wrap immediately, before ResizeObserver can pull a reader
-    // past the code. A disclosure needs its lazy output to load first.
-    dom.transcript.addEventListener('click', (event) => {
-      if (!(event.target instanceof Element)) return;
-      if (event.target.closest('.quote-reply')) {
-        const body = event.target.closest('.assistant').querySelector('.body');
+    // Measure disclosures before ResizeObserver follows the new bottom.
+    // The toggle task can run after paint, when lazy output also arrives.
+    dom.transcript.addEventListener('click', ({target}) => {
+      if (!(target instanceof Element)) return;
+      if (target.closest('.retry-run')) return retryFailedRun();
+      if (target.closest('.quote-reply')) {
+        const body = target.closest('.assistant').querySelector('.body');
         const selection = getSelection();
         const own = selection?.rangeCount && body.contains(selection.anchorNode) && body.contains(selection.focusNode);
         const text = own && selection.toString().trim() || body.innerText.trim();
@@ -1085,10 +1083,14 @@ export function createConsole({
         dom.message.setSelectionRange(dom.message.value.length, dom.message.value.length);
         return;
       }
-      const details = event.target.closest('summary')?.parentElement;
-      if (event.target.matches('.snippet-bar [aria-pressed]')) trackReadingPosition();
-      else if (details instanceof HTMLDetailsElement) {
-        details.addEventListener('toggle', () => queueMicrotask(trackReadingPosition), { once: true });
+      const details = target.closest('summary')?.parentElement;
+      if (target.matches('.snippet-bar [aria-pressed]')) trackReadingPosition();
+      else if (details) {
+        // On open keep even short results in place. On close allow for
+        // the mobile Jump to latest button and its margins (52px).
+        const measure = () => trackReadingPosition(null, details.open ? 1 : 56);
+        requestAnimationFrame(measure);
+        details.addEventListener('toggle', measure, { once: true });
       }
     });
     dom.jumpLatest.addEventListener('click', () => {
@@ -1164,9 +1166,6 @@ export function createConsole({
         revealItem(node.firstChild, 'start');
       });
     });
-    dom.transcript.addEventListener('click', (e) => {
-      if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
-    });
     dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
     wireOptions(dom.chatMenuOpen, dom.chatMenuList);
 
@@ -1233,7 +1232,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   // resizing a single transcript row.
   layout.observe(box);
 
-  function trackReadingPosition(event) {
+  function trackReadingPosition(event, margin) {
     if (!box.clientHeight) return;
     releaseOnScroll();
     // Finding a match at either edge must not silently page or follow a stream.
@@ -1241,7 +1240,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
       previousTop = box.scrollTop;
       return;
     }
-    const following = nearConversationEnd(box);
+    const following = nearConversationEnd(box, margin);
     if (following !== state.followTail) {
       state.followTail = following;
       schedule();

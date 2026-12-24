@@ -63,8 +63,8 @@ export function canSendMessage({ selected, text, images = 0, imagesReady = true,
 }
 
 /** Hidden conversations retain the reader's previous follow state. */
-export function nearConversationEnd({ scrollHeight, scrollTop, clientHeight }) {
-  return clientHeight > 0 && scrollHeight - scrollTop - clientHeight < 48;
+export function nearConversationEnd({ scrollHeight, scrollTop, clientHeight }, margin = 48) {
+  return clientHeight > 0 && scrollHeight - scrollTop - clientHeight < margin;
 }
 
 /** Count changed conversation items once, rather than counting streamed tokens. */

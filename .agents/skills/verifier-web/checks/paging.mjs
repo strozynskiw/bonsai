@@ -89,16 +89,19 @@ const page = (offset, length = 100) => ({
 conversation.clientHeight = 480;
 resized();
 assert.equal(conversation.scrollTop, conversation.scrollHeight);
-scroll(1520);
-conversation.scrollHeight += 180;
-trackReadingPosition();
-assert.equal(state.followTail, false);
-conversation.clientHeight -= 42; // space for Jump to latest
-resized();
-assert.equal(conversation.scrollTop, 1520, 'keep reading at the same line');
-conversation.scrollHeight -= 180;
-trackReadingPosition();
-assert.equal(state.followTail, true, 'collapsing back to the end resumes following');
+for (const [growth, button] of [[44, 52], [180, 44]]) {
+  scroll(1520);
+  conversation.scrollHeight += growth;
+  trackReadingPosition(null, 1);
+  assert.equal(state.followTail, false);
+  conversation.clientHeight -= button;
+  resized();
+  assert.equal(conversation.scrollTop, 1520, 'keep reading at the same line');
+  conversation.scrollHeight -= growth;
+  trackReadingPosition(null, 56);
+  assert.equal(state.followTail, true, 'collapsing back to the end resumes following');
+  conversation.clientHeight += button;
+}
 conversation.clientHeight = 600;
 
 // Only scrolling up near the top starts a request. Double clicks and
