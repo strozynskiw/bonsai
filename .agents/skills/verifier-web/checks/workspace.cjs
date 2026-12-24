@@ -134,6 +134,21 @@ async function checkSupervision(page) {
   await action('Restore').click();
   await key('Escape');
 
+  // Answering in chat should leave an active search ready for its next match.
+  await send('ask format');
+  const choice = page.locator('#pending .option').first();
+  await choice.waitFor();
+  await page.click('#find-open');
+  await page.fill('#find-text', 'ask format');
+  await page.waitForFunction(() => document.querySelector('#find-count').textContent === '2 of 2');
+  await page.waitForTimeout(500); // Let the request card settle before answering.
+  await choice.click();
+  await page.waitForSelector('#find-text:focus');
+  await key('Enter');
+  assert.equal(await page.innerText('#find-count'), '1 of 2');
+  await key('Escape');
+  await page.waitForSelector('#stop', {state:'hidden'});
+
   await send('progress showcase');
   await page.waitForSelector('#stop:visible');
   await page.click('#inbox-open');

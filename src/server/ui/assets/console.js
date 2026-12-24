@@ -49,7 +49,7 @@ export function createConsole({
   }
 
   const deck = new ApprovalDeck({ box: dom.approval, cards: dom.pending, list: dom.pendingQueue,
-    leave: () => dom.conversation.focus({ preventScroll: true }) });
+    leave: () => (state.finding ? $('find-text') : dom.conversation).focus({ preventScroll: true }) });
   const context = new ContextView({ root: dom.runContext, meter: dom.ctxMeter, label: dom.ctxShare,
     api: () => state.api, live: () => ensureLive(), changed: schedule });
 
