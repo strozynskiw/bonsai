@@ -197,6 +197,19 @@ async function checkSupervision(page) {
   assert.equal(messages, before);
   assert.equal(await page.inputValue('#message'), 'Unsent draft');
 
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width:320, height:800});
+  await page.focus('#chat-menu-open');
+  await key('Enter');
+  const menu = page.locator('#chat-menu-list');
+  await menu.waitFor();
+  const bounds = await menu.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, 'Session actions fit on a narrow phone');
+  await key('Escape');
+  await menu.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-menu-open');
+  await page.setViewportSize(desktop);
+
   await page.click('#inbox-open');
   await action('Summary').click();
   await inbox.getByText('recovery-proof.txt', {exact:true}).waitFor();

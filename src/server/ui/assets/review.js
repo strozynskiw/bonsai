@@ -407,7 +407,7 @@ export class ReviewView {
     }
     this.path = path;
     this.filter = '';
-    this.paths = [];
+    this.matches = [];
     this.#position = null;
     this.explicitPath = !!path;
     this.focusTarget = target ?? 'heading';
@@ -442,7 +442,6 @@ export class ReviewView {
     if (inWorktree) this.#syncWorktree(summary, edits);
     else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
-    this.paths = [...files.keys()];
     const { positions } = this.current;
     // Both the check mark and the scroll offset belong to a specific diff.
     // An empty preview while fetching the worktree isn't a revision.
@@ -470,7 +469,7 @@ export class ReviewView {
     if (this.#selectedRun && !this.path) {
       // Wait for earlier messages rather than opening another run's diff.
       const changed = new Set(this.#selectedRun.report.changed_files.map(file => file.path));
-      if (inWorktree) this.path = this.paths.find(path => changed.has(path));
+      if (inWorktree) this.path = [...files.keys()].find(path => changed.has(path));
       else {
         for (const tool of reportTools(this.#selectedRun.report, session.items)) {
           if (!tool.diff || !changed.has(tool.diff.path)) continue;
@@ -700,31 +699,26 @@ export class ReviewView {
   }
 
   showComment(comment) {
+    this.filter = '';
     this.selectFile(comment.path, this.current.drafts.has(comment)
       ? 'composer:' + comment.slot : 'comment:' + comment.id);
   }
 
-  selectFile(path, focus = 'diff-body', preserveFilter = false) {
+  selectFile(path, focus = 'diff-body') {
     this.path = path;
     this.rangeDraft = null;
     this.explicitPath = true;
-    if (!preserveFilter) this.filter = '';
     this.pane = 'diff';
     this.#refresh(focus);
   }
 
-  #matchingPaths() {
-    const query = this.filter.trim().toLowerCase();
-    return query ? this.paths.filter(path => path.toLowerCase().includes(query)) : this.paths;
-  }
-
   stepFile(direction) {
-    const paths = this.#matchingPaths();
+    const paths = this.matches;
     const count = paths.length;
     const index = paths.indexOf(this.path);
     if (!count || (count === 1 && index === 0)) return false;
     const start = index < 0 && direction < 0 ? 0 : index;
-    this.selectFile(paths[(start + direction + count) % count], 'diff-body', true);
+    this.selectFile(paths[(start + direction + count) % count]);
     return true;
   }
 
@@ -761,7 +755,7 @@ export class ReviewView {
       const next = button('›', 'Next', 'J', 1);
       const label = el('span');
       this.updateFileNav = () => {
-        const paths = this.#matchingPaths();
+        const paths = this.matches;
         const i = paths.indexOf(this.path);
         label.textContent = i < 0 ? paths.length + (paths.length === 1 ? ' match' : ' matches') : `${i + 1} of ${paths.length}`;
         prev.disabled = next.disabled = paths.length === 0 || (paths.length === 1 && i === 0);
@@ -916,6 +910,7 @@ export class ReviewView {
 
   #fileList(files, inWorktree, omitted, session) {
     this.updateFileNav = null;
+    this.matches = [...files.keys()];
     const nav = el('nav', 'review-files');
     nav.setAttribute('aria-label', 'Changed files');
     nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Session changes'));
@@ -923,18 +918,17 @@ export class ReviewView {
     else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No diffs recorded.'));
     const viewed = path => this.current.positions.get(path)?.viewed;
     const nextPath = () => {
-      const paths = this.#matchingPaths();
+      const paths = this.matches;
       const start = paths.indexOf(this.path);
       return paths.slice(start + 1).concat(paths.slice(0, Math.max(start, 0))).find(path => !viewed(path));
     };
     const next = textButton('Next unviewed →', () => {
       const target = nextPath();
-      if (target) this.selectFile(target, 'diff-body', true);
+      if (target) this.selectFile(target);
     });
-    next.title = 'Open the next unviewed file matching the filter';
     next.disabled = !nextPath();
     if (files.size) {
-      const totalViewed = this.paths.filter(viewed).length;
+      const totalViewed = this.matches.filter(viewed).length;
       const progress = el('div', 'meta review-progress', `${totalViewed} of ${files.size} viewed`);
       const bar = el('progress');
       bar.setAttribute('aria-label', 'Files viewed');
@@ -951,37 +945,35 @@ export class ReviewView {
     const list = el('ul');
     const rows = [];
     const comments = this.entries();
-    for (const file of files.values()) {
+    const append = (file, node, preview = true) => {
       const li = el('li');
-      const button = actionButton(undefined, () => this.selectFile(file.path, 'diff-body', true), 'review-file');
-      button.dataset.reviewFocus = `file:${file.path}`;
-      button.setAttribute('aria-current', String(file.path === this.path));
-      const open = comments.filter((c) => c.path === file.path && !c.resolved).length;
-      const conflict = this.#conflict(file.path) && MERGE_STATUS.conflicts[0];
-      button.append(fileName(file.path, conflict));
-      const stats = el('span', 'file-stats');
-      if (file.added) stats.append(el('span', 'plus', '+' + file.added));
-      if (file.removed) stats.append(el('span', 'minus', '−' + file.removed));
-      if (stats.childElementCount) button.append(stats);
-      if (open) button.append(el('span', 'count', '● ' + open));
-      const seen = viewed(file.path);
-      if (seen) button.append(el('span', 'plus', '✓'));
-      button.setAttribute('aria-description', [file.path, conflict, open && `${open} open comment${open === 1 ? '' : 's'}`,
-        seen && 'viewed'].filter(Boolean).join(', '));
-      button.title = `${file.path} · +${file.added} −${file.removed}`;
-      rows.push({ li, path: file.path, button });
-      li.append(button);
+      node.title = `${file.path} · +${file.added} −${file.removed}` + (preview ? '' : ' · binary or too large');
+      rows.push({ li, path: file.path, button: preview ? node : null });
+      li.append(node);
       list.append(li);
+    };
+    for (const file of files.values()) {
+      const { path, added, removed } = file;
+      const button = actionButton(undefined, () => this.selectFile(path), 'review-file');
+      button.dataset.reviewFocus = `file:${path}`;
+      button.setAttribute('aria-current', String(path === this.path));
+      const open = comments.filter((c) => c.path === path && !c.resolved).length;
+      const conflict = this.#conflict(path) && MERGE_STATUS.conflicts[0];
+      button.append(fileName(path, conflict));
+      if (added) button.append(el('span', 'plus', '+' + added));
+      if (removed) button.append(el('span', 'minus', '−' + removed));
+      if (open) button.append(el('span', 'count', '● ' + open));
+      const seen = viewed(path);
+      if (seen) button.append(el('span', 'plus', '✓'));
+      button.setAttribute('aria-description', [path, conflict, open && `${open} open comment${open === 1 ? '' : 's'}`,
+        seen && 'viewed'].filter(Boolean).join(', '));
+      append(file, button);
     }
     // Binary, too large, or past the server's file cap: named, not shown.
     for (const file of omitted) {
-      const li = el('li');
       const row = el('div', 'review-file omitted');
       row.append(fileName(file.path, this.#conflict(file.path)), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
-      row.title = `${file.path} · +${file.added} −${file.removed} · binary or too large to show`;
-      li.append(row);
-      rows.push({ li, path: file.path });
-      list.append(li);
+      append(file, row, false);
     }
     if (rows.length > 1) {
       const search = el('input', 'review-filter');
@@ -992,26 +984,47 @@ export class ReviewView {
       search.value = this.filter;
       const empty = el('p', 'meta', 'No matching files.');
       empty.setAttribute('role', 'status');
+      // One filtered order for arrows, Enter, J/K and Next unviewed.
+      // Omitted files are searchable but have no diff to open.
+      let buttons;
       const filter = () => {
         this.filter = search.value;
+        const query = this.filter.trim().toLowerCase();
+        buttons = [search];
+        this.matches = [];
+        empty.hidden = false;
+        for (const { li, path, button } of rows) {
+          li.hidden = !path.toLowerCase().includes(query);
+          if (li.hidden) continue;
+          empty.hidden = true;
+          if (button) {
+            buttons.push(button);
+            this.matches.push(path);
+          }
+        }
         this.updateFileNav?.();
         next.disabled = !nextPath();
-        const query = this.filter.trim().toLowerCase();
-        for (const { li, path } of rows) li.hidden = !path.toLowerCase().includes(query);
-        empty.hidden = rows.some(row => !row.li.hidden);
       };
       search.addEventListener('input', filter);
-      search.addEventListener('keydown', e => {
-        if (e.isComposing) return;
+      const navigate = e => {
+        if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) {
+          e.preventDefault();
+          return buttons.at(buttons.indexOf(e.target) + step)?.focus();
+        }
+        if (e.target !== search) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          rows.find(row => !row.li.hidden && row.button)?.button.click();
+          buttons[1]?.click();
         } else if (e.key === 'Escape') {
           e.preventDefault();
           search.value = '';
           filter();
         }
-      });
+      };
+      search.addEventListener('keydown', navigate);
+      list.addEventListener('keydown', navigate);
       filter();
       nav.append(search, empty);
     }
@@ -1100,7 +1113,7 @@ export class ReviewView {
     mark.setAttribute('aria-pressed', String(!!position.viewed));
     mark.title = 'New edits clear this mark.';
     controls.append(mark);
-    if (this.paths.length > 1) controls.append(this.#navigation());
+    if (files.size > 1) controls.append(this.#navigation());
     const split = this.wide?.matches && this.split;
     if (this.wide?.matches) {
       const layout = el('div', 'segmented');
