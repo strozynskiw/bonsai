@@ -979,7 +979,9 @@ export function renderEditPreview(file, itemKey, fileIndex, onComment) {
 
 function editHead(file, key, card) {
   const head = el(card ? 'summary' : 'div', 'edit-head');
-  const path = el('span', 'path', file.path);
+  const path = el('span', 'path');
+  const split = file.path.lastIndexOf('/') + 1;
+  path.append(el('span', '', file.path.slice(0, split)), file.path.slice(split));
   path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
   const review = reviewLink(file.path, 'edit:' + key, 'Open diff', `Open diff for ${file.path}`);

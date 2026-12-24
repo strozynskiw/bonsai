@@ -627,6 +627,18 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.equal(buttons.find(n => n.textContent === 'Check in Review').dataset.reviewTarget, 'comment:f');
   assert.ok(!buttons.some(n => n.textContent === 'Accept fix'));
 }
+// Compact edit cards may clip the folder. Preserve the filename, searchable
+// path and exact review target, including when two edits share a basename.
+for (const parent of ['', 'crates/client/src/settings/', 'crates/server/src/settings/']) {
+  const file = parent + 'permissions.rs';
+  const card = render({kind:'tool', name:'edit', status:'succeeded', diff:{path:file,hunks:[]}});
+  const path = card.all('span').find(node => node.className === 'path');
+  assert.equal(path.title, file);
+  assert.equal(path.firstChild.textContent, parent);
+  assert.equal(path.children.at(-1), 'permissions.rs');
+  assert.equal(card.all('button')[0].dataset.reviewPath, file);
+}
+
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
 {

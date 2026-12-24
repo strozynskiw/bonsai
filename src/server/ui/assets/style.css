@@ -573,7 +573,7 @@ option { background: var(--surface); color: var(--text); }
 .reasoning summary:hover, .tool summary:hover { color: var(--text-2); }
 .reasoning .body { color: var(--muted); font-size: var(--type-small); white-space: pre-wrap; margin-top: 6px; }
 .reasoning[open] .body { padding-left: 16px; border-left: 1px solid var(--border); line-height: 1.65; }
-.tool summary .name { color: var(--link); font: 600 var(--type-small)/1.5 var(--sans); overflow-wrap: anywhere; }
+.tool summary .name { flex: none; max-width: 12ch; color: var(--link); font: 600 var(--type-small)/1.5 var(--sans); overflow-wrap: anywhere; }
 .tool > summary { align-items: center; min-height: 32px; }
 .tool-duration, .group-duration { color: var(--meta); font-size: var(--type-meta); font-variant-numeric: tabular-nums; font-weight: 400; }
 .tool-duration { margin-left: 10px; }
@@ -621,7 +621,6 @@ option { background: var(--surface); color: var(--text); }
 .tool pre { white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; color: var(--text-2); }
 .activity-card { border-left: 2px solid var(--border); padding-left: 12px; }
 .activity-card > summary { min-height: 32px; }
-.activity-card > summary .name { font-family: var(--sans); flex: none; white-space: nowrap; }
 .activity-card.subagent { border-color: var(--link); }
 .activity-card.background_task { border-color: var(--accent); }
 .activity-card[data-state="running"] .tool-state { color: var(--accent); }
@@ -649,19 +648,28 @@ option { background: var(--surface); color: var(--text); }
   .inspection-controls button { min-height: 44px; }
 }
 .edit-card { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.edit-card > .open-review { position: absolute; top: 0; right: 0; padding: 0 12px; min-height: 2.8em; }
+.edit-primary > summary { padding-right: 6.5em; }
+.edit-primary > summary:hover { background: var(--surface); }
 .edit-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: var(--type-small); }
-.edit-head .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: var(--link); font-size: var(--type-code); }
+.edit-head .path { display: flex; flex-wrap: wrap; flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); color: var(--link); font-size: var(--type-code); }
+.edit-primary:not([open]) .path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--meta); }
 .edit-head .mono, .edit-head .open-review { flex-shrink: 0; }
 .edit-status { color: var(--meta); font-size: var(--type-meta); }
 .edit-file { border-top: 1px solid var(--border); }
-.edit-extra > summary { cursor: pointer; color: var(--meta); padding: 8px 12px; font-size: var(--type-meta); overflow-wrap: anywhere; list-style: none; }
-.edit-extra > summary::-webkit-details-marker { display: none; }
-.edit-extra > summary::before { content: '›'; display: inline-block; margin-right: 6px; }
-.edit-extra[open] > summary::before { transform: rotate(90deg); }
+.edit-extra > summary { color: var(--meta); padding: 8px 12px; font-size: var(--type-meta); overflow-wrap: anywhere; }
+:is(.edit-extra,.edit-primary) > summary { cursor: pointer; list-style: none; }
+:is(.edit-extra,.edit-primary) > summary::-webkit-details-marker { display: none; }
+:is(.edit-extra,.edit-primary) > summary::before { content: '›'; color: var(--muted); }
+.edit-extra > summary::before { display: inline-block; margin-right: 6px; }
+:is(.edit-extra,.edit-primary)[open] > summary::before { transform: rotate(90deg); }
 @media (max-width: 520px) {
   .edit-head { flex-wrap: wrap; gap: 8px; }
-  .edit-head .path { flex-basis: calc(100% - 80px); }
+  .edit-file .path { flex-basis: calc(100% - 80px); }
   .edit-head .open-review { min-height: 44px; margin-left: auto; }
+  .edit-primary > summary .edit-status { display: none; }
+  .edit-primary > summary { padding: 4px 6.5em 4px 8px; gap: 4px; }
+  .edit-card > .open-review { font-size: var(--type-meta); }
   .edit-extra > summary { min-height: 44px; display: flex; align-items: center; }
 }
 .diff { font-family: var(--mono); font-size: var(--type-meta); line-height: 1.7; border-top: 1px solid var(--hairline); padding: 4px 0; overflow-x: auto; }
@@ -775,8 +783,8 @@ option { background: var(--surface); color: var(--text); }
 .reads-list .answered { padding-block: 5px; }
 .reads-list .activity-card { border: 0; padding: 0; }
 
-.reads > summary { width: fit-content; max-width: 100%; flex-wrap: wrap; column-gap: 10px; row-gap: 2px; padding-block: 5px; }
-.reads > summary .group-action { max-width: calc(100% - 24px); text-wrap: balance; font-weight: 600; color: var(--link); }
+.reads > summary { width: fit-content; max-width: 100%; flex-wrap: wrap; gap: 2px 10px; padding-block: 5px; }
+.reads > summary .group-action { overflow-wrap: anywhere; font-weight: 600; color: var(--link); }
 .reads > summary[data-kind="edit"] .group-action { color: var(--accent); }
 .reads > summary[data-kind="command"] .group-action { color: var(--terminal); }
 .reads > summary .mono { white-space: nowrap; }
@@ -908,8 +916,7 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 #run-tabs button:hover { color: var(--text); }
 #run-tabs button[aria-pressed=true] { color: var(--accent); background: var(--surface-active); box-shadow: inset 0 -2px; }
 #run-details .edit-status { display: none; }
-#run-details .edit-primary > summary { min-height: 44px; }
-#run-details .edit-card > .open-review { min-height: 44px; }
+#run-details :is(.edit-primary > summary, .edit-card > .open-review) { min-height: 44px; }
 #run-details .report-list li { flex-wrap: wrap; }
 .side-drawer .session { padding-block: 8px; }
 .side-drawer button, .side-drawer .all-sessions { min-height: 44px; min-width: 44px; }
@@ -1669,12 +1676,6 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .review-progress progress { display: block; flex: 1 0 100%; width: 100%; height: 6px; margin-block: 4px; accent-color: var(--accent); }
 .merge-verification { margin-bottom: 12px; display: flex; flex-direction: column; gap: 2px; }
 .merge-verification .verification { font-weight: 600; }
-.edit-card > .open-review { position: absolute; top: 0; right: 0; padding: 0 12px; min-height: 2.8em; }
-.edit-primary > summary { cursor: pointer; list-style: none; padding-right: 6.5em; }
-.edit-primary > summary::-webkit-details-marker { display: none; }
-.edit-primary > summary::before { content: '›'; color: var(--muted); }
-.edit-primary[open] > summary::before { transform: rotate(90deg); }
-.edit-primary > summary:hover { background: var(--surface); }
 
 .reply-actions { display: flex; gap: 16px; margin-top: 10px; }
 .reply-actions button { color: var(--meta); font-size: var(--type-meta); min-height: 28px; }
@@ -1688,12 +1689,6 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .review-landing .land-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .merge-refresh { font-size: var(--type-meta); min-height: 28px; }
 @media (max-width: 600px) { .merge-refresh { min-height: 36px; } }
-@media (max-width: 520px) {
-  .edit-primary > summary .path { flex: 1; }
-  .edit-primary > summary .edit-status { display: none; }
-  .edit-primary > summary { padding: 4px 6.5em 4px 10px; gap: 7px; }
-  .edit-card > .open-review { font-size: var(--type-meta); }
-}
 .merge-verification .verification.muted { color: var(--attention); }
 
 .provider-dialog { max-height: 90dvh; overflow-y: auto; }
