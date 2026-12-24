@@ -846,6 +846,48 @@ fn successive_permission_prompts_return_to_the_review_and_original_pane() {
 }
 
 #[test]
+fn find_distinguishes_identical_read_results_and_searches_hidden_folders() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    for folder in ["client", "server"] {
+        let path = format!("crates/{folder}/src/settings/authorization/permissions.rs");
+        let mut tool = ToolActivity::new(
+            folder.into(),
+            "read".into(),
+            serde_json::json!({"path":path}).to_string(),
+            std::time::Instant::now(),
+        );
+        tool.status = ToolStatus::Succeeded;
+        tool.result = Some("1: let fallback = false; // identical line from each file".into());
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "fallback");
+    let list = screen(&app, 60, 18);
+    for folder in ["client", "server"] {
+        assert!(
+            list.lines().any(
+                |s| s.contains(&format!("{folder}/…/permissions.rs")) && s.contains("fallback")
+            ),
+            "{list}"
+        );
+    }
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_filter(&mut app, "read");
+    assert_eq!(inspection(&app).page.matches.len(), 2);
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_filter(&mut app, "authorization");
+    assert_eq!(screen(&app, 52, 16).matches("authorization").count(), 3);
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_filter(&mut app, "server");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        inspection(&app).current().unwrap().title,
+        "crates/server/src/settings/authorization/permissions.rs"
+    );
+    assert!(screen(&app, 52, 16).contains("server/…/permissions.rs"));
+}
+
+#[test]
 fn similar_edit_labels_keep_their_folder_and_open_the_recorded_path() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     let path = |folder: &str| format!("crates/{folder}/src/settings/authorization/permissions.rs");

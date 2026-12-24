@@ -36,12 +36,16 @@ pub(super) fn render_execution_group(
         },
     ));
 
-    let paths = edit_card::Paths::new(&group.tools, options.project_root);
-    for index in visible_tool_indices(
+    let visible = visible_tool_indices(
         group,
         options.serenity_mode,
         options.execution_group_expanded,
-    ) {
+    );
+    if visible.is_empty() {
+        return lines;
+    }
+    let paths = edit_card::Paths::new(&group.tools, options.project_root);
+    for index in visible {
         // The group is either folded or shows every call in original order.
         debug_assert_eq!(index, tool_starts.len());
         tool_starts.push(lines.len());
@@ -406,11 +410,17 @@ pub(super) fn render_nested_tool_activity(
             permission_command,
             tick,
             width.saturating_sub(2),
+            paths.read(index),
         ));
         return tool_block(vec![Line::from(spans)], width, selected, focused);
     }
-    let spans =
-        tool_activity_summary_spans(activity, permission_command, tick, width.saturating_sub(4));
+    let spans = tool_activity_summary_spans(
+        activity,
+        permission_command,
+        tick,
+        width.saturating_sub(4),
+        None,
+    );
     let inner_width = width.saturating_sub(4).max(8);
     let is_selected = !matches!(selected, ItemSelection::None);
     let (line_style, bg) = if is_selected {
@@ -437,11 +447,12 @@ pub(super) fn render_nested_tool_activity(
     lines
 }
 
-pub(super) fn tool_activity_summary_spans(
+fn tool_activity_summary_spans(
     activity: &ToolActivity,
     permission_command: Option<&str>,
     tick: u64,
     max_width: usize,
+    read: Option<(&crate::tui::widgets::text::FileLabels, &str)>,
 ) -> Vec<Span<'static>> {
     let (accent, _) = tool_status_style(activity.status);
     let waiting_for_permission = tool_waits_for_permission(activity, permission_command);
@@ -515,6 +526,12 @@ pub(super) fn tool_activity_summary_spans(
                 Style::default().fg(theme::palette().success),
             ));
         }
+    } else if let Some((labels, path)) = read {
+        arg_spans.push(Span::raw(" "));
+        arg_spans.push(Span::styled(
+            labels.label(path, budget),
+            theme::body(theme::palette().path),
+        ));
     } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
         arg_spans.push(Span::raw(" ".to_string()));
         let text = if matches!(key.as_str(), "file_path" | "path") {
@@ -1399,7 +1416,7 @@ mod reused_read_label_tests {
     }
 
     fn summary_text(activity: &ToolActivity) -> String {
-        tool_activity_summary_spans(activity, None, 0, 200)
+        tool_activity_summary_spans(activity, None, 0, 200, None)
             .iter()
             .map(|span| span.content.as_ref())
             .collect()

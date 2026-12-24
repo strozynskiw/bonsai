@@ -214,6 +214,7 @@ fn list_row(
             ("Draft", p.todo)
         }
         Kind::Patch => ("Edit", p.path),
+        Kind::Read { failed } => ("Read", if failed { p.error } else { p.path }),
         Kind::Report => ("Report", p.assistant),
         Kind::Failure => (shell.map_or("Tool", command::action), p.error),
         Kind::Result => (shell.map_or("Tool", command::action), p.tool),
@@ -252,16 +253,32 @@ fn list_row(
         Span::styled(format!("{label:<7}"), theme::label(color)),
     ];
     if let Some(cells) = hit.content {
-        spans.extend(snippet(&doc.rows[hit.line].text, cells, budget, style));
-        let used = spans[2..].iter().map(Span::width).sum::<usize>();
+        // Several reads can return the very same line. Reserve room for
+        // the source while keeping the matching part of the output visible.
+        let room = if matches!(doc.kind, Kind::Read { .. }) && budget >= 26 {
+            let needed = (cells.end - cells.start + 2).max(10);
+            let reserved = (budget / 2 + 3).min(doc.title.width());
+            budget.saturating_sub(reserved + 3).max(needed).min(budget)
+        } else {
+            budget
+        };
+        spans.extend(snippet(&doc.rows[hit.line].text, cells, room, style));
+        let mut used = spans[2..].iter().map(Span::width).sum::<usize>();
+        if room < budget && used < room {
+            spans.push(Span::raw(" ".repeat(room - used)));
+            used = room;
+        }
         if budget > used + 5 {
-            spans.push(Span::styled(
-                format!(" · {}", excerpt(&doc.title, 0, budget - used - 3)),
-                theme::muted(),
-            ));
+            let room = budget - used - 3;
+            let name = if doc.kind.has_path() {
+                state.data.labels.label(&doc.title, room)
+            } else {
+                excerpt(&doc.title, 0, room)
+            };
+            spans.push(Span::styled(format!(" · {name}"), theme::muted()));
         }
     } else {
-        let name = if doc.kind == Kind::Patch {
+        let name = if doc.kind.has_path() {
             state.data.labels.label(&doc.title, budget)
         } else {
             excerpt(shell.unwrap_or(&doc.title), 0, budget)
@@ -405,6 +422,10 @@ fn title(state: &Inspection, width: usize) -> String {
                         .data
                         .labels
                         .label(&doc.title, width.saturating_sub(13))
+                ),
+                Kind::Read { .. } => format!(
+                    "Read · {}",
+                    state.data.labels.label(&doc.title, width.saturating_sub(7))
                 ),
                 Kind::Workspace => format!("Git · {}", doc.title),
                 Kind::Task => "Task".to_string(),
@@ -803,7 +824,7 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
                 Line::from(snippet(&doc.title, cells, width, style))
             } else {
                 Line::styled(
-                    if doc.kind == Kind::Patch {
+                    if doc.kind.has_path() {
                         state.data.labels.label(&doc.title, width)
                     } else {
                         path_suffix(&doc.title, width)

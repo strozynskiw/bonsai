@@ -204,7 +204,10 @@ impl Page {
                 for (line, row) in entry.rows.iter().enumerate() {
                     let content = match_cells(&row.text, &needle);
                     if content.is_some()
-                        || (line == 0 && entry.title.to_lowercase().contains(&needle))
+                        || (line == 0
+                            && (entry.title.to_lowercase().contains(&needle)
+                                || (matches!(entry.kind, Kind::Read { .. })
+                                    && "read".contains(&needle))))
                     {
                         if self.matches.len() == 500 {
                             self.more = true;

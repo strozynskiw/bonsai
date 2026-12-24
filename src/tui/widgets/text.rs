@@ -14,6 +14,24 @@ pub(crate) fn project_path<'a>(path: &'a str, root: &std::path::Path) -> &'a str
         .unwrap_or(path)
 }
 
+/// Only recorded read arguments identify a source. Do not infer paths from
+/// command output or open a file that may have changed since the call.
+pub(crate) fn read_path(
+    tool: &crate::tui::app::ToolActivity,
+    root: &std::path::Path,
+) -> Option<String> {
+    if tool.name != "read" {
+        return None;
+    }
+    let args: serde_json::Value = serde_json::from_str(&tool.arguments).ok()?;
+    let path = args
+        .get("file_path")
+        .or_else(|| args.get("path"))?
+        .as_str()?;
+    let path = crate::redact::redact(project_path(path, root)).replace(char::is_control, " ");
+    (!path.trim().is_empty()).then_some(path)
+}
+
 /// Keep the filename visible when different edits share a long prefix.
 pub(crate) fn path_suffix(path: &str, width: usize) -> String {
     if width == 0 {
@@ -104,6 +122,33 @@ impl FileLabels {
             middle_clip(folder, available)
         };
         format!("{left}{join}{file}")
+    }
+}
+
+/// Keep complete leading directories and the filename in a standalone heading.
+pub(crate) fn path_heading(path: &str, width: usize) -> String {
+    if path.width() <= width {
+        return path.to_owned();
+    }
+    let Some((parent, file)) = path.rsplit_once('/') else {
+        return middle_clip(path, width);
+    };
+    let room = width.saturating_sub(file.width() + 3);
+    let mut prefix = 0;
+    let mut used = 0;
+    for (i, glyph) in parent.grapheme_indices(true) {
+        if used > room {
+            break;
+        }
+        if glyph == "/" {
+            prefix = i;
+        }
+        used += glyph.width();
+    }
+    if prefix > 0 {
+        format!("{}/…/{file}", &parent[..prefix])
+    } else {
+        FileLabels::default().label(path, width)
     }
 }
 
@@ -408,6 +453,24 @@ mod tests {
     use super::*;
     use ratatui::layout::Alignment;
     use ratatui::style::{Color, Modifier};
+
+    #[test]
+    fn read_headings_fold_at_directory_boundaries_and_fit_terminal_cells() {
+        let path = "crates/client/src/settings/authorization/permissions.rs";
+        assert_eq!(path_heading(path, 37), "crates/client/src/…/permissions.rs");
+        for name in [
+            path,
+            "目录/子目录/示例/文件.rs",
+            "cafe\u{301}/long_directory/🧑‍💻.rs",
+            "no_parent",
+        ] {
+            for width in 0..name.width() + 1 {
+                let shown = path_heading(name, width);
+                assert!(shown.width() <= width, "{width}: {shown}");
+                assert!(!shown.ends_with('\u{200d}'));
+            }
+        }
+    }
 
     #[test]
     fn file_labels_skip_revisions_and_keep_complete_graphemes() {

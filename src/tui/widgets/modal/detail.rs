@@ -15,7 +15,15 @@ pub(super) fn render_tool_detail(f: &mut Frame, area: Rect, app: &AppState, tool
         return;
     };
 
-    let title = tool_title(activity);
+    let mut title = tool_title(activity);
+    if let Some(path) = crate::tui::widgets::text::read_path(activity, &app.workspace.project_root)
+    {
+        let room = usize::from(area.width).saturating_sub(title.len() + 5);
+        if room >= 10 {
+            title.push_str(" · ");
+            title.push_str(&crate::tui::widgets::text::path_heading(&path, room));
+        }
+    }
     let body_width = area.width.saturating_sub(6) as usize;
     let (header, mut body_lines) = tool_page(app, activity, body_width);
     let ui = &app.modal_ui;

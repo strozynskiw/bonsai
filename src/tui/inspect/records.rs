@@ -10,6 +10,7 @@ pub(super) enum Kind {
     Task,
     Patch,
     Result,
+    Read { failed: bool },
     Failure,
     Message,
     Report,
@@ -30,6 +31,10 @@ pub(crate) enum Section {
 }
 
 impl Kind {
+    pub(super) fn has_path(self) -> bool {
+        matches!(self, Self::Patch | Self::Read { .. })
+    }
+
     pub(super) fn section(self) -> Section {
         match self {
             Self::Task => Section::Tasks,
@@ -390,7 +395,15 @@ impl Catalog {
                     } else {
                         tool.status.as_db_str().to_string()
                     };
-                    let kind = if failed { Kind::Failure } else { Kind::Result };
+                    let path =
+                        crate::tui::widgets::text::read_path(tool, &app.workspace.project_root);
+                    let kind = if path.is_some() {
+                        Kind::Read { failed }
+                    } else if failed {
+                        Kind::Failure
+                    } else {
+                        Kind::Result
+                    };
                     if failed || tool.name == "bash" {
                         results.push(catalog.docs.len());
                     }
@@ -400,7 +413,7 @@ impl Catalog {
                     );
                     let mut doc = Document::text(
                         kind,
-                        &tool.name,
+                        path.as_deref().unwrap_or(&tool.name),
                         &crate::tui::widgets::command::retained_result(tool),
                         &status,
                     );
@@ -434,10 +447,10 @@ impl Catalog {
         }
         catalog.labels = FileLabels::new(
             catalog
-                .files
-                .values()
-                .filter_map(|edits| edits.last())
-                .map(|&i| catalog.docs[i].title.as_str()),
+                .docs
+                .iter()
+                .filter(|doc| doc.kind.has_path())
+                .map(|doc| doc.title.as_str()),
         );
         for (path, edits) in &catalog.files {
             if let Some(&doc) = edits.last() {

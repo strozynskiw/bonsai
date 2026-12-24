@@ -627,6 +627,53 @@ fn failed_tool_row_hides_reason_and_authorization() {
 }
 
 #[test]
+fn similar_reads_show_distinct_sources_without_changing_their_targets() {
+    let now = std::time::Instant::now();
+    let mut app = AppState::new("opencode", "test-model".into(), ".".into(), None);
+    let paths = ["client", "server"]
+        .map(|folder| format!("crates/{folder}/src/settings/authorization/permissions.rs"));
+    let tools = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let key = if i == 0 { "path" } else { "file_path" };
+            let mut tool = ToolActivity::new(
+                format!("call-{i}"),
+                "read".into(),
+                serde_json::json!({(key):path}).to_string(),
+                now,
+            );
+            tool.status = ToolStatus::Succeeded;
+            tool.finished_at = Some(now);
+            tool
+        })
+        .collect();
+    app.transcript
+        .push(TranscriptItem::ExecutionGroup(execution_group(
+            1,
+            now,
+            tools,
+            Some(now),
+        )));
+    app.selection.transcript_focus = Some(0);
+    app.selection.group_tool = Some(InlineToolSelection {
+        group_id: 1,
+        selected_tool: 1,
+    });
+    let lines = transcript_lines(&app, 48);
+    let rows = lines
+        .iter()
+        .filter(|l| l.to_string().contains("✓ read"))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].to_string().contains("client/…/permissions.rs"));
+    assert!(rows[1].to_string().contains("server/…/permissions.rs"));
+    assert!(rows.iter().all(|l| l.width() <= 48));
+    let wide = rendered_text(transcript_lines(&app, 120)).join("\n");
+    assert!(paths.iter().all(|path| wide.contains(path)));
+}
+
+#[test]
 fn large_successful_inspection_folds_until_selected() {
     let now = std::time::Instant::now();
     let tools = (0..8)

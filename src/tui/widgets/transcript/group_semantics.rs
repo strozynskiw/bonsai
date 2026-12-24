@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use crate::tui::app::{ExecutionGroup, ToolActivity, ToolStatus};
 
 use super::{
-    CommandWorkflow, bash_command_from_args, classify_command_workflow, compact_text,
-    meaningful_duration, primary_arg_value, tool_activity_display_name,
+    CommandWorkflow, bash_command_from_args, classify_command_workflow, meaningful_duration,
+    primary_arg_value, tool_activity_display_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +327,12 @@ fn file_summary(verb: &str, files: &BTreeSet<String>) -> String {
     if files.len() == 1
         && let Some(path) = files.iter().next()
     {
-        return format!("{verb} {}", compact_text(&project_relative(path), 48));
+        let path = project_relative(path);
+        let path = crate::redact::redact(&path).replace(char::is_control, " ");
+        return format!(
+            "{verb} {}",
+            crate::tui::widgets::text::path_heading(&path, 48)
+        );
     }
     format!("{verb} {}", plural_count(files.len(), "file", "files"))
 }

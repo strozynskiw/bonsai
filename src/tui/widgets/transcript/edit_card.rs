@@ -7,6 +7,7 @@ use std::path::Path;
 pub(super) struct Paths<'a> {
     root: &'a Path,
     labels: FileLabels,
+    reads: Vec<Option<String>>,
 }
 
 impl<'a> Paths<'a> {
@@ -17,10 +18,24 @@ impl<'a> Paths<'a> {
             .filter_map(|tool| tool.diff.as_deref())
             .flat_map(|diff| diff.files())
             .map(|file| project_path(&file.path, root));
+        let reads: Vec<_> = if tools.iter().any(|tool| tool.name == "read") {
+            tools
+                .iter()
+                .map(|tool| crate::tui::widgets::text::read_path(tool, root))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let labels = FileLabels::new(paths.chain(reads.iter().filter_map(Option::as_deref)));
         Self {
             root,
-            labels: FileLabels::new(paths),
+            labels,
+            reads,
         }
+    }
+
+    pub(super) fn read(&self, index: usize) -> Option<(&FileLabels, &str)> {
+        Some((&self.labels, self.reads.get(index)?.as_deref()?))
     }
 }
 
