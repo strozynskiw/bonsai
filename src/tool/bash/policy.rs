@@ -99,7 +99,11 @@ fn combine_permissions(
     let mut ordinary_permission = fallback;
     let mut tier = RiskTier::ReadOnly;
     for (command, permission) in analysis.permission_commands().iter().zip(permissions) {
-        let command_tier = segment_tier(command);
+        let command_tier = if analysis.is_opaque() {
+            RiskTier::Destructive
+        } else {
+            segment_tier(command)
+        };
         tier = tier.max(command_tier);
         // A whole-request approval covers only these exact bytes in this cwd.
         // It cannot suppress a deny, an explicit ask, or the destructive floor.

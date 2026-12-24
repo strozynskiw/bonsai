@@ -27,6 +27,9 @@ How classification works:
   (`$(…)`, backticks, `<(…)`) are classified **recursively** (depth ≤8). The
   final tier is the **max across all segments** — a dangerous segment can't
   hide behind a safe leading command.
+- **Every line counts.** Unquoted line breaks separate commands. Comments and
+  here-document text run nothing, except substitutions in an unquoted
+  here-document.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.

@@ -117,9 +117,16 @@ pub(crate) struct CommandAnalysis {
     /// dangerous segment can't hide behind an allowed leading program.
     permission_commands: Vec<String>,
     tokens: Option<Vec<String>>,
+    /// Some part could not be read the way the shell reads it.
+    opaque: bool,
 }
 
 impl CommandAnalysis {
+    /// The strings to check may be incomplete, so none proves the request safe.
+    pub(crate) fn is_opaque(&self) -> bool {
+        self.opaque
+    }
+
     pub(crate) fn permission_command(&self) -> &str {
         &self.permission_command
     }
@@ -155,7 +162,9 @@ pub(crate) fn single_read_path(command: &str, stdout: &str) -> Option<String> {
 }
 
 pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
-    let tokens = tokenize_shell(command);
+    let script = Script::read(command);
+    let mut opaque = false;
+    let tokens = tokenize_shell(&script.text);
     let stripped_tokens = tokens.as_deref().and_then(strip_env_prefix);
     let permission_command = stripped_tokens
         .as_ref()
@@ -165,12 +174,177 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
 
     let mut permission_commands = Vec::new();
     push_unique(&mut permission_commands, permission_command.clone());
-    collect_permission_commands(command, 0, &mut permission_commands);
+    collect_permission_commands(command, 0, &mut permission_commands, &mut opaque);
 
     CommandAnalysis {
         permission_command,
         permission_commands,
         tokens: stripped_tokens,
+        opaque,
+    }
+}
+
+/// A command with its line structure made explicit: unquoted line breaks
+/// become `;`, while comments, line continuations and here-document bodies are
+/// taken out. Without this a second line would pass as arguments of the first.
+#[derive(Debug, Default)]
+struct Script {
+    text: String,
+    /// Here-document text in which the shell still runs substitutions.
+    expanding: Vec<String>,
+    opaque: bool,
+}
+
+#[derive(Debug)]
+struct HereDocument {
+    delimiter: String,
+    strips_tabs: bool,
+    expands: bool,
+}
+
+impl Script {
+    fn read(command: &str) -> Self {
+        // `$'\''` ends where this quote-only view does not expect it.
+        let mut script = Self {
+            opaque: command.contains("$'") && command.contains("\\'"),
+            ..Self::default()
+        };
+        let chars: Vec<char> = command.chars().collect();
+        let mut pending: Vec<HereDocument> = Vec::new();
+        let (mut single, mut double) = (false, false);
+        // No command has started since the last separator.
+        let mut after_separator = true;
+        let mut index = 0;
+        while let Some(&ch) = chars.get(index) {
+            let next = chars.get(index + 1).copied();
+            let quoted = single || double;
+            match ch {
+                '\\' if !single => {
+                    index += 2;
+                    if next != Some('\n') {
+                        script.text.push(ch);
+                        script.text.extend(next);
+                        after_separator = false;
+                    }
+                    continue;
+                }
+                '\'' if !double => single = !single,
+                '"' if !single => double = !double,
+                '#' if !quoted && script.at_word_start() => {
+                    while chars.get(index).is_some_and(|ch| *ch != '\n') {
+                        index += 1;
+                    }
+                    continue;
+                }
+                '<' if !quoted && next == Some('<') => {
+                    let operator = if chars.get(index + 2) == Some(&'<') {
+                        3
+                    } else {
+                        2
+                    };
+                    script.text.extend(&chars[index..index + operator]);
+                    index += operator;
+                    if operator == 2 && !script.in_arithmetic() {
+                        match HereDocument::read(&chars[index..]) {
+                            Some(document) => pending.push(document),
+                            None => script.opaque = true,
+                        }
+                    }
+                    continue;
+                }
+                '\n' if !quoted => {
+                    script.text.push(if after_separator { ' ' } else { ';' });
+                    after_separator = true;
+                    index += 1;
+                    for document in pending.drain(..) {
+                        index = script.take_body(&chars, index, &document);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            script.text.push(ch);
+            if !quoted && matches!(ch, ';' | '|' | '&') {
+                after_separator = true;
+            } else if quoted || !ch.is_whitespace() {
+                after_separator = false;
+            }
+            index += 1;
+        }
+        // A document without its closing line may hide ordinary commands.
+        script.opaque |= !pending.is_empty();
+        script
+    }
+
+    fn at_word_start(&self) -> bool {
+        self.text
+            .chars()
+            .next_back()
+            .is_none_or(|ch| ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '('))
+    }
+
+    /// `$((1 << n))` shifts bits; it opens no here-document.
+    fn in_arithmetic(&self) -> bool {
+        self.text
+            .rfind("((")
+            .is_some_and(|open| self.text.rfind("))").is_none_or(|close| close < open))
+    }
+
+    /// Moves one body out of the command and returns where the script goes on.
+    fn take_body(&mut self, chars: &[char], start: usize, document: &HereDocument) -> usize {
+        let mut body = String::new();
+        let mut index = start;
+        while index < chars.len() {
+            let end = chars[index..]
+                .iter()
+                .position(|ch| *ch == '\n')
+                .map_or(chars.len(), |offset| index + offset);
+            let line: String = chars[index..end].iter().collect();
+            index = (end + 1).min(chars.len());
+            let candidate = if document.strips_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line.as_str()
+            };
+            if candidate == document.delimiter {
+                if document.expands {
+                    self.expanding.push(body);
+                }
+                return index;
+            }
+            body.push_str(&line);
+            body.push('\n');
+        }
+        self.opaque = true;
+        start
+    }
+}
+
+impl HereDocument {
+    /// Reads the delimiter that follows `<<`. `None` for spellings outside
+    /// plain names, whose end the caller could not find reliably.
+    fn read(rest: &[char]) -> Option<Self> {
+        let mut chars = rest.iter().copied().peekable();
+        let strips_tabs = chars.next_if_eq(&'-').is_some();
+        while chars.next_if(|ch| matches!(ch, ' ' | '\t')).is_some() {}
+        let quote = chars.next_if(|ch| matches!(ch, '\'' | '"' | '\\'));
+        let mut delimiter = String::new();
+        while let Some(ch) =
+            chars.next_if(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        {
+            delimiter.push(ch);
+        }
+        if matches!(quote, Some('\'' | '"')) && chars.next() != quote {
+            return None;
+        }
+        let ends = chars
+            .peek()
+            .is_none_or(|ch| ch.is_whitespace() || is_control_char(*ch));
+        (ends && !delimiter.is_empty()).then_some(Self {
+            delimiter,
+            strips_tabs,
+            expands: quote.is_none(),
+        })
     }
 }
 
@@ -182,8 +356,19 @@ const MAX_SUBSTITUTION_DEPTH: usize = 8;
 /// Collect the permission-check strings for `command`: the env-stripped whole,
 /// each operator-delimited segment, and — recursively — the body of every
 /// command substitution it contains.
-fn collect_permission_commands(command: &str, depth: usize, out: &mut Vec<String>) {
-    let (outer, bodies) = extract_substitutions(command);
+fn collect_permission_commands(
+    command: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+    opaque: &mut bool,
+) {
+    let script = Script::read(command);
+    let (outer, mut bodies) = extract_substitutions(&script.text);
+    for text in &script.expanding {
+        // Quotes are ordinary characters inside a here-document.
+        bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).1);
+    }
+    *opaque |= script.opaque || tokenize_shell(&outer).is_none();
 
     if let Some(whole) = permission_string(&outer) {
         push_unique(out, whole);
@@ -194,7 +379,7 @@ fn collect_permission_commands(command: &str, depth: usize, out: &mut Vec<String
 
     if depth < MAX_SUBSTITUTION_DEPTH {
         for body in bodies {
-            collect_permission_commands(&body, depth + 1, out);
+            collect_permission_commands(&body, depth + 1, out, opaque);
         }
     }
 }
@@ -225,7 +410,7 @@ fn permission_string(command: &str) -> Option<String> {
 /// each. Returns an empty vec when the command can't be tokenized (e.g.
 /// unbalanced quotes) — the caller still holds the whole-command string.
 pub(super) fn split_command_segments(command: &str) -> Vec<String> {
-    let Some(tokens) = tokenize_shell(command) else {
+    let Some(tokens) = tokenize_shell(&Script::read(command).text) else {
         return Vec::new();
     };
     let mut segments = Vec::new();
