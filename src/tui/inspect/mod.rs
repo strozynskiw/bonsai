@@ -205,7 +205,7 @@ impl Page {
                     let title = line == 0 && entry.matches_title(&needle);
                     // Region headers repeat the path. Prefer a single, full
                     // source label when the request itself matched.
-                    let content = if title && matches!(entry.kind, Kind::Read { .. }) {
+                    let content = if title && entry.kind.file_label().is_some() {
                         None
                     } else {
                         match_cells(&row.text, &needle)

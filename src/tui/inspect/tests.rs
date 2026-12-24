@@ -992,6 +992,59 @@ fn find_shows_requested_ranges_and_does_not_renumber_source_lines() {
 }
 
 #[test]
+fn failed_mutations_keep_the_requested_file_without_creating_a_patch() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    for (name, path) in [
+        ("edit", "src/client/policy.rs"),
+        ("write", "src/server/policy.rs"),
+    ] {
+        let mut tool = ToolActivity::new(
+            name.into(),
+            name.into(),
+            serde_json::json!({"path":path, "new_string":"private payload"}).to_string(),
+            std::time::Instant::now(),
+        );
+        tool.status = ToolStatus::Failed;
+        tool.result = Some(format!("Error in {path}"));
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    app.reduce(Action::Open(Start::Work).into());
+    let work = screen(&app, 104, 22);
+    assert!(
+        work.contains("client/policy.rs") && work.contains("server/policy.rs"),
+        "{work}"
+    );
+    assert!(work.contains("Edit ") && work.contains("Write "), "{work}");
+    assert!(!work.contains("private payload"), "{work}");
+    assert!(inspection(&app).data.files.is_empty());
+    key(&mut app, KeyCode::Esc);
+    app.reduce(Action::Open(Start::Find).into());
+    type_filter(&mut app, "failed");
+    let list = screen(&app, 62, 18);
+    assert!(
+        list.contains("client/policy.rs") && list.contains("server/policy.rs"),
+        "{list}"
+    );
+    for query in ["edit", "client/policy.rs"] {
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_filter(&mut app, query);
+        let matches = &inspection(&app).page.matches;
+        assert_eq!(matches.len(), 1);
+        assert!(matches[0].content.is_none());
+    }
+    key(&mut app, KeyCode::Enter);
+    let source = screen(&app, 62, 18);
+    assert!(
+        source.contains("Edit · ") && source.contains("client/policy.rs"),
+        "{source}"
+    );
+    assert!(
+        source.contains("failed") && !source.contains("Code first"),
+        "{source}"
+    );
+}
+
+#[test]
 fn find_shows_grep_matches_without_indexing_the_generated_warning() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     let mut tool = ToolActivity::new(

@@ -196,6 +196,8 @@ reports, errors, and blue peer-message cards.
   file filters such as `!**/tests/**`. Find (`F7`) searches these fields
   even when the query returned no matches. The Results tab groups matches
   by file and marks external data as untrusted. Raw keeps the full warning.
+  Work and Find identify failed Edit and Write requests by filename.
+  These requests stay out of the changed files list.
   File reads show the requested lines (`L7–9`, or `L7+` for an open-ended
   request) or symbol beside the path. Work (`F9`) keeps that information
   beside failed reads. Find (`F7`) searches those labels and accepts exact

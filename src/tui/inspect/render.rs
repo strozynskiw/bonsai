@@ -173,7 +173,7 @@ pub(super) fn reader_column(state: &Inspection, width: usize, line: usize) -> us
         14
     } else if state
         .current()
-        .is_some_and(|doc| matches!(doc.kind, Kind::Read { .. }))
+        .is_some_and(|doc| doc.kind.file_label().is_some())
     {
         4
     } else {
@@ -211,9 +211,9 @@ fn title_spans(
     }
 }
 
-/// A read's output rows are not source coordinates. Keep the requested scope
+/// Tool output rows are not source coordinates. Keep the requested scope
 /// and reserve the end of the row for any failure, including in monochrome.
-fn read_summary(doc: &Document, width: usize, needle: &str) -> String {
+fn file_summary(doc: &Document, width: usize, needle: &str) -> String {
     let outcome = if doc.kind.failed() {
         doc.summary.as_str()
     } else {
@@ -267,6 +267,8 @@ fn list_row(
         }
         Kind::Patch => ("Edit", p.path),
         Kind::Read { failed, tool } => (tool.label(), if failed { p.error } else { p.path }),
+        Kind::FailedEdit => ("Edit", p.error),
+        Kind::FailedWrite => ("Write", p.error),
         Kind::Report => ("Report", p.assistant),
         Kind::Failure => (shell.map_or("Tool", command::action), p.error),
         Kind::Result => (shell.map_or("Tool", command::action), p.tool),
@@ -278,8 +280,8 @@ fn list_row(
     } else {
         String::new()
     };
-    let summary = if matches!(doc.kind, Kind::Read { .. }) {
-        read_summary(doc, width, &needle)
+    let summary = if doc.kind.file_label().is_some() {
+        file_summary(doc, width, &needle)
     } else if find && doc.kind.failed() && hit.content.is_none() {
         doc.summary.clone()
     } else if find {
@@ -316,7 +318,7 @@ fn list_row(
     if let Some(cells) = hit.content {
         // Several reads can return the very same line. Reserve room for
         // the source while keeping the matching part of the output visible.
-        let room = if matches!(doc.kind, Kind::Read { .. }) && budget >= 26 {
+        let room = if doc.kind.file_label().is_some() && budget >= 26 {
             let needed = (cells.end - cells.start + 2).max(10);
             let reserved = (budget / 2 + 3).min(doc.title.width());
             budget.saturating_sub(reserved + 3).max(needed).min(budget)
@@ -339,7 +341,7 @@ fn list_row(
             spans.push(Span::styled(format!(" · {name}"), theme::muted()));
         }
     } else {
-        let name = if matches!(doc.kind, Kind::Read { .. }) {
+        let name = if doc.kind.file_label().is_some() {
             state.data.labels.heading(&doc.title, budget)
         } else if doc.kind.has_path() {
             state.data.labels.label(&doc.title, budget)
@@ -353,7 +355,7 @@ fn list_row(
         " ".repeat(width.saturating_sub(used + summary.width())),
     ));
     if find
-        && (matches!(doc.kind, Kind::Read { .. }) || doc.kind.failed())
+        && (doc.kind.file_label().is_some() || doc.kind.failed())
         && let Some(cells) = match_cells(&summary, &needle)
     {
         spans.extend(marked(summary, theme::body(color), 0, cells));
@@ -480,8 +482,7 @@ fn title(state: &Inspection, width: usize) -> String {
                         .labels
                         .label(&doc.title, width.saturating_sub(13))
                 ),
-                Kind::Read { tool, .. } => {
-                    let label = tool.label();
+                kind if let Some(label) = kind.file_label() => {
                     let room = width.saturating_sub(label.len() + 3);
                     format!("{label} · {}", state.data.labels.label(&doc.title, room))
                 }
@@ -541,7 +542,7 @@ fn metadata(state: &Inspection, width: usize, split: bool) -> String {
             if doc.kind == Kind::Check {
                 return format!("Recorded {}   Line {pos}/{len}", doc.summary);
             }
-            if matches!(doc.kind, Kind::Read { .. }) {
+            if doc.kind.file_label().is_some() {
                 let scope = doc.compact.as_deref().unwrap_or_default();
                 return format!("{}   Output {pos}/{len}   {scope}", doc.summary);
             }
@@ -612,7 +613,7 @@ fn source_line(
     };
     let mut rendered = code_row(
         &doc.rows[line],
-        (!matches!(doc.kind, Kind::Read { .. })).then_some(line),
+        doc.kind.file_label().is_none().then_some(line),
         active,
         width,
         reader_column(state, width, line),
@@ -883,9 +884,9 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
         // Keep the selected match in the preview even when preceding lines wrap.
         let find = state.page.view == View::Find;
         let width = area.width.saturating_sub(4) as usize;
-        let mut lines = if find || matches!(doc.kind, Kind::Read { .. }) {
+        let mut lines = if find || doc.kind.file_label().is_some() {
             let style = theme::label(p.path);
-            let name = if matches!(doc.kind, Kind::Read { .. }) {
+            let name = if doc.kind.file_label().is_some() {
                 state.data.labels.heading(&doc.title, width)
             } else if doc.kind.has_path() {
                 state.data.labels.label(&doc.title, width)

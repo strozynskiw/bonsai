@@ -13,6 +13,8 @@ pub(super) enum Kind {
     Result,
     Read { failed: bool, tool: FileRead },
     Failure,
+    FailedEdit,
+    FailedWrite,
     Message,
     Report,
     Check,
@@ -33,11 +35,23 @@ pub(crate) enum Section {
 
 impl Kind {
     pub(super) fn failed(self) -> bool {
-        matches!(self, Self::Failure | Self::Read { failed: true, .. })
+        matches!(
+            self,
+            Self::Failure | Self::FailedEdit | Self::FailedWrite | Self::Read { failed: true, .. }
+        )
     }
 
     pub(super) fn has_path(self) -> bool {
-        matches!(self, Self::Patch | Self::Read { .. })
+        self == Self::Patch || self.file_label().is_some()
+    }
+
+    pub(super) fn file_label(self) -> Option<&'static str> {
+        match self {
+            Self::Read { tool, .. } => Some(tool.label()),
+            Self::FailedEdit => Some("Edit"),
+            Self::FailedWrite => Some("Write"),
+            _ => None,
+        }
     }
 
     pub(super) fn section(self) -> Section {
@@ -105,6 +119,7 @@ impl Document {
         self.title.to_lowercase().contains(needle)
             // Match complete outcomes so a single letter does not pull in every failure.
             || (self.kind.failed() && self.summary == needle)
+            || self.kind.file_label().is_some_and(|label| label.to_ascii_lowercase().contains(needle))
             || matches!(self.kind, Kind::Read { tool, .. } if tool.name().contains(needle)
                 || self.compact.as_ref().is_some_and(|s| s.to_lowercase().contains(needle)))
     }
@@ -235,6 +250,22 @@ fn clean(text: &str) -> String {
 
 pub(super) fn single_line(text: &str) -> String {
     clean(text).replace(['\n', '\t'], " ")
+}
+
+/// A failed request identifies its intended path, never a changed file.
+fn failed_mutation(tool: &ToolActivity, root: &std::path::Path) -> Option<(Kind, String)> {
+    let kind = match tool.name.as_str() {
+        "edit" => Kind::FailedEdit,
+        "write" => Kind::FailedWrite,
+        _ => return None,
+    };
+    let args: serde_json::Value = serde_json::from_str(&tool.arguments).ok()?;
+    let path = args
+        .get("path")
+        .or_else(|| args.get("file_path"))?
+        .as_str()?;
+    let path = single_line(crate::tui::widgets::text::project_path(path, root));
+    (!path.trim().is_empty()).then_some((kind, path))
 }
 
 /// Optional, operation-wide annotation. No inference from command results,
@@ -449,6 +480,12 @@ impl Catalog {
                     );
                     if let Some(read) = source {
                         doc.compact = Some(read.scope);
+                    } else if failed
+                        && let Some((kind, path)) =
+                            failed_mutation(tool, &app.workspace.project_root)
+                    {
+                        doc.kind = kind;
+                        doc.title = path;
                     }
                     if let Some(search) = crate::tui::widgets::text::SearchTarget::from_tool(tool) {
                         doc.title = format!("{} {}{}", tool.name, search.query, search.scope);
