@@ -652,8 +652,9 @@ option { background: var(--surface); color: var(--text); }
 .edit-primary > summary { padding-right: 6.5em; }
 .edit-primary > summary:hover { background: var(--surface); }
 .edit-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: var(--type-small); }
-.edit-head .path { display: flex; flex-wrap: wrap; flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); color: var(--link); font-size: var(--type-code); }
-.edit-primary:not([open]) .path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--meta); }
+.edit-head .path, .file-link .path, .subject.path { white-space: pre-wrap; display: flex; flex-wrap: wrap; flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); }
+.edit-head .path { color: var(--link); font-size: var(--type-code); }
+:is(.edit-primary, .tool):not([open]) .path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--meta); }
 .edit-head .mono, .edit-head .open-review { flex-shrink: 0; }
 .edit-status { color: var(--meta); font-size: var(--type-meta); }
 .edit-file { border-top: 1px solid var(--border); }
@@ -1040,7 +1041,6 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .goal-editor .error:empty { display: none; }
 .file-link { display: flex; justify-content: space-between; gap: 8px; width: 100%; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .file-link:hover .path { color: var(--text); text-decoration: underline; }
-.file-link .path { min-width: 0; overflow-wrap: anywhere; }
 .files .review-link button, .link-button { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font: var(--type-small) var(--sans); }
 .link-button:hover { text-decoration: underline; }
 .completion > .open-review { margin-left: auto; }

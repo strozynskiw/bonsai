@@ -586,8 +586,10 @@ const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', i
 function toolCard(style, title, description, state, duration) {
   const details = el('details', 'item tool ' + style);
   const summary = el('summary');
-  const subject = el('span', 'subject', description);
-  subject.title = subject.textContent;
+  const subject = READ_ONLY[title] === FILE_READ
+    ? fileLabel(description, 'subject path')
+    : el('span', 'subject', description);
+  subject.title = description ?? '';
   const status = el('span', 'tool-state', state);
   if (duration) status.append(el('span', 'tool-duration', duration));
   summary.append(el('span', 'name', title), subject, status);
@@ -984,15 +986,19 @@ export function renderEditPreview(file, itemKey, fileIndex, onComment) {
   return preview;
 }
 
+function fileLabel(value, style = 'path') {
+  const path = el('span', style);
+  const split = value.lastIndexOf('/') + 1;
+  path.append(el('span', '', value.slice(0, split)), value.slice(split));
+  path.title = value;
+  return path;
+}
+
 function editHead(file, key, card) {
   const head = el(card ? 'summary' : 'div', 'edit-head');
-  const path = el('span', 'path');
-  const split = file.path.lastIndexOf('/') + 1;
-  path.append(el('span', '', file.path.slice(0, split)), file.path.slice(split));
-  path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
   const review = reviewLink(file.path, 'edit:' + key, 'Open diff', `Open diff for ${file.path}`);
-  head.append(path, el('span', 'edit-status', status), diffCounts(file.added_lines, file.removed_lines));
+  head.append(fileLabel(file.path), el('span', 'edit-status', status), diffCounts(file.added_lines, file.removed_lines));
   (card ?? head).append(review);
   return head;
 }
@@ -1608,7 +1614,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
           const li = el('li');
           const open = link('', () => actions.review(path, open), 'file-link');
           open.title = `Review ${path}`;
-          open.append(el('span', 'path', path), diffCounts(c.added, c.removed));
+          open.append(fileLabel(path), diffCounts(c.added, c.removed));
           li.append(open);
           return li;
         })

@@ -32,7 +32,12 @@ class Element {
     child.parentElement = this;
     this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
   }
-  append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
+  append(...nodes) {
+    for (const node of nodes) {
+      const child = typeof node === 'string' ? Object.assign(new Element('#text'), {textContent:node}) : node;
+      this.insertBefore(child, null);
+    }
+  }
   replaceWith(node) { this.parentElement.insertBefore(node, this); this.remove(); }
   replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes); }
   querySelector(selector) {
@@ -54,6 +59,16 @@ const first = read('a'), second = read('b');
 const grep = {...read('c'), name:'grep', args:'{"pattern":"def ","path":"calc.py"}',
   content:{type:'context', provenance:{type:'untrusted',source:'source label'},content:'<script>inert</script>'}};
 const glob = {...read('d'), name:'glob', args:'{"pattern":"*.py","path":"."}'};
+const path = 'crates/client/src/settings/authorization/客户 roles.rs';
+const region = {...read('part'), name:'read_region', args:JSON.stringify({file_path:path})};
+render([read(path), region]);
+assert.equal(transcript.firstChild.firstChild.firstChild.textContent, 'Read 2 files');
+for (const key of [path, 'part']) {
+  const subject = cache.get(key).node.firstChild.children[1];
+  assert.equal(subject.title, path);
+  assert.equal(subject.firstChild.textContent, 'crates/client/src/settings/authorization/');
+  assert.equal(subject.children.at(-1).textContent, '客户 roles.rs');
+}
 render([first]);
 const original = transcript.firstChild;
 original.open = true;
