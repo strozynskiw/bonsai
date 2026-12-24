@@ -201,9 +201,9 @@ the source, never the secret:
 | OS credential store | `keyring` service `dev.bonsai.provider` |
 | Session-only | Process memory; cleared on exit, cannot be resumed or backed up |
 
-The default is chosen during [onboarding](getting-started.md#first-run) and
-changeable in `/settings`; `Ctrl+P` in an authorization prompt cycles the
-store for that one login. Environment-sourced keys are re-read from the env
+Change the default in `/settings`; `Ctrl+P` in an authorization prompt, also
+during [first-run setup](getting-started.md#first-run), cycles the store for
+that one login. Environment-sourced keys are re-read from the env
 var on every start; Codex credentials are re-imported from the CLI cache on
 every start. If the chosen store is unavailable at authorization time, bonsai
 downgrades that credential to session-only rather than failing or writing it

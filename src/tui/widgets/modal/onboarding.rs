@@ -30,29 +30,22 @@ pub(super) fn render_onboarding(
         "Welcome to Bonsai".to_owned()
     };
     let inner = render_wizard_frame(f, area, &title);
-    if step == FirstRunStep::Autonomy && !autonomy_choices_fit(area) {
+    if step == FirstRunStep::Safety && !safety_choices_fit(area) {
         f.render_widget(
-            Paragraph::new("Resize to choose autonomy").wrap(Wrap { trim: false }),
+            Paragraph::new("Resize to choose workspace trust").wrap(Wrap { trim: false }),
             inner,
         );
         return;
     }
     let mut lines = match step {
-        FirstRunStep::CredentialStorage => credential_lines(cursor),
-        FirstRunStep::Provider => provider_lines(cursor),
-        FirstRunStep::Model => model_lines(app, cursor),
-        FirstRunStep::WorkspaceTrust => workspace_trust_lines(cursor),
-        FirstRunStep::Sandbox => sandbox_lines(app, cursor),
-        FirstRunStep::Autonomy => autonomy_lines(cursor),
-        FirstRunStep::FirstPrompt => first_prompt_lines(),
+        FirstRunStep::Provider => provider_lines(app, cursor),
+        FirstRunStep::Safety => safety_lines(app, cursor),
     };
     if !compact {
         lines.insert(0, setup_progress_line(step));
         lines.insert(1, Line::default());
     }
-    if step != FirstRunStep::CredentialStorage {
-        lines.push(Line::default());
-    }
+    lines.push(Line::default());
     lines.push(super::common::footer_hint_line(onboarding_hints(step)));
 
     let show_tree = !app.modes.screen_reader_mode
@@ -93,13 +86,25 @@ pub(super) fn render_onboarding(
     }
 }
 
+const SAFETY_CHOICES: [(&str, &str); 3] = [
+    (
+        "Trust this workspace",
+        "use its tools and instructions from the next launch",
+    ),
+    (
+        "Keep restricted",
+        "use built-ins and your own configuration",
+    ),
+    ("Sandbox and autonomy", "change them before you start"),
+];
+
 /// At least one row must fit the marker and the longest choice inside the frame.
-pub(crate) fn autonomy_choices_fit(area: Rect) -> bool {
+pub(crate) fn safety_choices_fit(area: Rect) -> bool {
     let inner = theme::frame("", true).inner(area);
     inner.height > 0
-        && crate::tool::ApprovalLevel::ALL
+        && SAFETY_CHOICES
             .iter()
-            .all(|level| level.label().len() + 2 <= usize::from(inner.width))
+            .all(|(label, _)| label.len() + 2 <= usize::from(inner.width))
 }
 
 /// Both layouts reserve the key hints and measure the actual wrapped rows.
@@ -209,17 +214,11 @@ fn wrap_hint_pairs(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
 }
 
 /// One quiet line of bonsai wisdom per step, matched to what the step does:
-/// soil (storage), light (provider), seed (model), roots (trust), pruning
-/// (sandbox), tending (autonomy), growth (first prompt).
+/// light (provider) and roots (trust).
 fn step_caption(step: FirstRunStep) -> &'static str {
     match step {
-        FirstRunStep::CredentialStorage => "start with good soil",
         FirstRunStep::Provider => "choose your light",
-        FirstRunStep::Model => "pick your seed",
-        FirstRunStep::WorkspaceTrust => "let roots take hold",
-        FirstRunStep::Sandbox => "prune with care",
-        FirstRunStep::Autonomy => "choose how to tend",
-        FirstRunStep::FirstPrompt => "now, watch it grow",
+        FirstRunStep::Safety => "let roots take hold",
     }
 }
 
@@ -270,184 +269,82 @@ fn setup_progress_line(step: FirstRunStep) -> Line<'static> {
     Line::from(spans).centered()
 }
 
-fn credential_lines(cursor: usize) -> Vec<Line<'static>> {
-    let choices = crate::session::CredentialPersistence::ALL;
-    let details = [
-        file_storage_detail(),
-        "may prompt for access",
-        "cleared on exit",
-    ];
-    let mut lines = intro(
-        "Choose credential storage",
-        "Set the default for new provider credentials.",
-    );
-    for (index, persistence) in choices.iter().enumerate() {
-        lines.push(choice_line(
-            index == cursor,
-            persistence.label(),
-            details[index],
-        ));
-    }
-    lines
-}
-
-fn provider_lines(cursor: usize) -> Vec<Line<'static>> {
+fn provider_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     let mut lines = intro(
         "Connect a provider",
         "A provider is where your prompts run: Anthropic, OpenAI, a gateway, or your own machine.",
     );
-    lines.push(hint_line("/authorize", "pick a provider and sign in"));
-    lines.push(hint_line(
-        "/wizard",
-        "add a local model server (Ollama, LM Studio…)",
-    ));
+    for (index, (label, detail)) in [
+        ("Connect", "pick a provider and sign in"),
+        (
+            "Local model server",
+            "Ollama, LM Studio or another local server",
+        ),
+        ("Later", "your first task will ask again"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lines.push(choice_line(index == cursor, label, detail));
+    }
     lines.push(Line::from(""));
-    lines.push(choice_line(cursor == 0, "Connect", "open /authorize"));
-    lines.push(choice_line(
-        cursor == 1,
-        "Use connected model",
-        "choose a model",
-    ));
-    lines.push(choice_line(
-        cursor == 2,
-        "Later",
-        "continue without connecting",
+    lines.push(key_value_line(
+        "Credentials",
+        &format!(
+            "{}; Ctrl+P at sign-in changes it",
+            app.credential_persistence.label()
+        ),
     ));
     lines
 }
 
-fn model_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
+fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     let mut lines = intro(
-        "Choose a model",
-        "Each provider starts on a sensible default; switching is one command away.",
+        "Choose what this project may do",
+        "Trust lets the repository load its own tools and instructions.",
     );
+    for (index, (label, detail)) in SAFETY_CHOICES.into_iter().enumerate() {
+        lines.push(choice_line(index == cursor, label, detail));
+    }
+    lines.push(Line::from(""));
+    lines.push(key_value_line("Sandbox", sandbox_posture(app)));
+    let autonomy = app.modes.approval_level;
     lines.push(key_value_line(
-        "Current",
+        "Autonomy",
+        &format!("{}: {}", autonomy.label(), autonomy.summary()),
+    ));
+    lines.push(key_value_line(
+        "Model",
         &format!("{} / {}", app.provider, app.model),
     ));
     lines.push(Line::from(""));
-    lines.push(hint_line(
-        "/model",
-        "pick model + reasoning effort, mid-session too",
-    ));
-    lines.push(hint_line(
-        "/smol",
-        "SMOL mode: trims tools + context for small models",
-    ));
-    lines.push(Line::from(""));
-    lines.push(choice_line(cursor == 0, "Choose model", "open /model"));
-    lines.push(choice_line(cursor == 1, "Connect", "open /authorize"));
-    lines.push(choice_line(cursor == 2, "Later", "keep current model"));
-    lines
-}
-
-fn workspace_trust_lines(cursor: usize) -> Vec<Line<'static>> {
-    let mut lines = intro(
-        "Choose workspace trust",
-        "Allow this repository to load its own tools and instructions.",
-    );
-    lines.push(choice_line(
-        cursor == 0,
-        "Trust this workspace",
-        "enable project features on the next launch",
-    ));
-    lines.push(choice_line(
-        cursor == 1,
-        "Keep restricted",
-        "use built-ins and your global configuration",
-    ));
-    lines
-}
-
-fn sandbox_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
-    let backend = app.sandbox.as_ref().map_or(("detecting", true), |sandbox| {
-        let backend = sandbox.backend();
-        (backend.label(), backend.is_available())
-    });
-    let (backend_label, backend_available) = backend;
-    let mut lines = intro(
-        "Choose a sandbox posture",
-        "The sandbox confines commands at the OS level, independent of approvals.",
-    );
-    lines.push(key_value_line("Backend", backend_label));
-    if !backend_available {
-        lines.push(Line::from(Span::styled(
-            "No sandbox backend is available here; approval rules still protect you.",
-            theme::dim(),
-        )));
-    }
-    lines.push(Line::from(""));
-    let detail = match &app.sandbox {
-        Some(sandbox) if !sandbox.backend().supports_network_deny() => "network block unavailable",
-        Some(sandbox)
-            if sandbox.network_mode() == crate::sandbox::NetworkMode::Deny
-                || !sandbox.auto_https_available() =>
-        {
-            "network exceptions require approval"
-        }
-        _ => "selected public HTTPS at higher autonomy",
-    };
-    lines.push(choice_line(cursor == 0, "Sandbox, limited net", detail));
-    lines.push(choice_line(
-        cursor == 1,
-        "Sandbox with network",
-        "confined, network egress allowed",
-    ));
-    lines.push(choice_line(
-        cursor == 2,
-        "No sandbox",
-        "approval prompts only",
-    ));
-    lines.push(Line::from(""));
-    lines.push(hint_line(
-        "/sandbox",
-        "change anytime with /sandbox net auto|deny|allow",
-    ));
-    lines
-}
-
-fn autonomy_lines(cursor: usize) -> Vec<Line<'static>> {
-    let mut lines = intro(
-        "Choose autonomy",
-        "How much Bonsai does without asking. Everything short of yolo keeps the safety floor.",
-    );
-    for (index, level) in crate::tool::ApprovalLevel::ALL.iter().enumerate() {
-        lines.push(choice_line(index == cursor, level.label(), level.summary()));
-    }
-    lines.push(Line::from(""));
-    lines.push(hint_line(
-        "/autonomy",
-        "change anytime; /yolo toggles full autonomy on and off",
-    ));
-    lines
-}
-
-fn first_prompt_lines() -> Vec<Line<'static>> {
-    let mut lines = intro(
-        "Run your first task",
-        "Setup completes after Bonsai finishes one real prompt.",
-    );
-    lines.push(choice_line(
-        true,
-        "Write first prompt",
-        "return to the composer and start coding",
-    ));
-    lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Everything you just set has a command:",
+        "  Change these anytime with /sandbox, /autonomy and /model.",
         theme::muted(),
     )));
-    lines.push(hint_line("/authorize", "providers and sign-in"));
-    lines.push(hint_line("/model", "model and reasoning effort"));
-    lines.push(hint_line("/sandbox", "confinement and network"));
-    lines.push(hint_line(
-        "/autonomy",
-        "approval level (/yolo for all of it)",
-    ));
-    lines.push(hint_line("/wizard", "local and custom providers"));
-    lines.push(hint_line("/smol", "small-model profile"));
-    lines.push(hint_line("/help", "everything else"));
     lines
+}
+
+/// The sandbox in force, in words that also say what it does not cover.
+fn sandbox_posture(app: &AppState) -> &'static str {
+    use crate::sandbox::NetworkMode;
+    let Some(sandbox) = &app.sandbox else {
+        return "detecting";
+    };
+    if !sandbox.backend().is_available() {
+        return "not available here; approval rules still apply";
+    }
+    if !sandbox.is_enabled() {
+        return "off; approval rules still apply";
+    }
+    if !sandbox.backend().supports_network_deny() {
+        return "on; cannot limit the network here";
+    }
+    match sandbox.network_mode() {
+        NetworkMode::Allow => "on, network allowed",
+        NetworkMode::Deny => "on, network blocked",
+        NetworkMode::Auto => "on, limited network",
+    }
 }
 
 fn intro(title: &'static str, detail: &'static str) -> Vec<Line<'static>> {
@@ -481,35 +378,11 @@ fn choice_line(selected: bool, label: &str, detail: &str) -> Line<'static> {
     ])
 }
 
-/// A command teaser: the slash command in the tool accent (matching /help),
-/// the payoff dimmed. The command column is as wide as [`choice_line`]'s label
-/// column, so details line up whether a step mixes hints and choices or not.
-fn hint_line(command: &'static str, detail: &'static str) -> Line<'static> {
-    Line::from(vec![
-        Span::styled("  ", theme::dim()),
-        Span::styled(
-            format!("{command:<24}"),
-            theme::label(theme::palette().tool),
-        ),
-        Span::styled(detail, theme::dim()),
-    ])
-}
-
 fn key_value_line(key: &str, value: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("  {key:<24}"), theme::muted()),
         Span::styled(value.to_string(), theme::body(theme::palette().text)),
     ])
-}
-
-#[cfg(windows)]
-fn file_storage_detail() -> &'static str {
-    "encrypted with DPAPI"
-}
-
-#[cfg(not(windows))]
-fn file_storage_detail() -> &'static str {
-    "only you can read it"
 }
 
 #[cfg(test)]
@@ -553,87 +426,41 @@ mod tests {
     }
 
     #[test]
-    fn credential_step_explains_all_choices_and_marks_only_selection() {
-        let text = rendered(FirstRunStep::CredentialStorage, 1);
-        assert!(text.contains("protected file"));
-        assert!(text.contains("> OS credential store"));
-        assert!(text.contains("this session only"));
-        assert!(text.contains("Esc later"));
-    }
-
-    #[test]
     fn skip_is_visible_on_the_first_step_at_small_terminal_sizes() {
-        assert!(
-            rendered_at_size(FirstRunStep::CredentialStorage, 0, 50, 12).contains("S skip setup")
-        );
-        assert!(!rendered(FirstRunStep::Provider, 0).contains("S skip setup"));
+        assert!(rendered_at_size(FirstRunStep::Provider, 0, 50, 12).contains("S skip setup"));
+        assert!(!rendered(FirstRunStep::Safety, 0).contains("S skip setup"));
     }
 
     #[test]
-    fn guided_steps_name_every_release_requirement() {
-        let cases = [
-            (FirstRunStep::Provider, "Connect a provider"),
-            (FirstRunStep::Model, "Choose a model"),
-            (FirstRunStep::WorkspaceTrust, "Choose workspace trust"),
-            (FirstRunStep::Sandbox, "Choose a sandbox posture"),
-            (FirstRunStep::Autonomy, "Choose autonomy"),
-            (FirstRunStep::FirstPrompt, "Run your first task"),
-        ];
-        for (step, expected) in cases {
-            assert!(rendered(step, 0).contains(expected));
-        }
-    }
-
-    #[test]
-    fn provider_step_offers_authorization_and_deferral() {
+    fn provider_step_connects_first_and_names_the_credential_store() {
         let text = rendered(FirstRunStep::Provider, 0);
-        assert!(text.contains("/authorize"));
-        assert!(text.contains("/wizard"));
-        assert!(text.contains("Ollama"));
+        assert!(text.contains("Connect a provider"));
         assert!(text.contains("> Connect"));
+        assert!(text.contains("Ollama"));
         assert!(text.contains("Later"));
+        assert!(text.contains("protected file; Ctrl+P"));
+        assert!(text.contains("step 1 of 2"));
     }
 
     #[test]
-    fn model_step_offers_model_picker_and_deferral() {
-        let text = rendered(FirstRunStep::Model, 0);
-        assert!(text.contains("/model"));
-        assert!(text.contains("/smol"));
-        assert!(text.contains("SMOL mode"));
-        assert!(text.contains("codex / gpt-test"), "shows the kept default");
-        assert!(text.contains("> Choose model"));
-        assert!(text.contains("Later"));
-    }
-
-    #[test]
-    fn sandbox_step_offers_three_postures_and_the_command() {
-        let text = rendered(FirstRunStep::Sandbox, 1);
-        assert!(text.contains("Sandbox, limited net    selected public HTTPS"));
-        assert!(text.contains("> Sandbox with network"));
-        assert!(text.contains("No sandbox"));
-        assert!(text.contains("/sandbox net"));
-    }
-
-    #[test]
-    fn autonomy_step_lists_every_level_with_yolo_called_out() {
-        let text = rendered(FirstRunStep::Autonomy, 2);
-        for level in crate::tool::ApprovalLevel::ALL {
-            assert!(
-                text.contains(level.label()),
-                "missing autonomy level {}",
-                level.label()
-            );
+    fn safety_step_keeps_trust_sandbox_and_autonomy_in_view() {
+        let text = rendered(FirstRunStep::Safety, 1);
+        assert!(text.contains("Trust this workspace"));
+        assert!(text.contains("> Keep restricted"));
+        assert!(text.contains("Sandbox and autonomy"));
+        assert!(text.contains("detecting"));
+        assert!(text.contains("balanced: "), "the default level: {text}");
+        assert!(text.contains("codex / gpt-test"));
+        for command in ["/sandbox", "/autonomy", "/model"] {
+            assert!(text.contains(command), "{command}");
         }
-        assert!(text.contains("> balanced"), "default should be balanced");
-        assert!(text.contains("/yolo"));
     }
 
     #[test]
-    fn first_prompt_step_recaps_the_commands() {
-        let text = rendered(FirstRunStep::FirstPrompt, 0);
-        for command in ["/authorize", "/model", "/sandbox", "/autonomy", "/help"] {
-            assert!(text.contains(command), "missing recap for {command}");
-        }
+    fn sandbox_posture_never_claims_protection_that_is_off() {
+        let mut app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
+        app.sandbox = Some(crate::sandbox::CommandSandbox::disabled());
+        assert!(!sandbox_posture(&app).starts_with("on"));
     }
 
     /// The procedural tree paints half-block cells; counting them tracks how
@@ -644,24 +471,24 @@ mod tests {
 
     #[test]
     fn screen_reader_setup_omits_decorative_tree() {
-        let text = rendered_for_reader(FirstRunStep::FirstPrompt, 0, 180, 55, true);
+        let text = rendered_for_reader(FirstRunStep::Safety, 0, 180, 55, true);
         assert!(text.contains("/model"));
         assert_eq!(tree_cells(&text), 0);
     }
 
     #[test]
     fn bonsai_grows_as_setup_advances() {
-        let sprout = rendered(FirstRunStep::CredentialStorage, 0);
-        let mature = rendered(FirstRunStep::FirstPrompt, 0);
+        let sprout = rendered(FirstRunStep::Provider, 0);
+        let mature = rendered(FirstRunStep::Safety, 0);
 
         let (early, full) = (tree_cells(&sprout), tree_cells(&mature));
         assert!(early > 0, "step 1 should already show the pot and roots");
         assert!(
             full > early,
-            "the tree must keep growing: step 1 = {early} cells, step 6 = {full} cells"
+            "the tree must keep growing: step 1 = {early} cells, step 2 = {full} cells"
         );
-        assert!(sprout.contains("start with good soil"));
-        assert!(mature.contains("now, watch it grow"));
+        assert!(sprout.contains("choose your light"));
+        assert!(mature.contains("let roots take hold"));
     }
 
     /// Eyeball the wizard layout in a real terminal:
@@ -669,26 +496,21 @@ mod tests {
     #[test]
     #[ignore = "visual inspection helper, not an assertion"]
     fn onboarding_visual_dump() {
-        for step in [
-            FirstRunStep::CredentialStorage,
-            FirstRunStep::Sandbox,
-            FirstRunStep::Autonomy,
-            FirstRunStep::FirstPrompt,
-        ] {
-            println!("{}", rendered_at_size(step, step.default_choice(), 120, 32));
+        for step in [FirstRunStep::Provider, FirstRunStep::Safety] {
+            println!("{}", rendered_at_size(step, 0, 120, 32));
         }
     }
 
     #[test]
     fn small_terminal_hangs_wrapped_descriptions_under_their_column() {
-        let text = rendered_at_size(FirstRunStep::Autonomy, 0, 50, 12);
+        let text = rendered_at_size(FirstRunStep::Safety, 0, 50, 12);
         let rows = text.lines().collect::<Vec<_>>();
         let detail_column = rows
             .iter()
-            .find_map(|row| row.find("confirm every"))
+            .find_map(|row| row.find("use its tools"))
             .expect("the first choice's description renders");
         for (index, row) in rows.iter().enumerate() {
-            if row.contains("confirm every") {
+            if row.contains("use its tools") {
                 let next = rows.get(index + 1).copied().unwrap_or_default();
                 let start = next.find(|ch: char| ch.is_alphanumeric());
                 assert_eq!(
@@ -705,28 +527,19 @@ mod tests {
     }
 
     #[test]
-    fn small_terminal_keeps_the_selected_choice_and_keys_in_view() {
-        // Autonomy has the most choices; the last one is furthest down.
-        let last = crate::tool::ApprovalLevel::ALL.len() - 1;
-        let label = crate::tool::ApprovalLevel::ALL[last].label();
-        let text = rendered_at_size(FirstRunStep::Autonomy, last, 50, 12);
-        assert!(text.contains(&format!("> {label}")), "{text}");
-        assert!(text.contains("Enter"), "key hints stay pinned: {text}");
-    }
-
-    #[test]
-    fn autonomy_marker_survives_wrapping_in_both_layouts() {
-        for (width, height) in [(50, 12), (80, 15), (80, 18), (30, 6), (30, 3), (18, 3)] {
-            for (cursor, level) in crate::tool::ApprovalLevel::ALL.iter().enumerate() {
-                let text = rendered_at_size(FirstRunStep::Autonomy, cursor, width, height);
+    fn choices_and_keys_survive_wrapping_in_both_layouts() {
+        for (width, height) in [(50, 12), (80, 15), (80, 18), (30, 6), (30, 3), (26, 3)] {
+            for (cursor, (label, _)) in SAFETY_CHOICES.into_iter().enumerate() {
+                let text = rendered_at_size(FirstRunStep::Safety, cursor, width, height);
                 assert!(
-                    text.contains(&format!("> {}", level.label())),
+                    text.contains(&format!("> {label}")),
                     "{width}×{height}\n{text}"
                 );
+                assert!(height < 12 || text.contains("Enter"), "{text}");
             }
         }
-        assert!(!autonomy_choices_fit(Rect::new(0, 0, 10, 12)));
-        assert!(!autonomy_choices_fit(Rect::new(0, 0, 80, 2)));
+        assert!(!safety_choices_fit(Rect::new(0, 0, 20, 12)));
+        assert!(!safety_choices_fit(Rect::new(0, 0, 80, 2)));
     }
 
     #[test]

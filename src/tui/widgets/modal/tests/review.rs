@@ -313,15 +313,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
     ] {
         add(name, ModalKind::Manager(m));
     }
-    for step in [
-        O::CredentialStorage,
-        O::Provider,
-        O::Model,
-        O::WorkspaceTrust,
-        O::Sandbox,
-        O::Autonomy,
-        O::FirstPrompt,
-    ] {
+    for step in [O::Provider, O::Safety] {
         add(
             &format!("Onboarding-{step:?}"),
             ModalKind::Wizard(W::Onboarding { step, cursor: 0 }),

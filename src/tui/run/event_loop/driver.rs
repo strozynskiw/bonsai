@@ -614,6 +614,15 @@ impl TuiLoop {
             &self.model_catalog,
             &mut self.last_model_cache_signature,
         );
+        if send_held_task(
+            &mut self.app,
+            &self.tasks,
+            &self.session_store,
+            &self.registry,
+        ) {
+            self.redraw_requested = true;
+            return self.on_submit(KeyIntent::Submit).await;
+        }
 
         self.schedule_snapshot_flush(frame);
         self.reconcile_activity(frame).await?;
@@ -875,11 +884,11 @@ impl TuiLoop {
             self.app.modal,
             Some(ModalKind::Wizard(
                 crate::tui::event::WizardModal::Onboarding {
-                    step: crate::onboarding::FirstRunStep::Autonomy,
+                    step: crate::onboarding::FirstRunStep::Safety,
                     ..
                 }
             ))
-        ) && !crate::tui::widgets::modal::autonomy_choices_fit(
+        ) && !crate::tui::widgets::modal::safety_choices_fit(
             self.terminal.terminal_mut().size()?.into(),
         ) {
             return Ok(None);
@@ -1001,6 +1010,12 @@ impl TuiLoop {
             SubmissionRoute::Composer(input) => submitted_input_dispatches_model_work(input),
             SubmissionRoute::CustomPrompt | SubmissionRoute::Queue(_) => true,
         };
+        if matches!(self.app.task_state, TaskState::Idle)
+            && model_work
+            && hold_until_connected(&mut self.app, &submission, &self.action_deps).await
+        {
+            return Ok(Some(Flow::Continue));
+        }
         if matches!(self.app.task_state, TaskState::Idle) && model_work {
             let Some(ready) =
                 open_budget_warning_if_reached(&mut self.app, &self.tasks, &self.agent, submission)

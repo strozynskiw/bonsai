@@ -84,7 +84,10 @@ pub(super) use commands::{
     open_theme_picker, persist_current_theme, push_command_message, push_transient_notice,
     review_changes, run_build_profile, run_test_profile, switch_model_selection,
 };
-pub(super) use event_loop::{open_background_task_list, start_delete_selected_background_task};
+pub(super) use event_loop::{
+    local_model_wizard_state_for_input, open_background_task_list,
+    start_delete_selected_background_task,
+};
 #[cfg(unix)]
 pub(super) use persistence::apply_session_rewind;
 pub(super) use persistence::{refresh_session_completion_choices, resume_session};

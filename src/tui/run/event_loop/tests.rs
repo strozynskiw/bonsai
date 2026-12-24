@@ -11599,3 +11599,182 @@ async fn runtime_action_catalog_replacement_preserves_inflight_dependencies() {
         &in_flight.active_session_id
     ));
 }
+
+/// A new installation in front of an unconnected provider.
+struct FirstTask {
+    fixture: crate::storage::test_utils::TestStorage,
+    session_store: Arc<Mutex<SessionStore>>,
+    deps: Arc<RuntimeActionDeps>,
+    app: AppState,
+    tasks: TaskController,
+    session_id: SessionId,
+}
+
+impl FirstTask {
+    async fn new() -> Self {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let session_id = fixture.start_session().await;
+        let mut session = SessionStore::default();
+        for factory in ProviderRegistry::default_registry().all() {
+            session.ensure_provider(factory.metadata().id.as_ref());
+        }
+        session.set_current_kind_id("anthropic");
+        let session_store = Arc::new(Mutex::new(session));
+        let (sender, _) = mpsc::unbounded_channel();
+        let deps = runtime_action_deps(
+            &fixture.storage,
+            fixture.project_path(),
+            session_id,
+            session_store.clone(),
+            sender.clone(),
+        );
+        let app = AppState::new("anthropic", "claude".into(), ".".into(), None);
+        Self {
+            fixture,
+            session_store,
+            deps,
+            app,
+            tasks: TaskController::new(sender),
+            session_id,
+        }
+    }
+
+    async fn submit(&mut self, text: &str) -> bool {
+        self.app.composer.text = text.into();
+        let submission = resolve_composer_submit(&mut self.app).unwrap();
+        hold_until_connected(&mut self.app, &submission, &self.deps).await
+    }
+
+    fn sends(&mut self) -> bool {
+        send_held_task(
+            &mut self.app,
+            &self.tasks,
+            &self.session_store,
+            &self.deps.registry,
+        )
+    }
+
+    async fn connect(&self) {
+        let mut session = self.session_store.lock().await;
+        session.session_mut("anthropic").api_key = "synthetic-key".into();
+    }
+
+    async fn press_enter_on(&mut self, choice: usize) {
+        if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding {
+            cursor, ..
+        })) = &mut self.app.modal
+        {
+            *cursor = choice;
+        }
+        handle_runtime_action(
+            AppAction::Modal(ModalAction::OnboardingSubmit),
+            &mut self.app,
+            &mut self.tasks,
+            self.deps.clone(),
+            &mut PersistenceCommandState {
+                current_session_id: &mut self.session_id,
+                signatures: &mut Default::default(),
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_first_task_waits_in_the_composer_until_a_provider_is_connected() {
+    let mut first = FirstTask::new().await;
+    assert!(
+        !first.submit("/help").await,
+        "commands work without a provider"
+    );
+    assert!(first.submit("Fix the login test").await);
+    assert!(matches!(
+        first.app.modal,
+        Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::AuthorizeProviderPicker { .. }
+        ))
+    ));
+    assert!(!first.sends(), "the provider list is still open");
+
+    // Closing the list keeps the text and sends nothing later on.
+    first.app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    assert!(!first.sends());
+    assert_eq!(first.app.composer.text, "Fix the login test");
+    first.connect().await;
+    assert!(!first.sends());
+
+    // With a connection nothing is held.
+    assert!(!first.submit("Fix the login test").await);
+}
+
+#[tokio::test]
+async fn connecting_shows_safety_then_sends_the_held_task_once() {
+    let mut first = FirstTask::new().await;
+    first.app.onboarding.first_run_step = Some(crate::onboarding::FirstRunStep::Provider);
+    assert!(first.submit("Fix the login test").await);
+    first.app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    // Signing in runs as a command: the task stays held meanwhile.
+    first.app.task_state = TaskState::Command;
+    assert!(!first.sends());
+    first.connect().await;
+    first.app.task_state = TaskState::Idle;
+    continue_first_run(&mut first.app, &first.deps.registry, &first.session_store).await;
+    assert!(matches!(
+        first.app.modal,
+        Some(ModalKind::Wizard(
+            crate::tui::event::WizardModal::Onboarding {
+                step: crate::onboarding::FirstRunStep::Safety,
+                cursor: 0,
+            }
+        ))
+    ));
+    assert!(!first.sends(), "nothing runs before the trust decision");
+
+    first.press_enter_on(1).await;
+    assert!(first.app.modal.is_none());
+    assert!(first.app.onboarding.first_run_step.is_none());
+    let storage = &first.fixture.storage;
+    assert!(storage.first_run_progress().await.unwrap().completed);
+    let project = storage
+        .ensure_project(&first.deps.session_project_root)
+        .await
+        .unwrap();
+    let trust = crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project)
+        .await
+        .unwrap();
+    assert!(!trust.needs_prompt());
+    assert_eq!(
+        trust.state(),
+        crate::workspace_trust::WorkspaceTrust::Restricted
+    );
+    assert!(first.sends());
+    assert!(!first.sends(), "sent once");
+}
+
+#[tokio::test]
+async fn sandbox_choices_return_to_the_trust_decision() {
+    let mut first = FirstTask::new().await;
+    crate::tui::runtime_actions::open_first_run_step(
+        &mut first.app,
+        crate::onboarding::FirstRunStep::Safety,
+    );
+    first.press_enter_on(2).await;
+    assert!(matches!(
+        first.app.modal,
+        Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::ModePicker { .. }
+        ))
+    ));
+    use crossterm::event::KeyCode;
+    for key in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('q')] {
+        assert!(matches!(
+            map_key(
+                crossterm::event::KeyEvent::new(key, crossterm::event::KeyModifiers::NONE),
+                &first.app
+            ),
+            KeyIntent::Action(AppAction::Effect(
+                crate::tui::event::EffectAction::ReturnToPickerParent
+            ))
+        ));
+    }
+}

@@ -1329,7 +1329,7 @@ pub(super) fn map_onboarding_key(
         KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingMove(i16::MAX))),
         KeyCode::Enter => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingSubmit)),
         KeyCode::Char('s' | 'S')
-            if step == crate::onboarding::FirstRunStep::CredentialStorage
+            if step == crate::onboarding::FirstRunStep::Provider
                 && !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>

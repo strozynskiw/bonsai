@@ -6,11 +6,11 @@ reference; the rendering architecture is summarized at the end.
 
 ## First-run setup
 
-On the first onboarding screen, press `S` to skip setup and use the current
-defaults; the wizard stays dismissed after a restart. `Esc` defers setup
-without marking it complete. Configure a provider with `/authorize` or
-`/wizard`, and other preferences with `/settings`. Skipping never grants
-workspace trust. See [First run](getting-started.md#first-run) for the full flow.
+Setup has two screens: connect a provider, then choose workspace trust with the
+sandbox and autonomy in view. Press `S` on the first to skip setup for good;
+`Esc` puts a screen off until the next launch. Skipping never grants workspace
+trust. A task sent without a connected provider waits in the composer until you
+connect one. See [First run](getting-started.md#first-run) for the full flow.
 
 ## Layout
 

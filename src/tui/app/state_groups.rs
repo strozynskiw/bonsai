@@ -365,9 +365,11 @@ pub(crate) struct OnboardingState {
     /// Active guided-setup checkpoint, retained while provider/model submodals
     /// temporarily replace the onboarding modal.
     pub(crate) first_run_step: Option<crate::onboarding::FirstRunStep>,
-    /// Generation of the session-model command submitted from first-run setup.
-    /// Only its matching outcome may advance or clear the Model checkpoint.
-    pub(crate) first_run_model_selection_pending: Option<u64>,
+    /// The project was explicitly kept restricted before setup asked.
+    pub(crate) workspace_restricted: bool,
+    /// The composer holds a task that is sent as soon as the active provider
+    /// is connected. Closing the provider list keeps the text and drops this.
+    pub(crate) send_when_connected: bool,
 }
 
 /// Subagent rows and model selections mirrored from live tasks.

@@ -125,43 +125,35 @@ the browser and Desktop. New installs skip it.
 ## First run
 
 For the desktop app or browser, see [Run](desktop.md#run).
-For the terminal, launch `bonsai` inside the project you want to work on. A **resumable
-seven-step onboarding** guides new installations to a working first task — no
-config-file editing required:
+For the terminal, launch `bonsai` inside the project you want to work on. A new
+installation shows two screens, then you type:
 
-1. **Credential storage.** Choose the default: protected file
-   (`$BONSAI_HOME/credentials`, `0600` in a `0700` directory), the OS
-   credential store, or session-only. Individual logins can override this
-   default later (`Ctrl+P` in the authorization screen cycles the choice).
-2. **Provider authorization.** Authorize one provider through its normal
-   API-key, endpoint, environment, or Codex-cache flow.
-3. **Model selection.** Pick a model and reasoning effort in the normal
-   `/model` picker.
-4. **Workspace trust.** Trust the workspace or keep it restricted. Project
-   config, MCP servers, hooks, skills, agents, and steering files stay inert
-   until the workspace is trusted and bonsai restarts. See
-   [Security model](security.md#workspace-trust).
-5. **Sandbox review.** The detected command-sandbox backend is shown;
-   confinement is enabled and saved when available. Unsupported hosts show the
-   missing posture without blocking setup. See [Sandbox](sandbox.md).
-6. **Autonomy.** Choose how often Bonsai asks before it acts. Change the
-   level later with `/autonomy`.
-7. **First prompt.** Send a real task. Guided setup completes after
-   that agent turn succeeds, so a provider or task failure can be corrected
-   and retried.
+1. **Connect a provider.** Pick one and sign in with an API key, an endpoint,
+   an environment variable or the Codex cache, or set up a local model server.
+   Credentials go to a protected file (`$BONSAI_HOME/credentials`, `0600` in a
+   `0700` directory); `Ctrl+P` on the sign-in form chooses the OS credential
+   store or this session only.
+2. **Choose what this project may do.** Trust the workspace or keep it
+   restricted. Project config, MCP servers, hooks, skills, agents, and steering
+   files stay inert until the workspace is trusted and bonsai restarts. See
+   [Security model](security.md#workspace-trust). The same screen shows the
+   sandbox, autonomy and model in use, and **Sandbox and autonomy** changes the
+   first two before you start. The [sandbox](sandbox.md) is on wherever the host
+   supports it.
 
-Press `S` on the first screen to skip the wizard and use the current defaults.
-Set up a provider later with `/authorize` or `/wizard`, and change preferences
-with `/settings`. A workspace awaiting a trust decision stays restricted and
-can prompt separately the next time you launch Bonsai.
+You can also type first. A task sent before a provider is connected waits in
+the composer while the provider list is open, and is sent once you are
+connected. Closing the list keeps the text.
 
-Press `Esc` to defer setup at any step. Bonsai saves completed checkpoints and
-resumes at the first unfinished step on the next launch. Existing installations
-keep their configuration.
+Press `S` on the first screen to skip setup for good. A workspace awaiting a
+trust decision stays restricted and can prompt separately the next time you
+launch Bonsai. Press `Esc` to put a screen off until the next launch. Change
+everything later with `/authorize`, `/model`, `/sandbox`, `/autonomy` and
+`/settings`. Existing installations keep their configuration.
 
 ## Your first task
 
-With onboarding done, just type. A few things worth knowing on day one:
+With a provider connected, just type. A few things worth knowing on day one:
 
 - **Modes.** `Tab` (or `1`/`2`) switches between the coding agent and the
   read-only plan mode; `/review` starts a read-only code review. See

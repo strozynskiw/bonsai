@@ -71,7 +71,7 @@ pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
 pub(super) fn onboarding_hints(
     step: crate::onboarding::FirstRunStep,
 ) -> &'static [(&'static str, &'static str)] {
-    if step == crate::onboarding::FirstRunStep::CredentialStorage {
+    if step == crate::onboarding::FirstRunStep::Provider {
         ONBOARDING_START_HINTS
     } else {
         ONBOARDING_HINTS

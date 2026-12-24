@@ -691,8 +691,7 @@ cd your-project
 bonsai
 ```
 
-Complete the first-run provider setup, then describe the task in plain
-language. For example:
+Connect a provider when asked, then describe the task in plain language. For example:
 
 ```text
 Find the cause of the failing authentication test, fix it, and run the
@@ -754,7 +753,7 @@ bonsai -p "review the current changes" --model anthropic:anthropic/claude-sonnet
 
 | First run | `/model` — provider, model, reasoning |
 | --- | --- |
-| ![first-run credential setup with a one-key skip option](.github/assets/screenshot-onboarding.png) | ![the model picker with provider, model, and reasoning panes](.github/assets/screenshot-models.png) |
+| ![first-run provider setup with a one-key skip option](.github/assets/screenshot-onboarding.png) | ![the model picker with provider, model, and reasoning panes](.github/assets/screenshot-models.png) |
 
 `/settings` groups related controls, with budgets and session alerts collapsed
 until needed:

@@ -53,7 +53,7 @@ mod memory;
 mod mode;
 mod model;
 mod onboarding;
-pub(crate) use onboarding::autonomy_choices_fit;
+pub(crate) use onboarding::safety_choices_fit;
 mod peers;
 mod perf;
 mod permissions;

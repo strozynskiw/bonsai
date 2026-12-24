@@ -167,9 +167,6 @@ fn select_session_model(
         queue_deferred_model_selection(app, format!("/model {selection_label}"), selection);
         return;
     }
-    if app.onboarding.first_run_step == Some(crate::onboarding::FirstRunStep::Model) {
-        app.onboarding.first_run_model_selection_pending = Some(app.command_generation());
-    }
     app.reduce(AppAction::Modal(ModalAction::CloseModal));
     switch_model_selection(
         selection,

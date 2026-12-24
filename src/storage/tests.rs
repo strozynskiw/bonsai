@@ -7231,48 +7231,29 @@ async fn release_notes_are_claimed_once_per_update_and_never_on_a_new_install() 
 }
 
 #[tokio::test]
-async fn first_run_progress_starts_with_credential_choice_and_tracks_checkpoints() {
+async fn first_run_progress_tracks_checkpoints() {
+    use crate::onboarding::{FirstRunCheckpoint, FirstRunProgress};
     let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
     assert_eq!(
-        fixture.storage.first_run_progress().await.unwrap(),
-        crate::onboarding::FirstRunProgress::default()
+        storage.first_run_progress().await.unwrap(),
+        FirstRunProgress::default()
     );
-
-    fixture
-        .storage
-        .begin_first_run(crate::session::CredentialPersistence::File)
-        .await
-        .unwrap();
-    let started = fixture.storage.first_run_progress().await.unwrap();
-    assert!(started.started);
-    assert!(!started.model_confirmed);
-    assert_eq!(
-        fixture.storage.credential_persistence().await.unwrap(),
-        Some(crate::session::CredentialPersistence::File)
-    );
-
-    for checkpoint in [
-        crate::onboarding::FirstRunCheckpoint::ModelConfirmed,
-        crate::onboarding::FirstRunCheckpoint::SandboxReviewed,
-        crate::onboarding::FirstRunCheckpoint::AutonomyReviewed,
-        crate::onboarding::FirstRunCheckpoint::Completed,
+    for (checkpoint, completed) in [
+        (FirstRunCheckpoint::Started, false),
+        (FirstRunCheckpoint::Completed, true),
     ] {
-        fixture
-            .storage
-            .mark_first_run_checkpoint(checkpoint)
-            .await
-            .unwrap();
+        storage.mark_first_run_checkpoint(checkpoint).await.unwrap();
+        assert_eq!(
+            storage.first_run_progress().await.unwrap(),
+            FirstRunProgress {
+                started: true,
+                completed,
+            }
+        );
     }
-    assert_eq!(
-        fixture.storage.first_run_progress().await.unwrap(),
-        crate::onboarding::FirstRunProgress {
-            started: true,
-            model_confirmed: true,
-            sandbox_reviewed: true,
-            autonomy_reviewed: true,
-            completed: true,
-        }
-    );
+    // Showing setup is not a choice of credential store.
+    assert_eq!(storage.credential_persistence().await.unwrap(), None);
 }
 
 #[tokio::test]

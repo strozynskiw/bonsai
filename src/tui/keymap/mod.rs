@@ -82,7 +82,14 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         };
     }
 
-    if key.code == KeyCode::Esc && app.modal_ui.picker_parent.is_some() {
+    // The mode picker applies each change at once, so every key that closes it
+    // returns to the screen that opened it.
+    let leaves_picker = key.code == KeyCode::Esc
+        || matches!(
+            &app.modal,
+            Some(ModalKind::Picker(PickerModal::ModePicker { .. }))
+        ) && matches!(key.code, KeyCode::Enter | KeyCode::Char('q' | 'Q'));
+    if leaves_picker && app.modal_ui.picker_parent.is_some() {
         return KeyIntent::Action(AppAction::Effect(
             crate::tui::event::EffectAction::ReturnToPickerParent,
         ));
@@ -4603,7 +4610,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Wizard(
             crate::tui::event::WizardModal::Onboarding {
-                step: crate::onboarding::FirstRunStep::CredentialStorage,
+                step: crate::onboarding::FirstRunStep::Provider,
                 cursor: 0,
             },
         ));
@@ -4629,7 +4636,7 @@ mod tests {
 
         app.modal = Some(ModalKind::Wizard(
             crate::tui::event::WizardModal::Onboarding {
-                step: crate::onboarding::FirstRunStep::Provider,
+                step: crate::onboarding::FirstRunStep::Safety,
                 cursor: 0,
             },
         ));

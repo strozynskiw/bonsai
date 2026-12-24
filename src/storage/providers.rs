@@ -101,51 +101,12 @@ impl Storage {
                 .await?
                 .as_deref()
                 == Some("on"),
-            model_confirmed: self
-                .preference(crate::onboarding::FirstRunCheckpoint::ModelConfirmed.preference_key())
-                .await?
-                .as_deref()
-                == Some("on"),
-            sandbox_reviewed: self
-                .preference(crate::onboarding::FirstRunCheckpoint::SandboxReviewed.preference_key())
-                .await?
-                .as_deref()
-                == Some("on"),
-            autonomy_reviewed: self
-                .preference(
-                    crate::onboarding::FirstRunCheckpoint::AutonomyReviewed.preference_key(),
-                )
-                .await?
-                .as_deref()
-                == Some("on"),
             completed: self
                 .preference(crate::onboarding::FirstRunCheckpoint::Completed.preference_key())
                 .await?
                 .as_deref()
                 == Some("on"),
         })
-    }
-
-    /// Persist the credential choice and wizard-start checkpoint atomically.
-    pub(crate) async fn begin_first_run(
-        &self,
-        persistence: crate::session::CredentialPersistence,
-    ) -> Result<()> {
-        let mut tx = self
-            .begin_write()
-            .await
-            .context("Failed to begin first-run preference transaction")?;
-        upsert_preference(&mut tx, "credential_persistence", persistence.as_str()).await?;
-        upsert_preference(
-            &mut tx,
-            crate::onboarding::FirstRunCheckpoint::Started.preference_key(),
-            "on",
-        )
-        .await?;
-        tx.commit()
-            .await
-            .context("Failed to commit first-run preferences")?;
-        Ok(())
     }
 
     pub(crate) async fn mark_first_run_checkpoint(

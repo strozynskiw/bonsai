@@ -1173,126 +1173,108 @@ fn provider_selection_to_persist(
         .cloned()
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FirstRunRuntimeTransition {
-    step: Option<crate::onboarding::FirstRunStep>,
-    command_finished: bool,
-    command_generation: Option<u64>,
-    provider_selection_applied: bool,
-    model_selection_pending: Option<u64>,
-    agent_completed: bool,
+/// Whether prompts can reach the selected provider. Unknown providers are left
+/// to the run itself, which explains the problem.
+fn active_provider_connected(
+    app: &AppState,
+    session: &SessionStore,
+    registry: &ProviderRegistry,
+) -> bool {
+    registry
+        .get(&app.provider)
+        .is_none_or(|factory| factory.is_authorized(session.session(&app.provider)))
 }
 
-impl FirstRunRuntimeTransition {
-    fn capture(app: &AppState, event: &RuntimeEvent) -> Self {
-        let command = match event {
-            RuntimeEvent::Command(CommandEvent::Finished(outcome))
-            | RuntimeEvent::Command(CommandEvent::CatalogReloaded { outcome, .. }) => {
-                Some(outcome.as_ref())
-            }
-            _ => None,
-        };
-        let provider_selection_applied = command.is_some_and(|command| {
-            matches!(
-                command,
-                CommandOutcomeEvent::Applied {
-                    provider: Some(_),
-                    ..
-                }
-            )
-        });
-        let command_generation = command.and_then(|command| match command {
-            CommandOutcomeEvent::Applied { generation, .. } => *generation,
-        });
-        Self {
-            step: app.onboarding.first_run_step,
-            command_finished: command.is_some(),
-            command_generation,
-            provider_selection_applied,
-            model_selection_pending: app.onboarding.first_run_model_selection_pending,
-            agent_completed: matches!(
-                event,
-                RuntimeEvent::Run(RunEvent::Finished(Ok(
-                    crate::tui::event::AgentRunOutcome::Completed
-                )))
-            ),
-        }
-    }
-}
-
-async fn apply_first_run_runtime_transition(
+/// Keep a task in the composer while the selected provider cannot take it, and
+/// open the list that connects one. Returns whether the task was held.
+async fn hold_until_connected(
     app: &mut AppState,
-    transition: FirstRunRuntimeTransition,
-    storage: &Storage,
+    submission: &ResolvedSubmission,
+    deps: &RuntimeActionDeps,
+) -> bool {
+    if matches!(&submission.route, SubmissionRoute::Composer(input) if input.starts_with('/')) {
+        return false;
+    }
+    let providers = {
+        let session = deps.session_store.lock().await;
+        if active_provider_connected(app, &session, &deps.registry) {
+            return false;
+        }
+        crate::commands::authorize_provider_choices(&deps.registry, &session)
+    };
+    if providers.iter().any(|provider| provider.authorized) {
+        push_command_message(
+            app,
+            CommandOutputKind::Status,
+            "Choose a connected model. Your task is sent right after.",
+        );
+        open_cached_model_picker(
+            app,
+            deps.session_store.clone(),
+            deps.registry.clone(),
+            deps.model_catalog.clone(),
+        )
+        .await;
+    } else {
+        push_command_message(
+            app,
+            CommandOutputKind::Status,
+            "Connect a provider. Your task is sent right after.",
+        );
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+            crate::tui::event::PickerModal::AuthorizeProviderPicker {
+                providers,
+                query: String::new(),
+                cursor: 0,
+                offset: Default::default(),
+            },
+        ))));
+    }
+    app.onboarding.send_when_connected = app.modal.is_some();
+    true
+}
+
+/// Once nothing is open or running, a held task is either ready to send or
+/// goes back to being a draft. Returns whether to submit the composer.
+fn send_held_task(
+    app: &mut AppState,
+    tasks: &TaskController,
+    session_store: &Arc<Mutex<SessionStore>>,
+    registry: &ProviderRegistry,
+) -> bool {
+    if !app.onboarding.send_when_connected
+        || app.modal.is_some()
+        || !matches!(app.task_state, TaskState::Idle)
+        || tasks.is_busy()
+    {
+        return false;
+    }
+    let Ok(session) = session_store.try_lock() else {
+        return false;
+    };
+    app.onboarding.send_when_connected = false;
+    active_provider_connected(app, &session, registry)
+}
+
+/// The first provider is connected: show what the project may do.
+async fn continue_first_run(
+    app: &mut AppState,
     registry: &ProviderRegistry,
     session_store: &Arc<Mutex<SessionStore>>,
 ) {
-    let matching_model_command = transition.model_selection_pending.is_some()
-        && transition.model_selection_pending == transition.command_generation;
-    if matching_model_command {
-        app.onboarding.first_run_model_selection_pending = None;
+    use crate::onboarding::FirstRunStep;
+    if app.onboarding.first_run_step != Some(FirstRunStep::Provider) || app.modal.is_some() {
+        return;
     }
-
-    match transition.step {
-        Some(crate::onboarding::FirstRunStep::Provider) if transition.command_finished => {
-            let session = session_store.lock().await;
-            let authorized = registry.all().iter().any(|factory| {
-                let provider_id = factory.metadata().id.as_ref();
-                factory.is_authorized(session.session(provider_id))
-            });
-            drop(session);
-            if authorized {
-                crate::tui::runtime_actions::open_first_run_step(
-                    app,
-                    crate::onboarding::FirstRunStep::Model,
-                );
-            }
-        }
-        Some(crate::onboarding::FirstRunStep::Model)
-            if matching_model_command && transition.provider_selection_applied =>
-        {
-            match storage
-                .mark_first_run_checkpoint(crate::onboarding::FirstRunCheckpoint::ModelConfirmed)
-                .await
-            {
-                Ok(()) => crate::tui::runtime_actions::open_first_run_step(
-                    app,
-                    crate::onboarding::FirstRunStep::WorkspaceTrust,
-                ),
-                Err(error) => {
-                    push_command_message(
-                        app,
-                        CommandOutputKind::Error,
-                        &format!("Failed to save first-run model selection: {error:#}"),
-                    );
-                    crate::tui::runtime_actions::open_first_run_step(
-                        app,
-                        crate::onboarding::FirstRunStep::Model,
-                    );
-                }
-            }
-        }
-        Some(crate::onboarding::FirstRunStep::FirstPrompt) if transition.agent_completed => {
-            match storage
-                .mark_first_run_checkpoint(crate::onboarding::FirstRunCheckpoint::Completed)
-                .await
-            {
-                Ok(()) => {
-                    app.onboarding.first_run_step = None;
-                    push_command_message(
-                        app,
-                        CommandOutputKind::Status,
-                        "First-run setup complete. Bonsai is ready.",
-                    );
-                }
-                Err(error) => push_command_message(
-                    app,
-                    CommandOutputKind::Error,
-                    &format!("First run succeeded, but setup state could not be saved: {error:#}"),
-                ),
-            }
-        }
-        _ => {}
+    let connected = {
+        let session = session_store.lock().await;
+        registry.all().iter().any(|factory| {
+            let provider_id = factory.metadata().id.as_ref();
+            factory.is_authorized(session.session(provider_id))
+        })
+    };
+    if connected {
+        crate::tui::runtime_actions::open_first_run_step(app, FirstRunStep::Safety);
     }
 }
 
@@ -2096,7 +2078,10 @@ async fn drain_runtime_events_for_frame(
         if runtime_event_is_stale_command(app, &event) {
             continue;
         }
-        let first_run_transition = FirstRunRuntimeTransition::capture(app, &event);
+        let command_finished = matches!(
+            event,
+            RuntimeEvent::Command(CommandEvent::Finished(_) | CommandEvent::CatalogReloaded { .. })
+        );
         update_peer_wait_recheck(state.pending_peer_wait_recheck, &event, Instant::now());
         changed = true;
         // /clear and /new reset the conversation and rotate to a fresh
@@ -2199,14 +2184,9 @@ async fn drain_runtime_events_for_frame(
             sync_agent_state_at_lock_boundary(app, deps.agent).await;
             persist_provider_selection(deps.storage, *state.current_session_id, provider_selection)
                 .await;
-            apply_first_run_runtime_transition(
-                app,
-                first_run_transition,
-                deps.storage,
-                state.registry,
-                deps.session_store,
-            )
-            .await;
+            if command_finished {
+                continue_first_run(app, state.registry, deps.session_store).await;
+            }
             continue;
         }
         let provider_selection = provider_selection_to_persist(app, &event);
@@ -2223,14 +2203,9 @@ async fn drain_runtime_events_for_frame(
         }
         persist_provider_selection(deps.storage, *state.current_session_id, provider_selection)
             .await;
-        apply_first_run_runtime_transition(
-            app,
-            first_run_transition,
-            deps.storage,
-            state.registry,
-            deps.session_store,
-        )
-        .await;
+        if command_finished {
+            continue_first_run(app, state.registry, deps.session_store).await;
+        }
         if refresh_after_task_removal && app.is_task_list_open() {
             refresh_background_task_list(app, deps.background_tasks, deps.terminals).await;
         }
@@ -2388,7 +2363,6 @@ async fn load_startup_settings(
     storage: &crate::storage::Storage,
     session_store: &Arc<Mutex<SessionStore>>,
     registry: &ProviderRegistry,
-    workspace_trust: &crate::workspace_trust::WorkspaceTrustGate,
 ) -> Result<StartupSettings> {
     let credential_persistence_preference = storage.credential_persistence().await?;
     let credential_persistence = credential_persistence_preference.unwrap_or_default();
@@ -2404,8 +2378,12 @@ async fn load_startup_settings(
         first_run_progress,
         credential_persistence_preference.is_some(),
         has_authorized_provider,
-        workspace_trust.needs_prompt(),
     );
+    if first_run_step.is_some() {
+        storage
+            .mark_first_run_checkpoint(crate::onboarding::FirstRunCheckpoint::Started)
+            .await?;
+    }
     // Presentation preference, restored before the first frame like the
     // theme; a read failure degrades to the normal view rather than failing
     // startup.
@@ -2531,7 +2509,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         first_run_step,
         serenity_mode,
         support_log_enabled,
-    } = load_startup_settings(&storage, &session_store, &registry, &workspace_trust).await?;
+    } = load_startup_settings(&storage, &session_store, &registry).await?;
     let mut app = {
         let guard = session_store.lock().await;
         let provider = guard.current_kind_id().to_string();
@@ -2594,20 +2572,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         app.set_path_search(path_search);
     }
     if let Some(step) = first_run_step {
-        app.onboarding.first_run_step = Some(step);
-        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
-            crate::tui::event::WizardModal::Onboarding {
-                step,
-                cursor: if step == crate::onboarding::FirstRunStep::CredentialStorage {
-                    crate::session::CredentialPersistence::ALL
-                        .iter()
-                        .position(|value| *value == credential_persistence)
-                        .unwrap_or(0)
-                } else {
-                    step.default_choice()
-                },
-            },
-        ))));
+        app.onboarding.workspace_restricted = !workspace_trust.needs_prompt()
+            && workspace_trust.state() == crate::workspace_trust::WorkspaceTrust::Restricted;
+        crate::tui::runtime_actions::open_first_run_step(&mut app, step);
     } else if workspace_trust.needs_prompt() {
         workspace_trust.prompt_after_startup(interaction.clone(), &session_project_root);
     } else {
@@ -3747,7 +3714,7 @@ async fn start_pending_queued_run_if_idle(
 /// Build the wizard state for `/wizard [provider-id]`: a create flow that
 /// adopts a running local server when one answers, or a prefilled edit flow
 /// when the id names an existing wizard-managed provider.
-async fn local_model_wizard_state_for_input(
+pub(in crate::tui) async fn local_model_wizard_state_for_input(
     input: &str,
     model_catalog: &crate::model_catalog::ModelCatalog,
     home_dir: &std::path::Path,

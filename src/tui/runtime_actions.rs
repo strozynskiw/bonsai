@@ -256,7 +256,7 @@ mod tests {
 
         let fixture = crate::storage::test_utils::TestStorage::new().await;
         let mut app = crate::tui::test_utils::app();
-        open_first_run_step(&mut app, FirstRunStep::CredentialStorage);
+        open_first_run_step(&mut app, FirstRunStep::Provider);
         app.reduce(AppAction::Modal(ModalAction::OnboardingMove(1)));
 
         skip_first_run(&mut app, &fixture.storage).await;
@@ -265,7 +265,7 @@ mod tests {
         assert!(app.modal.is_none());
         assert!(app.onboarding.first_run_step.is_none());
         let persisted = fixture.storage.first_run_progress().await.unwrap();
-        assert_eq!(initial_step(persisted, false, false, true), None);
+        assert_eq!(initial_step(persisted, false, false), None);
         assert_eq!(
             fixture.storage.credential_persistence().await.unwrap(),
             None
