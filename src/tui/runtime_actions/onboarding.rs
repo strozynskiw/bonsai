@@ -182,6 +182,9 @@ pub(super) async fn dispatch(
     let app = &mut *context.app;
     let deps = &context.deps;
     match action {
+        AppAction::Modal(ModalAction::OnboardingSubmit) if app.onboarding.typing => {
+            app.onboarding.typing = false;
+        }
         AppAction::Modal(ModalAction::OnboardingSubmit) => {
             submit_first_run_step(app, deps.clone()).await;
         }

@@ -1337,6 +1337,13 @@ pub(super) fn map_onboarding_key(
         {
             KeyIntent::Action(AppAction::Effect(EffectAction::OnboardingSkip))
         }
+        // Someone who starts typing a task has not seen this screen yet.
+        KeyCode::Char(ch)
+            if step == crate::onboarding::FirstRunStep::Safety
+                && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
+        {
+            KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingType(ch)))
+        }
         _ => KeyIntent::Noop,
     }
 }

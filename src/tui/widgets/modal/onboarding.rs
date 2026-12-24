@@ -318,10 +318,14 @@ fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
         &format!("{} / {}", app.provider, app.model),
     ));
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "  Change these anytime with /sandbox, /autonomy and /model.",
-        theme::muted(),
-    )));
+    lines.push(if app.input().is_empty() {
+        Line::from(Span::styled(
+            "  Change these anytime with /sandbox, /autonomy and /model.",
+            theme::muted(),
+        ))
+    } else {
+        Line::from("  Your message is kept. Choose above, then send it.")
+    });
     lines
 }
 

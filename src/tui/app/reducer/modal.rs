@@ -134,6 +134,11 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
 
         ModalAction::SettingsMove(delta) => settings_move(app, delta),
         ModalAction::OnboardingMove(delta) => onboarding_move(app, delta),
+        ModalAction::OnboardingType(ch) => {
+            app.composer.reset_navigation();
+            app.composer.insert_char(ch);
+            app.onboarding.typing = true;
+        }
         ModalAction::OnboardingSubmit => {
             // Runtime effect: persist the selected default before closing.
         }
@@ -709,6 +714,7 @@ fn settings_move(app: &mut AppState, delta: i16) {
 }
 
 fn onboarding_move(app: &mut AppState, delta: i16) {
+    app.onboarding.typing = false;
     if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { step, cursor })) =
         &mut app.modal
     {

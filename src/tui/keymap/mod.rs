@@ -4666,7 +4666,12 @@ mod tests {
                 cursor: 0,
             },
         ));
-        assert!(matches!(map_key(skip, &app), KeyIntent::Noop));
+        assert!(matches!(
+            map_key(skip, &app),
+            KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingType('s')))
+        ));
+        let shortcut = KeyEvent::new(KeyCode::Char('/'), KeyModifiers::ALT);
+        assert!(matches!(map_key(shortcut, &app), KeyIntent::Noop));
     }
 
     #[test]

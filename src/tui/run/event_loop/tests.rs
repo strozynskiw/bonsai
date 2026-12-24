@@ -11790,6 +11790,28 @@ impl FirstTask {
 }
 
 #[tokio::test]
+async fn a_message_typed_on_the_trust_screen_is_kept_and_trusts_nothing() {
+    let mut first = FirstTask::new().await;
+    let screen = ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding {
+        step: crate::onboarding::FirstRunStep::Safety,
+        cursor: 0,
+    });
+    first.app.modal = Some(screen);
+    for ch in "fix it".chars() {
+        first
+            .app
+            .reduce(AppAction::Modal(ModalAction::OnboardingType(ch)));
+    }
+    first.press_enter_on(0).await;
+    assert!(first.app.modal.is_some(), "that Enter ended the message");
+    assert_eq!(first.app.input(), "fix it");
+
+    first.press_enter_on(1).await;
+    assert!(first.app.modal.is_none(), "the next Enter is a choice");
+    assert_eq!(first.app.input(), "fix it");
+}
+
+#[tokio::test]
 async fn a_first_task_waits_in_the_composer_until_a_provider_is_connected() {
     let mut first = FirstTask::new().await;
     assert!(

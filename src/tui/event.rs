@@ -1690,6 +1690,8 @@ pub enum ModalAction {
     CloseModal,
     OnboardingMove(i16),
     OnboardingSubmit,
+    /// Text typed on the trust screen, kept for the composer behind it.
+    OnboardingType(char),
     /// `/memory`: move the exact-row selection.
     MemoryManagerMove(i16),
     /// Toggle the selected memory entry enabled/disabled.

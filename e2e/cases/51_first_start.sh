@@ -42,9 +42,13 @@ tui_keys End Enter
 expect "limits can change during setup" "Autonomy"
 tui_keys Escape
 expect "closing them returns to setup" "> Sandbox and autonomy"
+tui_keys "Second task" Enter
+expect "a message typed too early is kept" "Your message is kept"
+expect "its Enter chooses nothing" "Choose what this project may do"
 tui_keys Home Down Enter
 expect_meta "setup closes" "Coding ·"
-tui_keys "Second task" Enter
+expect_input "the message is ready to send" "Second task"
+tui_keys Enter
 expect "the model list opens" "Filter models:"
 if [ -s "$requests" ]; then _fail "a request left before a model was chosen"
 else _pass "nothing is sent before a model is chosen"; fi

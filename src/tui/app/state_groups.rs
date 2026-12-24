@@ -374,6 +374,9 @@ pub(crate) struct OnboardingState {
     /// The composer holds a task that is sent as soon as the active provider
     /// is connected. Closing the provider list keeps the text and drops this.
     pub(crate) send_when_connected: bool,
+    /// The last key on the trust screen was text, so the next Enter most
+    /// likely ends a message and must not choose anything.
+    pub(crate) typing: bool,
 }
 
 /// Subagent rows and model selections mirrored from live tasks.
