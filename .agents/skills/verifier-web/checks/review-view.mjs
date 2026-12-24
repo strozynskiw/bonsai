@@ -62,7 +62,11 @@ class Element extends EventTarget {
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
 }
 globalThis.HTMLTextAreaElement = class extends Element {
-  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  setSelectionRange(start, end, direction) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction;
+  }
   input(value) { this.value = value; this.dispatchEvent(new Event('input')); }
   press(key, flags = {}) {
     this.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key, ...flags }));
@@ -116,6 +120,10 @@ const line = code => {
 };
 open(1);
 line('one').input('Why?');
+assert.ok(find('1 comment · 1 unsaved'));
+assert.ok(root.all().some(n => n['aria-description'] === 'a, 1 open comment'));
+document.activeElement.setSelectionRange(1, 3, 'backward');
+document.activeElement.dispatchEvent(new Event('blur'));
 find('Fix').dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowLeft' }));
 assert.equal(document.activeElement, find('Ask'));
 assert.equal(find('Ask').tabIndex, 0);
@@ -137,6 +145,11 @@ const commentRow = title => root.all().find(node => node.classList.contains('com
   node.all().some(n => n.textContent === title));
 commentRow('Why?').click();
 assert.equal(document.activeElement.value, 'Why?');
+const caret = () => {
+  const { selectionStart, selectionEnd, selectionDirection } = document.activeElement;
+  return [selectionStart, selectionEnd, selectionDirection];
+};
+assert.deepEqual(caret(), [1, 3, 'backward'], 'a selection stays with its draft across intent and file changes');
 assert.equal(find('Ask')['aria-checked'], 'true');
 document.activeElement.press('Enter', { ctrlKey: true, isComposing: true });
 assert.equal(view.openComments().length, 0);
@@ -157,8 +170,12 @@ questionDialog.close();
 click('Edit');
 assert.equal(view.openComments().length, 0, 'exclude originals while editing');
 document.activeElement.input('discard');
+assert.ok(find('2 comments · 1 note · 1 unsaved'), 'editing replaces the saved entry in the count');
+document.activeElement.setSelectionRange(2, 2, 'none');
 document.activeElement.press('Escape');
 assert.ok(commentRow('discard'), 'Escape leaves unfinished text available');
+commentRow('discard').click();
+assert.deepEqual(caret(), [2, 2, 'none'], 'Escape preserves the caret before rebuilding the row');
 click('Cancel');
 assert.equal(view.openComments()[0].text, 'Why?');
 click('Edit');
@@ -811,7 +828,7 @@ items[0].diff.additional_files[0] = file('tests/calc.py', 'new test');
 render();
 assert.equal(view.diffBody.scrollTop, 0, 'a revised diff starts at the top');
 assert.equal(find('Viewed')['aria-pressed'], 'false', 'same counts, different content');
-assert.ok(byLabel('src/calc.py, viewed'), 'a sibling edit leaves this file alone');
+assert.ok(byLabel('src/calc.py, 1 open comment, viewed'), 'a sibling edit preserves the draft and viewed state');
 scrollDiff(94);
 open(15);
 assert.ok(find('0 of 2 viewed'));
