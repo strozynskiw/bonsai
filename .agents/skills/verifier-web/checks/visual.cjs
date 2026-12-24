@@ -143,7 +143,7 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.locator('#settings-open').click();
     await page.locator('#settings').waitFor({ state: 'visible' });
     await matrix('settings', async () => page.locator('.settings-page').evaluate(n => { n.scrollTop = 0; }));
-    await page.locator('.settings-back').click();
+    await page.locator('#settings').getByRole('button', { name: /^(← )?Back$/ }).click();
     await page.locator('#new-chat').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.selectOption('.spawn-isolation', 'worktree');
@@ -171,7 +171,15 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       if (!await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
       await page.locator('#side-drawer[open] #context-panel').waitFor();
     });
-    if (await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#drawer-close').click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    if (!await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
+    const closeDrawer = page.locator('#drawer-close');
+    await closeDrawer.press('Shift+Tab');
+    await page.locator('#run-details summary:focus').waitFor();
+    await page.keyboard.press('Tab');
+    assert.ok(await closeDrawer.evaluate(node => node === document.activeElement));
+    await closeDrawer.click();
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('.reads > summary').first().click();
     await page.locator('.reads-list .edit-primary').first().waitFor();

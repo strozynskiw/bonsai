@@ -130,8 +130,9 @@ export function createPanels({ dialog, title, host, close: dismiss, panels, butt
 
   function containFocus(event) {
     if (active?.docked || event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    // Closed details can retain client rects for buttons that cannot take focus.
     const controls = [...dialog.querySelectorAll('a[href], button, input, textarea, select, summary, [tabindex]')]
-      .filter(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length);
+      .filter(node => node.tabIndex >= 0 && !node.disabled && (node.checkVisibility?.() ?? node.getClientRects().length));
     const first = controls[0], last = controls.at(-1);
     const target = document.activeElement;
     if (first && (event.shiftKey ? target === first || target === title : target === last)) {
