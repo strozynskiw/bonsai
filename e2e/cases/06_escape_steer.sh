@@ -49,6 +49,14 @@ tui_keys "urgent steering" Enter
 expect "Enter stages the steering message" "urgent steering"
 expect_meta "explicit action and queue count" "Esc steer 2 · interrupt & send"
 tui_keys "keep my private draft"
+tui_keys Tab Tab Down
+expect "sidebar can inspect the queue" "> Queued · 2"
+forbid_meta "sidebar does not advertise steering" "Esc steer"
+forbid_meta "sidebar Enter opens the selection" "Enter queue"
+tui_keys Escape
+expect_meta "leaving the sidebar keeps both messages queued" "Esc steer 2"
+forbid "sidebar Escape keeps the request running" "Run interrupted."
+expect_input "sidebar Escape preserves the draft" "keep my private draft"
 tui_keys Tab Up
 expect_meta "a focused row takes priority" "Esc clear"
 tui_keys Escape

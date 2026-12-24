@@ -393,10 +393,10 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
         return (chord.intent)(app);
     }
-    // Holding Enter on a draft shortcut can move focus to the composer.
-    // Sending the new draft always requires another press.
+    // A sidebar shortcut can move focus to the composer. Sending or
+    // discarding the draft always requires another press.
     if app.focus == Focus::Input
-        && key.code == KeyCode::Enter
+        && matches!(key.code, KeyCode::Enter | KeyCode::Esc)
         && key.kind == KeyEventKind::Repeat
         && key.modifiers.is_empty()
     {
@@ -451,8 +451,11 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         }
         return KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection));
     }
+    // In the task sidebar and plan canvas Esc returns to the composer.
+    // It must never interrupt a run just because a message is waiting.
     if key.code == KeyCode::Esc
         && key.kind == KeyEventKind::Press
+        && matches!(app.focus, Focus::Input | Focus::Transcript)
         && matches!(app.task_state, TaskState::Running)
         && app.last_queued_input().is_some()
     {
@@ -3921,6 +3924,19 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 
         assert!(matches!(intent, KeyIntent::Steer));
+        for pane in [Focus::Todo, Focus::Plan] {
+            app.focus = pane;
+            let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+            let KeyIntent::Action(action) = map_key(esc, &app) else {
+                panic!("Esc must leave {pane:?} without steering");
+            };
+            app.reduce(action);
+            assert_eq!(app.focus, Focus::Input);
+            let repeat =
+                KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+            assert!(matches!(map_key(repeat, &app), KeyIntent::Noop));
+            assert!(app.last_queued_input().is_some());
+        }
         app.focus = Focus::Transcript;
         app.selection.transcript_focus = Some(0);
         let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);

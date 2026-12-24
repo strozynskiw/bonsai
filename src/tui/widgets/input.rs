@@ -756,11 +756,19 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
         vec![("/copy", " row  "), ("Esc", " clear")]
     } else if matches!(app.task_state, crate::tui::event::TaskState::Running) {
         // Ctrl+C was the one way to stop a run with no on-screen hint.
-        let mut hints = vec![("Ctrl+C", " stop  "), ("Enter", " queue  ")];
-        if !app.composer.chips.is_empty() {
+        let mut hints = vec![("Ctrl+C", " stop  ")];
+        if app.focus == Focus::Input {
+            hints.push(("Enter", " queue  "));
+        }
+        if app.focus == Focus::Input && !app.composer.chips.is_empty() {
             hints.push(("F2", " preview  "));
         }
-        if app.last_queued_input().is_some() {
+        if app.focus == Focus::Plan {
+            hints.push(("Esc", " input"));
+        }
+        if matches!(app.focus, Focus::Input | Focus::Transcript)
+            && app.last_queued_input().is_some()
+        {
             steer = format!(
                 " steer {} · interrupt & send",
                 app.queue.queued_inputs.len()
@@ -1305,6 +1313,17 @@ mod tests {
         let text = line_text(&meta_line(&app, 120));
 
         assert!(text.contains("Enter queue  Esc steer"), "{text}");
+        for pane in [Focus::Todo, Focus::Plan, Focus::Transcript] {
+            app.focus = pane;
+            let text = line_text(&meta_line(&app, 120));
+            assert!(text.contains("Ctrl+C stop"), "{text}");
+            assert!(!text.contains("Enter queue"), "{text}");
+            assert_eq!(
+                text.contains("Esc steer"),
+                pane == Focus::Transcript,
+                "{text}"
+            );
+        }
     }
 
     #[test]

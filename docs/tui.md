@@ -288,10 +288,11 @@ brackets mark the current value. Changes apply immediately.
   levels, and more. `Tab` accepts; `Enter` on a fully-typed command submits
   as typed.
 - **While the agent runs** — `Enter` queues the draft for the next turn. Once a
-  message is queued, `Esc` promotes the newest queued message to a steer, stops
-  only the foreground turn, and continues under a fresh foreground turn;
-  detached subagents keep running. `Esc` never submits the live draft and does
-  not stop a run when no message is queued. `Ctrl+C` cancels the whole run tree.
+  message is queued, `Esc` in the composer or transcript interrupts the
+  foreground turn and sends the queued messages in order. Detached subagents
+  keep running. In the sidebar or plan canvas, `Esc` returns to the composer.
+  `Esc` never submits the live draft and does not stop a run when no message
+  is queued. `Ctrl+C` cancels the whole run tree.
   Withdraw a pending message with `Up` on an empty composer, or cancel a focused
   pending item with `Delete`. Busy-incompatible slash commands open the
   busy-command modal
@@ -318,7 +319,7 @@ Keybindings are fixed (no user keymap file). The essentials:
 | `F7` | find text in the current session |
 | `F9` | inspect session work |
 | `F8` while idle | draft the active or next pending task. With an existing draft or attachment, preview the suggestion separately. Nothing is sent. |
-| `Esc` while running | if a message is queued, steer it by stopping only the foreground turn; never submits the live draft |
+| `Esc` while running | leave the sidebar or plan canvas, clear a selection, or steer queued messages from chat. The draft stays unsent |
 | `Esc` otherwise | progressive: dismiss popup → clear selection → clear draft → close modal |
 
 Full editing/selection/scroll tables are in `/keys` inside the app.

@@ -277,7 +277,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Run",
         &[
             ("Enter", "send; queue while a run is active"),
-            ("Esc", "steer the queued message"),
+            (
+                "Esc",
+                "return from sidebar or plan, steer queued messages in chat",
+            ),
             ("Shift+Tab", "switch agent"),
             ("Tab", "complete / cycle focus"),
         ],
