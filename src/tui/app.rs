@@ -1386,7 +1386,7 @@ mod tests {
                 ))));
             }
             assert_eq!(app.transcript.iter().filter(|item| matches!(item,
-                TranscriptItem::CommandOutput { text, .. } if text.contains("requested action not observed")
+                TranscriptItem::CommandOutput { text, .. } if text == "Bonsai could not confirm the requested action."
             )).count(), expected);
         }
     }

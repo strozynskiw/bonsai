@@ -746,7 +746,7 @@ export function createConsole({
       const attempt = state.retries.get(s.id);
       const note = attempt?.token === target.token ? attempt.message : '';
       again.textContent = target.interrupted ? 'Resume' : 'Retry';
-      const text = note || (target.interrupted ? 'Interrupted · ' : 'Failed · ') + target.summary;
+      const text = note || (target.interrupted ? 'Interrupted · ' : '') + target.summary;
       if (recap.textContent !== text) recap.textContent = text;
       again.disabled = !canRetryRun(retryPolicy(s, target));
     }

@@ -916,7 +916,8 @@ impl AgentRunOutcome {
                     "Agent stopped: reported cancellation."
                 }
                 crate::agent::CompletionFailureOutcome::Blocked => {
-                    "Agent stopped: unresolved blocker."
+                    crate::agent::CompletionGap::blocker_message(&failure.gaps)
+                        .unwrap_or("Agent stopped: unresolved blocker.")
                 }
                 crate::agent::CompletionFailureOutcome::Unverified => {
                     if failure
@@ -948,16 +949,8 @@ impl AgentRunOutcome {
                                 "Agent stopped after {turns} turns without progress."
                             ));
                         }
-                        None => match failure.gaps.first() {
-                            // Name the first gap so the line says what is left.
-                            Some(gap) => {
-                                return Some(format!(
-                                    "Agent stopped with work still unfinished: {}.",
-                                    gap.label()
-                                ));
-                            }
-                            None => "Agent stopped with work still unfinished.",
-                        },
+                        None => crate::agent::CompletionGap::unfinished_message(&failure.gaps)
+                            .unwrap_or("Agent stopped with work still unfinished."),
                     }
                 }
             },
@@ -2028,6 +2021,32 @@ mod tests {
                 "unexpected copy for {outcome:?}"
             );
         }
+    }
+
+    #[test]
+    fn stop_lines_distinguish_missing_changes_from_denied_actions() {
+        let missing = CompletionGap::WorkspaceMutationMissing;
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Failed,
+                vec![missing.clone(), CompletionGap::VerificationMissing]
+            )
+            .status_line()
+            .as_deref(),
+            Some("Bonsai could not confirm the requested workspace change.")
+        );
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Blocked,
+                vec![
+                    missing,
+                    CompletionGap::PermissionDenied("private command".into())
+                ]
+            )
+            .status_line()
+            .as_deref(),
+            Some("Permission was denied for a required action.")
+        );
     }
 
     #[test]

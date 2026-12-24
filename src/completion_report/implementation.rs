@@ -55,13 +55,11 @@ impl CompletionStatus {
         match self {
             Self::Completed => None,
             Self::Unverified => Some("Work completed; verification not confirmed."),
-            Self::Blocked => Some("Run stopped with structured work still blocked."),
-            Self::Failed
-                if guard.is_some_and(crate::agent::CompletionGuardTrace::stopped_on_open_tasks) =>
-            {
-                Some("Open tasks prevented completion.")
-            }
-            Self::Failed => Some("Run finished with unresolved tool or verification failures."),
+            Self::Blocked => guard
+                .and_then(crate::agent::CompletionGuardTrace::blocker_message)
+                .or(Some("A blocker prevented completion.")),
+            // Tool errors and check results have their own evidence below.
+            Self::Failed => guard.and_then(crate::agent::CompletionGuardTrace::failure_message),
             Self::Interrupted => Some("Run was interrupted; partial work may remain."),
             Self::BudgetExhausted => {
                 Some("Run stopped at a configured or provider-enforced limit.")
