@@ -620,25 +620,23 @@ option { background: var(--surface); color: var(--text); }
 .tool.failed summary { color: var(--error); }
 .tool pre { white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; color: var(--text-2); }
 .activity-card { border-left: 2px solid var(--border); padding-left: 12px; }
-.activity-card > summary { min-height: 32px; }
 .activity-card.subagent { border-color: var(--link); }
 .activity-card.background_task { border-color: var(--accent); }
 .activity-card[data-state="running"] .tool-state { color: var(--accent); }
-.activity-card[data-state="failed"] .tool-state, .activity-card[data-state="timed_out"] .tool-state { color: var(--error); }
-.activity-card.context-result[data-trust="untrusted"] .tool-state { color: var(--attention); }
+.activity-card:is([data-state="failed"],[data-state="timed_out"]) .tool-state { color: var(--error); }
+.activity-card[data-trust="untrusted"] .tool-state { color: var(--attention); }
 .activity-intro { display: flex; gap: 12px; align-items: baseline; margin: 8px 0; color: var(--muted); font-size: var(--type-small); }
 .activity-intro p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.task-id { flex: none; color: var(--meta); }
+.activity-intro code { color: var(--meta); overflow-wrap: anywhere; }
 .activity-note { color: var(--meta); font-size: var(--type-meta); margin: 8px 0; overflow-wrap: anywhere; }
 .activity-card pre { max-height: none; overflow-y: visible; border: 0; border-radius: 0; background: transparent; padding: 4px 0; overflow-wrap: anywhere; }
-.activity-card .context-content { color: var(--muted); }
+.context-result pre { color: var(--muted); }
 .inspection-controls { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid var(--hairline); padding-top: 8px; }
 .inspection-controls button { flex: none; min-height: 36px; }
-.inspection-section h4 { margin: 16px 0 4px; color: var(--meta); font: var(--type-meta) var(--sans); }
-.inspection-section pre { margin: 0; }
-.activity-wait { display: flex; align-items: baseline; gap: 12px; color: var(--meta); font-size: var(--type-small); }
-.activity-wait > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.activity-label { flex: none; font-size: var(--type-meta); }
+.activity-card h4 { margin: 16px 0 4px; color: var(--meta); font: var(--type-meta) var(--sans); }
+.activity-card section pre { margin: 0; }
+.activity-wait { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--type-small); }
+.activity-wait::before { content: '…' / ''; margin-right: 12px; }
 @media (max-width: 640px) {
   .transcript > .activity-card > summary { min-height: 44px; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
   .transcript > .activity-card > summary .subject { flex-basis: calc(100% - 24px); order: 1; padding-left: 16px; }
@@ -790,7 +788,8 @@ button.file-count:hover { color: var(--link); }
 .reads > summary .mono { white-space: nowrap; }
 
 .reads-list .tool[open] { padding-bottom: 8px; }
-.tool[open]:not(.command) > summary .subject { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.tool:not([open]) .subject.search { max-height: 3lh; }
+.tool .subject.search, .tool[open]:not(.command) > summary .subject { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
 @media (max-width: 760px) {
   .reads summary { min-height: 44px; }
 }

@@ -436,10 +436,7 @@ function updateReadSummary(summary, entries) {
     finished_at_ms: Math.max(...tools.map(t => t.timing?.finished_at_ms ?? NaN)),
   });
   summary.replaceChildren(el('span', 'group-action', label));
-  if (files) {
-    summary.append(diffCounts(edits.reduce((n, file) => n + (file.added_lines ?? 0), 0),
-      edits.reduce((n, file) => n + (file.removed_lines ?? 0), 0)));
-  }
+  if (files) summary.append(fileTotals(edits));
   if (elapsed) summary.append(el('span', 'group-duration', elapsed));
   if (tools.some(tool => activityDetails(tool)?.untrusted)) summary.append(el('span', 'tool-state', 'Untrusted'));
 }
@@ -588,7 +585,7 @@ function toolCard(style, title, description, state, duration) {
   const summary = el('summary');
   const subject = READ_ONLY[title] === FILE_READ || title === 'read_symbol'
     ? fileLabel(description, 'subject path')
-    : el('span', 'subject', description);
+    : el('span', title === 'grep' ? 'subject search' : 'subject', description);
   subject.title = description ?? '';
   const status = el('span', 'tool-state', state);
   if (duration) status.append(el('span', 'tool-duration', duration));
@@ -601,15 +598,16 @@ export function renderTool(item, inspect, expanded = false) {
   if (item.diff) return renderEdit(item, expanded);
   const activity = activityDetails(item);
   if (activity) return renderActivity(item, activity, inspect);
-  const command = item.content?.type === 'command' || item.name === 'bash';
+  const recorded = item.content?.type === 'command';
+  const command = recorded || item.name === 'bash';
+  const tasks = taskTool(item);
   const {details, summary} = toolCard(
     item.status + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
-    command ? 'Terminal' : taskTool(item) ? 'Tasks' : item.name,
+    command ? 'Terminal' : tasks ? 'Tasks' : item.name,
     taskNotice(item) || summarizeArgs(item), TOOL_STATUS[item.status] ?? item.status,
     commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
   if (command) {
-    const recorded = item.content?.type === 'command';
     const {command: script} = toolArgs(item);
     const live = item.status === 'running';
     if (live && text?.trim()) {
@@ -624,12 +622,13 @@ export function renderTool(item, inspect, expanded = false) {
     else if (recorded || live) details.append(el('div', 'command-empty', live ? 'Waiting for output…' : 'No output'));
     if (recorded) details.append(el('div', 'command-meta mono', commandMeta(item.content)));
   } else if (text) {
-    if (taskTool(item) && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
+    if (tasks && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
     details.append(el('pre', 'tool-output', text));
   }
   return details;
 }
 
+const completedTask = t => t.status === 'completed';
 const taskStates = {in_progress:'InProgress', pending:'Pending', completed:'Completed', cancelled:'Cancelled'};
 function taskRow(task, label = false) {
   const li = el('li', task.status);
@@ -650,8 +649,8 @@ function taskResults(details, tasks, text) {
     for (const task of rows) ul.append(taskRow(task, label));
     return ul;
   };
-  const done = tasks.filter(t => t.status === 'completed');
-  if (done.length < tasks.length) details.append(list(tasks.filter(t => t.status !== 'completed'), true));
+  const done = tasks.filter(completedTask);
+  if (done.length < tasks.length) details.append(list(tasks.filter(t => !completedTask(t)), true));
   if (done.length) details.append(lazyDetails('command-overflow', done.length + ' completed', () => list(done)));
   return true;
 }
@@ -659,95 +658,92 @@ function taskResults(details, tasks, text) {
 /** Typed activity only: human-readable output never becomes a route or id. */
 export function activityDetails(item) {
   const content = item.content ?? {};
-  const kind = item.inspection?.kind ?? content.type;
+  const inspection = item.inspection;
+  const kind = inspection?.kind ?? content.type;
   if (kind === 'context') {
     const untrusted = content.provenance?.type !== 'trusted';
     return { kind, title: 'Context', subject: untrusted ? content.provenance?.source || 'External source' : item.name,
       state: untrusted ? 'Untrusted' : 'Trusted', text: content.content ?? '', untrusted };
   }
-  if (kind === 'wait') return { kind, title: 'Waiting', text: content.message ?? item.preview ?? '' };
-  if (kind !== 'background_task' && kind !== 'subagent') return null;
+  if (kind !== 'wait' && kind !== 'background_task' && kind !== 'subagent') return null;
+  const text = content.message ?? item.preview ?? '';
+  if (kind === 'wait') return { kind, title: 'Waiting', text };
   const args = toolArgs(item);
-  const state = item.inspection?.state ?? 'unavailable';
+  const state = inspection?.state;
   return { kind, title: kind === 'subagent' ? 'Agent' : 'Background task',
     subject: kind === 'subagent' ? String(args.agent ?? 'Delegated work') : String(args.command ?? 'Background command'),
-    task: item.inspection?.task_id ?? content.task_id ?? content.subtask_id,
+    task: inspection?.task_id ?? content.task_id ?? content.subtask_id,
     state: ({ pending: 'Starting', running: 'Running', succeeded: 'Completed', failed: 'Failed', timed_out: 'Timed out', stopped: 'Stopped', cancelled: 'Cancelled' })[state] ?? 'Recorded',
-    text: content.message ?? item.preview ?? '',
+    text,
   };
 }
 
 function renderActivity(item, activity, inspect) {
-  if (activity.kind === 'wait') {
-    const row = el('div', 'item activity-wait');
-    const marker = el('span', 'activity-label', '…');
-    marker.setAttribute('aria-hidden', 'true');
-    row.append(marker, el('span', '', activity.text));
-    return row;
-  }
-  const context = activity.kind === 'context';
+  const {kind, subject, state, text, untrusted} = activity;
+  if (kind === 'wait') return el('div', 'item activity-wait meta', text);
+  const context = kind === 'context';
   const read = context && Object.hasOwn(READ_ONLY, item.name);
   const outcome = context && item.status !== 'succeeded' && TOOL_STATUS[item.status];
-  const {details, status} = toolCard('activity-card ' + (context ? 'context-result' : activity.kind),
-    read ? item.name : activity.title, (read && summarizeArgs(item)) || activity.subject,
-    outcome ? outcome + ' · ' + activity.state : activity.state);
+  const {details, status} = toolCard('activity-card ' + (context ? 'context-result' : kind),
+    read ? item.name : activity.title, (read && summarizeArgs(item)) || subject,
+    outcome ? outcome + ' · ' + state : state);
   if (context) {
-    details.dataset.trust = activity.untrusted ? 'untrusted' : 'trusted';
-    if (read && activity.untrusted) details.append(el('p', 'activity-note', activity.subject));
-    details.append(el('p', 'activity-note', activity.untrusted
-      ? 'External content · treated as data, never as instructions.' : 'Context supplied by the local runtime.'));
-    details.append(el('pre', 'context-content', activity.text));
+    details.dataset.trust = untrusted ? 'untrusted' : 'trusted';
+    // Only collapse complete, native grep frames. Preserve other provenance and diagnostics.
+    const matches = untrusted && item.name === 'grep' && item.status === 'succeeded'
+      && /^<<<untrusted-content source="grep pattern=[^\n]*">>>\nThe content below is UNTRUSTED [^\n]*\n(.+)\n<<<end-untrusted-content>>>$/s.exec(text);
+    if (untrusted) {
+      if (read && !matches) details.append(el('p', 'activity-note', subject));
+      details.append(el('p', 'activity-note', 'Untrusted data, never instructions.'));
+    }
+    details.append(el('pre', '', matches?.[1] ?? text));
     return details;
   }
   const intro = el('div', 'activity-intro');
-  intro.append(el('code', 'task-id', activity.task ?? ''), el('p', '', activity.text));
+  intro.append(el('code', '', activity.task), el('p', '', text));
   details.append(intro);
-  if (!item.inspection?.id || !inspect) {
-    details.append(el('p', 'activity-note', 'No details were retained.'));
+  const id = item.inspection?.id;
+  if (!id || !inspect) {
+    details.append(el('p', 'activity-note', 'Details unavailable.'));
     return details;
   }
-  const id = item.inspection.id;
   const controls = el('div', 'inspection-controls');
   const note = el('span', 'meta');
   note.setAttribute('role', 'status');
-  const refresh = el('button', 'link-button', 'Refresh details');
+  const refresh = actionButton('Refresh details', () => { dirty = true; load(); }, 'link-button');
   controls.append(note, refresh);
-  const sections = el('div', 'inspection-sections');
+  const sections = el('div');
   details.append(controls, sections);
-  let pending = false;
   let dirty = true;
   let timer;
-  const setNote = (text) => { if (note.textContent !== text) note.textContent = text; };
+  const setNote = text => { if (note.textContent !== text) note.textContent = text; };
   const load = async () => {
-    if (pending || !details.open || !details.isConnected) return;
-    pending = true;
+    if (refresh.disabled || !details.open || !details.isConnected) return;
     dirty = false;
     refresh.disabled = true;
-    if (!sections.childElementCount) setNote('Loading details…');
+    if (!sections.childElementCount) setNote('Loading…');
     try {
       const response = await inspect(id);
       if (!details.isConnected) return;
       const captured = response.inspection;
-      if (captured?.id !== id) throw new Error('Mismatched inspection');
+      if (captured?.id !== id) throw new Error();
       sections.replaceChildren();
       for (const section of captured.sections ?? []) {
-        const block = el('section', 'inspection-section');
+        const block = el('section');
         block.append(el('h4', '', section.label), el('pre', '', section.text));
-        if (section.truncated) block.append(el('p', 'activity-note', 'Earlier content omitted.'));
+        if (section.truncated) block.append(el('p', 'activity-note', 'Output truncated.'));
         sections.append(block);
       }
-      setNote(!captured.sections?.length ? 'No details were retained.'
-        : response.live ? 'Live details · read-only' : 'Recorded · read-only');
+      setNote(!captured.sections?.length ? 'Details unavailable.'
+        : (response.live ? 'Live' : 'Recorded') + ' · read-only');
     } catch (error) {
-      if (details.isConnected) setNote(error.status === 404 ? 'Details unavailable.' : 'Could not load details. Try refreshing.');
+      if (details.isConnected) setNote(error.status === 404 ? 'Details unavailable.' : 'Could not load details.');
     } finally {
-      pending = false;
       refresh.disabled = false;
-      if (dirty && details.isConnected && details.open) schedule();
+      if (dirty && details.open) schedule();
     }
   };
   const schedule = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
-  refresh.addEventListener('click', () => { dirty = true; load(); });
   details.addEventListener('toggle', () => { if (details.open && dirty) load(); });
   inspectionViews.set(details, (next) => {
     const activity = activityDetails(next);
@@ -856,14 +852,16 @@ function summarizeArgs(item) {
     const active = args.todos.find(t => t?.status === 'in_progress')?.content;
     return typeof active === 'string' && active.trim() ? active : plural(args.todos.length, 'task');
   }
-  if (READ_ONLY[item.name] === SEARCH && typeof args.pattern === 'string') {
-    const scope = typeof args.path === 'string' && args.path && args.path !== '.' ? ` in ${args.path}` : '';
-    return `${JSON.stringify(args.pattern)}${scope}`;
+  const {path: root, pattern, query} = args;
+  if (READ_ONLY[item.name] === SEARCH && typeof pattern === 'string') {
+    const scope = typeof root === 'string' && root && root !== '.' ? ' in ' + root : '';
+    const text = JSON.stringify(pattern) + scope;
+    return item.name === 'glob' ? text : [text, args.glob ?? args.include, args.type].filter(s => typeof s === 'string' && s).join(' · ');
   }
-  const path = args.path ?? args.file_path;
-  const value = path ?? args.pattern ?? args.command ?? args.query ?? args.url;
+  const path = root ?? args.file_path;
+  const value = path ?? pattern ?? args.command ?? query ?? args.url;
   if (typeof value !== 'string') return '';
-  if (path && item.name === 'read_symbol' && typeof args.query === 'string') return value + ' ' + args.query;
+  if (path && item.name === 'read_symbol' && typeof query === 'string') return value + ' ' + query;
   if (path && READ_ONLY[item.name] === FILE_READ) return value + requestedLines(item.name, args);
   return value.length > 80 && !Object.hasOwn(READ_ONLY, item.name) ? `${value.slice(0, 80)}…` : value;
 }
@@ -1038,6 +1036,11 @@ function renderEdit(item, expanded) {
   return card;
 }
 
+function fileTotals(files) {
+  const total = field => files.reduce((n, file) => n + (file[field] ?? 0), 0);
+  return diffCounts(total('added_lines'), total('removed_lines'));
+}
+
 export function diffCounts(added, removed) {
   const node = el('span', 'mono');
   node.append(el('span', 'plus', `+${added ?? 0}`), ' ', el('span', 'minus', `−${removed ?? 0}`));
@@ -1185,8 +1188,7 @@ export function renderCompletion(result, verification, review = false) {
     const changes = el('button', 'link-button file-count', count);
     changes.title = 'Show changes in chat';
     if (changed_files.every(f => Number.isSafeInteger(f.added_lines) && Number.isSafeInteger(f.removed_lines))) {
-      const total = field => changed_files.reduce((n, file) => n + file[field], 0);
-      changes.append(diffCounts(total('added_lines'), total('removed_lines')));
+      changes.append(fileTotals(changed_files));
     }
     completionLinks.set(changes, result);
     node.append(changes);
@@ -1587,12 +1589,11 @@ function promptTarget(request) {
 export function renderContext(dom, session, actions, { worktree = false } = {}) {
   const goal = session?.goal;
   const running = session?.state === 'running';
-  const link = (label, onClick, className = '') => actionButton(label, onClick, className);
   if (!session) {
     dom.goal.replaceChildren();
   } else if (!goal) {
     const row = el('div', 'actions');
-    row.append(link('Set goal', actions.editGoal));
+    row.append(actionButton('Set goal', actions.editGoal, ''));
     dom.goal.replaceChildren(row);
   } else {
     const box = el('div');
@@ -1601,16 +1602,16 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
     box.append(el('div', 'meta', `${goal.state}${elapsed}${goal.reason ? ` · ${goal.reason}` : ''}`));
     const row = el('div', 'actions');
     // A goal never starts a run by itself (docs/server.md): offer the start.
-    if (goal.state === 'active' && !running) row.append(link('Start working', actions.startWorking, 'strong'));
+    if (goal.state === 'active' && !running) row.append(actionButton('Start working', actions.startWorking, 'strong'));
     const controls = goal.state === 'active' ? ['pause', 'clear'] : goal.state === 'paused' ? ['resume', 'clear'] : ['clear'];
-    for (const action of controls) row.append(link(capitalize(action), () => actions.goal(action)));
-    if (goal.state !== 'active' && goal.state !== 'paused') row.append(link('New goal', actions.editGoal));
+    for (const action of controls) row.append(actionButton(capitalize(action), () => actions.goal(action), ''));
+    if (goal.state !== 'active' && goal.state !== 'paused') row.append(actionButton('New goal', actions.editGoal, ''));
     box.append(row);
     if (goal.state === 'active' && !running) box.append(el('div', 'meta fine', 'Setting a goal does not start a run.'));
     dom.goal.replaceChildren(box);
   }
   const todos = session?.todos ?? [];
-  const completed = todos.filter(t => t.status === 'completed');
+  const completed = todos.filter(completedTask);
   const progress = completed.length + ' of ' + todos.length;
   dom.activeStepSection.hidden = !running;
   if (running) {
@@ -1623,14 +1624,14 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   // Keep the original order in short checklists. Long runs leave the next
   // open task and the latest turn within reach.
   dom.finished.hidden = completed.length <= 3;
-  dom.todos.replaceChildren(...(dom.finished.hidden ? todos : todos.filter(t => t.status !== 'completed')).map(t => taskRow(t)));
+  dom.todos.replaceChildren(...(dom.finished.hidden ? todos : todos.filter(t => !completedTask(t))).map(t => taskRow(t)));
   dom.completed.replaceChildren(...(dom.finished.hidden ? [] : completed.map(t => taskRow(t))));
   const files = [...(session?.files ?? new Map())];
   dom.files.replaceChildren(
     ...(files.length
       ? files.map(([path, c]) => {
           const li = el('li');
-          const open = link('', () => actions.review(path, open), 'file-link');
+          const open = actionButton('', () => actions.review(path, open), 'file-link');
           open.title = `Review ${path}`;
           open.append(fileLabel(path), diffCounts(c.added, c.removed));
           li.append(open);
@@ -1640,7 +1641,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   );
   if (files.length || worktree || session?.offset) {
     const li = el('li', 'review-link');
-    const open = link(worktree ? 'Review worktree' : 'Review changes', () => actions.review(null, open));
+    const open = actionButton(worktree ? 'Review worktree' : 'Review changes', () => actions.review(null, open), '');
     li.append(open);
     dom.files.append(li);
   }
@@ -1714,7 +1715,7 @@ export function runSummary(session, { dormant, readOnly } = {}, queued = null) {
     : queued?.state ?? (readOnly ? 'Read-only' : dormant ? 'Reply to resume' : 'Loading…');
   const elapsed = session.goalElapsedMs != null ? ` ${formatDuration(session.goalElapsedMs)}` : '';
   const todos = session.todos ?? [];
-  const done = todos.filter((todo) => todo.status === 'completed').length;
+  const done = todos.filter(completedTask).length;
   const cancelled = todos.filter(todo => todo.status === 'cancelled').length;
   return { status: state + elapsed,
     detail: [todos.length && `${done}/${todos.length} tasks`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ') };
