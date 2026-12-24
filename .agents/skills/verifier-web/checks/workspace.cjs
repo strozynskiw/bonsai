@@ -203,6 +203,10 @@ async function checkSupervision(page) {
   await key('Enter');
   const menu = page.locator('#chat-menu-list');
   await menu.waitFor();
+  await key('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.format), 'json');
+  await key('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'fork-open');
   const bounds = await menu.boundingBox();
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, 'Session actions fit on a narrow phone');
   await key('Escape');
@@ -349,6 +353,16 @@ async function check() {
     await visible('.assistant');
     await count(1);
     await page.fill('#message', 'Preserve this draft');
+    await page.focus('#sidebar-more');
+    await key('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'saved-plans');
+    await key('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'manage-history');
+    await key('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'sidebar-more');
+    await click('#sidebar-more');
+    await page.focus('#message');
+    assert.ok(await page.locator('#sidebar-options').isHidden());
     await click('#sidebar-more');
     await click('#saved-plans');
     await visible('#plan-library');

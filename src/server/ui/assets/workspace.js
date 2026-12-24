@@ -1017,12 +1017,11 @@ export function createWorkspace({ state, dom, $ }) {
       });
     });
     dom.savedPlans.onclick = () => {
-      sidebar.options(false);
       panels.close({restoreFocus:false});
       views.openPlans();
     };
     dom.newSession.addEventListener('click', newAgent);
-    dom.manageHistory.addEventListener('click', () => { sidebar.options(false); manageHistory(); });
+    dom.manageHistory.addEventListener('click', manageHistory);
     dom.model.addEventListener('click', () => pickModel(false));
     mission.model.addEventListener('click', () => pickModel(true));
     window.addEventListener('popstate', () => {

@@ -79,13 +79,11 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .spacer { flex: 1; }
 .run-summary { display: none; color: var(--meta); font: var(--type-meta)/1.5 var(--mono); }
 .glyph { width: 18px; height: 18px; display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.settings-open { color: var(--meta); text-decoration: none; font-size: var(--type-meta); padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; }
-.settings-open:hover, .settings-open[aria-current="page"] { color: var(--text); border-color: var(--border); }
 
 /* Saved snapshots share the canvas typography, with an arrow-selected library
    list beside a read-only document. */
 .plan-library { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; min-width: 0; }
-.shell:is(.browsing-plans,.configuring) .main { display: none; }
+.shell:is(.home,.planning,.reviewing,.browsing-plans,.configuring) .main { display: none; }
 .library-head { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 20px; padding: 10px 24px; border-bottom: 1px solid var(--hairline); }
 .library-head h1 { flex: 1; margin: 0; font-size: 1.25rem; font-weight: 600; }
 .library-head h1:focus, .library-preview h2:focus { outline: none; }
@@ -306,11 +304,11 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
   .shell:not(.focused,.reviewing) .topbar { grid-column: 2 / -1; }
   .shell:not(.focused,.reviewing) .topbar .brand { display: none; }
 }
-.topbar :is(.settings-open, .panel-open), #attach-image {
+.topbar .panel-open, #attach-image {
   display: inline-grid; place-items: center; padding: 0; width: 32px; height: 32px;
   flex: none; color: var(--muted); border-radius: 6px;
 }
-.topbar :is(.settings-open, .panel-open):hover, #attach-image:hover:not(:disabled) {
+.topbar .panel-open:hover, #attach-image:hover:not(:disabled) {
   color: var(--text); background: var(--surface-active);
 }
 .conn { font-size: var(--type-meta); color: var(--attention); flex-basis: 100%; order: 10; overflow-wrap: anywhere; }
@@ -369,7 +367,6 @@ option { background: var(--surface); color: var(--text); }
 #project-switch[aria-expanded=true]::before { transform: rotate(-45deg); margin-top: 4px; }
 #sidebar-options { padding: 4px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
 #sidebar-options button { margin: 0; }
-#sidebar-options #saved-plans svg { display: none; }
 #sidebar-options button:hover { background: var(--surface-active); }
 .side-footer .all-sessions { margin: 0; flex: 1; min-width: 0; padding-right: 2px; color: var(--muted); font-size: var(--type-small); }
 #new-session { color: var(--text); font-weight: 550; }
@@ -924,8 +921,8 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .side-drawer .goal .actions button { padding: 0 4px; }
 .side-drawer .todos, .side-drawer .files { font-size: var(--type-body); }
 .side-drawer .goal-editor textarea { font-size: 1rem; }
-.panel-open { min-height: 32px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); font-size: var(--type-small); padding: 0 8px; cursor: pointer; }
-.panel-open:hover { border-color: var(--border); color: var(--text); }
+.panel-open { border: 1px solid transparent; background: none; font-size: var(--type-small); cursor: pointer; }
+.panel-open:hover { border-color: var(--border); }
 .goal .objective { line-height: 1.5; }
 .goal .actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; }
 .goal .actions button { border: 0; background: none; padding: 0; color: var(--muted); cursor: pointer; font-size: var(--type-small); }
@@ -1063,15 +1060,12 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 
 /* Review (SPEC §5.3) */
 .review { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: clamp(196px, 18vw, 268px) minmax(0, 1fr) clamp(250px, 24vw, 340px); grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; }
-.shell.reviewing .sidebar, .review-panels { display: none; }
-.shell.reviewing .main, .shell.reviewing .context { display: none; }
-.shell.home .main, .shell.home .context { display: none; }
+.shell.reviewing > .sidebar, .review-panels { display: none; }
 
 /* Plan canvas (SPEC §5.4) */
 .plan { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 200px minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 .plan.projection-view { grid-template-columns: minmax(0, 1fr) 320px; }
 .plan.projection-view .plan-outline { display: none; }
-.shell.planning .main, .shell.planning .context { display: none; }
 .plan-head { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 20px; min-height: 52px; border-bottom: 1px solid var(--hairline); min-width: 0; }
 .plan-back { all: unset; cursor: pointer; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
 .plan-back:hover { color: var(--text); }
@@ -1536,29 +1530,24 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .review { grid-row: 2; }
 }
 
-@media (max-width: 450px) {
-  .menu { position: fixed; inset: 52px 10px auto auto; }
-}
-@media (360px <= width <= 450px) {
-  .reviewing .ctx-bar { display: none; }
-  .reviewing .topbar #session-title { flex-basis: 5ch; }
-}
-
 /* Phone supervision (SPEC §5.5, mockup e): one scroll surface, approvals
    first, and a steering composer that stays within reach. */
 @media (max-width: 600px) {
   .shell { height: 100dvh; grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { display: none; }
   .shell .topbar { gap: 0 2px; padding: 4px 10px 6px; }
-  .topbar .spacer, .topbar #usage, .topbar #session-detail, .topbar .mode { display: none; }
-  .shell.home .brand span { display: none; }
+  .topbar .spacer, .topbar #usage { display: none; }
   .shell.home #session-title { border: 0; padding: 0; font-size: var(--type-body); }
-  .topbar .brand, .topbar .settings-open { height: 44px; min-width: 44px; }
-  .topbar #session-title { flex: 1 1 7ch; max-width: none; }
+  .topbar .brand, #settings-open { height: 44px; min-width: 44px; }
+  .topbar #session-title { flex: 1 1 5ch; max-width: none; }
+  /* Keep the chat tools together below the title and context percentage. */
+  .topbar:has(#context-open:not([hidden])) #session-title { flex-basis: calc(100% - 216px); }
+  .menu { position: fixed; inset: 52px 10px auto auto; }
+  .topbar .ctx-bar { display: none; }
   #needs-you { order: 4; margin-left: auto; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
-  .palette-open::after { content: '⋯'; font: 1.25rem var(--sans); }
-  .shell:not(.reviewing) .run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; flex: 1 1 50%; padding-left: 8px; white-space: normal; overflow-wrap: anywhere; }
+  .palette-open::after { content: '>_'; font: bold 1rem var(--mono); }
+  .shell:not(.reviewing) .run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; flex: 1 1 9ch; justify-content: flex-end; white-space: normal; }
   #run-progress { text-wrap: balance; }
   .shell.home #needs-you { display: none; }
   .main, .mission, .review, .plan, .settings, .plan-library { grid-column: 1; grid-row: 2; min-width: 0; }
@@ -1571,7 +1560,6 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .plan-library.has-selection .library-preview { display: block; }
   .library-back { display: block; min-height: 44px; margin-bottom: 14px; }
   .library-actions { width: 100%; justify-content: flex-end; }
-  .settings-open { display: flex; align-items: center; min-height: 44px; min-width: 44px; }
   .main { --inset: 18px; overflow: hidden; }
   .transcript { padding: 18px 18px 16px; gap: 22px; }
   .wait-bar { flex: none; flex-wrap: wrap; margin: 0 18px 10px; }

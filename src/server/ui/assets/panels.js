@@ -8,9 +8,9 @@ export function panelState(previous, view, narrow) {
   const canFocus = chat && !narrow.sessions;
   const focused = canFocus && !!view.focused;
   const sessions = focused || (narrow.sessions && view.surface !== 'connect');
-  const context = chat;
+  const context = view.sessionId != null && ['console', 'plan', 'review'].includes(view.surface);
   const available = { sessions, context };
-  return { key, canFocus, focused, ...available,
+  return { key, chat, canFocus, focused, ...available,
     active: previous?.key === key && available[previous.active] === true ? previous.active : null };
 }
 
@@ -47,7 +47,7 @@ export class ResponsivePanels {
     };
     this.wide = window.matchMedia('(min-width: 1160px)');
     this.wide.addEventListener('change', () => {
-      if (this.active?.name === 'context') this.close();
+      if (this.active?.name === 'context' && this.state.chat) this.close();
     });
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape' && this.active?.docked && !event.defaultPrevented &&
@@ -81,7 +81,8 @@ export class ResponsivePanels {
     this.layout.hidden = !next.canFocus;
     this.layout.setAttribute('aria-pressed', String(next.focused));
     this.layout.title = next.focused ? 'Exit focus mode' : 'Enter focus mode';
-    for (const name of Object.keys(this.buttons)) this.buttons[name].hidden = !next[name];
+    this.buttons.sessions.hidden = !next.sessions;
+    this.buttons.context.hidden = !next.chat;
     if (this.active && next.active !== this.active.name) {
       this.close({ restoreFocus: this.state.key === next.key });
     }
@@ -95,7 +96,9 @@ export class ResponsivePanels {
     const panel = this.panels[name];
     const marker = document.createComment(`${name} panel`);
     panel.before(marker);
-    const docked = name === 'context' && this.wide.matches;
+    // Review and Plan already use the full width. Their meter opens a
+    // modal so inspecting context never displaces a diff or plan draft.
+    const docked = name === 'context' && this.state.chat && this.wide.matches;
     this.active = { name, panel, marker, docked, origin };
     this.state.active = name;
     this.title.textContent = name === 'sessions' ? 'Sessions' : 'Run details';

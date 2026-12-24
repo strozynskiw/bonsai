@@ -1,7 +1,7 @@
 // Selected session, live events, transcript and composer.
 import { testConnection } from './providers.js';
 import { replyQueue } from './replies.js';
-import { button } from './dom.js';
+import { button, wireOptions } from './dom.js';
 import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
 import { chatFind } from './find.js';
 import { TranscriptImages, renderImageDrafts } from './attachments.js';
@@ -303,7 +303,7 @@ export function createConsole({
     }
     renderDetails(s);
     const shown = panels.active?.name === 'context' && section === 'Context';
-    context.renderMeter(s, shown);
+    context.renderMeter(panels.state.context ? s : null, shown);
     context.render(s, { visible: shown, readOnly: state.readOnly || rewindBlocked || offline });
     syncGoalTimer(s);
     // Prompt cards shrink the transcript too: re-pin
@@ -1036,32 +1036,6 @@ export function createConsole({
     schedule();
   }
 
-  /** Rare chat actions. A plain group of buttons: Tab, arrows and Esc work. */
-  function wireChatMenu() {
-    const { chatMenu: menu, chatMenuOpen: opener, chatMenuList: list } = dom;
-    const toggle = (open, focus = false) => {
-      list.hidden = !open;
-      opener.setAttribute('aria-expanded', String(open));
-      if (focus) (open ? list.querySelector('button:not([hidden])') : opener).focus({ preventScroll: true });
-    };
-    opener.addEventListener('click', event => toggle(list.hidden, event.detail === 0));
-    list.addEventListener('click', event => { if (event.target.closest('button')) toggle(false); });
-    menu.addEventListener('keydown', event => {
-      if (list.hidden) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        return toggle(false, true);
-      }
-      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-      if (!step) return;
-      event.preventDefault();
-      const items = [...list.querySelectorAll('button')].filter(node => node.getClientRects().length);
-      items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
-    });
-    document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) toggle(false); });
-  }
-
   const { trackReadingPosition, loadEarlier, reflow, revealItem, pin } = conversationHistory(state, dom, schedule, renderWorkspace);
   const find = chatFind({ $, state, dom, schedule, loadEarlier, pin });
   $('find-open').title = MAC ? 'Find in chat (⌘F)' : 'Find in chat (Ctrl+F)';
@@ -1172,7 +1146,7 @@ export function createConsole({
       if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
     });
     dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
-    wireChatMenu();
+    wireOptions(dom.chatMenuOpen, dom.chatMenuList);
 
     dom.attach.addEventListener('click', () => dom.imageFiles.click());
     dom.imageFiles.addEventListener('change', () => {

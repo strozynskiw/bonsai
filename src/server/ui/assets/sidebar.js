@@ -1,6 +1,7 @@
 // Project focus keeps local keyboard travel in session order. The desktop
 // bridge resolves cross-project navigation in the owning window.
 import { loadBriefs, matchesSession } from './mission.js';
+import { wireOptions } from './dom.js';
 import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle, activityText, runClock } from './view.js';
 
@@ -78,28 +79,15 @@ export class SessionSidebar {
     for (const [view, control] of Object.entries(this.views)) {
       control.onclick = () => this.show(view === this.mode ? '' : view);
     }
-    dom.sidebarMore.onclick = () => {
-      this.options(dom.sidebarOptions.hidden);
-      if (!dom.sidebarOptions.hidden) dom.savedPlans.focus();
-    };
-    document.addEventListener('pointerdown', event => {
-      if (!dom.sidebarOptions.hidden && !dom.sidebarOptions.contains(event.target) && !dom.sidebarMore.contains(event.target)) this.options(false);
-    });
+    wireOptions(dom.sidebarMore, dom.sidebarOptions);
     dom.sidebarBack.onclick = () => this.show();
     dom.sessionPanel.addEventListener('keydown', e => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
-      if (!dom.sidebarOptions.hidden) {
-        this.options(false);
-        dom.sidebarMore.focus();
-      } else if (this.mode) this.show();
-      else return;
-      e.preventDefault();
+      if (this.mode) {
+        this.show();
+        e.preventDefault();
+      }
     });
-  }
-
-  options(visible) {
-    this.dom.sidebarOptions.hidden = !visible;
-    this.dom.sidebarMore.setAttribute('aria-expanded', String(visible));
   }
 
   show(view = '') {
@@ -108,7 +96,6 @@ export class SessionSidebar {
     if (!this.mode) this.savedScroll = scroll.scrollTop;
     this.mode = view;
     this.foldSearch = false;
-    this.options(false);
     this.filter.value = this.query = '';
     this.filter.placeholder = view === 'projects' ? 'Find a project' : 'Search chats';
     d.sideTools.hidden = !!view;
