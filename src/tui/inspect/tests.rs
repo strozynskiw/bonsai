@@ -846,6 +846,39 @@ fn successive_permission_prompts_return_to_the_review_and_original_pane() {
 }
 
 #[test]
+fn similar_edit_labels_keep_their_folder_and_open_the_recorded_path() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let path = |folder: &str| format!("crates/{folder}/src/settings/authorization/permissions.rs");
+    for folder in ["client", "server"] {
+        app.transcript
+            .push(TranscriptItem::ToolActivity(edit(folder, &path(folder))));
+    }
+    let check = |text: String| {
+        for folder in ["client", "server"] {
+            assert!(
+                text.contains(&format!("{folder}/…/permissions.rs")),
+                "{text}"
+            );
+        }
+    };
+    check(screen(&app, 104, 26));
+    app.reduce(Action::Open(Start::Work).into());
+    check(screen(&app, 104, 26));
+    app.reduce(Action::Files.into());
+    check(screen(&app, 52, 16));
+    type_filter(&mut app, "permissions");
+    check(screen(&app, 52, 16));
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_filter(&mut app, "authorization");
+    assert_eq!(screen(&app, 52, 16).matches("authorization").count(), 3);
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_filter(&mut app, "client");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(inspection(&app).current().unwrap().title, path("client"));
+    assert!(screen(&app, 52, 16).contains("client/…/permissions.rs"));
+}
+
+#[test]
 fn compact_reader_keeps_the_filename_counts_and_contiguous_pages() {
     let mut app = session();
     let path = "src/very/long/path/shared/by/multiple/components/解析.rs";

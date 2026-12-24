@@ -36,6 +36,7 @@ pub(super) fn render_execution_group(
         },
     ));
 
+    let paths = edit_card::Paths::new(&group.tools, options.project_root);
     for index in visible_tool_indices(
         group,
         options.serenity_mode,
@@ -57,7 +58,7 @@ pub(super) fn render_execution_group(
         };
         lines.extend(render_nested_tool_activity(
             (&group.tools, index),
-            options.project_root,
+            &paths,
             width,
             row_selection,
             row_focused,
@@ -314,7 +315,7 @@ pub(super) fn render_tool_activity(
     let mut lines = vec![Line::default()];
     lines.extend(render_nested_tool_activity(
         (std::slice::from_ref(activity), 0),
-        options.project_root,
+        &edit_card::Paths::new(std::slice::from_ref(activity), options.project_root),
         width,
         options.selected,
         options.focused,
@@ -367,7 +368,7 @@ fn tool_block(
 
 pub(super) fn render_nested_tool_activity(
     (tools, index): (&[ToolActivity], usize),
-    project_root: &std::path::Path,
+    paths: &edit_card::Paths<'_>,
     width: usize,
     selected: ItemSelection,
     focused: bool,
@@ -379,7 +380,7 @@ pub(super) fn render_nested_tool_activity(
     };
     if activity.accepted_edit() {
         return tool_block(
-            edit_card::rows(tools, index, project_root, width, focused),
+            edit_card::rows(tools, index, paths, width, focused),
             width,
             selected,
             focused,

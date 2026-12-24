@@ -23,7 +23,9 @@ pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
             app.clamp_sidebar_scroll(tasks.max);
         }
     } else {
-        app.scroll.sidebar_nav = Default::default();
+        let returning =
+            app.focus == Focus::Modal && app.modal_ui.modal_return_focus == Some(Focus::Todo);
+        app.scroll.sidebar_nav.hide(returning);
         if app.focus == Focus::Todo {
             app.focus = Focus::Input;
         }

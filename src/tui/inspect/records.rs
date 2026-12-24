@@ -2,7 +2,7 @@
 //! path against the live filesystem or attribute a shell write to an edit.
 use crate::diff::{DiffLineKind, FileDiff};
 use crate::tui::app::{AppState, ToolActivity, ToolStatus, TranscriptItem};
-use crate::tui::widgets::sidebar;
+use crate::tui::widgets::{sidebar, text::FileLabels};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +256,7 @@ pub(super) struct Catalog {
     pub origins: BTreeMap<usize, Origin>,
     pub docs: Vec<Document>,
     pub files: BTreeMap<String, Vec<usize>>,
+    pub labels: FileLabels,
     pub work: Vec<usize>,
     pub latest: Option<usize>,
     pub selected: Option<usize>,
@@ -431,6 +432,13 @@ impl Catalog {
                 }
             }
         }
+        catalog.labels = FileLabels::new(
+            catalog
+                .files
+                .values()
+                .filter_map(|edits| edits.last())
+                .map(|&i| catalog.docs[i].title.as_str()),
+        );
         for (path, edits) in &catalog.files {
             if let Some(&doc) = edits.last() {
                 catalog.work.push(doc);

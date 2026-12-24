@@ -9328,6 +9328,51 @@ fn tall_tool_groups_reveal_the_selected_call_after_resize_and_arrow_navigation()
 }
 
 #[test]
+fn returning_from_review_keeps_the_sidebar_anchor_only_if_visible() {
+    use crate::tui::widgets::sidebar::{enter_action, selected_link, step_link};
+
+    let mut app = app();
+    let mut edit = ToolActivity::new(
+        "one".into(),
+        "edit".into(),
+        "{}".into(),
+        std::time::Instant::now(),
+    );
+    edit.status = ToolStatus::Succeeded;
+    edit.diff = Some(Box::new(crate::diff::build_file_diff(
+        "src/parser.rs".into(),
+        None,
+        "new\n",
+    )));
+    app.transcript
+        .push(crate::tui::app::TranscriptItem::ToolActivity(edit));
+    let wide = Rect::new(0, 0, 104, 26);
+    let narrow = Rect::new(0, 0, 52, 16);
+    app.focus = Focus::Todo;
+    clamp_scrolls(&mut app, wide);
+    step_link(&mut app, true);
+    step_link(&mut app, true);
+    let link = selected_link(&app).unwrap();
+    for area in [wide, narrow] {
+        app.reduce(link.into());
+        assert_eq!(app.focus, Focus::Modal);
+        clamp_scrolls(&mut app, narrow);
+        assert!(enter_action(&app).is_none());
+        clamp_scrolls(&mut app, area);
+        app.dismiss_modal();
+        clamp_scrolls(&mut app, area);
+        if area == wide {
+            assert_eq!(app.focus, Focus::Todo);
+            assert_eq!(selected_link(&app), Some(link));
+        } else {
+            assert_eq!(app.focus, Focus::Input);
+            clamp_scrolls(&mut app, wide);
+            assert!(selected_link(&app).is_none());
+        }
+    }
+}
+
+#[test]
 fn keyboard_reaches_sidebar_links_below_tasks_without_sending_a_draft() {
     use crate::todo::{TodoItem, TodoStatus};
     use crate::tui::keymap::{KeyIntent, map_key};

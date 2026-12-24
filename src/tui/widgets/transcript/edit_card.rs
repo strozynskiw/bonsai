@@ -1,8 +1,28 @@
 //! Keep edit previews in execution order so each excerpt still opens its own call.
 use super::*;
 use crate::diff::{DiffLineKind, DiffStatus, FileDiff};
-use crate::tui::widgets::text::{excerpt, path_suffix};
+use crate::tui::widgets::text::{FileLabels, excerpt, project_path};
 use std::path::Path;
+
+pub(super) struct Paths<'a> {
+    root: &'a Path,
+    labels: FileLabels,
+}
+
+impl<'a> Paths<'a> {
+    pub(super) fn new(tools: &[ToolActivity], root: &'a Path) -> Self {
+        let paths = tools
+            .iter()
+            .filter(|tool| tool.accepted_edit())
+            .filter_map(|tool| tool.diff.as_deref())
+            .flat_map(|diff| diff.files())
+            .map(|file| project_path(&file.path, root));
+        Self {
+            root,
+            labels: FileLabels::new(paths),
+        }
+    }
+}
 
 fn single_file(tool: &ToolActivity) -> Option<&FileDiff> {
     tool.diff
@@ -13,7 +33,7 @@ fn single_file(tool: &ToolActivity) -> Option<&FileDiff> {
 pub(super) fn rows(
     tools: &[ToolActivity],
     index: usize,
-    root: &Path,
+    paths: &Paths<'_>,
     width: usize,
     focused: bool,
 ) -> Vec<Line<'static>> {
@@ -46,7 +66,7 @@ pub(super) fn rows(
                 (1, DiffStatus::Deleted) => "deleted",
                 _ => "edited",
             };
-            let name = crate::tui::widgets::text::project_path(&file.path, root);
+            let name = project_path(&file.path, paths.root);
             let name = crate::redact::redact(name);
             let label = format!("{marker}✓ {verb} ");
             let added = if stats.added == 0 {
@@ -72,7 +92,7 @@ pub(super) fn rows(
             }
             let mut header = Line::from(vec![
                 Span::styled(label, theme::label(p.added)),
-                Span::styled(path_suffix(&name, room), theme::label(p.path)),
+                Span::styled(paths.labels.label(&name, room), theme::label(p.path)),
                 Span::styled(added, theme::body(p.added)),
                 Span::styled(removed, theme::body(p.removed)),
                 Span::styled(hint, theme::muted()),

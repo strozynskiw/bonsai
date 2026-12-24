@@ -1,4 +1,4 @@
-use super::text::{path_suffix, wrap_text};
+use super::text::{FileLabels, wrap_text};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -54,8 +54,22 @@ impl Navigation {
         self.selected = None;
     }
 
+    /// A review may temporarily occupy the entire terminal. Drop stale hit
+    /// boxes immediately and validate the saved anchor when the panel returns.
+    pub(crate) fn hide(&mut self, returning: bool) {
+        let selected = if returning {
+            self.selected.take()
+        } else {
+            None
+        };
+        *self = Self {
+            selected,
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn handles_arrow(&self, scroll: u16, down: bool) -> bool {
-        self.selected.is_some() || (down && !self.area.is_empty() && scroll >= self.max)
+        !self.area.is_empty() && (self.selected.is_some() || (down && scroll >= self.max))
     }
 
     fn row(&self, app: &AppState, facts: &[Fact]) -> Option<usize> {
@@ -413,7 +427,7 @@ pub(crate) fn sync_navigation(app: &mut AppState, area: Rect) -> TaskScroll {
     nav.jump = jump;
     nav.area = area;
     nav.max = tasks.max;
-    if selected.is_none() || !matches!(app.focus, Focus::Todo | Focus::Modal) {
+    if app.focus != Focus::Modal && (app.focus != Focus::Todo || selected.is_none()) {
         nav.clear();
     }
     tasks
@@ -695,14 +709,20 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
                 added,
                 removed,
                 width,
-                true,
+                None,
             ),
             Open(Start::Section(Section::Files)),
         )];
-        for (i, (path, (added, removed))) in changed.iter().take(visible).enumerate() {
-            let shown = super::text::project_path(path, &app.workspace.project_root);
+        let previews = changed.iter().take(visible).map(|(path, stats)| {
+            (
+                super::text::project_path(path, &app.workspace.project_root),
+                stats,
+            )
+        });
+        let labels = FileLabels::new(previews.clone().map(|(path, _)| path));
+        for (i, (shown, (added, removed))) in previews.enumerate() {
             files.push((
-                change_row(shown, *added, *removed, width, false),
+                change_row(shown, *added, *removed, width, Some(&labels)),
                 Open(Start::File(i)),
             ));
         }
@@ -729,8 +749,9 @@ fn change_row(
     added: usize,
     removed: usize,
     width: usize,
-    heading: bool,
+    files: Option<&FileLabels>,
 ) -> Line<'static> {
+    let heading = files.is_none();
     let palette = theme::palette();
     let plus = format!(" +{added}");
     let minus = format!(" -{removed}");
@@ -742,17 +763,11 @@ fn change_row(
     };
     // Never truncate the count or leave a misleading partial line total.
     let min_label = if heading { name.width() } else { 6 };
+    let label = |width| files.map_or_else(|| name.to_owned(), |files| files.label(name, width));
     if room < min_label {
-        return Line::styled(
-            if heading {
-                name.to_owned()
-            } else {
-                path_suffix(name, width)
-            },
-            style,
-        );
+        return Line::styled(label(width), style);
     }
-    let label = path_suffix(name, room);
+    let label = label(room);
     let padding = " ".repeat(room.saturating_sub(label.width()));
     Line::from(vec![
         Span::styled(label, style),

@@ -260,17 +260,28 @@ fn list_row(
                 theme::muted(),
             ));
         }
-    } else if state.page.filtering()
-        && let Some(cells) = match_cells(&doc.title, &state.page.filter.text.to_lowercase())
-    {
-        spans.extend(snippet(&doc.title, cells, budget, style));
     } else {
         let name = if doc.kind == Kind::Patch {
-            path_suffix(&doc.title, budget)
+            state.data.labels.label(&doc.title, budget)
         } else {
             excerpt(shell.unwrap_or(&doc.title), 0, budget)
         };
-        spans.push(Span::styled(name, style));
+        let needle = state
+            .page
+            .filtering()
+            .then(|| state.page.filter.text.to_lowercase());
+        if let Some(needle) = needle
+            && let Some(cells) = match_cells(&doc.title, &needle)
+        {
+            // Search still reaches directories folded out of the label.
+            if let Some(visible) = match_cells(&name, &needle) {
+                spans.extend(marked(name, style, 0, visible));
+            } else {
+                spans.extend(snippet(&doc.title, cells, budget, style));
+            }
+        } else {
+            spans.push(Span::styled(name, style));
+        }
     }
     let used = spans.iter().map(Span::width).sum::<usize>();
     spans.push(Span::raw(
@@ -390,7 +401,10 @@ fn title(state: &Inspection, width: usize) -> String {
             match doc.kind {
                 Kind::Patch => format!(
                     "Code first · {}",
-                    path_suffix(&doc.title, width.saturating_sub(13))
+                    state
+                        .data
+                        .labels
+                        .label(&doc.title, width.saturating_sub(13))
                 ),
                 Kind::Workspace => format!("Git · {}", doc.title),
                 Kind::Task => "Task".to_string(),
@@ -788,7 +802,14 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
             {
                 Line::from(snippet(&doc.title, cells, width, style))
             } else {
-                Line::styled(path_suffix(&doc.title, width), style)
+                Line::styled(
+                    if doc.kind == Kind::Patch {
+                        state.data.labels.label(&doc.title, width)
+                    } else {
+                        path_suffix(&doc.title, width)
+                    },
+                    style,
+                )
             };
             vec![
                 title,

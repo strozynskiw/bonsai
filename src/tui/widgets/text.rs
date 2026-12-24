@@ -22,7 +22,10 @@ pub(crate) fn path_suffix(path: &str, width: usize) -> String {
     if path.width() <= width {
         return path.to_owned();
     }
-    let mut budget = width.saturating_sub(1);
+    format!("…{}", tail(path, width - 1))
+}
+
+fn tail(path: &str, mut budget: usize) -> &str {
     let mut start = path.len();
     for (i, g) in path.grapheme_indices(true).rev() {
         let Some(left) = budget.checked_sub(g.width()) else {
@@ -31,7 +34,86 @@ pub(crate) fn path_suffix(path: &str, width: usize) -> String {
         start = i;
         budget = left;
     }
-    format!("…{}", &path[start..])
+    &path[start..]
+}
+
+/// Index matching path tails once per group. Neighbours in reverse-component
+/// order have the longest common suffix, even when a file has several edits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FileLabels(std::collections::BTreeMap<String, usize>);
+
+impl FileLabels {
+    pub(crate) fn new<'a>(paths: impl Iterator<Item = &'a str>) -> Self {
+        let mut paths = paths.collect::<Vec<_>>();
+        paths.sort_unstable_by(|a, b| a.rsplit('/').cmp(b.rsplit('/')));
+        paths.dedup();
+        let mut labels = Self::default();
+        for pair in paths.windows(2) {
+            let shared = pair[0]
+                .rsplit('/')
+                .zip(pair[1].rsplit('/'))
+                .take_while(|(a, b)| a == b)
+                .count();
+            if shared > 0 {
+                for &path in pair {
+                    let depth = labels.0.entry(path.to_owned()).or_default();
+                    *depth = (*depth).max(shared);
+                }
+            }
+        }
+        labels
+    }
+
+    pub(crate) fn label(&self, path: &str, width: usize) -> String {
+        if path.width() <= width {
+            return path.to_owned();
+        }
+        let Some((parent, file)) = path.rsplit_once('/') else {
+            return middle_clip(path, width);
+        };
+        let Some(&shared) = self.0.get(path) else {
+            return if file.width() >= width {
+                middle_clip(file, width)
+            } else {
+                path_suffix(path, width)
+            };
+        };
+        // Keep the first distinguishing directory, folding the repeated part
+        // between it and the filename only when the whole tail cannot fit.
+        let Some((end, _)) = path.rmatch_indices('/').nth(shared - 1) else {
+            return path_suffix(path, width);
+        };
+        let prefix = &path[..end];
+        let start = prefix.rfind('/').map_or(0, |i| i + 1);
+        if path[start..].width() + 2 <= width {
+            return path_suffix(path, width);
+        }
+        let join = if prefix == parent { "/" } else { "/…/" };
+        let room = width.saturating_sub(join.width());
+        if room < 9 {
+            return middle_clip(file, width);
+        }
+        let folder = &prefix[start..];
+        let file = middle_clip(file, room.saturating_sub(folder.width().min(5)));
+        let available = room - file.width();
+        let left = if prefix.width() <= available {
+            prefix.to_owned()
+        } else if folder.width() + 2 <= available {
+            format!("…/{folder}")
+        } else {
+            middle_clip(folder, available)
+        };
+        format!("{left}{join}{file}")
+    }
+}
+
+fn middle_clip(name: &str, width: usize) -> String {
+    if name.width() <= width {
+        return name.to_owned();
+    }
+    let right = width.saturating_sub(1) / 2;
+    let left = excerpt(name, 0, width - right);
+    left + tail(name, right)
 }
 
 pub(crate) fn glyph_width(g: &str, column: usize) -> usize {
@@ -326,6 +408,29 @@ mod tests {
     use super::*;
     use ratatui::layout::Alignment;
     use ratatui::style::{Color, Modifier};
+
+    #[test]
+    fn file_labels_skip_revisions_and_keep_complete_graphemes() {
+        let a = "crates/client/src/settings/authorization/permissions.rs";
+        let b = "crates/server/src/settings/authorization/permissions.rs";
+        let c = "docs/settings/authorization/permissions.rs";
+        let labels = FileLabels::new([a, b, a, c].into_iter());
+        assert_eq!(labels.label(a, 28), "…/client/…/permissions.rs");
+        assert_eq!(labels.label(b, 34), "crates/server/…/permissions.rs");
+        assert_eq!(labels.label(c, 28), "docs/…/permissions.rs");
+        assert_eq!(labels.label(a, a.width()), a);
+        let x = "crates/解析/src/settings/e\u{301}界界界界界界界.rs";
+        let y = "crates/検索/src/settings/e\u{301}界界界界界界界.rs";
+        let labels = FileLabels::new([x, y].into_iter());
+        for width in 0..=x.width() {
+            let shown = labels.label(x, width);
+            assert!(shown.width() <= width, "{width}: {shown}");
+            assert!(
+                !shown.contains("e…") && !shown.contains("…\u{301}"),
+                "{shown}"
+            );
+        }
+    }
 
     fn texts(lines: &[Line<'static>]) -> Vec<String> {
         lines
