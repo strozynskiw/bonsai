@@ -471,11 +471,18 @@ fn timeout_and_interrupt_cancel_then_reap_child_and_release_lock() {
             "{text}"
         );
         assert!(!scratch.exists());
+        // launchd reaps the killed descendant, which can take a moment.
         #[cfg(target_os = "macos")]
-        assert!(
-            nix::sys::signal::kill(pid, None).is_err(),
-            "leaked reviewer descendant"
-        );
+        {
+            let reaping = Instant::now();
+            while nix::sys::signal::kill(pid, None).is_ok() {
+                assert!(
+                    reaping.elapsed() < Duration::from_secs(2),
+                    "leaked reviewer descendant"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }
 
