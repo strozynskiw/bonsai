@@ -7,7 +7,7 @@ import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
 import { browseModels, sessionSelection } from './models.js';
 import { Palette, buildCommands, wireCompletions } from './palette.js';
-import { ResponsivePanels, wireDivider } from './panels.js';
+import { createPanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
@@ -25,7 +25,7 @@ import { createSpawn } from './spawn.js';
 export function createWorkspace({ state, dom, $ }) {
   const notifier = new Notifier({ open: openWaiting });
   let focused = false;
-  const panels = new ResponsivePanels({
+  const panels = createPanels({
     shell: dom.shell, layout: $('focus-mode'),
     dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
     panels: { sessions: $('session-panel'), context: $('context-panel') },
@@ -57,7 +57,7 @@ export function createWorkspace({ state, dom, $ }) {
   async function openWaiting(id, target) {
     if (!state.api || (state.session?.id !== id && !state.sessions.some(s => s.id === id))) return;
     if (palette.isOpen) palette.close();
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     if (state.session?.id !== id || (target && state.dormant)) {
       // The first snapshot may arrive after select() resolves.
       focusWaiting = { id, target, generation: state.selectGeneration + 1 };
@@ -229,7 +229,7 @@ export function createWorkspace({ state, dom, $ }) {
   function showInbox(id) {
     if (!state.api) return;
     if (palette.isOpen) palette.close();
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     unified.show(id);
   }
   if (notifier.native) notifier.native.inbox = showInbox;
@@ -283,9 +283,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function toggleFocus() {
     if (!panels.state.canFocus || panels.isOpen) return;
-    const active = document.activeElement;
-    const lost = Object.values(panels.panels).some(panel => panel.contains(active)) ||
-      Object.values(panels.buttons).includes(active);
+    const lost = panels.contains(document.activeElement);
     focused = !focused;
     chat.reflow();
     if (lost) panels.layout.focus({ preventScroll: true });
@@ -319,7 +317,7 @@ export function createWorkspace({ state, dom, $ }) {
     dom.allSessions.setAttribute('aria-current', home ? 'page' : 'false');
     dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings'
       : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission Control'
-      : fresh ? (panels.media.sessions.matches || !projects) && workspace ? 'New chat · ' + (projects?.name || workspace.name) : 'New chat' : '';
+      : fresh ? (panels.narrow.matches || !projects) && workspace ? 'New chat · ' + (projects?.name || workspace.name) : 'New chat' : '';
     const isolation = summary?.worktree ? 'worktree' : '';
     const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
     dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
@@ -401,7 +399,7 @@ export function createWorkspace({ state, dom, $ }) {
     ...dom, projects, scopesEnabled: !notifier.native || typeof projects?.scope === 'function',
   }, id => {
     if (sidebar.mode) sidebar.show();
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     if (state.session?.id !== id || state.settings || state.library) {
       select(id).catch(e => setConn(`Could not open session: ${e.code ?? e.message}`));
     }
@@ -546,7 +544,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function openSettings(page = 'Appearance') {
     if (!state.api) return;
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     settingsView.show(page);
     state.settings = true;
     state.library = false;
@@ -713,7 +711,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function newAgent() {
     sidebar.show();
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     goHome(false);
     fresh = true;
     requestAnimationFrame(() => mission.focus());
@@ -747,7 +745,7 @@ export function createWorkspace({ state, dom, $ }) {
   }
 
   function manageHistory() {
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     const all = state.sessions;
     if (!all.length) return;
     const path = state.about?.workspace?.path || projects?.name || dom.project.title;
@@ -850,7 +848,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function openPalette() {
     if (!state.api) return;
-    panels.close({ restoreFocus: false });
+    panels.close(false);
     const shortcuts = [
       {id:'activity', group:'Go to', label:'Agent activity', keywords:'progress running queue blockers', run:() => {
         if (panels.state.sessions) panels.open('sessions');
@@ -998,17 +996,15 @@ export function createWorkspace({ state, dom, $ }) {
         chat.stop();
       }
       // Esc leaves the message box and filter, so single-key shortcuts work.
-      if (e.key === 'Escape' && (e.target === dom.message || e.target === mission.text || e.target === dom.filter)) {
+      if (e.key !== 'Escape') return;
+      if (e.target === dom.message || e.target === mission.text || e.target === dom.filter) {
         /** @type {HTMLElement} */ (e.target).blur();
         return;
       }
-      if (e.key === 'Escape' && (state.settings || state.library)) return backToWork();
-      if (e.key === 'Escape' && state.reviewing && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
-        views.closeReview();
-      }
-      if (e.key === 'Escape' && state.planning && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
-        views.closePlan();
-      }
+      if (state.settings || state.library) return backToWork();
+      if (/** @type {Element} */ (e.target).closest('textarea, input')) return;
+      if (state.reviewing) views.closeReview();
+      else if (state.planning) views.closePlan();
     });
     dom.chatMode.addEventListener('change', () => {
       views.setMode(dom.chatMode.value).catch(e => {
@@ -1017,7 +1013,7 @@ export function createWorkspace({ state, dom, $ }) {
       });
     });
     dom.savedPlans.onclick = () => {
-      panels.close({restoreFocus:false});
+      panels.close(false);
       views.openPlans();
     };
     dom.newSession.addEventListener('click', newAgent);
@@ -1036,7 +1032,7 @@ export function createWorkspace({ state, dom, $ }) {
       // A reload would drop the in-memory token; stay in the page.
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
-      panels.close({ restoreFocus: false });
+      panels.close(false);
       goHome();
     });
   }
