@@ -77,7 +77,10 @@ show up to two changed lines in the transcript.
   recorded edits and no net change in Git.
 - Work opens on the active task or the first pending task. The sidebar
   keeps that task in view as you resize. Scroll manually to read another
-  task. A new checklist or phase resumes following.
+  task. When the current task scrolls out of view, click its number on the
+  bottom border or press Enter with the sidebar focused and no link selected.
+  The same control returns to the live phase while browsing a different phase.
+  A new checklist or phase also resumes following.
 - Tab to the sidebar and press ↓ after the last task to select its links.
   For a long checklist, press End then ↓. Use ↑ and ↓ to choose a file,
   check, or shortcut and Enter to open it. Esc returns from a patch to

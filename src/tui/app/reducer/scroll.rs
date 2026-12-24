@@ -43,6 +43,13 @@ pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
         ScrollAction::MoveSidebarLink { down } => {
             crate::tui::widgets::sidebar::step_link(app, down)
         }
+        ScrollAction::FollowSidebar => {
+            if app.plan_run.plan_execution.is_some() {
+                app.plan_run.todo_phase_view = None;
+            }
+            app.scroll.sidebar_nav.clear();
+            app.scroll.sidebar_follow = true;
+        }
         ScrollAction::ScrollSidebar(delta) => {
             app.scroll.sidebar_nav.clear();
             app.scroll.sidebar_follow = false;

@@ -9355,10 +9355,18 @@ fn keyboard_reaches_sidebar_links_below_tasks_without_sending_a_draft() {
     press(&mut app, KeyCode::Down);
     assert_eq!(app.scroll.sidebar_scroll, 1);
     assert_eq!(selected_link(&app), None);
+    let sidebar = crate::tui::layout::for_app(area, &app).sidebar.unwrap();
+    let jump = |app: &AppState| crate::tui::widgets::sidebar::task_jump(app, sidebar);
+    assert_eq!(jump(&app).unwrap().1.trim(), "Enter ↑ Task 1");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.scroll.sidebar_follow);
+    assert_eq!(app.scroll.sidebar_scroll, 0);
+    assert!(jump(&app).is_none());
     press(&mut app, KeyCode::End);
     let bottom = app.scroll.sidebar_scroll;
     press(&mut app, KeyCode::Down);
     assert_eq!(selected_link(&app), Some(Link::DraftNextStep));
+    assert!(jump(&app).is_none());
     press(&mut app, KeyCode::Up);
     assert_eq!(selected_link(&app), None);
     press(&mut app, KeyCode::Up);
@@ -9412,6 +9420,44 @@ fn sidebar_follows_the_current_task_across_resize_until_manual_scroll() {
     clamp_scrolls(&mut app, large);
     clamp_scrolls(&mut app, compact);
     assert_eq!(app.scroll.sidebar_scroll, 0);
+
+    // Returning to the task resumes tracking through subsequent resizes.
+    use crate::tui::widgets::sidebar::task_jump;
+    let side = crate::tui::layout::for_app(compact, &app).sidebar.unwrap();
+    let (button, label) = task_jump(&app, side).unwrap();
+    assert_eq!(label.trim(), "↓ Task 61");
+    assert_eq!(button.y, side.bottom() - 1);
+    assert_eq!(button.x, side.x + 1);
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let click = |col| {
+        crate::tui::mouse::map_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: col,
+                row: button.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &app,
+            compact,
+        )
+    };
+    assert!(!matches!(
+        click(button.right()),
+        Some(AppAction::Scroll(ScrollAction::FollowSidebar))
+    ));
+    let action = click(button.right() - 1).unwrap();
+    assert!(matches!(
+        action,
+        AppAction::Scroll(ScrollAction::FollowSidebar)
+    ));
+    app.reduce(action);
+    assert_eq!(app.focus, Focus::Input);
+    clamp_scrolls(&mut app, compact);
+    assert!(task_jump(&app, side).is_none());
+    assert_eq!(app.scroll.sidebar_scroll, 60);
+    clamp_scrolls(&mut app, large);
+    clamp_scrolls(&mut app, compact);
+    assert_eq!(app.scroll.sidebar_scroll, 60);
 }
 
 #[test]

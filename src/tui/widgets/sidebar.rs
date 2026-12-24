@@ -11,7 +11,7 @@ use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState};
 use self::Link::Open;
 use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
-use crate::tui::event::{AppAction, Focus, InputAction};
+use crate::tui::event::{AppAction, Focus, InputAction, ScrollAction};
 use crate::tui::inspect::{Section, Start};
 use crate::tui::theme;
 
@@ -44,6 +44,7 @@ pub(crate) struct Navigation {
     area: Rect,
     max: u16,
     selected: Option<Anchor>,
+    jump: Option<String>,
 }
 
 type Fact = (Line<'static>, Link);
@@ -106,6 +107,37 @@ pub(crate) fn step_link(app: &mut AppState, down: bool) {
         Open(Start::Section(Section::Files)) if index > 0 => Some(Anchor::MoreFiles),
         other => Some(Anchor::Action(other)),
     };
+}
+
+/// The label and its hit box share the same width, even on a short terminal.
+/// A selected file or shortcut always owns Enter until the selection clears.
+pub(crate) fn task_jump(app: &AppState, area: Rect) -> Option<(Rect, String)> {
+    let nav = &app.scroll.sidebar_nav;
+    if nav.area != area || area.height < 3 || nav.selected.is_some() {
+        return None;
+    }
+    let label = nav.jump.as_ref()?;
+    let key = if app.focus == Focus::Todo {
+        "Enter "
+    } else {
+        ""
+    };
+    let text = format!(" {key}{label} ");
+    if text.width() > usize::from(area.width.saturating_sub(2)) {
+        return None;
+    }
+    Some((
+        Rect::new(area.x + 1, area.bottom() - 1, text.width() as u16, 1),
+        text,
+    ))
+}
+
+pub(crate) fn enter_action(app: &AppState) -> Option<AppAction> {
+    if app.scroll.sidebar_nav.selected.is_some() {
+        return selected_link(app).map(Into::into);
+    }
+    task_jump(app, app.scroll.sidebar_nav.area)?;
+    Some(AppAction::Scroll(ScrollAction::FollowSidebar))
 }
 
 pub(crate) fn selected_link(app: &AppState) -> Option<Link> {
@@ -197,7 +229,27 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     let facts = checklist_facts(app, area);
     let selected = app.scroll.sidebar_nav.row(app, &facts);
     let mut frame = theme::frame(title, focused);
-    if focused && !facts.is_empty() {
+    if let Some((button, text)) = task_jump(app, area) {
+        let mut footer = vec![Span::styled(text, theme::label(theme::palette().todo))];
+        if focused {
+            let links = if facts.is_empty() {
+                ""
+            } else if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max {
+                " End ↓ links "
+            } else {
+                " ↓ links "
+            };
+            let room = usize::from(area.width.saturating_sub(2 + button.width));
+            if links.width() <= room {
+                footer.push(Span::styled(links, theme::muted()));
+            }
+            let back = " Esc input ";
+            if links.width() + back.width() <= room {
+                footer.push(Span::styled(back, theme::muted()));
+            }
+        }
+        frame = frame.title_bottom(Line::from(footer));
+    } else if focused && !facts.is_empty() {
         let hint = match selected.map(|i| facts[i].1) {
             Some(Link::DraftNextStep) => " ↑↓ select  Enter draft  Esc input ",
             Some(_) => " ↑↓ select  Enter open  Esc input ",
@@ -322,13 +374,43 @@ pub(crate) struct TaskScroll {
     pub track: Rect,
     pub max: u16,
     pub follow: u16,
+    next_rows: Option<(usize, std::ops::Range<usize>)>,
+}
+
+impl TaskScroll {
+    fn jump_label(&self, app: &AppState) -> Option<String> {
+        if let Some(active) = app.plan_run.plan_execution
+            && let Some(viewed) = app.resolved_todo_phase()
+            && viewed != active.phase_index
+        {
+            return Some(format!("Live phase {}", active.phase_index + 1));
+        }
+        if app.scroll.sidebar_follow || self.track.height == 0 {
+            return None;
+        }
+        let (index, rows) = self.next_rows.as_ref()?;
+        let top = usize::from(app.scroll.sidebar_scroll.min(self.max));
+        let bottom = top + usize::from(self.track.height);
+        // Include clipped labels, but don't offer a no-op for a task
+        // taller than the viewport that's already at its first line.
+        let arrow = if rows.start < top {
+            "↑"
+        } else if rows.start > top && rows.end > bottom {
+            "↓"
+        } else {
+            return None;
+        };
+        Some(format!("{arrow} Task {}", index + 1))
+    }
 }
 
 pub(crate) fn sync_navigation(app: &mut AppState, area: Rect) -> TaskScroll {
     let facts = checklist_facts(app, area);
     let tasks = measure_tasks(app, area, facts.len());
     let selected = app.scroll.sidebar_nav.row(app, &facts);
+    let jump = tasks.jump_label(app);
     let nav = &mut app.scroll.sidebar_nav;
+    nav.jump = jump;
     nav.area = area;
     nav.max = tasks.max;
     if selected.is_none() || !matches!(app.focus, Focus::Todo | Focus::Modal) {
@@ -347,19 +429,24 @@ fn measure_tasks(app: &AppState, area: Rect, facts: usize) -> TaskScroll {
     let items = viewed_todo_items(app);
     let next = next_item(&items);
     let mut rows = 0usize;
-    let mut follow = 0;
+    let mut next_rows = None;
     for (index, item) in items.iter().enumerate() {
         let start = rows;
         rows += todo_item(item, width).len();
-        // Keep the entire task visible when it wraps at the bottom.
-        if Some(index) == next && rows > usize::from(track.height) {
-            follow = start;
+        if Some(index) == next {
+            next_rows = Some((index, start..rows));
         }
     }
     let max = rows
         .saturating_sub(usize::from(track.height))
         .min(u16::MAX as usize);
+    // Keep the entire task visible when it wraps at the bottom.
+    let follow = next_rows
+        .as_ref()
+        .filter(|(_, range)| range.end > usize::from(track.height))
+        .map_or(0, |(_, range)| range.start);
     TaskScroll {
+        next_rows,
         track,
         max: max as u16,
         follow: follow.min(max) as u16,
@@ -1127,8 +1214,18 @@ mod tests {
         assert!(text.contains("phase two task"), "{text}");
         assert!(!text.contains("LIVE active item"), "{text}");
 
-        // Following the active phase again shows the live list.
-        app.plan_run.todo_phase_view = None;
+        // Jump back to the live phase even when the checklist fits.
+        let area = Rect::new(0, 0, 40, 20);
+        app.focus = Focus::Todo;
+        sync_navigation(&mut app, area);
+        assert_eq!(
+            task_jump(&app, area).unwrap().1.trim(),
+            "Enter Live phase 1"
+        );
+        app.reduce(enter_action(&app).unwrap());
+        sync_navigation(&mut app, area);
+        assert!(task_jump(&app, area).is_none());
+        assert_eq!(app.plan_run.todo_phase_view, None);
         let text = lines_text(&todo_lines(&app, 40));
         assert!(text.contains("LIVE active item"), "{text}");
     }

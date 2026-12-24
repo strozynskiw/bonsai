@@ -1067,8 +1067,8 @@ fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             ..
         } => {
             return Some(
-                crate::tui::widgets::sidebar::selected_link(app)
-                    .map_or(KeyIntent::Noop, |link| KeyIntent::Action(link.into())),
+                crate::tui::widgets::sidebar::enter_action(app)
+                    .map_or(KeyIntent::Noop, KeyIntent::Action),
             );
         }
         KeyEvent {

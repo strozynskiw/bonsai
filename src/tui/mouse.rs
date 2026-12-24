@@ -231,6 +231,11 @@ fn down_action(
     if let Some(sidebar) = regions.sidebar
         && sidebar.contains((column, row).into())
     {
+        if sidebar::task_jump(app, sidebar)
+            .is_some_and(|(button, _)| button.contains((column, row).into()))
+        {
+            return Some(AppAction::Scroll(ScrollAction::FollowSidebar));
+        }
         if let Some(target) = sidebar::work_hit(app, sidebar, row) {
             return Some(target.into());
         }

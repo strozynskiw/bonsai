@@ -315,6 +315,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Navigation",
         &[
             ("↑ / ↓", "move or scroll where available"),
+            (
+                "Enter in sidebar",
+                "open a link or return to an offscreen task",
+            ),
             ("PgUp / PgDn", "page the chat, a long draft, or a view"),
             ("Type anywhere", "text goes to the composer"),
             ("Click outside", "dismiss with that modal's Esc action"),

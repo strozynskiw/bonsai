@@ -1507,6 +1507,8 @@ pub enum ScrollAction {
     ScrollTop,
     ScrollBottom,
     ScrollSidebar(i16),
+    /// Resume following the live phase and its active or first pending task.
+    FollowSidebar,
     MoveSidebarLink {
         down: bool,
     },
