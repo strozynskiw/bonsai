@@ -29,19 +29,19 @@ pub(in crate::tui::run) fn session_end_usage_summary(
     session_id: SessionId,
     provider: &str,
     model: &str,
-    report: &crate::agent::ContextReport,
+    totals: &crate::agent::UsageTotals,
+    saved_micros: Option<u64>,
 ) -> Option<String> {
-    let has_usage = report.session_prompt_tokens > 0
-        || report.session_completion_tokens > 0
-        || report.session_cost_micros.is_some();
+    let has_usage =
+        totals.prompt_tokens > 0 || totals.completion_tokens > 0 || totals.cost_micros.is_some();
     if !has_usage {
         return None;
     }
 
-    let prompt_tokens = format_token_count(report.session_prompt_tokens);
-    let completion_tokens = format_token_count(report.session_completion_tokens);
-    let cost = crate::tui::widgets::sidebar::optional_cost_micros(report.session_cost_micros);
-    let saved = match report.session_savings_micros {
+    let prompt_tokens = format_token_count(totals.prompt_tokens);
+    let completion_tokens = format_token_count(totals.completion_tokens);
+    let cost = crate::tui::widgets::sidebar::optional_cost_micros(totals.cost_micros);
+    let saved = match saved_micros {
         Some(micros) if micros > 0 => format!(
             " · saved {}",
             crate::tui::widgets::sidebar::format_cost_micros(micros)

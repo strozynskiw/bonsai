@@ -10521,28 +10521,12 @@ async fn sync_agent_mode_and_refresh_applies_selection_after_run_ends() {
     );
 }
 
-use crate::agent::ContextReport;
-use crate::provider::{EstimateConfidence, TokenCounterKind};
-
 #[test]
 fn session_end_usage_summary_includes_tokens_and_cost() {
-    let report = ContextReport {
-        budget_tokens: 120_000,
-        entries: Vec::new(),
-        ledger: Vec::new(),
-        estimate_source: TokenCounterKind::Heuristic,
-        estimate_confidence: EstimateConfidence::Low,
-        prompt_estimate_tokens: 0,
-        tool_schema_tokens: 0,
-        auto_compaction_tokens: 0,
-        last_prompt_tokens: None,
-        last_completion_tokens: None,
-        last_input_cache: None,
-        last_turn_cost_micros: None,
-        session_prompt_tokens: 12_500,
-        session_completion_tokens: 1_200,
-        session_input_cache: None,
-        session_cost_micros: Some(42_000),
+    let totals = crate::agent::UsageTotals {
+        prompt_tokens: 12_500,
+        completion_tokens: 1_200,
+        cost_micros: Some(42_000),
         ..Default::default()
     };
 
@@ -10550,7 +10534,8 @@ fn session_end_usage_summary_includes_tokens_and_cost() {
         crate::storage::SessionId::from_raw(7),
         "codex",
         "gpt-5.5",
-        &report,
+        &totals,
+        None,
     )
     .expect("usage should produce a session summary");
 
@@ -10600,32 +10585,15 @@ fn resume_hint_names_the_session_id() {
 
 #[test]
 fn session_end_usage_summary_skips_empty_sessions() {
-    let report = ContextReport {
-        budget_tokens: 120_000,
-        entries: Vec::new(),
-        ledger: Vec::new(),
-        estimate_source: TokenCounterKind::Heuristic,
-        estimate_confidence: EstimateConfidence::Low,
-        prompt_estimate_tokens: 0,
-        tool_schema_tokens: 0,
-        auto_compaction_tokens: 0,
-        last_prompt_tokens: None,
-        last_completion_tokens: None,
-        last_input_cache: None,
-        last_turn_cost_micros: None,
-        session_prompt_tokens: 0,
-        session_completion_tokens: 0,
-        session_input_cache: None,
-        session_cost_micros: None,
-        ..Default::default()
-    };
+    let totals = crate::agent::UsageTotals::default();
 
     assert!(
         super::session_end_usage_summary(
             crate::storage::SessionId::from_raw(7),
             "codex",
             "gpt-5.5",
-            &report
+            &totals,
+            None,
         )
         .is_none()
     );

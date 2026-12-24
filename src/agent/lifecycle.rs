@@ -298,6 +298,11 @@ impl Agent {
         self.usage.totals()
     }
 
+    /// Prompt-cache savings, known only when every turn was priced.
+    pub(crate) fn session_savings_micros(&self) -> Option<u64> {
+        self.usage.session_savings_micros()
+    }
+
     pub(crate) fn session_budget_usage(&self) -> crate::run_budget::SessionBudgetUsage {
         let time = self.session_time_reading();
         crate::run_budget::SessionBudgetUsage {
