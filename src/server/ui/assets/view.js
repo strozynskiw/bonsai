@@ -316,19 +316,20 @@ function updateItem(node, item) {
 
 /** Tools that only look at the workspace; consecutive runs of them collapse
  * into one summary line (ui-design/SPEC.md §5.2). */
+// Aliases share a key so they count as one kind of read in the summary.
+const FILE_READ = ['file', 'read', 'reading'];
+const SEARCH = ['pattern', 'searched', 'searching'];
 const READ_ONLY = {
-  read: ['read', 'file'],
-  read_region: ['read', 'file'],
-  read_symbol: ['read', 'symbol'],
-  read_docs: ['read', 'doc'],
-  project_info: ['read', 'project summary'],
-  glob: ['search', 'pattern'],
-  grep: ['search', 'pattern'],
-  symbol_search: ['search', 'symbol query'],
-  recall: ['recall', 'archived episode'],
+  read: FILE_READ,
+  read_region: FILE_READ,
+  read_symbol: ['symbol', 'read', 'reading'],
+  read_docs: ['doc', 'read', 'reading'],
+  project_info: ['project summary', 'read', 'reading'],
+  glob: SEARCH,
+  grep: SEARCH,
+  symbol_search: ['symbol query', 'searched', 'searching'],
+  recall: ['archived episode', 'recalled', 'recalling'],
 };
-
-const VERBS = { read: ['read', 'reading'], search: ['searched', 'searching'], recall: ['recalled', 'recalling'] };
 
 function isRead(item) {
   if (item.kind !== 'tool' || item.diff || !Object.hasOwn(READ_ONLY, item.name)
@@ -368,6 +369,10 @@ export function groupActivity(items) {
   return out;
 }
 
+function capitalize(word) {
+  return word[0].toUpperCase() + word.slice(1);
+}
+
 function plural(n, noun) {
   if (n === 1) return `1 ${noun}`;
   return `${n} ${noun.endsWith('y') ? `${noun.slice(0, -1)}ies` : `${noun}s`}`;
@@ -378,15 +383,12 @@ export function summarizeReads(tools) {
   const running = tools.some((t) => t.status === 'running');
   const counts = new Map();
   for (const tool of tools) {
-    const [verb, noun] = READ_ONLY[tool.name];
-    const key = `${verb}|${noun}`;
+    const key = READ_ONLY[tool.name];
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  const parts = [...counts].map(([key, n], index) => {
-    const [verb, noun] = key.split('|');
-    const word = VERBS[verb][running ? 1 : 0];
-    const cased = index === 0 ? word[0].toUpperCase() + word.slice(1) : word;
-    return `${cased} ${plural(n, noun)}`;
+  const parts = [...counts].map(([[noun, past, present], n], index) => {
+    const word = running ? present : past;
+    return `${index ? word : capitalize(word)} ${plural(n, noun)}`;
   });
   return `${parts.join(', ')}${running ? '…' : ''}`;
 }
@@ -410,11 +412,16 @@ function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
   const edits = tools.flatMap(t => editFiles(t.diff));
   const files = new Set(edits.map(file => file.path));
-  const commands = tools.filter(t => t.name === 'bash' || t.content?.type === 'command').length;
-  const reads = tools.filter(isRead);
-  const extra = tools.filter(t => !t.diff && !isRead(t) && t.name !== 'bash' && t.content?.type !== 'command');
-  const tasks = extra.filter(taskTool).length;
-  const other = extra.length - tasks;
+  const reads = [];
+  let commands = 0, tasks = 0, other = 0;
+  for (const tool of tools) {
+    if (tool.name === 'bash' || tool.content?.type === 'command') commands++;
+    else if (isRead(tool)) reads.push(tool);
+    else if (!tool.diff) {
+      if (taskTool(tool)) tasks++;
+      else other++;
+    }
+  }
   const label = [
     reads.length && summarizeReads(reads),
     commands && 'Ran ' + plural(commands, 'command'),
@@ -424,7 +431,7 @@ function updateReadSummary(summary, entries) {
   ].filter(Boolean).join(' · ');
   summary.dataset.kind = files.size ? 'edit' : commands ? 'command' : 'read';
   // Parallel calls overlap. Use the recorded wall-clock span, never a sum.
-  const elapsed = tools.length > 1 && !tools.every(isRead) && commandDuration({
+  const elapsed = tools.length > 1 && reads.length !== tools.length && commandDuration({
     started_at_ms: Math.min(...tools.map(t => t.timing?.started_at_ms ?? NaN)),
     finished_at_ms: Math.max(...tools.map(t => t.timing?.finished_at_ms ?? NaN)),
   });
@@ -1572,7 +1579,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
     // A goal never starts a run by itself (docs/server.md): offer the start.
     if (goal.state === 'active' && !running) row.append(link('Start working', actions.startWorking, 'strong'));
     const controls = goal.state === 'active' ? ['pause', 'clear'] : goal.state === 'paused' ? ['resume', 'clear'] : ['clear'];
-    for (const action of controls) row.append(link(action[0].toUpperCase() + action.slice(1), () => actions.goal(action)));
+    for (const action of controls) row.append(link(capitalize(action), () => actions.goal(action)));
     if (goal.state !== 'active' && goal.state !== 'paused') row.append(link('New goal', actions.editGoal));
     box.append(row);
     if (goal.state === 'active' && !running) box.append(el('div', 'meta fine', 'Setting a goal does not start a run.'));
