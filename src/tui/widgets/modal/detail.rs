@@ -67,6 +67,80 @@ pub(super) fn tool_detail_footer(activity: &ToolActivity) -> Line<'static> {
     })
 }
 
+fn block_detail_lines(item: &TranscriptItem, area: Rect) -> Vec<Line<'static>> {
+    let body = crate::copy::body_text_for(item);
+    if let TranscriptItem::CompletionReport(report) = item {
+        // These are literal rows, including paths and shell punctuation.
+        let mut lines: Vec<_> = body
+            .lines()
+            .map(|line| Line::from(line.to_owned()))
+            .collect();
+        if let Some(run) = &report.verification
+            && !run.checks.is_empty()
+        {
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                "Recorded checks",
+                theme::label(theme::palette().tool),
+            ));
+            for check in &run.checks {
+                append_check(&mut lines, check);
+            }
+        }
+        return lines;
+    }
+    let mut lines = transcript::render_markdown(&body, area.width.saturating_sub(6) as usize);
+    if lines.is_empty() {
+        lines.push(Line::styled("(empty)", theme::dim()));
+    }
+    lines
+}
+
+fn append_check(
+    lines: &mut Vec<Line<'static>>,
+    check: &crate::verification::VerificationCheckRecord,
+) {
+    use crate::verification::VerificationCheckStatus as Status;
+    let palette = theme::palette();
+    let (label, color) = match check.status {
+        Status::Pending => ("not run", palette.muted),
+        Status::Passed if check.exit_code == Some(0) => ("passed", palette.success),
+        Status::Passed => ("unconfirmed", palette.progress),
+        Status::Failed => ("failed", palette.error),
+        Status::TimedOut => ("timed out", palette.error),
+    };
+    let mut result = vec![Span::styled(label, theme::label(color))];
+    if let Some(code) = check.exit_code {
+        result.push(Span::raw(format!(" · exit {code}")));
+    }
+    if check.attempt_count > 1 {
+        result.push(Span::raw(format!(" · {} attempts", check.attempt_count)));
+    }
+    lines.push(Line::from(result));
+    let command = crate::util::ansi::strip_terminal_controls(&check.command);
+    let command = crate::redact::redact(&command);
+    for (i, line) in command.lines().enumerate() {
+        let prompt = if i == 0 { "$ " } else { "  " };
+        lines.push(Line::from(vec![
+            Span::styled(prompt, theme::dim()),
+            Span::raw(line.to_owned()),
+        ]));
+    }
+}
+
+pub(super) fn max_block_detail_scroll(area: Rect, app: &AppState, index: usize) -> u16 {
+    match app.transcript.get(index) {
+        Some(TranscriptItem::ToolActivity(activity)) => max_tool_detail_scroll(area, activity, app),
+        Some(item) => scrollable_modal_max_scroll(
+            area,
+            &[],
+            &[footer_hint_line(footer_hints(app))],
+            &block_detail_lines(item, area),
+        ),
+        None => 0,
+    }
+}
+
 pub(super) fn render_block_detail(f: &mut Frame, area: Rect, app: &AppState, item_index: usize) {
     let Some(item) = app.transcript.get(item_index) else {
         render_modal_notice(
@@ -83,16 +157,7 @@ pub(super) fn render_block_detail(f: &mut Frame, area: Rect, app: &AppState, ite
         return;
     }
 
-    let body = crate::copy::body_text_for(item);
-    let mut body_lines = if body.is_empty() {
-        vec![Line::from(Span::styled("(empty)", theme::dim()))]
-    } else {
-        transcript::render_markdown(&body, area.width.saturating_sub(6) as usize)
-    };
-    if body_lines.is_empty() {
-        body_lines.push(Line::from(Span::styled("(empty)", theme::dim())));
-    }
-
+    let body_lines = block_detail_lines(item, area);
     let footer_lines = vec![footer_hint_line(footer_hints(app))];
     render_scrollable_modal(
         f,
@@ -114,15 +179,18 @@ pub(super) fn render_block_detail(f: &mut Frame, area: Rect, app: &AppState, ite
     );
 }
 
-pub(super) fn render_plan_finding_detail(f: &mut Frame, area: Rect, app: &AppState, index: usize) {
+struct FindingPage {
+    title: String,
+    body: Vec<Line<'static>>,
+    footer: Line<'static>,
+}
+
+fn finding_page(area: Rect, app: &AppState, index: usize) -> Option<FindingPage> {
     let ordered = app.plan.findings_in_severity_order();
     // Clamp to the live count so a list that shrank while the modal was open
     // shows the last finding rather than an empty "no longer available" pane.
     let index = index.min(ordered.len().saturating_sub(1));
-    let Some(finding) = ordered.get(index) else {
-        render_modal_notice(f, area, "Finding", "Finding is no longer available.");
-        return;
-    };
+    let finding = ordered.get(index)?;
 
     let title = format!(
         "Finding {}/{} · {}",
@@ -142,7 +210,29 @@ pub(super) fn render_plan_finding_detail(f: &mut Frame, area: Rect, app: &AppSta
     }
     hints.push(("d-click", "copy word"));
     hints.push(("Esc", "close"));
+    Some(FindingPage {
+        title,
+        body,
+        footer: footer_hint_line(&hints),
+    })
+}
 
+pub(super) fn max_finding_scroll(area: Rect, app: &AppState, index: usize) -> u16 {
+    finding_page(area, app, index).map_or(0, |page| {
+        scrollable_modal_max_scroll(area, &[], &[page.footer], &page.body)
+    })
+}
+
+pub(super) fn render_plan_finding_detail(f: &mut Frame, area: Rect, app: &AppState, index: usize) {
+    let Some(FindingPage {
+        title,
+        body,
+        footer,
+    }) = finding_page(area, app, index)
+    else {
+        render_modal_notice(f, area, "Finding", "Finding is no longer available.");
+        return;
+    };
     render_scrollable_modal(
         f,
         area,
@@ -150,7 +240,7 @@ pub(super) fn render_plan_finding_detail(f: &mut Frame, area: Rect, app: &AppSta
         ModalLines {
             header: &[],
             body: &body,
-            footer: &[footer_hint_line(&hints)],
+            footer: &[footer],
         },
         ModalScrollView {
             scroll: app.modal_ui.modal_scroll,

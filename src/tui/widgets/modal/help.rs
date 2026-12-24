@@ -347,7 +347,7 @@ fn key_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
     groups
 }
 
-pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
+fn shortcut_lines() -> Vec<Line<'static>> {
     let groups = key_groups();
     let key_width = groups
         .iter()
@@ -376,6 +376,20 @@ pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
         }
     }
 
+    lines
+}
+
+pub(super) fn shortcut_max_scroll(area: Rect) -> u16 {
+    scrollable_modal_max_scroll(
+        area,
+        &[],
+        &[footer_hint_line(HELP_KEYS_HINTS)],
+        &shortcut_lines(),
+    )
+}
+
+pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
+    let lines = shortcut_lines();
     // Render through the shared scrollable-modal path so the shortcut text is
     // mouse-selectable like every other reading surface (and the scroll is
     // clamped to the content).

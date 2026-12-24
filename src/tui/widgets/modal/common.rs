@@ -407,11 +407,12 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::UsageDashboard { dashboard, tab } => {
             Some(usage_dashboard_max_scroll(modal, dashboard, *tab))
         }
-        DetailModal::Help
-        | DetailModal::BlockDetail { .. }
-        | DetailModal::PlanFindingDetail { .. }
-        | DetailModal::ApiKeyPrompt { .. }
-        | DetailModal::BusyCommand { .. } => None,
+        DetailModal::BlockDetail { item_index } => {
+            Some(max_block_detail_scroll(modal, app, *item_index))
+        }
+        DetailModal::PlanFindingDetail { index } => Some(max_finding_scroll(modal, app, *index)),
+        DetailModal::Help => Some(super::help::shortcut_max_scroll(modal)),
+        DetailModal::ApiKeyPrompt { .. } | DetailModal::BusyCommand { .. } => None,
         DetailModal::QuestionPrompt { .. }
         | DetailModal::PermissionPrompt { .. }
         | DetailModal::SandboxEscalationPrompt { .. }

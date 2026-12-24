@@ -175,6 +175,11 @@ reports, errors, and blue peer-message cards.
   retained text with its original framing. Tab and Shift+Tab cycle views.
   Press `d` to open an available diff. In `F9` Work, Enter on a completed
   Bash call opens the same details. Esc returns to the selected row.
+- **Completion reports** keep the file list and check summary on separate
+  lines. Select a report in Chat and press Enter to inspect each recorded
+  command, its status, exit code if available, and any retries. A passing
+  command can still leave the final files unverified. Use F9 → Checks
+  to inspect the recorded inputs and available output.
 - **Run endings** — a turn that ends normally adds nothing. A run that is
   interrupted, blocked, or fails ends with one plain-language status line
   saying what happened; the technical detail stays in the completion report

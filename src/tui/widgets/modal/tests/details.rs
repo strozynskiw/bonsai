@@ -1524,6 +1524,104 @@ fn permission_prompt_has_a_visible_frame() {
 }
 
 #[test]
+fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionFileChange, CompletionReport,
+        CompletionSessionEvidence, CompletionStatus,
+    };
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+    };
+
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[
+            VerificationCheck {
+                name: "test".into(),
+                command: "cargo test _lib_\n\u{1b}[32mecho done".into(),
+            },
+            VerificationCheck {
+                name: "lint".into(),
+                command: "cargo clippy".into(),
+            },
+        ],
+    );
+    run.checks[0].status = VerificationCheckStatus::Failed;
+    run.checks[0].exit_code = Some(2);
+    run.checks[0].attempt_count = 2;
+    let report = CompletionReport::from_evidence(
+        CompletionStatus::Completed,
+        CompletionEvidenceSnapshot {
+            changed_files: vec![CompletionFileChange {
+                path: "src/_lib_.rs".into(),
+                status: crate::diff::DiffStatus::Modified,
+                intent: "File edited successfully: src/_lib_.rs".into(),
+                added_lines: 2,
+                removed_lines: 1,
+            }],
+            ..Default::default()
+        },
+        CompletionSessionEvidence {
+            verification: Some(run),
+            completion_guard: None,
+            review: None,
+            authorization_decisions: &[],
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    );
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::BlockDetail {
+        item_index: 0,
+    }));
+    app.transcript
+        .push(TranscriptItem::CompletionReport(Box::new(report)));
+    let area = Rect::new(0, 0, 112, 31);
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    assert!(
+        text.lines()
+            .any(|line| line.contains("src/_lib_.rs  +2 -1") && !line.contains("Checks")),
+        "{text}"
+    );
+    for row in [
+        "Recorded checks",
+        "failed · exit 2 · 2 attempts",
+        "$ cargo test _lib_",
+        "echo done",
+        "not run",
+        "$ cargo clippy",
+    ] {
+        assert!(text.contains(row), "{row} missing in {text}");
+    }
+    assert!(!text.contains('\u{1b}'));
+    assert_eq!(max_modal_scroll(&app, area), Some(0));
+    assert!(max_modal_scroll(&app, Rect::new(0, 0, 55, 10)).is_some_and(|max| max > 0));
+}
+
+#[test]
+fn end_in_reading_views_leaves_up_one_row_from_the_bottom() {
+    let area = Rect::new(0, 0, 55, 10);
+    let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: format!("{}\n\nLast paragraph", "Some long sentence. ".repeat(50)),
+    });
+    for kind in [
+        DetailModal::BlockDetail { item_index: 0 },
+        DetailModal::Help,
+    ] {
+        app.modal = Some(ModalKind::Detail(kind));
+        app.modal_ui.modal_scroll = u16::MAX;
+        let end = buffer_text(&render_app_to_buffer(area, &app));
+        let max = max_modal_scroll(&app, area).expect("bounded reading view");
+        assert!(max > 1);
+        app.modal_ui.modal_scroll = max;
+        assert_eq!(buffer_text(&render_app_to_buffer(area, &app)), end);
+        app.modal_ui.modal_scroll -= 1;
+        assert_ne!(buffer_text(&render_app_to_buffer(area, &app)), end);
+    }
+}
+
+#[test]
 fn block_detail_renders_markdown_and_scrolls() {
     let area = Rect::new(0, 0, 60, 12);
     let text = "# Title\n\n".to_string()
@@ -1686,6 +1784,12 @@ fn plan_finding_detail_lines_render_header_and_sections() {
         task: None,
         resolved: false,
     };
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::PlanFindingDetail {
+        index: 0,
+    }));
+    app.plan.findings.push(finding.clone());
+    assert!(max_modal_scroll(&app, Rect::new(0, 0, 55, 10)).is_some_and(|max| max > 0));
+    assert_eq!(max_modal_scroll(&app, Rect::new(0, 0, 120, 45)), Some(0));
     let text = rendered_lines_text(&plan_finding_detail_lines(&finding, 60));
     assert!(text.contains("severity"), "header shows severity: {text}");
     assert!(text.contains("MAJOR"));
