@@ -1404,6 +1404,8 @@ pub(crate) fn format_duration(duration: std::time::Duration) -> String {
         "<1ms".to_string()
     } else if millis < 1_000 {
         format!("{millis}ms")
+    } else if millis >= 60_000 {
+        AppState::format_elapsed_label(duration)
     } else {
         format!("{:.1}s", millis as f64 / 1_000.0)
     }
