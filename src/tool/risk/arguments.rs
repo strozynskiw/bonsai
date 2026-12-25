@@ -6,9 +6,10 @@
 //! nothing once the words are joined.
 
 use super::super::bash::command::{
-    CommandAnalysis, SUBSTITUTION_PLACEHOLDER, SimpleCommand, is_inert_helper,
+    CommandAnalysis, SUBSTITUTION_PLACEHOLDER, SimpleCommand, Word, is_inert_helper,
     is_safe_env_assignment,
 };
+use super::super::bash::words::{Variables, strip_placeholder};
 use super::{
     RiskTier, dangerous_redirect_target, effective_program_index, executable_basename, has_flag,
     introduces_command, is_env_assignment_word, is_workspace_path, looks_like_sensitive_path,
@@ -23,10 +24,15 @@ pub(in crate::tool) fn arguments_tier(
 ) -> Option<RiskTier> {
     calls(analysis, segment)
         .filter_map(|call| {
-            [call.started_program(), call.write(), call.secret_read()]
-                .into_iter()
-                .flatten()
-                .max()
+            [
+                call.started_program(),
+                call.hidden_option(),
+                call.write(),
+                call.secret_read(),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
         })
         .max()
 }
@@ -67,7 +73,9 @@ fn changes_shell(name: &str) -> bool {
 /// Variables that nothing but a trusted value may reach: the shell evaluates
 /// them, or they choose which program runs.
 fn is_guarded_variable(name: &str) -> bool {
-    changes_shell(name) || !is_safe_env_assignment(&format!("{name}=./value"))
+    changes_shell(name)
+        || name == "PYTHONPATH"
+        || !is_safe_env_assignment(&format!("{name}=./linker"))
 }
 
 /// The tier of the files that options and scripts write, on its own.
@@ -83,7 +91,9 @@ pub(super) fn starts_program(analysis: &CommandAnalysis, segment: &str) -> bool 
 }
 
 fn calls<'a>(analysis: &'a CommandAnalysis, segment: &'a str) -> impl Iterator<Item = Call<'a>> {
-    analysis.arguments_of(segment).filter_map(Call::read)
+    analysis
+        .arguments_of(segment)
+        .filter_map(|command| Call::read(command, analysis.variables()))
 }
 
 /// One simple command with its wrappers and redirects taken off.
@@ -93,25 +103,30 @@ struct Call<'a> {
     prefix: Vec<&'a str>,
     program: &'a str,
     arguments: Vec<&'a str>,
+    /// How each argument was written, in the same order.
+    written: Vec<&'a Word>,
+    /// The same for the words in front of the program.
+    written_prefix: &'a [Word],
     inputs: Vec<&'a str>,
-    /// Words that may become several arguments.
-    splitting: &'a [String],
+    variables: &'a Variables,
     /// `{name[index]}>file` stores a descriptor in an array element.
     indexes_descriptor: bool,
 }
 
 impl<'a> Call<'a> {
-    fn read(command: &'a SimpleCommand) -> Option<Self> {
+    fn read(command: &'a SimpleCommand, variables: &'a Variables) -> Option<Self> {
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         let index = effective_program_index(&words);
         let program = executable_basename(words.get(index)?);
-        let (arguments, inputs) = without_redirects(&words[index + 1..]);
+        let (written, inputs) = without_redirects(&command.words[index + 1..]);
         Some(Self {
             prefix: words[..index].to_vec(),
             program,
-            arguments,
+            arguments: written.iter().map(|word| word.text.as_str()).collect(),
+            written,
+            written_prefix: &command.words[..index],
             inputs,
-            splitting: &command.splitting,
+            variables,
             indexes_descriptor: words.windows(2).any(|pair| {
                 stores_in_element(pair[0]) && matches!(pair[1], "<" | ">" | ">>" | ">|")
             }),
@@ -170,15 +185,169 @@ impl<'a> Call<'a> {
         starts.then_some(RiskTier::Destructive)
     }
 
+    /// An argument that may turn out to be an option, for programs with an
+    /// option that starts another program or writes a file.
+    fn hidden_option(&self) -> Option<RiskTier> {
+        let has_such_option = matches!(
+            self.program,
+            "sort"
+                | "rg"
+                | "find"
+                | "fd"
+                | "git"
+                | "sed"
+                | "cargo"
+                | "go"
+                | "npm"
+                | "pnpm"
+                | "yarn"
+                | "bun"
+                | "tree"
+                | "uniq"
+                | "date"
+                | "hostname"
+                | "file"
+        );
+        if !has_such_option {
+            return None;
+        }
+        let end = self.options_end();
+        let options = self.written.iter().copied().take(end);
+        let from_file_names = |word: &Word| {
+            word.globs && !word.braces && !word.splits && !self.variables.holds_foreign_text(word)
+        };
+        let mut previous = "";
+        let mut tier = None;
+        for word in options.chain(self.written_prefix) {
+            // The parts of `-$(…)` stand apart.
+            let joined =
+                matches!(previous, "-" | "--") && word.text.starts_with(SUBSTITUTION_PLACEHOLDER);
+            previous = &word.text;
+            if joined || self.variables.hides_option(word) {
+                tier = tier.max(Some(if from_file_names(word) {
+                    RiskTier::High
+                } else {
+                    RiskTier::Destructive
+                }));
+            }
+        }
+        if self.program == "sed" && self.has_foreign_script() {
+            tier = Some(RiskTier::Destructive);
+        }
+        tier.max(self.takes_options_from_input(end).then_some(RiskTier::High))
+    }
+
+    /// Where the arguments that can be options end: at a `--` that is not the
+    /// value of the option before it, as it is in `git grep -e -- $x`.
+    fn options_end(&self) -> usize {
+        const FLAGS: &[&str] = &[
+            "--all",
+            "--cached",
+            "--follow",
+            "--name-only",
+            "--name-status",
+            "--no-pager",
+            "--numstat",
+            "--oneline",
+            "--patch",
+            "--quiet",
+            "--shortstat",
+            "--staged",
+            "--stat",
+            "-l",
+            "-p",
+            "-q",
+            "-u",
+        ];
+        let takes_no_value = |word: &str| {
+            !word.starts_with('-')
+                || word.contains('=')
+                || is_plain_number(word)
+                || FLAGS.contains(&word)
+        };
+        // `find` has no `--`.
+        (0..self.arguments.len())
+            .find(|&index| {
+                self.arguments[index] == "--"
+                    && self.program != "find"
+                    && (index == 0 || takes_no_value(self.arguments[index - 1]))
+            })
+            .unwrap_or(self.arguments.len())
+    }
+
+    /// Whether `xargs` can pass an input line on as an option.
+    fn takes_options_from_input(&self, options_end: usize) -> bool {
+        if !self.prefix.contains(&"xargs") {
+            return false;
+        }
+        let replaced = self.prefix.iter().find_map(|word| {
+            let token = word
+                .strip_prefix("-I")
+                .or_else(|| word.strip_prefix("--replace="))?;
+            Some(if token.is_empty() { "{}" } else { token })
+        });
+        match replaced {
+            Some(token) => self.arguments[..options_end].iter().any(|word| {
+                word.split_once(token).is_some_and(|(before, _)| {
+                    before.is_empty() || (before.starts_with('-') && !before.contains('='))
+                })
+            }),
+            None => options_end == self.arguments.len(),
+        }
+    }
+
+    /// A `sed` script can run commands, so all of it has to be visible.
+    fn has_foreign_script(&self) -> bool {
+        let mut scripts = Vec::new();
+        for (index, word) in self.written.iter().enumerate() {
+            let text = word.text.as_str();
+            if is_long_option(text, "--expression", 4)
+                || (text.starts_with('-') && !text.starts_with("--") && text.contains('e'))
+            {
+                scripts.push(*word);
+                scripts.extend(self.written.get(index + 1).copied());
+            }
+        }
+        if scripts.is_empty() {
+            let mut operands = self
+                .written
+                .iter()
+                .copied()
+                .filter(|word| !word.text.starts_with('-'));
+            // The first operand can be the length that belongs to `-l`.
+            if self.arguments.iter().any(|word| word.contains('l')) {
+                scripts.extend(operands.by_ref().take(1));
+            }
+            scripts.extend(operands.next());
+        }
+        scripts
+            .iter()
+            .any(|word| self.variables.holds_foreign_text(word))
+    }
+
+    /// Whether file names in the workspace can take the place of a word that
+    /// `test` or `printf` reads as an option.
+    fn matches_option(&self, word: &Word) -> bool {
+        word.globs && word.text.starts_with(['*', '?', '[', '-']) && {
+            let end = word.text.trim_end_matches(['*', '?', ']', 'v', '-']);
+            end.len() < word.text.len() || word.text.ends_with(['*', '?'])
+        }
+    }
+
     /// Builtins that evaluate an operand as an expression, or as the name of
     /// an array element. A value such as `a[$(command)]` then runs a command.
     fn evaluates_operand(&self) -> bool {
-        let builds_name = |word: &str| !is_literal(word) || word.contains('[');
+        let builds_name = |word: &str| !is_literal(word) || word.contains(['[', '{', '*', '?']);
         let names_variable = |word: &str| builds_name(word) || is_guarded_variable(word);
         let sets_variable = || {
             self.arguments
                 .windows(2)
                 .any(|pair| pair[0] == "-v" && names_variable(pair[1]))
+        };
+        let splits = || {
+            self.written
+                .iter()
+                .any(|word| word.splits && !is_plain_number(&word.text))
         };
         self.indexes_descriptor
             || match self.program {
@@ -197,7 +366,10 @@ impl<'a> Call<'a> {
                 // Without quotes a value can bring its own `-v name`.
                 "test" | "[" => {
                     sets_variable()
-                        || self.splitting.iter().any(|word| !is_plain_number(word))
+                        || splits()
+                        || self.written.iter().any(|word| {
+                            self.matches_option(word) || word.braces && word.text.contains(',')
+                        })
                         || !test_operators_are_literal(&self.arguments)
                 }
                 // The first word can be `-vname`, whole or in part.
@@ -206,9 +378,19 @@ impl<'a> Call<'a> {
                         || self.arguments.first().is_some_and(|first| {
                             first.starts_with(['$', '_']) && !is_literal(first)
                                 || first.starts_with('-') && builds_name(first)
+                                || first.strip_prefix("-v").is_some_and(names_variable)
+                        })
+                        || self.written.first().is_some_and(|first| {
+                            self.matches_option(first)
+                                || first.braces && first.text.starts_with('{')
                         })
                 }
-                "read" => self.arguments.iter().any(|word| names_variable(word)),
+                "read" => {
+                    self.arguments.iter().any(|word| names_variable(word))
+                        // `-raNAME` joins the option and the name.
+                        || short_option(&self.arguments, 'a', "dinNptu")
+                            .is_some_and(names_variable)
+                }
                 "for" => self
                     .arguments
                     .first()
@@ -328,27 +510,24 @@ impl<'a> Call<'a> {
     }
 }
 
-/// Split redirects off, returning the files that are read. An option after an
-/// operator means the operator was a quoted argument, as in `sort -t '>' -u`.
-fn without_redirects<'a>(words: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
-    let (mut arguments, mut inputs) = (Vec::new(), Vec::new());
+/// Split redirects off, returning the files that are read. A quoted `>` is an
+/// ordinary argument, as in `sort -t '>' -u`.
+fn without_redirects(words: &[Word]) -> (Vec<&Word>, Vec<&str>) {
+    let (mut arguments, mut inputs) = (Vec::<&Word>::new(), Vec::new());
     let mut index = 0;
-    while let Some(word) = words.get(index).copied() {
-        let target = words
-            .get(index + 1)
-            .copied()
-            .filter(|next| !next.starts_with('-'));
-        match (word, target) {
+    while let Some(word) = words.get(index) {
+        let operator = if word.quoted { "" } else { word.text.as_str() };
+        match (operator, words.get(index + 1)) {
             ("<", Some(target)) => {
-                inputs.push(target);
+                inputs.push(target.text.as_str());
                 index += 2;
             }
             (">" | ">>" | ">|", Some(target)) => {
                 // `2>&1` is four words.
-                index += if target == "&" { 3 } else { 2 };
+                index += if target.text == "&" { 3 } else { 2 };
                 if arguments
                     .last()
-                    .is_some_and(|last: &&str| matches!(*last, "0" | "1" | "2"))
+                    .is_some_and(|last| matches!(last.text.as_str(), "0" | "1" | "2"))
                 {
                     arguments.pop();
                 }
@@ -749,7 +928,7 @@ impl<'a> SedScript<'a> {
     fn skip_address(&mut self) -> Option<()> {
         while let Some(ch) = self.rest.chars().next() {
             // A line number from `$(…)`, whose command is judged on its own.
-            if let Some(rest) = self.rest.strip_prefix(SUBSTITUTION_PLACEHOLDER) {
+            if let Some((_, rest)) = strip_placeholder(self.rest) {
                 self.rest = rest;
                 continue;
             }
@@ -1415,6 +1594,138 @@ mod tests {
                 "git diff$(cat name) -y -x ./tool",
                 "git diff`echo tool` -y -x ./tool",
                 "git \"diff$(echo tool)\" -y -x ./tool",
+            ],
+        );
+    }
+
+    /// Most of these started `./tool` or another `ls` in Bash 5.
+    #[test]
+    fn options_the_shell_puts_together_always_ask() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "git grep $'-O./tool' foo",
+                "git grep $'\\x2dO./tool' foo",
+                "git grep $'\\055O./tool' foo",
+                "git grep $\"-O./tool\" foo",
+                "git grep {-O./tool,-e} foo",
+                "git grep {,-e}-O./tool foo",
+                "git grep -$(echo O./tool) foo",
+                "git grep $(echo --open-files-in-pager=./x) foo",
+                "git grep -i$(git branch --show-current) foo",
+                "/usr/bin/git grep -i$(git branch --show-current) foo",
+                // A cloned repository can name a branch or tag `-O./tool`.
+                "git grep $(git branch --show-current) foo",
+                "git grep $(git rev-parse --abbrev-ref HEAD) foo",
+                "git grep $(git describe --tags) foo",
+                "git grep $(git describe --tags --abbrev=0) foo",
+                "sort $(pwd)/f",
+                "git grep -$(echo O./)number foo",
+                "read -r < in; git grep $REPLY foo",
+                "echo -O./tool; git grep $_ foo",
+                "read -r x < in; [[ $x =~ .* ]]; git grep $BASH_REMATCH foo",
+                "pushd -n -- '-O./tool'; git grep ${DIRSTACK[1]} foo",
+                "git grep $unset-O./tool foo",
+                "git grep ${unset}-O./tool foo",
+                "git grep $unset{-O./tool,-e} foo",
+                "read -r o < in; git grep \"$unset$o\" foo",
+                "read -r o < in; git grep \"$(git merge-base x y)$o\" foo",
+                "git grep \"$(git merge-base x y)-O./tool\" foo",
+                "git grep \"$(seq 2 1)-O./tool\" foo",
+                "git grep -${unset}O./tool foo",
+                "git grep --open${unset}-files-in-pager=./tool foo",
+                "for x in ''; do git grep $x-O./tool foo; done",
+                "for e in 1; do git grep -${e}O./tool foo; done",
+                "read -r o < in; git grep {--no-color,\"$o\"} foo",
+                "read -r o < in; git grep -e foo -e -- $o",
+                "read -rrrrrrrrrrao < in; git grep $o foo",
+                "find f \"$unset-exec\" ./tool \\;",
+                "for s in '1e ./tool'; do sed -l 5 \"$s\" f; done",
+                "for o in --open-files-in-pager=./x; do git grep $o foo; done",
+                "for o in O./x; do git grep -$o foo; done",
+                "for o in x-O./x; do git grep ${o#x} foo; done",
+                "for o in 'a -O./x'; do git grep $o foo; done",
+                "for a in -O./x; do for b in $a; do git grep $b foo; done; done",
+                "git grep ${unset:--O./tool} foo",
+                "read -r o < in; git grep \"$o\" foo",
+                "ls; git diff$(echo tool) -y -x ./tool",
+                "find f -ex$(echo ec) ./tool \\;",
+                "rg --p$(echo re)=./tool foo f",
+                "sort $(cat in)",
+                "sed \"s/a/$(cat in)/\" f",
+                "read -r x < in; sed -e \"s/a/$x/\" f",
+                "git -C '>' grep -O./tool foo",
+                "printf -vPATH %s ../../bin; ls",
+                "printf -vRANDOM %s \"$(cat in)\"",
+                "read -r {PATH,x} <<< ../../bin; ls",
+                "printf {-vPATH,%s} ../../bin; ls",
+                "read -raRANDOM < in",
+                "printf *",
+                "[ -* a* ]",
+                "[ * ]",
+                "read -r RUSTFLAGS < in; cargo check",
+                "for NODE_OPTIONS in -r./x; do node --version; done",
+                "read -r PYTHONPATH < in; python3 --version",
+                "RUSTFLAGS='-C linker=./x' cargo check",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=./x cargo check",
+                "CC=./x cargo check",
+                "NODE_OPTIONS=-r./x node --version",
+                "echo $'a\\'' $(rm -rf y) ''",
+            ],
+        );
+        assert_all(
+            RiskTier::High,
+            &[
+                "git grep foo *",
+                "sort *.txt",
+                "echo --pre=./tool | xargs rg foo",
+                "git ls-files | xargs -I{} git grep {}",
+                "git ls-files | xargs -I{} git grep -{} foo",
+                "sed *e* f",
+            ],
+        );
+    }
+
+    #[test]
+    fn arguments_that_can_be_no_option_do_not_ask() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "git log --since=$(date +%F)",
+                "git diff $(git merge-base main HEAD)",
+                "git show $(git rev-parse HEAD)",
+                "git log $BASE..HEAD",
+                "git log \"$BASE$SUFFIX\"",
+                "git log --since=\"$(date +%F)\"",
+                "git log ${BASE:-main}..HEAD",
+                "git log -$COUNT",
+                "for c in main dev; do git log -1 $c; done",
+                "for n in 1 2 3; do sed -n \"${n}p\" f; done",
+                "for n in $(seq 1 3); do git log -$n; done",
+                "for c in $(git rev-list -n 3 HEAD); do git show --stat $c; done",
+                "for c in $(git log --format=%h -5); do git show --stat $c; done",
+                "git -C \"$(git rev-parse --show-toplevel)\" status",
+                "git diff \"origin/$(git branch --show-current)\"",
+                "for f in src/*.rs; do git log -1 -- $f; done",
+                "for f in src/*.rs; do git log -1 \"$f\"; done",
+                "for f in *.rs; do wc -l $f; done",
+                "read -r f < in; git log -1 -- \"$f\"",
+                "read -r f < in; git log --oneline -- \"$f\"",
+                "read -r f < in; cat \"$f\"",
+                "cat $(git ls-files)",
+                "grep -rn foo --include=*.{rs,toml} src",
+                "rg foo src/{a,b}",
+                "git grep foo -- *",
+                "git ls-files | xargs wc -l",
+                "git ls-files | xargs rg foo --",
+                "git ls-files | xargs -I{} git log -1 -- {}",
+                "cut -d$'\\t' -f1 f",
+                "rg '^\\$1' src",
+                "sed -n '$p' f",
+                "printf '%s\\n' *",
+                "[ -f *.toml ]",
+                "CC=clang cargo check",
+                "NODE_OPTIONS=--max-old-space-size=4096 node --version",
             ],
         );
     }

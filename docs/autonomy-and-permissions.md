@@ -45,6 +45,14 @@ How classification works:
   those that choose a program, such as `PATH` and `GIT_PAGER`, and those Bash
   evaluates as they are set, such as `RANDOM`. So does `[ $x ]` without
   quotes, because the value can bring its own `-v name`.
+- **Hidden options ask.** For programs with an option that starts another
+  program or writes a file, such as `git`, `find`, `rg` and `sort`, an argument
+  the shell puts together may be that option: `git grep $x`, `git grep -$(…)`,
+  `{-O./tool,-e}`. It is destructive when the text comes from a file, a command
+  or a variable the request sets, and high when it comes from file names (`*`)
+  or `xargs`. After `--` nothing is an option. Commands that print a commit, a
+  date or a number, such as `git merge-base`, are trusted; branch and tag
+  names are not, because a cloned repository chooses them.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.
