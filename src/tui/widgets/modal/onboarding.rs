@@ -315,7 +315,11 @@ fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     ));
     lines.push(key_value_line(
         "Model",
-        &format!("{} / {}", app.provider, app.model),
+        &format!(
+            "{} / {}",
+            app.provider,
+            crate::tui::pickers::short_model_label(&app.model)
+        ),
     ));
     lines.push(Line::from(""));
     lines.push(if app.input().is_empty() {
@@ -458,6 +462,22 @@ mod tests {
         for command in ["/sandbox", "/autonomy", "/model"] {
             assert!(text.contains(command), "{command}");
         }
+    }
+
+    #[test]
+    fn safety_step_names_the_provider_once() {
+        let app = AppState::new(
+            "opencode",
+            "opencode/qwen-test".to_string(),
+            ".".to_string(),
+            None,
+        );
+        let text = safety_lines(&app, 0)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("opencode / qwen-test"), "{text}");
     }
 
     #[test]
