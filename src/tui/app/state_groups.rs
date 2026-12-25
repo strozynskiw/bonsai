@@ -222,6 +222,8 @@ pub(crate) struct RunActivity {
     /// an operator watching a prompt wait open can see the compute clock stand
     /// still while wall time keeps moving.
     pub(crate) session_clock_label: Option<String>,
+    /// What the window title still has to tell a user who looked away.
+    pub(crate) notice: Option<crate::tui::attention::Attention>,
     pub(crate) goal_elapsed: Duration,
     pub(crate) phase: Option<String>,
     /// Tool calls currently executing in this turn, in `started_at` order.

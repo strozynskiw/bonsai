@@ -745,10 +745,10 @@ fn single_line(text: &str) -> String {
 
 /// Compute the terminal tab/window title string.
 ///
-/// Emitted via OSC each frame so the VS Code (and any other) terminal tab
-/// always reflects the current session and agent state:
+/// The terminal tab reflects the current session and agent state:
 ///   `[!] bonsai · <title>` — modal needs user attention
 ///   `⠙ bonsai · <title>`  — agent running (animated spinner)
+///   `[done] bonsai · <title>` — a long run finished, until work resumes
 ///   `bonsai · <title>`    — idle with a session title
 ///   `bonsai`              — idle, no session title
 pub fn terminal_title(app: &AppState) -> String {
@@ -776,6 +776,8 @@ pub fn terminal_title(app: &AppState) -> String {
         "[!] ".to_string()
     } else if app.task_state.is_busy() {
         format!("{} ", theme::spinner_frame(app.animation_tick() / 2))
+    } else if app.activity.notice == Some(crate::tui::attention::Attention::RunFinished) {
+        "[done] ".to_string()
     } else {
         String::new()
     };
@@ -854,6 +856,22 @@ mod tests {
 
         app.tick = 2;
         assert_eq!(terminal_title(&app), "⠙ bonsai · Polish terminal title");
+    }
+
+    #[test]
+    fn terminal_title_shows_a_finished_run_until_work_resumes() {
+        let mut app = AppState::new(
+            "codex",
+            "test-model".to_string(),
+            "bonsai".to_string(),
+            None,
+        );
+        app.session.summary = "Fix it".to_string();
+        app.activity.notice = Some(crate::tui::attention::Attention::RunFinished);
+        assert_eq!(terminal_title(&app), "[done] bonsai · Fix it");
+
+        app.task_state = crate::tui::event::TaskState::Running;
+        assert_eq!(terminal_title(&app), "⠋ bonsai · Fix it");
     }
 
     #[test]

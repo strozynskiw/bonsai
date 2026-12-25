@@ -10,7 +10,6 @@ use crate::tui::event::{DetailModal, ModalKind, PromptFamily, TaskState};
 /// Runs shorter than this finish quietly; you were probably still watching.
 const LONG_RUN: Duration = Duration::from_secs(10);
 const ENV: &str = "BONSAI_NOTIFY";
-const IDLE_TITLE: &str = "bonsai";
 
 /// How far a signal goes beyond the TUI itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,13 +41,6 @@ pub(crate) enum Attention {
 }
 
 impl Attention {
-    fn title(self) -> &'static str {
-        match self {
-            Self::NeedsInput => "bonsai · needs your input",
-            Self::RunFinished => "bonsai · done",
-        }
-    }
-
     fn message(self) -> &'static str {
         match self {
             Self::NeedsInput => "Waiting for your approval or answer",
@@ -63,43 +55,36 @@ impl Attention {
 pub(crate) struct AttentionTracker {
     run_started: Option<Instant>,
     prompt_open: bool,
-    title_dirty: bool,
 }
 
 impl AttentionTracker {
-    /// Feed one frame's state. Returns the event to signal, if any, and
-    /// whether the window title should go back to idle.
+    /// Feed one frame's state. Returns the event to signal, if any.
     pub(crate) fn observe(
         &mut self,
         running: bool,
         needs_input: bool,
         now: Instant,
-    ) -> (Option<Attention>, bool) {
-        let mut event = None;
-        if needs_input && !self.prompt_open {
-            event = Some(Attention::NeedsInput);
-        }
+    ) -> Option<Attention> {
+        let opened = needs_input && !self.prompt_open;
         self.prompt_open = needs_input;
-        match (running, self.run_started) {
-            (true, None) => self.run_started = Some(now),
+        let finished = match (running, self.run_started) {
+            (true, None) => {
+                self.run_started = Some(now);
+                false
+            }
             (false, Some(started)) => {
                 self.run_started = None;
-                if event.is_none() && !needs_input && now.duration_since(started) >= LONG_RUN {
-                    event = Some(Attention::RunFinished);
-                }
+                now.duration_since(started) >= LONG_RUN
             }
-            _ => {}
+            _ => false,
+        };
+        if opened {
+            Some(Attention::NeedsInput)
+        } else if finished && !needs_input {
+            Some(Attention::RunFinished)
+        } else {
+            None
         }
-        if event.is_some() {
-            self.title_dirty = true;
-            return (event, false);
-        }
-        // Back to work (a new run or the prompt answered): clear the title.
-        let reset = self.title_dirty && (running && !needs_input);
-        if reset {
-            self.title_dirty = false;
-        }
-        (None, reset)
     }
 }
 
@@ -118,25 +103,19 @@ pub(crate) fn is_running(state: TaskState) -> bool {
     )
 }
 
-/// Bell + title (and optionally a desktop notification) for `event`, or a
-/// title reset. Write failures are ignored: a missed bell is not an error.
-pub(crate) fn signal(mode: NotifyMode, event: Option<Attention>, reset_title: bool) {
+/// Ring the bell for `event`, and optionally send a desktop notification. The
+/// window title belongs to [`crate::tui::view::terminal_title`]. Write failures
+/// are ignored: a missed bell is not an error.
+pub(crate) fn signal(mode: NotifyMode, event: Attention) {
     use std::io::Write;
     if mode == NotifyMode::Off {
         return;
     }
     let mut out = std::io::stdout();
-    if let Some(event) = event {
-        let _ = write!(out, "\x07\x1b]0;{}\x07", event.title());
-        if mode == NotifyMode::Desktop {
-            desktop(event.message());
-        }
-    } else if reset_title {
-        let _ = write!(out, "\x1b]0;{IDLE_TITLE}\x07");
-    } else {
-        return;
+    let _ = out.write_all(b"\x07").and_then(|()| out.flush());
+    if mode == NotifyMode::Desktop {
+        desktop(event.message());
     }
-    let _ = out.flush();
 }
 
 /// Fire-and-forget desktop notification with fixed text.
@@ -181,39 +160,32 @@ mod tests {
     fn long_runs_signal_on_finish_short_runs_stay_quiet() {
         let t0 = Instant::now();
         let mut tracker = AttentionTracker::default();
-        assert_eq!(tracker.observe(true, false, t0), (None, false));
+        assert_eq!(tracker.observe(true, false, t0), None);
         assert_eq!(
             tracker.observe(false, false, t0 + Duration::from_secs(3)),
-            (None, false)
+            None
         );
         tracker.observe(true, false, t0 + Duration::from_secs(5));
         assert_eq!(
             tracker.observe(false, false, t0 + Duration::from_secs(20)),
-            (Some(Attention::RunFinished), false)
+            Some(Attention::RunFinished)
         );
         // Idle frames repeat nothing.
         assert_eq!(
             tracker.observe(false, false, t0 + Duration::from_secs(21)),
-            (None, false)
+            None
         );
     }
 
     #[test]
-    fn a_prompt_signals_once_and_the_title_resets_when_work_resumes() {
+    fn a_prompt_signals_once() {
         let t0 = Instant::now();
         let mut tracker = AttentionTracker::default();
         tracker.observe(true, false, t0);
-        assert_eq!(
-            tracker.observe(true, true, t0),
-            (Some(Attention::NeedsInput), false)
-        );
-        assert_eq!(tracker.observe(true, true, t0), (None, false));
-        assert_eq!(
-            tracker.observe(true, false, t0),
-            (None, true),
-            "answering the prompt restores the idle title"
-        );
-        assert_eq!(tracker.observe(true, false, t0), (None, false));
+        assert_eq!(tracker.observe(true, true, t0), Some(Attention::NeedsInput));
+        assert_eq!(tracker.observe(true, true, t0), None);
+        assert_eq!(tracker.observe(true, false, t0), None);
+        assert_eq!(tracker.observe(true, false, t0), None);
     }
 
     #[test]
@@ -224,7 +196,7 @@ mod tests {
         tracker.observe(true, true, t0 + Duration::from_secs(30));
         assert_eq!(
             tracker.observe(false, true, t0 + Duration::from_secs(31)),
-            (None, false)
+            None
         );
     }
 }

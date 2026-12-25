@@ -44,7 +44,8 @@ busy), active agent, model — then only deviations from defaults: reasoning,
 `smol`, `serenity`, the autonomy marker (amber rising to red at `yolo`), and
 the sandbox posture. Attachment chips, queued-message hints, and waiting
 peers appear on the same line. The terminal title mirrors state:
-`[!] bonsai · <title>` when a modal needs attention, a spinner while busy.
+`[!] bonsai · <title>` when a modal needs attention, a spinner while busy and
+`[done]` after a long run.
 `⚠ not authorized` appears if the active model's provider needs setup. In
 the `/authorize` picker, green names mark authorized providers. The
 leading `>` indicates the current selection.
@@ -261,12 +262,12 @@ global preference and survives restarts.
 ### Notifications
 
 When a run that took 10 s or longer finishes, or an approval or question
-starts waiting on you, the TUI rings the terminal bell and sets the window
-title (`bonsai · done` / `bonsai · needs your input`); the title goes back to
-`bonsai` once work resumes. `BONSAI_NOTIFY=desktop` also sends a desktop
-notification (`osascript` on macOS, `notify-send` on Linux) and
-`BONSAI_NOTIFY=off` turns all of it off. Notification text is fixed and never
-includes prompts, paths, or code.
+starts waiting on you, the TUI rings the terminal bell. The window title then
+starts with `[done]` until work resumes, or with `[!]` while something waits
+on you. `BONSAI_NOTIFY=desktop` also sends a desktop notification (`osascript`
+on macOS, `notify-send` on Linux). `BONSAI_NOTIFY=off` turns off the bell, the
+notification and `[done]`. Notification text is fixed and never includes
+prompts, paths, or code.
 
 ### Accessibility
 
