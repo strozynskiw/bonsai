@@ -8,4 +8,11 @@ ignore = [
     # not depend on it directly: rmcp→oauth2, schemars and serde_with pull it
     # in. Drop this once an upstream release on those chains stops requiring it.
     "RUSTSEC-2026-0543",
+    # `zvariant`, `zbus_names` and `zvariant_derive` moved into `zbus` 6. They are
+    # not vulnerable, and only the Linux keyring brings them in: keyring 4.2.0 and
+    # 5.0.0-alpha.1 both need zbus-secret-service-keyring-store 1, which uses
+    # `zbus` 5. Drop these once a stable keyring accepts version 2 of that store.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
 ]
