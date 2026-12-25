@@ -176,12 +176,9 @@ fn sanitize_provider_text(value: &str, max_chars: usize) -> String {
 pub(crate) fn parse_frame(data: &str) -> ProviderResult<Option<Value>> {
     match serde_json::from_str(data) {
         Ok(value) => Ok(Some(value)),
-        Err(error) if data.trim_start().starts_with('{') => {
-            Err(ProviderFailure::stream_decode_with_source(
-                "malformed stream frame",
-                error,
-            ))
-        }
+        Err(error) if data.trim_start().starts_with('{') => Err(
+            ProviderFailure::stream_decode_with_source("malformed stream frame", error),
+        ),
         Err(_) => Ok(None),
     }
 }
@@ -328,9 +325,8 @@ where
         // A body read error (connection reset, HTTP/2 stream reset) is transient:
         // map it to a retryable transport error so `chat_stream_with_retry` backs
         // off instead of failing the turn on the first drop.
-        let chunk = chunk.map_err(|error| {
-            ProviderFailure::transport_with_source("Stream read error", error)
-        })?;
+        let chunk = chunk
+            .map_err(|error| ProviderFailure::transport_with_source("Stream read error", error))?;
         buffer.extend_from_slice(&chunk);
         drain_frames(&mut buffer, &mut on_active_event)?;
     }
@@ -611,7 +607,11 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let error = send_cancellable(
-            reqwest::Client::builder().no_proxy().build().unwrap().get(&url),
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(&url),
             &CancellationToken::new(),
         )
         .await

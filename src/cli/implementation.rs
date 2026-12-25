@@ -76,6 +76,14 @@ pub(crate) enum CliMode {
 }
 
 pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
+    // `acp` answers with its own usage text.
+    if let [_, command, flag] = args
+        && matches!(flag.as_str(), "--help" | "-h")
+        && command != "acp"
+        && super::run_flags::COMMANDS.contains(&command.as_str())
+    {
+        return Ok(CliMode::Help);
+    }
     if args.get(1).is_some_and(|arg| arg == "review") {
         return match &args[2..] {
             [kind, options @ ..] if kind == "external" => {
@@ -127,18 +135,12 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                 command: parse_eval_adapter_args(&args[3..])?,
             });
         }
-        if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") {
-            return Ok(CliMode::Help);
-        }
         return Ok(CliMode::Eval {
             config: parse_eval_args(&args[2..])?,
         });
     }
 
     if args.get(1).is_some_and(|arg| arg == "model-catalog") {
-        if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") {
-            return Ok(CliMode::Help);
-        }
         if args.get(2).is_some_and(|arg| arg == "check") && args.len() == 4 {
             return Ok(CliMode::ModelCatalogCheck {
                 path: std::path::PathBuf::from(&args[3]),
@@ -151,9 +153,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     }
 
     if args.get(1).is_some_and(|arg| arg == "completions") {
-        if args.len() == 3 && matches!(args[2].as_str(), "--help" | "-h") {
-            return Ok(CliMode::Help);
-        }
         let shell = match args {
             [_, _, shell] => CompletionShell::parse(shell),
             _ => None,
@@ -164,9 +163,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     if args.get(1).is_some_and(|arg| arg == "update") {
         let update_args = args.get(2..).unwrap_or_default();
-        if matches!(update_args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
-            return Ok(CliMode::Help);
-        }
         let check_only = match update_args {
             [] => false,
             [flag] if flag == "--check" => true,
@@ -177,9 +173,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     if args.get(1).is_some_and(|arg| arg == "doctor") {
         let doctor_args = args.get(2..).unwrap_or_default();
-        if matches!(doctor_args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
-            return Ok(CliMode::Help);
-        }
         let mut request = DoctorRequest::default();
         let mut saw_json = false;
         let mut saw_online = false;
@@ -206,9 +199,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     if args.get(1).is_some_and(|arg| arg == "bug") {
         let bug_args = args.get(2..).unwrap_or_default();
-        if matches!(bug_args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
-            return Ok(CliMode::Help);
-        }
         let mut description: Option<String> = None;
         let mut include_log = false;
         let mut iter = bug_args.iter();
@@ -240,9 +230,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     if args.get(1).is_some_and(|arg| arg == "export") {
         let export_args = args.get(2..).unwrap_or_default();
-        if matches!(export_args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
-            return Ok(CliMode::Help);
-        }
         return Ok(CliMode::Export {
             command: crate::session_export::ExportCommand::parse(export_args)?,
         });
@@ -250,9 +237,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     if args.get(1).is_some_and(|arg| arg == "sessions") {
         let options = args.get(2..).unwrap_or_default();
-        if matches!(options, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
-            return Ok(CliMode::Help);
-        }
         return Ok(CliMode::Sessions {
             command: super::sessions::SessionsCommand::parse(options)?,
         });
@@ -1762,6 +1746,19 @@ mod tests {
             "--help".to_string(),
         ];
         assert!(parse_cli_args(&args).is_err());
+    }
+
+    #[test]
+    fn every_command_answers_help() {
+        for command in super::super::run_flags::COMMANDS {
+            if command == "acp" {
+                continue;
+            }
+            for flag in ["--help", "-h"] {
+                let args = ["bonsai", command, flag].map(String::from);
+                assert_eq!(parse_cli_args(&args).unwrap(), CliMode::Help, "{command}");
+            }
+        }
     }
 
     #[test]

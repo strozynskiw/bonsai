@@ -81,7 +81,7 @@ pub(super) fn parse(args: &[String]) -> anyhow::Result<CliMode> {
     flags.finish()
 }
 
-const COMMANDS: [&str; 15] = [
+pub(super) const COMMANDS: [&str; 15] = [
     "acp",
     "bug",
     "completions",
@@ -202,6 +202,9 @@ impl<'a> RunFlags<'a> {
             }
             _ if self.print_prompt.is_some() => {
                 anyhow::bail!("Unexpected argument: {arg}. Put the whole prompt in quotes.")
+            }
+            _ if self.resume == Some(ResumeTarget::Latest) => {
+                anyhow::bail!("Not a session id: {arg}. `bonsai sessions` lists them.")
             }
             _ => return Err(unknown_command(arg)),
         }
@@ -415,6 +418,7 @@ mod tests {
             assert!(hint.contains("To send a prompt, use `bonsai -p"), "{hint}");
         }
         assert!(error(&["-p", "fix", "the", "tests"]).ends_with("Put the whole prompt in quotes."));
+        assert!(error(&["-c", "abc"]).starts_with("Not a session id: abc."));
         assert!(error(&["--nope"]).starts_with("Unknown argument: --nope."));
     }
 }

@@ -110,14 +110,21 @@ pub(crate) fn parse(args: &[String]) -> Result<Command> {
             config.allow_remote = true;
             continue;
         }
-        let value = args.next().context("Missing serve option value")?;
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("{flag} requires a value"))
+        };
         match flag.as_str() {
-            "--bind" => config.bind = value.parse().context("--bind requires a literal IP:port")?,
-            "--tls-cert" => config.cert = Some(value.into()),
-            "--tls-key" => config.key = Some(value.into()),
-            "--allow-origin" => config.origins.push(value.clone()),
-            "--allow-host" => config.hosts.push(value.clone()),
-            "--agents" => config.agents = value.parse().context("--agents requires a number")?,
+            "--bind" => {
+                config.bind = value()?
+                    .parse()
+                    .context("--bind requires a literal IP:port")?
+            }
+            "--tls-cert" => config.cert = Some(value()?.into()),
+            "--tls-key" => config.key = Some(value()?.into()),
+            "--allow-origin" => config.origins.push(value()?.clone()),
+            "--allow-host" => config.hosts.push(value()?.clone()),
+            "--agents" => config.agents = value()?.parse().context("--agents requires a number")?,
             _ => anyhow::bail!("Unknown serve option: {flag}"),
         }
     }
