@@ -7724,7 +7724,8 @@ async fn export_command_requires_plan_view_and_non_empty_plan() {
     )
     .await
     .unwrap_err();
-    assert!(err.to_string().contains("Switch to Plan view"));
+    assert!(err.to_string().contains("/export session"));
+    assert!(err.to_string().contains("switch to Plan view"));
 
     app.view = View::Plan;
     app.plan = crate::plan::PlanDoc::default();

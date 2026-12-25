@@ -30,7 +30,9 @@ pub(super) async fn export_current_plan(
     raw_path: &str,
 ) -> Result<()> {
     if !matches!(app.view, View::Plan) {
-        anyhow::bail!("Switch to Plan view before exporting a plan.");
+        anyhow::bail!(
+            "Use /export session to save this chat. To export a plan, switch to Plan view first."
+        );
     }
     if app.plan.is_empty() {
         anyhow::bail!("Cannot export an empty plan. Add a title, section, or task first.");

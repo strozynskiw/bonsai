@@ -251,13 +251,11 @@ async fn resume_command(
 }
 
 fn parse_session_id(value: &str, usage: &str) -> Result<SessionId> {
-    let id = value
-        .trim()
-        .parse::<i64>()
-        .with_context(|| usage.to_string())?;
-    if id <= 0 {
-        anyhow::bail!("{usage}");
-    }
+    // The lists show ids as `#12`.
+    let id = value.trim().trim_start_matches('#').parse::<i64>();
+    let Some(id) = id.ok().filter(|id| *id > 0) else {
+        anyhow::bail!("Usage: {usage}. /sessions lists the ids.");
+    };
     Ok(SessionId::from_raw(id))
 }
 
@@ -273,4 +271,24 @@ fn format_search_hits(hits: &[crate::storage::SearchHit]) -> String {
         ));
     }
     text.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_ids_are_read_as_listed_and_explained_when_wrong() {
+        for value in ["12", " #12 "] {
+            let id = parse_session_id(value, "/resume <id>").unwrap();
+            assert_eq!(id.as_i64(), 12);
+        }
+        for value in ["", "zz", "0", "-4"] {
+            let error = parse_session_id(value, "/resume <id>").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Usage: /resume <id>. /sessions lists the ids."
+            );
+        }
+    }
 }
