@@ -1,0 +1,9 @@
+id = "slow-report"
+language = "python"
+surface = "tui"
+about = "A script that takes minutes. Tests patience, timeouts and proof that the output stayed the same. Interrupted on the way."
+turns = [
+  "report.py takes minutes on data/orders.csv. Make it finish in about a second. The output has to stay exactly the same.",
+  "(interrupt while it works) Wait: only the standard library, and keep the command line as it is. Carry on.",
+  "How do you know the output is still the same?",
+]

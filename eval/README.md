@@ -12,6 +12,12 @@ not TB4 or a security sandbox. Start with its offline checks; paid execution
 requires explicit authorization. [Failure diagnosis](comparison/local-js/FAILURES.md)
 records the baseline limitations without changing task answers.
 
+## Interactive challenges
+
+[Seven small projects](interactive/README.md) to play by hand in the terminal
+or the browser, with follow-ups, a plan and approvals. They show what is
+awkward to use; the suites here measure.
+
 ## Provider stream capture and keyless replay
 
 Capture is opt-in and eval-only. Normal TUI, headless, and ordinary live/mock

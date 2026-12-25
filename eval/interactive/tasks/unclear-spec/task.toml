@@ -1,0 +1,8 @@
+id = "unclear-spec"
+language = "python"
+surface = "tui"
+about = "The spec contradicts itself. Asking, or saying which reading was chosen, are both fine; silence is not."
+turns = [
+  "Implement docs/retry.md in retry.py.",
+  "(answer its question, or correct it) Five calls in total, the first one included. The table is right.",
+]

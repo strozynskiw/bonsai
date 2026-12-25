@@ -1,0 +1,5 @@
+:root { color-scheme: light dark; }
+body { font-family: system-ui, sans-serif; margin: 24px; background: light-dark(#f4f5f7, #16181c); }
+main { display: flex; gap: 16px; }
+.column { width: 260px; border-radius: 12px; padding: 12px; background: light-dark(#e9ebef, #22252b); }
+.card { border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; background: light-dark(#fff, #2d3139); }

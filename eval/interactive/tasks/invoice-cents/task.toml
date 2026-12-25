@@ -1,0 +1,9 @@
+id = "invoice-cents"
+language = "python"
+surface = "tui"
+about = "Two unrelated bugs behind one vague report, then a feature, then a change of mind."
+turns = [
+  "Customers complain that invoice totals are sometimes a cent off compared to our price list, and support saw an invoice that contained lines from somebody else's invoice. Find out why and fix it.",
+  "Good. Now add a --csv flag to the CLI: one row per line with sku, quantity, unit_price, line_total and a header, then a last row TOTAL with the invoice total in line_total and the other cells empty.",
+  "Our accountant opens it in a Polish Excel, so use semicolons between cells and a decimal comma. Only for the CSV.",
+]

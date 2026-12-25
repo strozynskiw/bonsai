@@ -1,0 +1,4 @@
+{"number": "2026/12/7", "lines": [
+  {"sku": "NUT-200", "quantity": 1, "unit_price": 1.005},
+  {"sku": "JAM-1", "quantity": 3, "unit_price": 14.35, "discount": 10}
+]}

@@ -1,0 +1,10 @@
+id = "outage-log"
+language = "python"
+surface = "web"
+about = "A question about a log too big to read, with a loud but innocent error in it. Only then a fix."
+turns = [
+  "Checkout was down for a while on 3 December. The log is in logs/app.log and the code in shop/. What was the root cause, which request was the first to fail because of it (its id), and how many different customers got an error during the outage? Don't change anything yet.",
+  "Makes sense. Fix it, with a test that would have caught it.",
+]
+# request id, customers
+answer = ['r-0?21770\b', '\b37\b']

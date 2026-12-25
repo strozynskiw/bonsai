@@ -1,0 +1,9 @@
+id = "kanban-undo"
+language = "javascript"
+surface = "web"
+about = "A feature in a small web page, then a bug report from using it, then a taste question about the look."
+turns = [
+  "This is a small kanban board without a build step. Add undo and redo: Ctrl+Z and Ctrl+Shift+Z (Cmd on a Mac) plus two buttons in the header that are disabled when there is nothing to undo or redo. Keep the logic in board.js as board.undo() and board.redo(), both returning whether anything changed, and remember at most 50 steps.",
+  "When I drag a card down within the same column it lands one place too low. board.move(id, column, index) should put the card before the card that was at `index` when I dropped it.",
+  "The columns look cramped and the cards are hard to tell apart. Make it look nicer, light and dark, CSS only.",
+]

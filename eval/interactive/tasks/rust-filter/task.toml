@@ -1,0 +1,8 @@
+id = "rust-filter"
+language = "rust"
+surface = "tui"
+about = "A small language feature with precedence and error positions, then a question that must not change code."
+turns = [
+  "Extend the filter language in src/lib.rs with `or`, `not` and parentheses. `not` binds tightest, then `and`, then `or`. Errors should say at which character (counting from 0) the problem is, through a public `position: usize` field on FilterError. Add tests.",
+  "Could any filter that people already saved behave differently after this change? Just answer, don't change anything.",
+]

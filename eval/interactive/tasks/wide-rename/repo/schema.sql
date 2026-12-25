@@ -1,0 +1,1 @@
+CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT NOT NULL, total INTEGER NOT NULL);

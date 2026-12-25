@@ -1,0 +1,8 @@
+id = "wide-rename"
+language = "python"
+surface = "web"
+about = "Plan first, then a rename across many files where some places must keep the old name."
+turns = [
+  "(in plan mode) We call the same thing customer_ref in the code and account_id with customers. Rename it to account_id everywhere in our Python code. The public JSON API and the database column must keep customer_ref, clients depend on them. Make a plan first.",
+  "Go ahead.",
+]
