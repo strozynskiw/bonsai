@@ -124,6 +124,8 @@ pub(crate) struct CommandAnalysis {
     tokens: Option<Vec<String>>,
     /// Text a here-document feeds to a program. It runs nothing by itself.
     here_documents: Vec<String>,
+    /// The output of another command becomes part of this one.
+    substitutes: bool,
     /// Some part could not be read the way the shell reads it.
     opaque: bool,
 }
@@ -158,10 +160,15 @@ impl CommandAnalysis {
             .map(Vec::as_slice)
     }
 
-    /// Whether a permission string covers commands that are listed on their
-    /// own as well.
+    /// Whether a permission string only covers commands that are listed on
+    /// their own as well.
+    ///
+    /// With a substitution it can say more than its parts: they show
+    /// `git diff$(echo tool)` as `git diff`.
     pub(crate) fn joins_commands(&self, permission_command: &str) -> bool {
-        !self.simple_commands.is_empty() && self.arguments_of(permission_command).next().is_none()
+        !self.substitutes
+            && !self.simple_commands.is_empty()
+            && self.arguments_of(permission_command).next().is_none()
     }
 
     /// The program token (first word after any env-assignment prefix), or `None`
@@ -220,6 +227,7 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
         simple_commands,
         tokens: stripped_tokens,
         here_documents,
+        substitutes: has_substitution(command),
         opaque,
     }
 }
@@ -480,6 +488,18 @@ fn collect_permission_commands(
         // Nobody looks at what is nested deeper.
         *opaque |= !bodies.is_empty();
     }
+}
+
+/// Whether the shell puts the output of another command into this one.
+fn has_substitution(command: &str) -> bool {
+    let script = Script::read(command);
+    // Quotes are ordinary characters inside a here-document.
+    !extract_substitutions(&script.text).bodies.is_empty()
+        || script.expanding.iter().any(|text| {
+            !extract_substitutions(&text.replace(['\'', '"'], " "))
+                .bodies
+                .is_empty()
+        })
 }
 
 fn push_unique(out: &mut Vec<String>, value: String) {

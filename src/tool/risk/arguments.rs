@@ -1246,6 +1246,20 @@ mod tests {
         );
     }
 
+    /// `git diff$(echo tool)` is `git difftool`, which starts a program.
+    #[test]
+    fn a_substitution_in_a_subcommand_always_asks() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "git diff$(echo tool) -y -x ./tool",
+                "git diff$(cat name) -y -x ./tool",
+                "git diff`echo tool` -y -x ./tool",
+                "git \"diff$(echo tool)\" -y -x ./tool",
+            ],
+        );
+    }
+
     #[test]
     fn substitutions_nested_too_deeply_always_ask() {
         let nested = (0..12).fold("rm -rf x".to_string(), |inner, _| {
