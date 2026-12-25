@@ -53,6 +53,10 @@ How classification works:
   or `xargs`. After `--` nothing is an option. Commands that print a commit, a
   date or a number, such as `git merge-base`, are trusted; branch and tag
   names are not, because a cloned repository chooses them.
+- **Listing forms are read-only**, even when the program can also change
+  things: `tar -tf`, `unzip -l`, `pip list`, `git show-ref`,
+  `git branch --list`, `git config <name>`. Only exact forms count. An unknown
+  option, or an argument the shell puts together, keeps the usual tier.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.
