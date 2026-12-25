@@ -30,6 +30,8 @@ pub(crate) enum OpenUi {
     Nothing,
     /// `bonsai web`: open the default browser, already signed in.
     Browser,
+    /// `bonsai web --no-open`: print the one-time sign-in link instead.
+    Link,
     /// Local shell only. Trust and provider choices use the child's private pipes.
     Desktop,
 }
@@ -168,7 +170,7 @@ pub(crate) fn parse_web(args: &[String]) -> Result<Command> {
     match parse(&rest)? {
         Command::Listen(config) => Ok(Command::Listen(Config {
             open: if no_open {
-                OpenUi::Nothing
+                OpenUi::Link
             } else {
                 OpenUi::Browser
             },
@@ -284,7 +286,7 @@ mod tests {
         let Command::Listen(quiet) = parse_web(&args(&["--no-open"])).unwrap() else {
             panic!("web --no-open must listen");
         };
-        assert_eq!(quiet.open, OpenUi::Nothing);
+        assert_eq!(quiet.open, OpenUi::Link);
         assert!(parse_web(&args(&["token", "revoke", "x"])).is_err());
     }
 

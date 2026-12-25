@@ -529,6 +529,7 @@ Usage:
   bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote] [--agents <1-8>]
   bonsai ui                    desktop app (Tauri shell) for this workspace
   bonsai web [--no-open] [serve options]   serve the web UI and open the browser already signed in
+                                           (--no-open prints a sign-in link that works once)
   bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts|providers] [--session <id>] | token revoke <id>
   bonsai acp                   Agent Client Protocol (v1) agent over stdio, for editors such as Zed
   bonsai review external [id]  Preview an isolated, read-only ACP review

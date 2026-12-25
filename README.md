@@ -160,9 +160,10 @@ bonsai web
 ```
 
 Bonsai opens your browser with a one-time sign-in link. Keep the terminal
-open and press `Ctrl+C` to stop the server. If the browser doesn't open
-or you used `bonsai web --no-open`, open the printed **Browser UI** address
-and paste the token from the file named in the terminal. Reloading the
+open and press `Ctrl+C` to stop the server. If the browser can't open, or
+you used `bonsai web --no-open`, the terminal shows the link instead. It
+works once, within two minutes. After that, open the printed **Browser UI**
+address and paste the token from the file named in the terminal. Reloading the
 page also opens **Connect to bonsai**. Use the same running server’s
 token file to reconnect. The browser keeps the token in memory only.
 [Start your first agent](#your-first-session).

@@ -221,6 +221,61 @@ impl Server {
         Ok(())
     }
 }
+/// Over SSH there is no browser to open, so the terminal shows the link.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_terminal_shows_a_sign_in_link_when_no_browser_opens() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let shim = home.path().join("shim");
+    std::fs::create_dir(&shim)?;
+    for name in ["open", "xdg-open"] {
+        let path = shim.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 3\n")?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    for args in [&["web", "--no-open"][..], &["web"]] {
+        let mut child = command(home.path(), workspace.path(), "http://127.0.0.1:9")
+            .args(args)
+            .env("PATH", &path)
+            .env_remove("BONSAI_PROVIDER")
+            .env_remove("OPENAI_COMPATIBLE_API_KEY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut lines = BufReader::new(child.stderr.take().context("stderr")?).lines();
+        let link = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.next_line().await? {
+                assert!(!line.starts_with("Opened"), "{line}");
+                if line.contains("/#launch=") {
+                    return Ok(line);
+                }
+            }
+            anyhow::bail!("{args:?} printed no link")
+        })
+        .await??;
+        let (origin, code) = link.split_once("/#launch=").context("link")?;
+        let redeem = || {
+            reqwest::Client::new()
+                .post(format!("{origin}/ui/launch"))
+                .header("origin", origin)
+                .json(&json!({ "code": code }))
+                .send()
+        };
+        let first = redeem().await?;
+        assert_eq!(first.status(), reqwest::StatusCode::OK);
+        assert!(first.json::<Value>().await?["token"].is_string());
+        assert_eq!(redeem().await?.status(), reqwest::StatusCode::FORBIDDEN);
+        child.kill().await?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn browser_provider_setup_starts_without_credentials_and_persists_connections() -> Result<()>

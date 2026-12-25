@@ -39,26 +39,34 @@ pub(crate) async fn run(command: Command) -> Result<()> {
     }
 }
 
-/// Opens `url` in the user's default browser without waiting for it.
-fn open_browser(url: &str) -> Result<()> {
+/// Opens `url` in the user's default browser without waiting for it to close.
+///
+/// # Errors
+/// Fails when no opener starts, or when it soon reports that it found no
+/// browser, as `xdg-open` does over SSH.
+async fn open_browser(url: &str) -> Result<()> {
     let mut command = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
+        tokio::process::Command::new("open")
     } else if cfg!(windows) {
-        let mut command = std::process::Command::new("rundll32");
+        let mut command = tokio::process::Command::new("rundll32");
         command.arg("url.dll,FileProtocolHandler");
         command
     } else {
-        std::process::Command::new("xdg-open")
+        tokio::process::Command::new("xdg-open")
     };
-    command
+    let mut opener = command
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .context("Cannot open a browser")?;
+    if let Ok(status) = tokio::time::timeout(Duration::from_secs(2), opener.wait()).await {
+        anyhow::ensure!(status?.success(), "Cannot open a browser");
+    }
     Ok(())
 }
+
 async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     config.validate()?;
     let owner = workspace_owner(storage.home_dir(), root)?;
@@ -180,18 +188,36 @@ async fn launch_browser_ui(
     );
     eprintln!("Browser UI {scheme}://{address}/ (paste the token from that file)");
     let launch = super::ui::launch::LaunchCodes::default();
-    if config.open == OpenUi::Browser {
+    if matches!(config.open, OpenUi::Browser | OpenUi::Link) {
         let token = std::fs::read_to_string(&token_path)
             .with_context(|| format!("Cannot read {}", token_path.display()))?;
         let code = launch.issue(token.trim().to_owned())?;
         // The code rides in the fragment, which browsers never send to the
         // server; it is single-use and expires, unlike the token it unlocks.
-        match open_browser(&format!("{scheme}://{address}/#launch={code}")) {
-            Ok(()) => eprintln!("Opened the browser UI; the sign-in link works once"),
-            Err(error) => eprintln!("{error:#}; open the Browser UI address and paste the token"),
+        let link = format!("{scheme}://{address}/#launch={code}");
+        if config.open == OpenUi::Link {
+            print_sign_in_link(&link);
+        } else {
+            // The opener may take a while; the server must not wait for it.
+            tokio::spawn(async move {
+                match open_browser(&link).await {
+                    Ok(()) => eprintln!("Opened the browser UI; the sign-in link works once"),
+                    Err(error) => {
+                        eprintln!("{error:#}");
+                        print_sign_in_link(&link);
+                    }
+                }
+            });
         }
     }
     Ok((launch, id))
+}
+
+fn print_sign_in_link(link: &str) {
+    eprintln!(
+        "Sign in with this link; it works once, within {} minutes:\n{link}",
+        super::ui::launch::LAUNCH_TTL.as_secs() / 60
+    );
 }
 
 const STARTUP_TOKEN_TTL: Duration = Duration::from_secs(3600);
@@ -318,7 +344,7 @@ async fn prepare_runtime_for(
             OpenUi::Desktop => {
                 super::provider_setup::connect(storage, &catalog, &registry, &mut session).await?
             }
-            OpenUi::Browser => {}
+            OpenUi::Browser | OpenUi::Link => {}
             _ => return Err(error.into()),
         }
     }

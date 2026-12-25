@@ -57,7 +57,7 @@ you can also launch from a terminal.
 ```sh
 cd your-project
 bonsai ui        # desktop app on this folder
-bonsai web       # browser on this folder; --no-open only prints the address
+bonsai web       # browser on this folder; --no-open prints a one-time sign-in link
 bonsai           # terminal UI, as always
 ```
 
