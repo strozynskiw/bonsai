@@ -41,6 +41,10 @@ How classification works:
   a file. So `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`, `[[ $x -eq 0 ]]` and
   `test -v "$x"` are destructive. `$((60 * 60))`, `${text:0:7}` and
   `[ "$x" -eq 0 ]` evaluate nothing but numbers.
+- **Guarded variables always ask** when `read`, `for` or `printf -v` sets them:
+  those that choose a program, such as `PATH` and `GIT_PAGER`, and those Bash
+  evaluates as they are set, such as `RANDOM`. So does `[ $x ]` without
+  quotes, because the value can bring its own `-v name`.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.
