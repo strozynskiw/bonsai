@@ -27,7 +27,7 @@ use crate::yolo::YoloMode;
 
 pub(in crate::tool) mod command;
 pub(in crate::tool) mod words;
-use command::{CommandAnalysis, analyze_command, extract_read_paths};
+use command::{CommandAnalysis, analyze_command, extract_combined_read_paths, extract_read_paths};
 pub(in crate::tool) mod inspection;
 
 mod planning;
@@ -1183,13 +1183,17 @@ impl BashTool {
             mut stderr,
             mut body,
             truncation,
-            exit_code,
+            mut exit_code,
             timed_out,
-            summary,
+            mut summary,
             confined,
             network_denied,
             cargo_output,
         } = result;
+        if exit_code == Some(141) && !timed_out && command::ends_in_read_only_head(command) {
+            exit_code = Some(0);
+            summary.exit_code = exit_code;
+        }
         if canonical_check.is_some() {
             body = cargo_output.unwrap_or_else(|| {
                 crate::tool::cargo_output::format_cargo_json_for_bash(&stdout, &stderr)
@@ -1245,7 +1249,7 @@ impl BashTool {
             );
         }
 
-        self.update_shell_state(prepared, formatter_reads, &stdout, &mut rendered)
+        self.update_shell_state(prepared, formatter_reads, &stdout, exit_code, &mut rendered)
             .await;
         CachedVerificationOutput {
             rendered,
@@ -1262,6 +1266,7 @@ impl BashTool {
         prepared: &PreparedCommand,
         formatter_reads: Vec<PathBuf>,
         stdout: &str,
+        exit_code: Option<i32>,
         rendered: &mut String,
     ) {
         let PreparedCommand {
@@ -1275,7 +1280,7 @@ impl BashTool {
             Self::push_paragraph(rendered, &note);
         }
 
-        self.mark_read_files(cwd, analysis, stdout).await;
+        self.mark_read_files(cwd, analysis, stdout, exit_code).await;
         // Parallel-mode calls do not update the persistent shell `cwd` —
         // the model is asserting no `cd` in exchange for concurrent
         // execution. Updating here would race with other in-flight calls.
@@ -1685,8 +1690,17 @@ impl BashTool {
         result.push_str(text);
     }
 
-    async fn mark_read_files(&self, cwd: &Path, analysis: &CommandAnalysis, stdout: &str) {
-        let read_paths = extract_read_paths(analysis, stdout);
+    async fn mark_read_files(
+        &self,
+        cwd: &Path,
+        analysis: &CommandAnalysis,
+        stdout: &str,
+        exit_code: Option<i32>,
+    ) {
+        let mut read_paths = extract_read_paths(analysis, stdout);
+        if read_paths.is_empty() {
+            read_paths = extract_combined_read_paths(analysis, exit_code == Some(0));
+        }
         for operand in read_paths {
             self.mark_read_path(cwd, &operand.path, operand.full_coverage)
                 .await;

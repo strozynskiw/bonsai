@@ -1,5 +1,5 @@
 use super::words::{Contents, Variables, printed_contents};
-use crate::tool::risk::effective_program_index;
+use crate::tool::risk::{RiskTier, classify_bash, effective_program_index};
 
 pub(crate) fn extract_cd_target(command: &str) -> Option<String> {
     let command = command.trim();
@@ -1452,6 +1452,127 @@ pub(crate) fn extract_read_paths(analysis: &CommandAnalysis, stdout: &str) -> Ve
         .collect()
 }
 
+/// Files that the `cat`, `head` and `tail` parts of a longer command printed,
+/// such as `ls; cat notes.md 2>/dev/null`. They count as partly read, because
+/// the output of several commands is easily cut.
+///
+/// A part counts only when it certainly ran: the first of a `;` sequence, or
+/// any of the last sequence when the whole command `succeeded`.
+pub(crate) fn extract_combined_read_paths(
+    analysis: &CommandAnalysis,
+    succeeded: bool,
+) -> Vec<ReadOperand> {
+    let Some(tokens) = analysis.tokens.as_deref().map(without_stderr_redirects) else {
+        return Vec::new();
+    };
+    // Other operators redirect the text elsewhere or make a part optional.
+    // After `cd` a relative path would name a different file.
+    if tokens
+        .iter()
+        .any(|token| is_control_operator(token) && !matches!(token.as_str(), "|" | "&&" | ";"))
+        || tokens.iter().any(|token| token == "cd" || token == "pushd")
+    {
+        return Vec::new();
+    }
+    let mut sequences = tokens.split(|token| token == ";").collect::<Vec<_>>();
+    while sequences.last().is_some_and(|last| last.is_empty()) {
+        sequences.pop();
+    }
+    let last = sequences.len().saturating_sub(1);
+    sequences
+        .iter()
+        .enumerate()
+        .flat_map(|(index, sequence)| {
+            let certain = if succeeded && index == last {
+                usize::MAX
+            } else {
+                1
+            };
+            sequence.split(|token| token == "&&").take(certain)
+        })
+        .flat_map(printed_files)
+        .map(|path| ReadOperand {
+            path,
+            full_coverage: false,
+        })
+        .collect()
+}
+
+/// The files whose text reaches the output of one pipeline.
+fn printed_files(pipeline: &[String]) -> Vec<String> {
+    let mut stages = pipeline.split(|token| token == "|");
+    let files = match stages.next() {
+        Some([program, operands @ ..]) => match program.as_str() {
+            "cat" => extract_simple_file_operands(operands),
+            "head" | "tail" => extract_head_tail_file_operands(operands),
+            _ => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    let shown = stages.all(|stage| {
+        stage
+            .first()
+            .is_some_and(|program| matches!(program.as_str(), "head" | "tail"))
+    });
+    if shown { files } else { Vec::new() }
+}
+
+/// Drop `2>/dev/null` and `2>&1`: they do not change what was printed.
+fn without_stderr_redirects(tokens: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(tokens.len());
+    let mut rest = tokens;
+    while let Some((token, after)) = rest.split_first() {
+        let words = rest.iter().take(4).map(String::as_str).collect::<Vec<_>>();
+        match words.as_slice() {
+            ["2", ">", "/dev/null", ..] => rest = &rest[3..],
+            ["2", ">", "&", "1"] => rest = &rest[4..],
+            _ => {
+                kept.push(token.clone());
+                rest = after;
+            }
+        }
+    }
+    kept
+}
+
+/// Whether the command ends in a read-only pipeline into `head`.
+///
+/// `head` stops once it has enough, which ends the programs before it. Bonsai
+/// runs commands with `pipefail`, so that shows as exit 141 although everything
+/// asked for was printed. Anything that writes, builds or tests was really cut
+/// short, and so was whatever `&&` holds back after an earlier pipeline.
+pub(crate) fn ends_in_read_only_head(command: &str) -> bool {
+    if command.contains('\n') {
+        return false;
+    }
+    let mut pipeline_start = 0;
+    let mut stage_start = 0;
+    let mut piped = false;
+    while let Some((offset, separator)) = first_shell_separator(&command[stage_start..]) {
+        let end = stage_start + offset;
+        match separator {
+            ShellSeparator::Pipe => {
+                piped = true;
+                stage_start = end + 1;
+            }
+            ShellSeparator::And if piped => return false,
+            ShellSeparator::And => {
+                stage_start = end + 2;
+                pipeline_start = stage_start;
+            }
+            ShellSeparator::Sequence => {
+                piped = false;
+                stage_start = end + 1;
+                pipeline_start = stage_start;
+            }
+            ShellSeparator::Unsupported => return false,
+        }
+    }
+    piped
+        && command[stage_start..].split_whitespace().next() == Some("head")
+        && classify_bash(&analyze_command(command[pipeline_start..].trim())) == RiskTier::ReadOnly
+}
+
 fn is_control_operator(token: &str) -> bool {
     matches!(
         token,
@@ -1662,6 +1783,60 @@ mod tests {
 
     fn read_operands(command: &str) -> Vec<ReadOperand> {
         extract_read_paths(&analyze_command(command), "")
+    }
+
+    #[test]
+    fn combined_commands_credit_the_files_they_certainly_printed() {
+        let shown = |command: &str, succeeded: bool| {
+            extract_combined_read_paths(&analyze_command(command), succeeded)
+                .into_iter()
+                .map(|operand| {
+                    assert!(!operand.full_coverage);
+                    operand.path
+                })
+                .collect::<Vec<_>>()
+        };
+        let looked_around = "ls -la && cat package.json 2>/dev/null; cat index.html 2>/dev/null";
+        assert_eq!(shown(looked_around, true), ["index.html"]);
+        assert_eq!(
+            shown("ls && cat a.rs b.rs | head -50", true),
+            ["a.rs", "b.rs"]
+        );
+        assert!(shown("ls && cat a.rs", false).is_empty());
+        assert_eq!(shown("tail -n 5 a.rs 2>&1; false", false), ["a.rs"]);
+        for command in [
+            "cat a.rs > b.rs",
+            "cat a.rs | wc -l",
+            "test -f a.rs || cat a.rs",
+            "cd sub && cat a.rs",
+            "ls; echo cat a.rs",
+        ] {
+            assert!(shown(command, true).is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_final_read_only_pipeline_may_be_ended_by_head() {
+        for command in [
+            "grep -rn 'a|b' src | head -20",
+            "ls; grep -rn 'a && b' src 2>/dev/null | sort | head",
+            "git log --oneline | head -3; find . -name '*.rs' | head -5",
+            "cd src && grep -rn x . | head",
+        ] {
+            assert!(ends_in_read_only_head(command), "{command}");
+        }
+        for command in [
+            "cargo test | head -40",
+            "npm run build 2>&1 | head",
+            "cat a | tee b | head",
+            "grep x a | head -1 && cat b | head",
+            "grep x a | head; exit 141",
+            "grep x a || cat b | head",
+            "grep x a | wc -l",
+            "echo '| head'",
+        ] {
+            assert!(!ends_in_read_only_head(command), "{command}");
+        }
     }
 
     #[test]

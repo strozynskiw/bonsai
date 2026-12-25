@@ -191,7 +191,10 @@ persistent shell state (`cd` carries over between calls).
   id (see `terminal`). An `escape_sandbox` argument requests a one-off,
   user-approved unconfined run (foreground only; never persisted).
 - Recognized simple `cat` commands can record full coverage. `head`, `tail`
-  and `grep` contribute partial evidence for their file operands.
+  and `grep` contribute partial evidence for their file operands. So does a
+  `cat`, `head` or `tail` inside a longer command such as `ls; cat a.txt`.
+- Exit 141 from a read-only pipeline into `head` counts as success: `head` had
+  enough and stopped the programs before it.
 
 ### `terminal`
 Control the interactive PTYs started by `bash interactive:true`:
