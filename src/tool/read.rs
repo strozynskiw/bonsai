@@ -45,8 +45,7 @@ const MAX_READ_CHARS: usize = 30_000;
 const ADAPTIVE_FIRST_READ_MAX_REQUEST_LINES: usize = 100;
 const ADAPTIVE_FIRST_READ_MAX_FILE_LINES: usize = 300;
 const ADAPTIVE_FIRST_READ_MAX_CHARS: usize = 12_000;
-const READ_OUTPUT_CAP_HINT: &str =
-    "Use a narrower offset/limit, grep, or symbol_search for targeted content.";
+const READ_OUTPUT_CAP_HINT: &str = "Use a narrower offset/limit, grep, or symbol_search for targeted content.";
 
 /// Cap on entries shown in a flat directory listing before truncating, so a
 /// `read` on a large directory can't flood the context window.
@@ -159,6 +158,11 @@ impl ReadTool {
             line_truncated,
             char_truncated,
         } = render_line_window(&lines, start, end);
+        let result = if start == end {
+            empty_window_notice(&args, total_lines)
+        } else {
+            result
+        };
         let visible_end_line = displayed_line_range(&result)
             .map(|(_start, end)| end)
             .or_else(|| (end > start).then_some(end));
@@ -441,6 +445,18 @@ fn render_line_window(lines: &[&str], start: usize, end: usize) -> RenderedWindo
         line_truncated,
         char_truncated,
     }
+}
+
+/// Say why there are no lines to show. A blank answer reads as a failed call.
+fn empty_window_notice(args: &ReadArgs, total_lines: usize) -> String {
+    if total_lines == 0 {
+        return "[The file is empty.]".to_string();
+    }
+    let noun = if total_lines == 1 { "line" } else { "lines" };
+    format!(
+        "[Offset {} is past the end of the file, which has {total_lines} {noun}.]",
+        args.offset
+    )
 }
 
 fn should_expand_first_window(args: &ReadArgs, lines: &[&str]) -> bool {
@@ -1962,6 +1978,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_without_lines_says_why() {
+        let fixture = TestFixture::new();
+        fixture.create_file("empty.txt", "");
+        fixture.create_file("short.txt", "one\ntwo\n");
+        let tool = ReadTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+
+        let (empty, evidence) =
+            read_output(tool.execute(json!({"path": "empty.txt"})).await.unwrap());
+        assert_eq!(empty, "[The file is empty.]");
+        assert_eq!(evidence.coverage(), ReadCoverage::Full);
+
+        let past = json!({"path": "short.txt", "offset": 500});
+        let (past, evidence) = read_output(tool.execute(past).await.unwrap());
+        assert_eq!(
+            past,
+            "[Offset 500 is past the end of the file, which has 2 lines.]"
+        );
+        assert_eq!(evidence.coverage(), ReadCoverage::Partial);
+        assert_eq!(evidence.window().end_line, None);
+    }
+
+    #[tokio::test]
     async fn test_read_huge_offset_does_not_panic() {
         let fixture = TestFixture::new();
         let file = fixture.create_file("test.txt", "Line 1\nLine 2\nLine 3");
@@ -1980,7 +2018,7 @@ mod tests {
 
         // An offset past EOF yields no lines, and crucially no overflow panic
         // from the previously unchecked `offset + limit` addition.
-        assert!(output.is_empty());
+        assert!(output.contains("is past the end of the file"), "{output}");
         assert!(
             !fixture
                 .read_tracker
