@@ -5,6 +5,8 @@ set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 e2e_begin "00_startup: boots to chat"
 E2E_OPENCODE_API_KEY=""
+# With one provider connected bonsai starts on that one, so connect none here.
+E2E_NO_PROVIDER=1
 mkdir -p "$E2E_HOME/project"
 cd "$E2E_HOME/project" || exit 1
 
@@ -36,6 +38,13 @@ tui_start 120 8 "✦ bonsai" || e2e_done
 expect "compact authorization warning" "⚠ not authorized"
 expect "compact header names the app"  "bonsai"
 quit_compact_view || e2e_done
+
+unset E2E_NO_PROVIDER
+echo "one connected provider: start on it"
+tui_start 140 40 || e2e_done
+expect_meta "the connected provider's model is active" "mock-model"
+forbid "nothing to authorize" "⚠ not authorized"
+tui_quit || e2e_done
 
 echo "short terminal (120x8): authorized model"
 E2E_OPENCODE_API_KEY="enabled"
