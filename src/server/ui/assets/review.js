@@ -257,6 +257,13 @@ export function previewChanges(preview) {
   return files;
 }
 
+/** Files the runs changed outside the edit tools, for example with a script.
+ * The chat holds no diff for them, but a review has to name them. */
+export function changedWithoutDiff(items, files) {
+  const paths = new Set(items.flatMap(item => item.kind === 'completion' ? item.report?.changed_files ?? [] : []).map(file => file.path));
+  return [...paths].filter(path => !files.has(path)).map(path => ({ path, byCommand: true }));
+}
+
 /** Explicit file links survive an empty/loading preview and missing files. */
 export function selectReviewPath(files, path, explicit) {
   if (path && (explicit || files.has(path))) return path;
@@ -456,6 +463,7 @@ export class ReviewView {
     if (inWorktree) this.#syncWorktree(summary, edits);
     else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
+    const omitted = inWorktree ? this.worktree?.preview?.omitted ?? [] : changedWithoutDiff(session.items, edits);
     const { positions } = this.current;
     // Both the check mark and the scroll offset belong to a specific diff.
     // An empty preview while fetching the worktree isn't a revision.
@@ -519,6 +527,7 @@ export class ReviewView {
     const key = JSON.stringify([
       title, this.split, this.wide?.matches, session.offset, session.paging,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
+      omitted.map((f) => f.path),
       this.current.comments,
       [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey, e.newer]),
       this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
@@ -526,7 +535,7 @@ export class ReviewView {
       this.current.error,
       this.current.busy,
       this.locked,
-      inWorktree && [this.worktree.checking, this.worktree.preview?.merge, this.worktree.preview?.omitted, this.worktree.error, this.idle, this.landing],
+      inWorktree && [this.worktree.checking, this.worktree.preview?.merge, this.worktree.error, this.idle, this.landing],
       this.finishing && [this.idle, ...this.finish.key(session.id)],
     ]);
     // A snapshot can reuse keys and line counts with new line objects.
@@ -560,7 +569,6 @@ export class ReviewView {
     const selection = active instanceof HTMLTextAreaElement || active?.dataset.reviewFocus === 'filter'
       ? selectionOf(active) : null;
     this.focusTarget = null;
-    const omitted = inWorktree ? (this.worktree?.preview?.omitted ?? []) : [];
     const panels = [
       this.#header(title, inWorktree),
       this.#fileList(files, inWorktree, omitted, session),
@@ -974,7 +982,8 @@ export class ReviewView {
     const comments = this.entries();
     const append = (file, node, preview = true) => {
       const li = el('li');
-      node.title = `${file.path} · +${file.added} −${file.removed}` + (preview ? '' : ' · binary or too large');
+      node.title = file.byCommand ? `${file.path} · changed by a command, which records no diff`
+        : `${file.path} · +${file.added} −${file.removed}` + (preview ? '' : ' · binary or too large');
       rows.push({ li, path: file.path, button: preview ? node : null });
       li.append(node);
       list.append(li);
@@ -996,10 +1005,11 @@ export class ReviewView {
         seen && 'viewed'].filter(Boolean).join(', '));
       append(file, button);
     }
-    // Binary, too large, or past the server's file cap: named, not shown.
+    // Binary, too large, past the server's file cap, or changed by a command:
+    // named, not shown.
     for (const file of omitted) {
       const row = el('div', 'review-file omitted');
-      row.append(fileName(file.path, this.#conflict(file.path)), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
+      row.append(fileName(file.path, this.#conflict(file.path)), el('span', 'count', file.byCommand ? 'by command' : file.kind === 'deleted' ? 'deleted' : 'no preview'));
       append(file, row, false);
     }
     if (rows.length > 1) {

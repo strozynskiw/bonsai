@@ -1092,6 +1092,9 @@ console.log('Live, reconnected and paged review anchors passed');
     assert.ok(find(label), label);
   }
   assert.ok(!find('No edits recorded'));
+  // A script changed this one: the list names it although there is no diff.
+  assert.ok(find('by command'), 'files without a diff are listed');
+  assert.ok(root.all().some(n => n.classList.contains('omitted') && /generated\.txt/.test(n.title)));
   const disclosures = () => root.all().filter(n => n.classList.contains('reply-checks'));
   assert.equal(disclosures().length, 2);
   for (const details of disclosures()) details.open = true;
