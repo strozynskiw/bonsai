@@ -20,8 +20,10 @@ While editing, run the unit tests with `scripts/quick-test.sh [FILTER]`. Its
 `quick` profile skips optimization and compiles incrementally, so a rebuild
 after a small edit takes seconds instead of minutes. The first build compiles
 every dependency once more, and the cache in `target/quick` takes several
-gigabytes; delete that folder at any time. It runs no integration tests, so
-`cargo test --locked` stays the check before a commit.
+gigabytes; delete that folder at any time.
+
+Add `--all` to run the integration tests too. That is enough before a commit,
+because CI runs every test again with the normal settings.
 
 CI is split. `.github/workflows/rust.yml` runs `cargo check --locked
 --all-targets` and `cargo test --locked` on every push, plus the

@@ -34,8 +34,8 @@ cargo build --release --locked
 ```
 
 While editing, use `scripts/quick-test.sh [FILTER]`: the same unit tests with a
-much faster rebuild. It runs no integration tests, so the commands above still
-decide whether a change is done.
+much faster rebuild. With `--all` it runs every test, which is enough before a
+commit; CI repeats them with the normal settings.
 
 CI is split: `.github/workflows/rust.yml` runs `cargo check --locked
 --all-targets` and `cargo test --locked` (plus the migration-immutability
@@ -233,8 +233,9 @@ mixed — older commits use bare prose (`Harden agent execution…`) or
   after the subject, wrap at ~72 cols. Reference the relevant plan or GitHub
   issue when the change implements one.
 - **Green tree before you commit.** `cargo fmt`, `cargo clippy --all-targets
-  --all-features -- -D warnings`, and `cargo test --locked` must pass — the
-  subject claims the change works, so it has to.
+  --all-features -- -D warnings`, and `cargo test --locked` (or the faster
+  `scripts/quick-test.sh --all`) must pass — the subject claims the change
+  works, so it has to.
 - **Breaking changes** get a `!` before the colon (`feat(provider)!: …`) plus a
   one-line note in the body.
 - Commit only when asked; if the work touched `master`, branch first.
