@@ -1367,28 +1367,23 @@ impl Agent {
             None
         };
         let foreground_bash = eligible_calls.iter().any(foreground_bash_call);
-        // Git-based snapshots can execute repository-configured clean
-        // filters. Never run them before workspace trust, even when a
-        // tool call will later be denied or a child is read-only.
-        let allow_git_snapshot =
-            self.workspace_trust == crate::workspace_trust::WorkspaceTrust::Trusted;
+        let capture = self.workspace_capture();
         let capture_baselines = async {
             let diagnostic = if foreground_bash && self.lsp_hub.is_some() {
                 Some(crate::lsp::DiagnosticSnapshot::default())
             } else {
                 self.lsp_diagnostic_baseline_for_batch(eligible_calls).await
             };
-            let bash = if foreground_bash && allow_git_snapshot {
-                capture_worktree_snapshot(&self.project_root).await
+            let bash = if foreground_bash {
+                capture_worktree_snapshot(&self.project_root, capture).await
             } else {
                 None
             };
-            let delegated = if allow_git_snapshot
-                && eligible_calls
-                    .iter()
-                    .any(|call| tools::is_delegation_call(tool_registry, call))
+            let delegated = if eligible_calls
+                .iter()
+                .any(|call| tools::is_delegation_call(tool_registry, call))
             {
-                capture_worktree_snapshot(&self.project_root).await
+                capture_worktree_snapshot(&self.project_root, capture).await
             } else {
                 None
             };
@@ -1514,10 +1509,13 @@ impl Agent {
         // peers/external processes may write during the same window. Keep
         // such results unscoped rather than claiming task-owned paths.
         if let Some(baseline) = baseline {
-            let observed_paths =
-                capture_worktree_snapshot_including(&self.project_root, &baseline.paths())
-                    .await
-                    .map(|current| baseline.changed_paths(&current));
+            let observed_paths = capture_worktree_snapshot_including(
+                &self.project_root,
+                &baseline.paths(),
+                self.workspace_capture(),
+            )
+            .await
+            .map(|current| baseline.changed_paths(&current));
             refine_delegated_workspace_effects(results, observed_paths.as_deref());
         }
     }
@@ -1550,7 +1548,13 @@ impl Agent {
         successful_rust_edits: &mut Vec<PathBuf>,
     ) {
         let bash_changed_paths = if let Some(baseline) = baseline {
-            match capture_worktree_snapshot_including(&self.project_root, &baseline.paths()).await {
+            match capture_worktree_snapshot_including(
+                &self.project_root,
+                &baseline.paths(),
+                self.workspace_capture(),
+            )
+            .await
+            {
                 Some(current) => baseline.changed_paths(&current),
                 None => Vec::new(),
             }

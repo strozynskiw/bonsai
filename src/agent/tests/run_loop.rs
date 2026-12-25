@@ -2604,15 +2604,19 @@ async fn worktree_fingerprint_ignores_commit_only_status_transition() {
     init_repo(root);
     commit_file(root, "lib.rs", "fn old() {}\n", "baseline");
     std::fs::write(root.join("lib.rs"), "fn changed() {}\n").unwrap();
-    let before = crate::agent::capture_worktree_snapshot(root)
+    let before = crate::agent::capture_worktree_snapshot(root, crate::agent::WorkspaceCapture::Git)
         .await
         .expect("git worktree snapshot");
 
     run_git(root, &["add", "lib.rs"]);
     run_git(root, &["commit", "-m", "record change"]);
-    let after = crate::agent::capture_worktree_snapshot_including(root, &before.paths())
-        .await
-        .expect("post-commit worktree snapshot");
+    let after = crate::agent::capture_worktree_snapshot_including(
+        root,
+        &before.paths(),
+        crate::agent::WorkspaceCapture::Git,
+    )
+    .await
+    .expect("post-commit worktree snapshot");
 
     assert!(before.changed_paths(&after).is_empty());
 }

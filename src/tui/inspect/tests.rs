@@ -515,9 +515,14 @@ async fn compare_check_inputs() {
     let root = temp.path().canonicalize().unwrap();
     std::fs::write(root.join("main.rs"), "before").unwrap();
     let command = "cargo test && touch must-not-run";
-    let identity = crate::agent::capture_verification_workspace_identity(&root, &root, command)
-        .await
-        .unwrap();
+    let identity = crate::agent::capture_verification_workspace_identity(
+        &root,
+        &root,
+        command,
+        crate::agent::WorkspaceCapture::Git,
+    )
+    .await
+    .unwrap();
     let mut run = VerificationRunRecord::running(
         VerificationKind::Test,
         &[VerificationCheck {

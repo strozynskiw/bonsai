@@ -49,6 +49,9 @@ share a decision for each project root.
   posture until an interactive session has trusted the workspace. Recovery
   worktrees also require prior trust, so internal Git snapshot operations
   never activate repository filters or hooks before the decision.
+- Until then Bonsai finds the files that a command changed, and the files a
+  check covered, by reading the project's files itself. In a project with more
+  than 30,000 files those stay unconfirmed until you trust it.
 
 ## Untrusted content stays data
 

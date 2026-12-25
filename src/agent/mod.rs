@@ -2116,7 +2116,7 @@ pub(crate) use messages::incomplete_assistant_text_message as test_incomplete_as
 #[cfg(test)]
 pub(crate) use run_loop_executor::image_user_message as test_tool_image_message;
 pub(crate) use verification::workspace::{
-    capture_verification_workspace_identity, is_potential_verification_input,
+    WorkspaceCapture, capture_verification_workspace_identity, is_potential_verification_input,
 };
 mod self_review;
 mod text;

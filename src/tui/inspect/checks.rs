@@ -44,6 +44,8 @@ pub(super) struct Comparison {
     pub cwd: std::path::PathBuf,
     pub command: String,
     pub digest: String,
+    /// The recorded side decides how the current files are read.
+    pub capture: crate::agent::WorkspaceCapture,
 }
 
 pub(crate) fn project(run: &VerificationRunRecord) -> impl Iterator<Item = Check> + '_ {
@@ -83,6 +85,10 @@ pub(crate) fn project(run: &VerificationRunRecord) -> impl Iterator<Item = Check
                     cwd: identity.command_cwd.clone().into(),
                     command: check.command.clone(),
                     digest: digest.clone(),
+                    capture: match identity.repository_root {
+                        Some(_) => crate::agent::WorkspaceCapture::Git,
+                        None => crate::agent::WorkspaceCapture::FilesOnly,
+                    },
                 })
             }
             _ => None,
@@ -145,10 +151,14 @@ impl Comparison {
         if cwd != self.cwd {
             return Err("Working directory changed.");
         }
-        let current =
-            crate::agent::capture_verification_workspace_identity(root, &cwd, &self.command)
-                .await
-                .map_err(|_| "Cannot read current inputs.")?;
+        let current = crate::agent::capture_verification_workspace_identity(
+            root,
+            &cwd,
+            &self.command,
+            self.capture,
+        )
+        .await
+        .map_err(|_| "Cannot read current inputs.")?;
         let digest = current
             .digest()
             .map_err(|_| "Input comparison unavailable.")?;

@@ -1,5 +1,7 @@
 use super::*;
-use crate::agent::{BackgroundVerificationCapture, capture_verification_workspace_binding};
+use crate::agent::{
+    BackgroundVerificationCapture, WorkspaceCapture, capture_verification_workspace_binding,
+};
 use crate::provider::ReasoningSelection;
 use crate::verification::{
     VerificationBinding, VerificationCheck, VerificationCheckStatus, VerificationKind,
@@ -64,23 +66,76 @@ async fn restricted_verification_binding_never_runs_repository_filters() {
     let binding = agent
         .verification_workspace_binding(&fixture.project_root, "cargo test --locked")
         .await;
-    assert!(matches!(
-        binding,
-        VerificationBinding::Blocked {
-            reason: VerificationTerminalReason::EnvironmentBlocked
-        }
-    ));
+    let VerificationBinding::Bound { identity, .. } = &binding else {
+        panic!("reading files is enough to bind a check: {binding:?}");
+    };
+    assert_eq!(identity.repository_root, None, "Git was not asked");
     let call = test_tool_call("verify-1", "bash", r#"{"command":"cargo test --locked"}"#);
     agent.capture_pending_verification_bindings(&[call]).await;
-    assert!(matches!(
+    assert_eq!(
         agent
             .verification
             .pending_verification_bindings
             .get("verify-1"),
-        Some(VerificationBinding::Blocked {
-            reason: VerificationTerminalReason::EnvironmentBlocked
-        })
-    ));
+        Some(&binding)
+    );
+
+    // A check that saw other files must not vouch for these.
+    std::fs::write(fixture.project_root.join("lib.rs"), "fn later() {}\n").unwrap();
+    let later = agent
+        .verification_workspace_binding(&fixture.project_root, "cargo test --locked")
+        .await;
+    assert_ne!(binding, later);
+    assert!(!fixture.project_root.join("clean-filter-ran").exists());
+}
+
+/// A new project is untrusted, which is when its owner reviews most closely.
+#[tokio::test]
+async fn shell_edits_are_reported_before_the_project_is_trusted() {
+    let fixture = TestFixture::new();
+    crate::util::git::setup_test_clean_filter(&fixture.project_root);
+    std::fs::write(fixture.project_root.join("edited.py"), "old\n").unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::BashTool::new(
+        fixture.project_root.clone(),
+        fixture.permissions.clone(),
+        fixture.read_tracker.clone(),
+        fixture.interaction.clone(),
+    )));
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "call-1",
+                "bash",
+                r#"{"command":"sed -i s/old/new/ edited.py"}"#,
+            )],
+            ..StreamedResponse::default()
+        }),
+        Ok(StreamedResponse {
+            content: "done".to_string(),
+            ..StreamedResponse::default()
+        }),
+    ]);
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        Arc::new(registry),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .workspace_trust(crate::workspace_trust::WorkspaceTrust::Restricted)
+    .build()
+    .unwrap();
+    let sink = Arc::new(CaptureSink::default());
+    agent
+        .run("rename", CancellationToken::new(), sink.clone())
+        .await
+        .unwrap();
+
+    let changes = sink.workspace_changes();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].0, ["edited.py"]);
     assert!(!fixture.project_root.join("clean-filter-ran").exists());
 }
 
@@ -1725,6 +1780,7 @@ async fn completed_background_check_produces_observed_verification_evidence() {
         &fixture.project_root,
         &fixture.project_root,
         command,
+        WorkspaceCapture::Git,
     )
     .await;
     assert!(matches!(binding, VerificationBinding::Bound { .. }));
@@ -1808,6 +1864,7 @@ async fn older_background_check_does_not_consume_a_new_active_workflow() {
         &fixture.project_root,
         &fixture.project_root,
         "cargo test --locked",
+        WorkspaceCapture::Git,
     )
     .await;
     agent.verification.background_verification_bindings.insert(

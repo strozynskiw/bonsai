@@ -293,6 +293,8 @@ impl VerificationScheduler {
             &self.project_root,
             &request.cwd,
             &recognized.command,
+            // The scheduler exists only in trusted projects.
+            crate::agent::WorkspaceCapture::Git,
         )
         .await
         else {
@@ -732,6 +734,8 @@ impl VerificationScheduler {
             &self.project_root,
             &request.cwd,
             &recognized.command,
+            // The scheduler exists only in trusted projects.
+            crate::agent::WorkspaceCapture::Git,
         )
         .await
         else {

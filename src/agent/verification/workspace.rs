@@ -11,9 +11,35 @@ use crate::verification::{
     VerificationBinding, VerificationTerminalReason, VerificationWorkspaceIdentity,
     normalize_verification_command,
 };
+use crate::workspace_trust::WorkspaceTrust;
 
-#[derive(Debug, Default)]
+/// Most files a snapshot reads when it cannot ask Git what changed.
+const MAX_LISTED_FILES: usize = 30_000;
+/// Larger files are compared by size and change time, not content.
+const MAX_HASHED_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How a snapshot learns the state of the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceCapture {
+    /// Ask Git, which can run filters that the repository configured.
+    Git,
+    /// List and read files only. Runs nothing, so it is safe before the
+    /// project is trusted, and it works outside a repository.
+    FilesOnly,
+}
+
+impl From<WorkspaceTrust> for WorkspaceCapture {
+    fn from(trust: WorkspaceTrust) -> Self {
+        match trust {
+            WorkspaceTrust::Trusted => Self::Git,
+            WorkspaceTrust::Restricted => Self::FilesOnly,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(in crate::agent) struct WorktreeSnapshot {
+    source: WorkspaceCapture,
     files: BTreeMap<String, String>,
 }
 
@@ -22,7 +48,12 @@ impl WorktreeSnapshot {
         self.files.keys().cloned().collect()
     }
 
+    /// Paths that differ between two snapshots. Git lists only uncommitted
+    /// files, so snapshots from different sources say nothing together.
     pub(in crate::agent) fn changed_paths(&self, current: &Self) -> Vec<String> {
+        if self.source != current.source {
+            return Vec::new();
+        }
         self.files
             .keys()
             .chain(current.files.keys())
@@ -34,20 +65,44 @@ impl WorktreeSnapshot {
     }
 }
 
-pub(in crate::agent) async fn capture_worktree_snapshot(root: &Path) -> Option<WorktreeSnapshot> {
-    capture_worktree_snapshot_including(root, &[]).await
+pub(in crate::agent) async fn capture_worktree_snapshot(
+    root: &Path,
+    capture: WorkspaceCapture,
+) -> Option<WorktreeSnapshot> {
+    capture_worktree_snapshot_including(root, &[], capture).await
 }
 
+/// Fingerprint what a command could change, plus `retained_paths` from an
+/// earlier snapshot. `None` when the project cannot be read or is too large.
 pub(in crate::agent) async fn capture_worktree_snapshot_including(
     root: &Path,
     retained_paths: &[String],
+    capture: WorkspaceCapture,
 ) -> Option<WorktreeSnapshot> {
+    if capture == WorkspaceCapture::Git
+        && let Some(snapshot) = capture_git_snapshot(root, retained_paths).await
+    {
+        return Some(snapshot);
+    }
+    let retained_paths = retained_paths.to_vec();
+    let files = fingerprint_project_files(root, move |_| true, retained_paths)
+        .await
+        .ok()?;
+    Some(WorktreeSnapshot {
+        source: WorkspaceCapture::FilesOnly,
+        files,
+    })
+}
+
+async fn capture_git_snapshot(root: &Path, retained_paths: &[String]) -> Option<WorktreeSnapshot> {
     let commands: [&[&str]; 3] = [
         &[
             "diff",
             "--no-ext-diff",
             "--no-textconv",
             "--name-only",
+            // Snapshot paths start at the project, not at the repository.
+            "--relative",
             "-z",
             "HEAD",
             "--",
@@ -58,6 +113,7 @@ pub(in crate::agent) async fn capture_worktree_snapshot_including(
             "--no-textconv",
             "--cached",
             "--name-only",
+            "--relative",
             "-z",
             "--",
         ],
@@ -86,19 +142,23 @@ pub(in crate::agent) async fn capture_worktree_snapshot_including(
         let fingerprint = fingerprint_path(&root.join(&path)).await;
         files.insert(path, fingerprint);
     }
-    Some(WorktreeSnapshot { files })
+    Some(WorktreeSnapshot {
+        source: WorkspaceCapture::Git,
+        files,
+    })
 }
 
 pub(in crate::agent) fn capture_verification_workspace_binding<'a>(
     root: &'a Path,
     command_cwd: &'a Path,
     command: &'a str,
+    capture: WorkspaceCapture,
 ) -> BoxFuture<'a, VerificationBinding> {
     // Workspace capture has several process and filesystem await points. Box
     // that state machine so it does not inflate every caller all the way up to
     // the long-lived agent turn future.
     Box::pin(async move {
-        match capture_verification_workspace_identity(root, command_cwd, command).await {
+        match capture_verification_workspace_identity(root, command_cwd, command, capture).await {
             Ok(identity) => match identity.digest() {
                 Ok(digest) => VerificationBinding::Bound {
                     digest,
@@ -119,13 +179,17 @@ pub(crate) async fn capture_verification_workspace_identity(
     root: &Path,
     command_cwd: &Path,
     command: &str,
+    capture: WorkspaceCapture,
 ) -> Result<VerificationWorkspaceIdentity, std::io::Error> {
     let project_root = tokio::fs::canonicalize(root).await?;
     let command_cwd = tokio::fs::canonicalize(command_cwd).await?;
-    let git_worktree_root = git_stdout(root, &["rev-parse", "--show-toplevel"])
-        .await
-        .ok()
-        .map(|path| PathBuf::from(path.trim()));
+    let git_worktree_root = match capture {
+        WorkspaceCapture::Git => git_stdout(root, &["rev-parse", "--show-toplevel"])
+            .await
+            .ok()
+            .map(|path| PathBuf::from(path.trim())),
+        WorkspaceCapture::FilesOnly => None,
+    };
     let WorkspaceInputs {
         repository_root,
         worktree_root,
@@ -628,41 +692,153 @@ async fn capture_unversioned_inputs(
     root: &Path,
     command: &str,
 ) -> Result<BTreeMap<String, String>, std::io::Error> {
-    let walk_root = root.to_path_buf();
     let command = command.to_string();
-    let paths = tokio::task::spawn_blocking(move || {
-        let mut paths = Vec::new();
-        let mut builder = ignore::WalkBuilder::new(&walk_root);
-        builder.hidden(false).follow_links(false);
-        for entry in builder.build() {
-            let entry = entry.map_err(|error| std::io::Error::other(error.to_string()))?;
-            let Some(file_type) = entry.file_type() else {
-                continue;
-            };
-            if !file_type.is_file() && !file_type.is_symlink() {
-                continue;
-            }
-            let Ok(relative) = entry.path().strip_prefix(&walk_root) else {
-                continue;
-            };
-            if generated_path(relative) {
-                continue;
-            }
-            let path = relative.to_string_lossy().replace('\\', "/");
-            if is_relevant_verification_input(&path, &command) {
-                paths.push(path);
-            }
-        }
-        Ok::<_, std::io::Error>(paths)
+    fingerprint_project_files(
+        root,
+        move |path| is_relevant_verification_input(path, &command),
+        Vec::new(),
+    )
+    .await
+}
+
+/// Fingerprint the project files that `wanted` accepts, and `retained_paths`,
+/// by reading them. Ignored files are left out and no program is started.
+///
+/// # Errors
+///
+/// Fails when the project cannot be listed or has over [`MAX_LISTED_FILES`]
+/// such files.
+async fn fingerprint_project_files(
+    root: &Path,
+    wanted: impl Fn(&str) -> bool + Send + 'static,
+    retained_paths: Vec<String>,
+) -> Result<BTreeMap<String, String>, std::io::Error> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut paths = retained_paths.into_iter().collect::<BTreeSet<_>>();
+        list_project_files(&root, wanted, &mut paths)?;
+        Ok(paths
+            .into_iter()
+            .map(|path| {
+                let fingerprint = fingerprint_listed_file(&root.join(&path));
+                (path, fingerprint)
+            })
+            .collect())
     })
     .await
-    .map_err(std::io::Error::other)??;
+    .map_err(std::io::Error::other)?
+}
 
-    let mut inputs = BTreeMap::new();
-    for path in paths {
-        inputs.insert(path.clone(), fingerprint_path(&root.join(path)).await);
+fn list_project_files(
+    root: &Path,
+    wanted: impl Fn(&str) -> bool,
+    paths: &mut BTreeSet<String>,
+) -> Result<(), std::io::Error> {
+    // A repository says which folders hold build output. Elsewhere only the
+    // usual names can tell.
+    let in_repository = root
+        .ancestors()
+        .any(|directory| directory.join(".git").exists());
+    let walk_root = root.to_path_buf();
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            let Ok(relative) = entry.path().strip_prefix(&walk_root) else {
+                return true;
+            };
+            if in_repository {
+                entry.file_name() != ".git"
+            } else {
+                !generated_path(relative)
+            }
+        });
+    for entry in builder.build() {
+        let entry = entry.map_err(|error| std::io::Error::other(error.to_string()))?;
+        if !entry
+            .file_type()
+            .is_some_and(|kind| kind.is_file() || kind.is_symlink())
+        {
+            continue;
+        }
+        let Ok(relative) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        let path = relative.to_string_lossy().replace('\\', "/");
+        if wanted(&path) {
+            paths.insert(path);
+        }
+        if paths.len() > MAX_LISTED_FILES {
+            return Err(std::io::Error::other("too many project files to compare"));
+        }
     }
-    Ok(inputs)
+    Ok(())
+}
+
+fn fingerprint_listed_file(path: &Path) -> String {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return "missing".to_string();
+        }
+        Err(_) => return "unreadable".to_string(),
+    };
+    if metadata.file_type().is_symlink() {
+        let target = std::fs::read_link(path)
+            .map(|target| target.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "unreadable".to_string());
+        return match std::fs::canonicalize(path)
+            .and_then(|resolved| std::fs::metadata(&resolved).map(|metadata| (resolved, metadata)))
+        {
+            Ok((resolved, metadata)) if metadata.is_file() => {
+                format!(
+                    "link:{target}:{}",
+                    fingerprint_known_file(&resolved, &metadata)
+                )
+            }
+            Ok(_) => format!("link:{target}:non-regular-target"),
+            Err(_) => format!("link:{target}:missing-target"),
+        };
+    }
+    if metadata.is_file() {
+        return fingerprint_known_file(path, &metadata);
+    }
+    "other".to_string()
+}
+
+/// Content hash of a regular file, reused while its change stamp stays the
+/// same: a snapshot before and after every command must not reread them all.
+fn fingerprint_known_file(path: &Path, metadata: &std::fs::Metadata) -> String {
+    type Known = std::collections::HashMap<PathBuf, (String, String)>;
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
+
+    let stamp = format!("{}:{}", metadata.len(), executable_change_stamp(metadata));
+    if metadata.len() > MAX_HASHED_BYTES {
+        return format!("stamp:{stamp}");
+    }
+    let known = KNOWN.get_or_init(Default::default);
+    if let Ok(known) = known.lock()
+        && let Some((seen, fingerprint)) = known.get(path)
+        && *seen == stamp
+    {
+        return fingerprint.clone();
+    }
+    let Ok(content) = std::fs::read(path) else {
+        return "unreadable-file".to_string();
+    };
+    let fingerprint = format!("file:{}:{}", content.len(), blake3::hash(&content));
+    // A second write within one clock tick keeps the stamp. Remember only
+    // files that have been left alone for longer than that.
+    let settled = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(1));
+    if settled && let Ok(mut known) = known.lock() {
+        known.insert(path.to_path_buf(), (stamp, fingerprint.clone()));
+    }
+    fingerprint
 }
 
 fn generated_path(path: &Path) -> bool {
@@ -1021,19 +1197,31 @@ mod tests {
         run_git(root.path(), &["add", "Cargo.toml"]);
         run_git(root.path(), &["commit", "-qm", "initial"]);
 
-        let clean =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let clean = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         std::fs::write(root.path().join("input.rs"), "untracked").expect("untracked input");
-        let untracked =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let untracked = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(clean, untracked);
 
         run_git(root.path(), &["add", "input.rs"]);
-        let indexed =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let indexed = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(untracked, indexed);
 
         std::fs::write(
@@ -1041,9 +1229,13 @@ mod tests {
             "[workspace]\nmembers = []\n",
         )
         .expect("dirty tracked manifest");
-        let dirty =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let dirty = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(indexed, dirty, "equal HEAD must not hide tracked dirt");
     }
 
@@ -1057,14 +1249,22 @@ mod tests {
         run_git(root.path(), &["add", "Cargo.toml"]);
         run_git(root.path(), &["commit", "-qm", "initial"]);
 
-        let clean =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let clean = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         std::fs::write(root.path().join("scratch-notes.md"), "not a test input")
             .expect("unrelated note");
-        let with_note =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let with_note = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
 
         assert_eq!(clean, with_note);
     }
@@ -1081,23 +1281,35 @@ mod tests {
         run_git(root.path(), &["add", "Cargo.toml", "docs/guide.md"]);
         run_git(root.path(), &["commit", "-qm", "initial"]);
 
-        let clean =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let clean = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         std::fs::write(root.path().join("docs/guide.md"), "revised prose\n")
             .expect("dirty tracked documentation");
-        let with_docs =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let with_docs = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_eq!(
             clean, with_docs,
             "documentation prose cannot change a cargo test outcome"
         );
 
         std::fs::write(root.path().join("lib.rs"), "pub fn f() {}\n").expect("source input");
-        let with_source =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let with_source = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(with_docs, with_source, "source inputs stay invalidating");
 
         run_git(root.path(), &["add", "lib.rs"]);
@@ -1105,17 +1317,25 @@ mod tests {
         std::fs::write(root.path().join("Makefile"), "test:\n\tcargo test\n").expect("makefile");
         run_git(root.path(), &["add", "Makefile"]);
         run_git(root.path(), &["commit", "-qm", "makefile"]);
-        let with_makefile =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let with_makefile = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         std::fs::write(
             root.path().join("Makefile"),
             "test:\n\tcargo test --locked\n",
         )
         .expect("dirty build file");
-        let with_dirty_makefile =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let with_dirty_makefile = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(
             with_makefile, with_dirty_makefile,
             "an extensionless build file stays an input"
@@ -1126,15 +1346,23 @@ mod tests {
     async fn verification_identity_supports_unversioned_projects() {
         let root = tempfile::tempdir().expect("temp project");
         std::fs::write(root.path().join("main.py"), "print('first')\n").expect("source");
-        let first =
-            capture_verification_workspace_binding(root.path(), root.path(), "python -m pytest")
-                .await;
+        let first = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "python -m pytest",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert!(matches!(first, VerificationBinding::Bound { .. }));
 
         std::fs::write(root.path().join("main.py"), "print('second')\n").expect("changed source");
-        let second =
-            capture_verification_workspace_binding(root.path(), root.path(), "python -m pytest")
-                .await;
+        let second = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "python -m pytest",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(first, second);
     }
 
@@ -1154,9 +1382,13 @@ mod tests {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
             .expect("executable tool");
 
-        let first =
-            capture_verification_workspace_binding(root.path(), root.path(), "./verify-tool test")
-                .await;
+        let first = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "./verify-tool test",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert!(matches!(first, VerificationBinding::Bound { .. }));
         assert!(
             !marker.exists(),
@@ -1166,9 +1398,13 @@ mod tests {
         std::fs::write(&tool, "#!/bin/sh\nexit 2\n").expect("changed tool");
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
             .expect("executable tool");
-        let second =
-            capture_verification_workspace_binding(root.path(), root.path(), "./verify-tool test")
-                .await;
+        let second = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "./verify-tool test",
+            WorkspaceCapture::Git,
+        )
+        .await;
         assert_ne!(first, second, "toolchain changes must alter the binding");
     }
 
@@ -1208,9 +1444,13 @@ mod tests {
         )
         .expect("dirty manifest");
 
-        let binding =
-            capture_verification_workspace_binding(root.path(), root.path(), "cargo test --locked")
-                .await;
+        let binding = capture_verification_workspace_binding(
+            root.path(),
+            root.path(),
+            "cargo test --locked",
+            WorkspaceCapture::Git,
+        )
+        .await;
 
         assert!(matches!(binding, VerificationBinding::Bound { .. }));
         assert!(
@@ -1232,5 +1472,88 @@ mod tests {
                 .expect("device fingerprint must remain bounded");
 
         assert!(fingerprint.contains("non-regular-target"), "{fingerprint}");
+    }
+
+    async fn snapshot(root: &Path, capture: WorkspaceCapture) -> WorktreeSnapshot {
+        capture_worktree_snapshot(root, capture)
+            .await
+            .expect("workspace snapshot")
+    }
+
+    #[tokio::test]
+    async fn file_snapshots_find_shell_edits_and_skip_ignored_files() {
+        let root = tempfile::tempdir().expect("temp repository");
+        let root = root.path();
+        run_git(root, &["init", "-q"]);
+        for (path, text) in [
+            (".gitignore", "target/\n"),
+            ("edited.py", "one\n"),
+            ("rewritten.py", "same\n"),
+            ("deleted.py", "gone\n"),
+        ] {
+            std::fs::write(root.join(path), text).expect("project file");
+        }
+        std::fs::create_dir_all(root.join("target")).expect("ignored folder");
+        let before = snapshot(root, WorkspaceCapture::FilesOnly).await;
+
+        std::fs::write(root.join("edited.py"), "two\n").expect("edit");
+        // `sed -i` replaces every file it reads, matched or not.
+        std::fs::write(root.join("copy"), "same\n").expect("copy");
+        std::fs::rename(root.join("copy"), root.join("rewritten.py")).expect("replace");
+        std::fs::remove_file(root.join("deleted.py")).expect("delete");
+        std::fs::write(root.join("added.py"), "new\n").expect("add");
+        std::fs::write(root.join("target/out"), "built\n").expect("ignored file");
+        run_git(root, &["add", "."]);
+        let after = snapshot(root, WorkspaceCapture::FilesOnly).await;
+
+        assert_eq!(
+            before.changed_paths(&after),
+            ["added.py", "deleted.py", "edited.py"]
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshots_work_outside_a_repository() {
+        let root = tempfile::tempdir().expect("temp project");
+        let root = root.path();
+        std::fs::create_dir_all(root.join("node_modules/dep")).expect("dependencies");
+        std::fs::write(root.join("main.js"), "1\n").expect("source");
+        let before = snapshot(root, WorkspaceCapture::Git).await;
+        std::fs::write(root.join("main.js"), "2\n").expect("edit");
+        std::fs::write(root.join("node_modules/dep/index.js"), "x\n").expect("install");
+        let after = snapshot(root, WorkspaceCapture::Git).await;
+        assert_eq!(before.changed_paths(&after), ["main.js"]);
+
+        run_git(root, &["init", "-q"]);
+        let versioned = snapshot(root, WorkspaceCapture::Git).await;
+        assert!(
+            after.changed_paths(&versioned).is_empty(),
+            "a new repository is not an edit of every file"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_snapshots_name_files_from_the_project_folder() {
+        let repository = tempfile::tempdir().expect("temp repository");
+        let project = repository.path().join("app");
+        std::fs::create_dir_all(&project).expect("project folder");
+        std::fs::write(project.join("main.py"), "1\n").expect("source");
+        std::fs::write(repository.path().join("other.py"), "1\n").expect("neighbour");
+        run_git(repository.path(), &["init", "-q"]);
+        run_git(
+            repository.path(),
+            &["config", "user.email", "test@example.com"],
+        );
+        run_git(repository.path(), &["config", "user.name", "Test"]);
+        run_git(repository.path(), &["add", "."]);
+        run_git(repository.path(), &["commit", "-qm", "initial"]);
+
+        std::fs::write(project.join("main.py"), "2\n").expect("first edit");
+        let before = snapshot(&project, WorkspaceCapture::Git).await;
+        std::fs::write(project.join("main.py"), "3\n").expect("second edit");
+        std::fs::write(repository.path().join("other.py"), "2\n").expect("outside edit");
+        let after = snapshot(&project, WorkspaceCapture::Git).await;
+
+        assert_eq!(before.changed_paths(&after), ["main.py"]);
     }
 }

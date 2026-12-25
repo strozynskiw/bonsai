@@ -92,14 +92,19 @@ impl Agent {
         command_cwd: &Path,
         command: &str,
     ) -> VerificationBinding {
-        if self.workspace_trust == crate::workspace_trust::WorkspaceTrust::Restricted {
-            // Git-based identity capture may invoke repository clean filters.
-            // Without a safe binding, verification must remain unconfirmed.
-            return VerificationBinding::Blocked {
-                reason: VerificationTerminalReason::EnvironmentBlocked,
-            };
-        }
-        capture_verification_workspace_binding(&self.project_root, command_cwd, command).await
+        capture_verification_workspace_binding(
+            &self.project_root,
+            command_cwd,
+            command,
+            self.workspace_capture(),
+        )
+        .await
+    }
+
+    /// Git can run filters that the repository configured, so it takes part
+    /// only once the project is trusted.
+    pub(super) fn workspace_capture(&self) -> WorkspaceCapture {
+        self.workspace_trust.into()
     }
 
     pub(super) fn verification_is_active(&self) -> bool {
@@ -1170,8 +1175,12 @@ impl Agent {
             .as_ref()
             .map(WorktreeSnapshot::paths)
             .unwrap_or_default();
-        let snapshot =
-            capture_worktree_snapshot_including(&self.project_root, &retained_paths).await;
+        let snapshot = capture_worktree_snapshot_including(
+            &self.project_root,
+            &retained_paths,
+            self.workspace_capture(),
+        )
+        .await;
         let workspace_changed = check
             .binding
             .as_ref()
@@ -1552,7 +1561,12 @@ impl Agent {
         let (delivered_bindings, bindings_fresh, delivery_blocker) =
             self.delivery_bindings(active.record_index).await;
         let final_snapshot = if let Some(last) = active.last_check_snapshot.as_ref() {
-            capture_worktree_snapshot_including(&self.project_root, &last.paths()).await
+            capture_worktree_snapshot_including(
+                &self.project_root,
+                &last.paths(),
+                self.workspace_capture(),
+            )
+            .await
         } else {
             None
         };
@@ -1674,9 +1688,9 @@ impl Agent {
                 .and_then(binding_command_cwd)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| self.project_root.clone());
-            let delivered =
-                capture_verification_workspace_binding(&self.project_root, &command_cwd, &command)
-                    .await;
+            let delivered = self
+                .verification_workspace_binding(&command_cwd, &command)
+                .await;
             bindings_fresh &= bindings_are_fresh(recorded_binding.as_ref(), &delivered);
             if let VerificationBinding::Blocked { reason } = &delivered {
                 delivery_blocker.get_or_insert(*reason);
