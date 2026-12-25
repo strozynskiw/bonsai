@@ -45,7 +45,7 @@ const MAX_READ_CHARS: usize = 30_000;
 const ADAPTIVE_FIRST_READ_MAX_REQUEST_LINES: usize = 100;
 const ADAPTIVE_FIRST_READ_MAX_FILE_LINES: usize = 300;
 const ADAPTIVE_FIRST_READ_MAX_CHARS: usize = 12_000;
-const READ_OUTPUT_CAP_HINT: &str = "Use a narrower offset/limit, grep, or symbol_search for targeted content.";
+const READ_OUTPUT_CAP_HINT: &str = "Use a narrower offset/limit, or grep for targeted content.";
 
 /// Cap on entries shown in a flat directory listing before truncating, so a
 /// `read` on a large directory can't flood the context window.
