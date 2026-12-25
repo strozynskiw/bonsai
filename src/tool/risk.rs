@@ -258,6 +258,14 @@ impl Confinement {
         if analysis.is_opaque() {
             return RiskTier::Destructive;
         }
+        if let Some(tier) = arguments::bare_assignment_tier(analysis, segment) {
+            return tier;
+        }
+        // A string that joins several commands is no command itself, and each
+        // of its parts is judged on its own.
+        if analysis.joins_commands(segment) {
+            return segment_structural_tier(analysis, segment).unwrap_or(RiskTier::ReadOnly);
+        }
         // `python3 - <<PY` keeps its code outside the segment.
         let removes = analysis
             .here_documents()
@@ -970,12 +978,7 @@ fn effective_program_index(words: &[&str]) -> usize {
     // `if test …`, `do rm …`: the keyword only introduces the real command.
     let mut index = words
         .iter()
-        .take_while(|word| {
-            matches!(
-                **word,
-                "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!"
-            )
-        })
+        .take_while(|word| introduces_command(word))
         .count();
     while words
         .get(index)
@@ -987,6 +990,14 @@ fn effective_program_index(words: &[&str]) -> usize {
         }
     }
     index
+}
+
+/// Shell syntax that stands in front of a command.
+fn introduces_command(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!"
+    )
 }
 
 /// An option-arg a wrapper consumes before its command: a flag, an `env`-style

@@ -10,8 +10,8 @@ use super::super::bash::command::{
 };
 use super::{
     RiskTier, dangerous_redirect_target, effective_program_index, executable_basename, has_flag,
-    is_env_assignment_word, is_workspace_path, looks_like_sensitive_path, names_credentials,
-    path_operands, stream_arguments,
+    introduces_command, is_env_assignment_word, is_workspace_path, looks_like_sensitive_path,
+    names_credentials, path_operands, stream_arguments,
 };
 use crate::verification_scheduler::is_secret_environment_name;
 
@@ -28,6 +28,49 @@ pub(in crate::tool) fn arguments_tier(
                 .max()
         })
         .max()
+}
+
+/// The tier of `name=value` without a command. It runs nothing, but a later
+/// command may expand it, so an option or a private path still asks.
+pub(super) fn bare_assignment_tier(analysis: &CommandAnalysis, segment: &str) -> Option<RiskTier> {
+    let mut highest = None;
+    for words in analysis.arguments_of(segment) {
+        let assignments = words
+            .iter()
+            .skip_while(|word| introduces_command(word))
+            .collect::<Vec<_>>();
+        if assignments.is_empty() {
+            return None;
+        }
+        for word in assignments {
+            highest = highest.max(Some(assignment_tier(word)?));
+            // `f=$(echo ~/.ssh/id_rsa)` holds the path without showing it.
+            if word.contains(SUBSTITUTION_PLACEHOLDER) && analysis.mentions(names_credentials) {
+                highest = highest.max(Some(RiskTier::High));
+            }
+        }
+    }
+    highest
+}
+
+fn assignment_tier(word: &str) -> Option<RiskTier> {
+    let (name, value) = word
+        .split_once('=')
+        .filter(|_| is_env_assignment_word(word))?;
+    if !is_safe_env_assignment(word) {
+        return Some(RiskTier::Destructive);
+    }
+    // These change how later commands behave.
+    let changes_shell = matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS");
+    let hides_argument = value
+        .to_lowercase()
+        .split_whitespace()
+        .any(|part| (part.starts_with('-') && part.len() > 1) || looks_like_sensitive_path(part));
+    Some(if changes_shell || hides_argument {
+        RiskTier::High
+    } else {
+        RiskTier::ReadOnly
+    })
 }
 
 /// The tier of the files that options and scripts write, on its own.
@@ -996,6 +1039,108 @@ mod tests {
                 "cat .editorconfig",
             ],
         );
+    }
+
+    #[test]
+    fn quoted_operators_are_ordinary_arguments() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "cut -d '|' -f1 in",
+                "cut -d \"|\" -f2 in | sort",
+                "sort -t '|' -k2 in",
+                "tr ';' '\\n' < in",
+                "tr \\; x < in",
+                "grep '&&' src/main.rs",
+                "git log --format='%h | %s'",
+            ],
+        );
+        assert_eq!(tier("sort -t '|' -o out in"), RiskTier::Medium);
+        assert_eq!(tier("find . -exec grep -l x {} \\; -print"), RiskTier::High);
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "echo '|' | sh",
+                "echo ';' ; rm -rf x",
+                "cut -d '|' in|sh",
+                "grep '&&' in && rm -rf x",
+                "echo ''\\'';rm -rf x",
+            ],
+        );
+    }
+
+    #[test]
+    fn arithmetic_runs_nothing_but_its_substitutions() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "echo $((1+2))",
+                "echo \"$(( (n + 5) * ${m} ))\"",
+                "echo $(($(wc -l < in) / 2))",
+                "sed -n \"$((n-5)),$((n+5))p\" in",
+                "head -n $((n*2)) in",
+            ],
+        );
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "echo $(($(rm -rf x)))",
+                "echo $((a[$(rm -rf x)]))",
+                "echo $((rm -rf x))",
+                "echo $((rm -rf x); id)",
+                "echo $((1+2)); rm -rf x",
+                "$((1+2))",
+            ],
+        );
+    }
+
+    #[test]
+    fn assignments_run_nothing_but_keep_their_risk() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "x=5",
+                "x=5; echo $x",
+                "a=1 b='two words'",
+                "i=$((i+1)); echo $i",
+                "n=$(wc -l < in); echo $n",
+                "n=\"$(git status)\"",
+                "for i in 1 2; do n=$((n+i)); done",
+            ],
+        );
+        assert_eq!(tier("n=$(cargo test)"), RiskTier::Low);
+        assert_all(
+            RiskTier::High,
+            &[
+                "o=--output=src/main.rs; git diff $o",
+                "o='x -o'; sort $o",
+                "f=.env; cat $f",
+                "f=~/.ssh/config; cat $f",
+                "HOME=x; git status",
+                "f=$(echo ~/.ssh/id_rsa); cat $f",
+                "f=$(ls .env); cat $f",
+            ],
+        );
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "n=$(rm -rf x)",
+                "PATH=./x; ls",
+                "PATH=$(pwd) ls",
+                "GIT_PAGER=$(cat x) git log",
+                "c='rm x'; $c",
+                "x=5 rm -rf y",
+                "x=5; rm -rf y",
+            ],
+        );
+    }
+
+    #[test]
+    fn substitutions_nested_too_deeply_always_ask() {
+        let nested = (0..12).fold("rm -rf x".to_string(), |inner, _| {
+            format!("echo $({inner})")
+        });
+        assert_eq!(tier(&nested), RiskTier::Destructive);
     }
 
     #[test]

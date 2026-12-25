@@ -156,6 +156,20 @@ impl CommandAnalysis {
             .map(Vec::as_slice)
     }
 
+    /// Whether any argument of any command matches.
+    pub(crate) fn mentions(&self, matches: impl Fn(&str) -> bool) -> bool {
+        self.simple_commands
+            .iter()
+            .flatten()
+            .any(|word| matches(word))
+    }
+
+    /// Whether a permission string covers commands that are listed on their
+    /// own as well.
+    pub(crate) fn joins_commands(&self, permission_command: &str) -> bool {
+        !self.simple_commands.is_empty() && self.arguments_of(permission_command).next().is_none()
+    }
+
     /// The program token (first word after any env-assignment prefix), or `None`
     /// when the command couldn't be tokenized.
     pub(crate) fn program(&self) -> Option<&str> {
@@ -457,6 +471,9 @@ fn collect_permission_commands(
                 opaque,
             );
         }
+    } else {
+        // Nobody looks at what is nested deeper.
+        *opaque |= !bodies.is_empty();
     }
 }
 
@@ -494,12 +511,20 @@ pub(super) fn split_command_segments(command: &str) -> Vec<String> {
 
 /// [`split_command_segments`] with the arguments of each segment kept apart.
 fn split_simple_commands(command: &str) -> Vec<Vec<String>> {
-    let Some(tokens) = tokenize_shell(&Script::read(command).text) else {
+    let Some(tokens) = tokenize_words(&Script::read(command).text) else {
         return Vec::new();
     };
     let mut segments = Vec::new();
     let mut current: Vec<String> = Vec::new();
-    for token in tokens {
+    for Word {
+        text: token,
+        quoted,
+    } in tokens
+    {
+        if quoted {
+            current.push(token);
+            continue;
+        }
         // `2>&1` tokenizes as `2`, `>`, `&`, `1`. The ampersand is a file
         // descriptor duplication in that position, not a background-command
         // separator; retaining it avoids classifying the trailing descriptor as
@@ -578,6 +603,12 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         }
 
         if !in_single {
+            if let Some((end, nested)) = arithmetic_expansion(&chars, i) {
+                bodies.extend(nested);
+                outer.push('0');
+                i = end;
+                continue;
+            }
             let opens_paren_subst = matches!(c, '$' | '<' | '>') && chars.get(i + 1) == Some(&'(');
             if opens_paren_subst {
                 let body_start = i + 2;
@@ -597,7 +628,7 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
                     j += 1;
                 }
                 bodies.push(chars[body_start..j.min(chars.len())].iter().collect());
-                outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+                push_placeholder(&mut outer);
                 i = j + 1;
                 continue;
             }
@@ -606,7 +637,7 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
             {
                 let close = i + 1 + rel;
                 bodies.push(chars[i + 1..close].iter().collect());
-                outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+                push_placeholder(&mut outer);
                 i = close + 1;
                 continue;
             }
@@ -619,9 +650,86 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
     (outer, bodies)
 }
 
+/// Set the placeholder apart, so that `rm$(…)` does not pass for a program
+/// name. In `name=$(…)` it is the value.
+fn push_placeholder(outer: &mut String) {
+    let word = outer
+        .rsplit(|ch: char| ch.is_whitespace() || is_control_char(ch))
+        .next()
+        .unwrap_or_default();
+    if is_env_assignment(word) {
+        outer.push_str(SUBSTITUTION_PLACEHOLDER);
+    } else {
+        outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+    }
+}
+
+/// Read `$((…))` at `start`, returning the position after it and the commands
+/// substituted inside. Anything but plain arithmetic is left to be judged as a
+/// command, since `$((cmd); cmd)` is one.
+fn arithmetic_expansion(chars: &[char], start: usize) -> Option<(usize, Vec<String>)> {
+    if chars.get(start..start + 3)? != ['$', '(', '('] {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut end = start + 1;
+    loop {
+        match chars.get(end)? {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        end += 1;
+        match depth {
+            0 => break,
+            // The inner bracket has to close right before the outer one.
+            1 if chars.get(end) != Some(&')') && end > start + 2 => return None,
+            _ => {}
+        }
+    }
+    let expression: String = chars[start + 3..end - 2].iter().collect();
+    let (expression, nested) = extract_substitutions(&expression);
+    let is_operand = |ch: char| ch.is_ascii_alphanumeric() || "_$#{}".contains(ch);
+    let mut previous = None;
+    for word in expression.split_whitespace() {
+        if !word
+            .chars()
+            .all(|ch| is_operand(ch) || "+-*/%()<>=!&|^~?:,".contains(ch))
+        {
+            return None;
+        }
+        // Two operands in a row are a command and its argument.
+        if previous.is_some_and(is_operand) && word.starts_with(is_operand) {
+            return None;
+        }
+        previous = word.chars().last();
+    }
+    Some((end, nested))
+}
+
 pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
+    Some(
+        tokenize_words(command)?
+            .into_iter()
+            .map(|word| word.text)
+            .collect(),
+    )
+}
+
+/// A shell word. A quoted `|` is an argument, not an operator.
+#[derive(Debug, Default)]
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
+fn tokenize_words(command: &str) -> Option<Vec<Word>> {
+    let operator = |text: String| Word {
+        text,
+        quoted: false,
+    };
     let mut tokens = Vec::new();
-    let mut current = String::new();
+    let mut current = Word::default();
     let mut word_started = false;
     let mut chars = command.chars().peekable();
     let mut in_single_quote = false;
@@ -631,15 +739,18 @@ pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
         match ch {
             '\'' if !in_double_quote => {
                 word_started = true;
+                current.quoted = true;
                 in_single_quote = !in_single_quote;
             }
             '"' if !in_single_quote => {
                 word_started = true;
+                current.quoted = true;
                 in_double_quote = !in_double_quote;
             }
             '\\' if !in_single_quote => {
                 word_started = true;
-                current.push(chars.next()?);
+                current.quoted = true;
+                current.text.push(chars.next()?);
             }
             ch if ch.is_whitespace() && !in_single_quote && !in_double_quote => {
                 if word_started {
@@ -654,19 +765,19 @@ pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
                 }
                 if ch == '>' && chars.peek().is_some_and(|next| *next == '|') {
                     let next = chars.next().unwrap_or('|');
-                    tokens.push(format!("{ch}{next}"));
+                    tokens.push(operator(format!("{ch}{next}")));
                 } else if matches!(ch, '&' | '|' | '>')
                     && chars.peek().is_some_and(|next| *next == ch)
                 {
                     let next = chars.next().unwrap_or(ch);
-                    tokens.push(format!("{ch}{next}"));
+                    tokens.push(operator(format!("{ch}{next}")));
                 } else {
-                    tokens.push(ch.to_string());
+                    tokens.push(operator(ch.to_string()));
                 }
             }
             _ => {
                 word_started = true;
-                current.push(ch);
+                current.text.push(ch);
             }
         }
     }
