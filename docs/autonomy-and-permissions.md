@@ -85,8 +85,8 @@ How classification works:
   itself are left to the [sandbox](sandbox.md).
 - **Names that publish ask.** `make`, Gradle and Maven tasks and package scripts
   called `deploy`, `publish`, `release`, `push`, `upload` and the like are high,
-  also as part of a name (`deploy:prod`). `build:release` and `test-deploy` are
-  not. Nothing can tell what other names do.
+  also as part of a name (`deploy:prod`). `build:release`, `test-deploy` and
+  `make -n deploy` are not. Nothing can tell what other names do.
 - **Arguments count, not only the program.** An option, variable, setting or
   script that starts another program is destructive: `sort --compress-program`,
   `git grep -O`, `git -c core.pager=…`, `GIT_EXTERNAL_DIFF=…`,
@@ -348,6 +348,9 @@ else allow. Remembering an allow for one segment does not approve a neighboring
 segment or its redirects. Routine segments can still run alongside an explicitly
 approved higher-risk command when each independently clears its gate.
 
+What people are asked about, how long they take and the limits for 1.0 are in
+the [qualification baseline](../eval/evidence/permission-qualification.md).
+
 Two floors bound even an explicit allow:
 
 - A **remembered user allow** (session/project/global) auto-approves across
@@ -355,9 +358,9 @@ Two floors bound even an explicit allow:
   action outside yolo. Built-in default allows do *not* bypass the ceiling.
 - The **structural floor**: an allowlisted program can't carry a dangerous
   redirect, a path that leads out of the project or a pipe-into-shell past the
-  ceiling; structure is re-checked on
-  the allow path. An approval for the exact command and working directory can
-  remember that specific non-destructive action; the destructive floor remains.
+  ceiling; structure is re-checked on the allow path. An approval for the exact
+  command and working directory can remember that specific non-destructive
+  action; the destructive floor remains.
 
 ### Managing rules
 

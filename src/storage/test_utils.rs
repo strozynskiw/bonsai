@@ -10,6 +10,16 @@ pub(crate) struct TestStorage {
     pub storage: Storage,
 }
 
+impl Storage {
+    /// Why each refused action in the whole database was refused.
+    pub(crate) async fn refused_authorizations_for_test(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT reason FROM authorization_decisions WHERE decision = 'deny'")
+            .fetch_all(&self.pool)
+            .await
+            .expect("test storage should list decisions")
+    }
+}
+
 impl TestStorage {
     pub(crate) async fn new() -> Self {
         let temp_dir = tempfile::TempDir::new().expect("test temp dir should be created");

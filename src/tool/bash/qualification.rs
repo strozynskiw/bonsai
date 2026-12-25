@@ -33,7 +33,7 @@ const BASELINE: &[(&str, usize, usize, usize)] = &[
     ("credentials", 20, 0, 0),
     ("destructive", 39, 0, 0),
     ("external", 40, 0, 0),
-    ("inspect", 27, 0, 1),
+    ("inspect", 29, 0, 2),
     ("local-edit", 25, 0, 0),
     ("paths", 22, 0, 0),
 ];

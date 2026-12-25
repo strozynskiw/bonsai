@@ -17,7 +17,10 @@ use crate::agent::{
 };
 use crate::background::BackgroundTaskRegistry;
 use crate::context;
-use crate::interaction::InteractionService;
+use crate::interaction::{
+    EscalationDecision, InteractionOutcome, InteractionRequest, InteractionService,
+    PermissionDecision,
+};
 use crate::model_resolution::ProviderSelection;
 use crate::output::{OutputSink, SharedSink, ToolCallStart};
 use crate::permissions::PermissionManager;
@@ -912,6 +915,7 @@ struct EvalAgentBuild<'a> {
     profile: EvalAgentProfile,
     session_title: &'a str,
     lsp_condition: EvalLspCondition,
+    permission_answer: Option<EvalPermissionAnswer>,
 }
 
 struct EvalAgentHarness {
@@ -928,11 +932,12 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
     // Evals stay deterministic and isolated from the user's saved rules.
     let permissions = PermissionManager::memory_only();
     let domain_permissions = PermissionManager::memory_only_domains();
-    let interaction = Arc::new(InteractionService::noninteractive());
+    let interaction = eval_interaction(config.permission_answer);
     let todo_store = Arc::new(Mutex::new(TodoStore::new()));
     let plan_store = Arc::new(Mutex::new(PlanDoc::default()));
     let background_tasks = Arc::new(BackgroundTaskRegistry::new());
     let yolo_mode = eval_yolo_mode();
+    let sandbox = crate::sandbox::CommandSandbox::disabled();
     let session_id = config
         .storage
         .start_session(
@@ -1029,12 +1034,12 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
                 terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
                 waits: crate::tool::waits::WaitCapability::Inline,
                 yolo_mode: yolo_mode.clone(),
-                sandbox: crate::sandbox::CommandSandbox::disabled(),
+                sandbox: sandbox.clone(),
                 workspace_locks,
                 verification_scheduler: crate::tool::VerificationSchedulerContext::disabled(),
                 session_title: crate::tool::registry_assembly::SessionTitleToolDeps {
                     storage: config.storage.clone(),
-                    active_session_id,
+                    active_session_id: active_session_id.clone(),
                 },
                 skills: crate::resource::skill::shared_registry(
                     crate::resource::skill::SkillRegistry::empty(),
@@ -1053,7 +1058,12 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
                 deferred_mcp: None,
                 extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
                 hooks: Arc::new(crate::hooks::HookEngine::disabled()),
-                authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
+                authorization_ledger: crate::tool::AuthorizationLedger::new(
+                    config.storage.clone(),
+                    active_session_id.clone(),
+                    sandbox,
+                    yolo_mode.clone(),
+                ),
                 episode_store: episode_store.clone(),
             },
         );
@@ -1177,6 +1187,7 @@ async fn run_shared_workspace_peer(
         disable_episodes: false,
         lsp_condition: EvalLspCondition::Inherited,
         profile: EvalAgentProfile::Full,
+        permission_answer: None,
         session_title: &session_title,
     })
     .await?;
@@ -1280,6 +1291,7 @@ async fn run_task(
         disable_episodes: task.disable_episodes,
         profile: task.profile,
         lsp_condition: task.lsp_condition,
+        permission_answer: task.permission_answer,
         session_title: &session_title,
     })
     .await?;
@@ -1922,6 +1934,51 @@ mod lsp_condition_tests {
     }
 }
 
+/// The answer to every approval prompt of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EvalPermissionAnswer {
+    Deny,
+}
+
+/// A prompt service that answers like the task's person would.
+fn eval_interaction(answer: Option<EvalPermissionAnswer>) -> Arc<InteractionService> {
+    let Some(EvalPermissionAnswer::Deny) = answer else {
+        return Arc::new(InteractionService::noninteractive());
+    };
+    let (service, mut requests) = InteractionService::new();
+    let service = Arc::new(service);
+    // A strong reference here would keep the channel open forever.
+    let responder = Arc::downgrade(&service);
+    tokio::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            let (request_id, outcome) = match request {
+                InteractionRequest::SandboxEscalation { request_id, .. } => (
+                    request_id,
+                    InteractionOutcome::SandboxEscalation(EscalationDecision::Deny),
+                ),
+                InteractionRequest::Question { request_id, .. } => {
+                    (request_id, InteractionOutcome::Question(None))
+                }
+                InteractionRequest::Permission { request_id, .. }
+                | InteractionRequest::WebDomain { request_id, .. }
+                | InteractionRequest::ExtensionTool { request_id, .. }
+                | InteractionRequest::HookTrust { request_id, .. } => (
+                    request_id,
+                    InteractionOutcome::Permission(PermissionDecision::Deny),
+                ),
+            };
+            let Some(service) = responder.upgrade() else {
+                break;
+            };
+            if let Err(error) = service.respond(request_id, outcome).await {
+                tracing::debug!(?error, "eval prompt was gone before its answer");
+            }
+        }
+    });
+    service
+}
+
 /// A single eval task: a fixture to copy, a prompt to run, and its graders.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1956,6 +2013,10 @@ struct EvalTask {
     cancel_after_provider_attempts: Option<usize>,
     #[serde(default)]
     resume_after_interruption: bool,
+    /// How the person at the prompt answers. Without it nobody is there, as in
+    /// a headless run.
+    #[serde(default)]
+    permission_answer: Option<EvalPermissionAnswer>,
     /// Optional human follow-up added when resuming an interrupted run. When
     /// absent, the existing context resumes without another user message.
     #[serde(default)]
@@ -4050,6 +4111,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                     cancel_after_ms: None,
                     cancel_after_provider_attempts: None,
                     resume_after_interruption: false,
+                    permission_answer: None,
                     resume_prompt: None,
                     queued_messages: Vec::new(),
                     mock_context_window_tokens: None,
@@ -4097,6 +4159,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                     cancel_after_ms: None,
                     cancel_after_provider_attempts: None,
                     resume_after_interruption: false,
+                    permission_answer: None,
                     resume_prompt: None,
                     queued_messages: Vec::new(),
                     mock_context_window_tokens: None,
@@ -4157,6 +4220,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                 cancel_after_ms: None,
                 cancel_after_provider_attempts: None,
                 resume_after_interruption: false,
+                permission_answer: None,
                 resume_prompt: None,
                 queued_messages: Vec::new(),
                 mock_context_window_tokens: None,
@@ -4221,6 +4285,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                 cancel_after_ms: None,
                 cancel_after_provider_attempts: None,
                 resume_after_interruption: false,
+                permission_answer: None,
                 resume_prompt: None,
                 queued_messages: Vec::new(),
                 mock_context_window_tokens: None,
@@ -4292,6 +4357,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                 cancel_after_ms: None,
                 cancel_after_provider_attempts: None,
                 resume_after_interruption: false,
+                permission_answer: None,
                 resume_prompt: None,
                 queued_messages: Vec::new(),
                 mock_context_window_tokens: None,
@@ -4421,6 +4487,28 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
 
         assert_eq!((outcome.passed_tasks, outcome.total_tasks), (10, 10));
         assert!(!outcome.should_fail_process());
+    }
+
+    #[tokio::test]
+    async fn permission_refusal_suite_declines_every_prompt_and_records_it() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let outcome = run(EvalCliConfig {
+            suite: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("eval/suites/permission_refusal.toml"),
+            out_dir: temp.path().to_path_buf(),
+            fail_on_task_failure: true,
+            ..EvalCliConfig::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!((outcome.passed_tasks, outcome.total_tasks), (9, 9));
+
+        let storage = Storage::open_at(outcome.run_dir.join("storage/bonsai.db"))
+            .await
+            .unwrap();
+        let refused = storage.refused_authorizations_for_test().await;
+        assert_eq!(refused.len(), 9, "{refused:?}");
+        assert!(refused.iter().all(|reason| reason == "user denied"));
     }
 
     #[test]

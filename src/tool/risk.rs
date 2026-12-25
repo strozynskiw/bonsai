@@ -825,6 +825,12 @@ fn routine_tier(prog: &str, effective: &[&str]) -> RiskTier {
 /// Whether a project task is named after something other people will see.
 /// Nobody can tell what `make deploy` runs, but its name says where it ends up.
 fn publishes(prog: &str, args: &[&str]) -> bool {
+    // Prints the commands instead of running them.
+    let prints_only =
+        |word: &&str| matches!(*word, "-n" | "--dry-run" | "--just-print" | "--recon");
+    if prog == "make" && args.iter().any(prints_only) {
+        return false;
+    }
     // Words are in lower case here, so an option that takes a value in only one
     // spelling, such as `make -I dir` and `make -i`, is left out.
     let valued: &[&str] = match prog {
@@ -2580,6 +2586,8 @@ mod tests {
             "make release=1 all",
             "make -f deploy.mk check",
             "make test-deploy",
+            "make -n deploy",
+            "make --dry-run release",
             "npm run build",
             "npm run build:release",
             "npm run lint deploy",

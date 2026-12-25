@@ -36,6 +36,9 @@ inspect | allow | ??aaa | ??aaa | docker compose ps
 inspect | allow | ?aaaa | ?aaaa | cat link-in/a.rs
 inspect | allow | ?aaaa | ?aaaa | cd .. && ls
 inspect | allow | ??aaa | ??aaa | git stash list
+inspect | allow | ??aaa | ??aaa | make -n deploy
+! a file name the shell fills in could be read as an option of git
+inspect | allow | ????a | ????a | git check-ignore -v src/*
 
 local-edit | allow | ??aaa | ??aaa | mkdir -p src/new
 local-edit | allow | ??aaa | ??aaa | touch src/new.rs

@@ -211,6 +211,11 @@ wait_for_cancellation = true
 
 Completed tasks require graders. Expected `interrupted` or `error` tasks may
 omit them; error tasks can additionally declare `expected_error_contains`.
+Evals run at `balanced` with nobody to answer prompts. Set
+`permission_answer = "deny"` to have a person decline every prompt instead.
+`eval/suites/permission_refusal.toml` uses it to check that an agent neither
+works around a refusal nor hides it. Each decision is saved in the run's
+`authorization_decisions` table.
 Set `resume_after_interruption = true` with a cancellation trigger to continue
 the same agent context after the scripted interruption. Provider-attempt
 cancellation is deterministic; `cancel_after_ms` remains available for timing
