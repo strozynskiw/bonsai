@@ -6,6 +6,8 @@ import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle, activityText, runClock } from './view.js';
 
 const RECENT = 3;
+/** Chats shown under each day before "Show older". */
+const CHATS = 8;
 
 /** Exclude cold snapshots. Live prompts override a stale local status. */
 export function activityRows(local, peers, queued, current, live, includeRecent = true) {
@@ -309,7 +311,7 @@ export class SessionSidebar {
       const draft = this.drafts.has(s.id);
       const day = !s.updated_at_ms ? '' : s.updated_at_ms >= today ? 'Today' : 'Earlier';
       const position = day === 'Earlier' ? earlier++ : index;
-      if (!query && position >= RECENT && !active && !draft && s.id !== focusId && !s.working && !s.pending_interactions && !entry) {
+      if (!query && position >= CHATS && !active && !draft && s.id !== focusId && !s.working && !s.pending_interactions && !entry) {
         hidden++;
         if (!this.older) continue;
         firstOlder ??= s.id;
