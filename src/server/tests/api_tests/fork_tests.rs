@@ -77,6 +77,7 @@ async fn fork_preserves_only_the_prefix_and_resumes_in_a_separate_worktree() {
         .unwrap();
     assert_eq!(result["state"], "forked");
     assert_eq!(result["parent_id"], parent.as_i64());
+    assert_eq!(result["prompt"], "excluded");
     let child = SessionId::from_raw(result["session_id"].as_i64().unwrap());
     assert_ne!(child, parent);
     let list: Value = h
@@ -141,6 +142,7 @@ async fn fork_preserves_only_the_prefix_and_resumes_in_a_separate_worktree() {
         .json()
         .await
         .unwrap();
+    assert!(empty["prompt"].is_null(), "its image would be missing");
     assert_eq!(
         h.get(&format!("/sessions/{}/images/{image}", empty["session_id"]))
             .send()
@@ -197,6 +199,11 @@ async fn fork_preserves_only_the_prefix_and_resumes_in_a_separate_worktree() {
             && prompt.contains("data:image/png;base64,")
     );
     assert!(!prompt.contains("excluded"));
+    assert_eq!(
+        db.fork_prompt(child).await.unwrap(),
+        None,
+        "the fork went its own way"
+    );
     let after = db.load_session_snapshot(parent).await.unwrap().unwrap();
     assert_eq!(
         after.context_message_ids,

@@ -187,6 +187,13 @@ pub struct Composer {
 impl Composer {
     /// Replace the whole buffer with plain text, dropping any chips. Sentinels
     /// in plain text cannot resurrect a dangling chip mapping.
+    /// Put `text` in an empty composer. Anything already typed stays.
+    pub(crate) fn offer_text(&mut self, text: Option<String>) {
+        if let Some(text) = text.filter(|_| self.text.is_empty()) {
+            self.set_text(text);
+        }
+    }
+
     pub fn set_text(&mut self, text: String) {
         let text = if text.contains(CHIP_SENTINEL) {
             text.replace(CHIP_SENTINEL, "")

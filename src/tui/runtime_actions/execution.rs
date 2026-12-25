@@ -85,6 +85,7 @@ pub(super) async fn apply_rewind_picker(
         app.selection.transcript_focus = None;
         app.reduce(AppAction::Modal(ModalAction::CloseModal));
         app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+        app.composer.offer_text(rewound.prompt);
         state.signatures.reset();
         anyhow::Ok(())
     }

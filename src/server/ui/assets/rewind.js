@@ -102,7 +102,7 @@ export class CheckpointRecovery {
     } else if (row.phase !== 'uncertain') return;
     const request = row.request;
     row.phase = 'working'; row.error = ''; this.changed();
-    let child;
+    let child, prompt;
     const fork = request.mode === 'fork';
     try {
       const result = fork ? await this.api().fork(id, request) : await this.api().rewind(id, request);
@@ -112,6 +112,7 @@ export class CheckpointRecovery {
         child = result.session_id;
       } else if (result?.state !== 'rewound' || result.session_id !== id
         || result.checkpoint_id !== request.checkpoint_id || result.mode !== request.mode) throw new Error('invalid_result');
+      if (typeof result.prompt === 'string') prompt = result.prompt;
     } catch (error) {
       if (fork && ['interrupted_acceptance', 'request_conflict'].includes(error.code)) {
         row.phase = 'refused'; row.error = 'fork_unconfirmed'; row.request = null;
@@ -133,8 +134,7 @@ export class CheckpointRecovery {
     }
     row.request = null; row.phase = 'done'; row.listing = null;
     this.changed();
-    if (fork) this.restored(id, request.mode, child);
-    else this.restored(id, request.mode);
+    this.restored(id, request.mode, child, prompt);
   }
 }
 
@@ -143,10 +143,10 @@ export class RewindDialog {
   constructor(dialog, actions) {
     this.dialog = dialog; this.id = null; this.listing = null;
     this.flow = new CheckpointRecovery({ ...actions, changed: () => { this.render(); actions.changed(); },
-      restored: (id, mode, child) => {
+      restored: (id, mode, child, prompt) => {
         const active = this.id === id && dialog.open;
         if (active) dialog.close();
-        actions.restored(id, mode, active, child);
+        actions.restored(id, mode, active, child, prompt);
       },
     });
     const head = node('header', 'rewind-head');

@@ -12,7 +12,7 @@ function fixture() {
   let serial = 0;
   const api = { checkpoints: async id => { reads.push(id); return listing(id); },
     rewind: async (id, request) => { writes.push([id, request]); return receipt(id, request); } };
-  const flow = new CheckpointRecovery({ api: () => api, loadSession: async id => { loads.push(id); }, restored: (...args) => restored.push(args), newId: () => `restore-${++serial}` });
+  const flow = new CheckpointRecovery({ api: () => api, loadSession: async id => { loads.push(id); }, restored: (...args) => restored.push(args.filter(value => value !== undefined)), newId: () => `restore-${++serial}` });
   return { flow, api, reads, writes, loads, restored };
 }
 
@@ -155,7 +155,7 @@ assert.equal(g.flow.state(4).phase, 'load_error', 'a foreign listing cannot be s
   f.api.fork = async (id, request) => {
     calls.push(request);
     if (calls.length === 1) throw new Error('lost reply');
-    return { state: 'forked', session_id: 7, parent_id: calls.length === 2 ? 99 : id, checkpoint_id: 8 };
+    return { state: 'forked', session_id: 7, parent_id: calls.length === 2 ? 99 : id, checkpoint_id: 8, prompt: 'Try it differently' };
   };
   await f.flow.submit(4);
   assert.equal(f.flow.state(4).phase, 'uncertain');
@@ -163,7 +163,7 @@ assert.equal(g.flow.state(4).phase, 'load_error', 'a foreign listing cannot be s
   assert.equal(f.flow.state(4).phase, 'uncertain', 'a foreign receipt cannot open another session');
   await f.flow.submit(4);
   assert.equal(calls[0], calls[2]);
-  assert.deepEqual(f.restored, [[4, 'fork', 7]]);
+  assert.deepEqual(f.restored, [[4, 'fork', 7, 'Try it differently']]);
   assert.equal(f.writes.length, 0, 'fork never calls rewind');
 }
 

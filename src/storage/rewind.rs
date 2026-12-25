@@ -362,6 +362,37 @@ impl Storage {
         Ok(child)
     }
 
+    /// The message a fork was made before, until the fork has its own turn.
+    ///
+    /// Checkpoint ids are never reused, so a parent rewound past this point no
+    /// longer has the row and there is nothing to offer.
+    ///
+    /// # Errors
+    /// Fails if storage or a persisted row is invalid.
+    pub(crate) async fn fork_prompt(&self, fork: SessionId) -> Result<Option<String>> {
+        let origin: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT forks.parent_id, checkpoints.transcript_position
+             FROM session_forks AS forks
+             JOIN turn_checkpoints AS checkpoints
+                ON checkpoints.id = forks.checkpoint_id
+                AND checkpoints.session_id = forks.parent_id
+             WHERE forks.session_id = ?1
+                AND NOT EXISTS (SELECT 1 FROM turn_checkpoints WHERE session_id = ?1)",
+        )
+        .bind(fork.as_i64())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((parent, position)) = origin else {
+            return Ok(None);
+        };
+        Ok(self
+            .load_transcript_items(SessionId::from_raw(parent))
+            .await?
+            .get(usize::try_from(position)?)
+            .and_then(TranscriptItem::resendable_prompt)
+            .map(str::to_string))
+    }
+
     pub(crate) async fn save_rewound_session(
         &self,
         session: SessionId,

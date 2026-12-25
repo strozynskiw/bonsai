@@ -19,7 +19,7 @@ pub(super) async fn fork(context: SessionRequest, req: Request) -> Result<Respon
     let content = serde_json::to_string(&(input.checkpoint_id, &input.revision))
         .map_err(|_| Failure::internal())?;
     if let Some(result) = prior(api, "fork", session, &input.request_id, &content).await? {
-        return Ok(response(result));
+        return Ok(response(with_fork_prompt(api, result).await));
     }
     reject_queued(api, sid).await?;
     admit(api, id, "fork", session, &input.request_id, &content).await?;
@@ -28,7 +28,19 @@ pub(super) async fn fork(context: SessionRequest, req: Request) -> Result<Respon
         .fork(sid, &input, &api.0.root)
         .await
         .map_err(checkpoint_failure)?;
-    Ok(response(result))
+    Ok(response(with_fork_prompt(api, result).await))
+}
+
+/// Add the message the fork was made before, which receipts do not store.
+#[cfg(unix)]
+async fn with_fork_prompt(api: &Api, mut receipt: Value) -> Value {
+    if let Some(fork) = receipt["session_id"].as_i64() {
+        match api.0.storage.fork_prompt(SessionId::from_raw(fork)).await {
+            Ok(prompt) => receipt["prompt"] = json!(prompt),
+            Err(error) => tracing::warn!(%error, "failed to read the forked message"),
+        }
+    }
+    receipt
 }
 
 #[cfg(unix)]
@@ -51,12 +63,14 @@ pub(super) async fn rewind(context: SessionRequest, req: Request) -> Result<Resp
     reject_queued(api, sid).await?;
     admit(api, id, "rewind", session, &input.request_id, &content).await?;
     authorize(api, id, "control", Some(session)).await?;
-    loaded(api, sid)?
+    let prompt = loaded(api, sid)?
         .rewind(sid, &input)
         .await
         .map_err(checkpoint_failure)?;
-    let result = json!({"session_id": session, "checkpoint_id": input.checkpoint_id, "mode": input.mode, "state":"rewound"});
+    let mut result = json!({"session_id": session, "checkpoint_id": input.checkpoint_id, "mode": input.mode, "state":"rewound"});
     finish(api, "rewind", session, &input.request_id, &result).await?;
+    // Removed text belongs in this answer only, not in the saved receipt.
+    result["prompt"] = json!(prompt);
     Ok(response(result))
 }
 

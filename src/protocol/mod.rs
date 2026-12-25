@@ -414,3 +414,14 @@ pub enum TranscriptItem {
         text: String,
     },
 }
+
+impl TranscriptItem {
+    /// The text of a message the user can send again as it stands. A message
+    /// with images is left out, because its text refers to them.
+    pub(crate) fn resendable_prompt(&self) -> Option<&str> {
+        match self {
+            Self::UserMessage { text } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        }
+    }
+}

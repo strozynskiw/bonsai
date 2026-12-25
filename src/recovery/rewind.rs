@@ -53,6 +53,8 @@ pub(crate) struct RewoundSession {
     pub(crate) conversation: Option<ContextMessageSnapshot>,
     pub(crate) episodes: crate::storage::CheckpointEpisodes,
     pub(crate) message: String,
+    /// The message that was taken out of the conversation, ready to edit.
+    pub(crate) prompt: Option<String>,
 }
 
 /// Read-only preview. Applying the rewind still repeats all guards under the
@@ -180,6 +182,10 @@ pub(crate) async fn rewind_session(
         None
     };
     let message = rewind_summary(restored_paths, conversation.is_some());
+    let prompt = transcript
+        .get(limit)
+        .and_then(TranscriptItem::resendable_prompt)
+        .map(str::to_string);
     let mut transcript = transcript[..limit].to_vec();
     transcript.push(TranscriptItem::CommandOutput {
         kind: CommandOutputKind::Status,
@@ -205,6 +211,7 @@ pub(crate) async fn rewind_session(
         conversation,
         episodes,
         message,
+        prompt,
     })
 }
 fn file_noun(count: usize) -> &'static str {
@@ -921,6 +928,10 @@ mod tests {
             };
             assert_eq!(std::fs::read(root.join("work.txt")).unwrap(), expected);
             assert_eq!(result.conversation.is_some(), mode != RewindMode::Code);
+            assert_eq!(
+                result.prompt.as_deref(),
+                (mode != RewindMode::Code).then_some("Fix the problem")
+            );
             if mode == RewindMode::Code {
                 let checkpoints = storage
                     .load_turn_checkpoints_from(session, id)

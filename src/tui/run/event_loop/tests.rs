@@ -7576,6 +7576,24 @@ async fn fork_picker_creates_a_session_to_reopen_only_in_a_trusted_project() {
     let saved = storage.load_session_snapshot(fork).await.unwrap().unwrap();
     assert_eq!(saved.transcript.len(), 1, "the selected prompt is left out");
 
+    // The fork offers that prompt until it has a turn of its own.
+    let rows = ["kept", "left out"]
+        .map(|text| crate::protocol::TranscriptItem::UserMessage { text: text.into() });
+    storage
+        .replace_transcript_snapshot(parent, &rows)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.fork_prompt(fork).await.unwrap().as_deref(),
+        Some("left out")
+    );
+    assert_eq!(storage.fork_prompt(parent).await.unwrap(), None);
+    storage
+        .begin_turn_checkpoint(fork, &project, 1, "another way", &conversation, None)
+        .await
+        .unwrap();
+    assert_eq!(storage.fork_prompt(fork).await.unwrap(), None);
+
     // Startup only names the command; a running session can move there.
     app.session.reopen = None;
     app.task_state = TaskState::Idle;

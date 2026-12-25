@@ -139,6 +139,14 @@ export class ChatDrafts {
     return this.#text.get(id);
   }
 
+  /** Suggest text for a session's message. Anything already written stays. */
+  offer(id, text, current) {
+    if (!text || (id === current ? this.input.value : this.#text.get(id)?.text)) return;
+    this.#text.set(id, { text });
+    if (id === current) this.input.value = text;
+    this.update();
+  }
+
   switchTo(from, to) {
     const input = this.input;
     const previous = from != null && this.capture(from);

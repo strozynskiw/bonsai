@@ -248,11 +248,13 @@ impl Controller {
     /// # Errors
     /// Refuses stale selections, busy children, missing checkpoints and code
     /// conflicts. A failed file/state commit poisons execution until recovery.
+    ///
+    /// Returns the message taken out of the conversation, if there is one.
     pub(crate) async fn rewind(
         &self,
         id: SessionId,
         input: &RewindRequest,
-    ) -> std::result::Result<(), RewindError> {
+    ) -> std::result::Result<Option<String>, RewindError> {
         let state = self.state.lock().await;
         let (loaded, mut core, trust) = self
             .checkpoint_owner(&state, id, &input.revision, input.checkpoint_id)
@@ -306,6 +308,6 @@ impl Controller {
         }
         loaded.sink.rewound(rewound.transcript);
         loaded.sink.context_updated(core.agent.context_report());
-        Ok(())
+        Ok(rewound.prompt)
     }
 }

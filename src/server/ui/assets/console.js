@@ -141,12 +141,15 @@ export function createConsole({
       if (!(await ensureLive())) throw new ApiError(409, state.waitCode ?? 'resume_required');
     },
     changed: schedule,
-    restored: async (id, mode, active, child) => {
+    restored: async (id, mode, active, child, prompt) => {
+      drafts.offer(child ?? id, prompt, state.session?.id);
+      resizeMessageInput(dom.message);
       if (mode === 'fork') {
         const generation = state.selectGeneration;
         await refreshSessions().catch(() => {});
         if (active && state.session?.id === id && generation === state.selectGeneration && !state.settings && !state.library) {
           select(child).catch(() => setConn(`Fork created. Open session ${child} from All sessions.`));
+          focusConsole(() => dom.message.focus({ preventScroll: true }));
         }
         return;
       }

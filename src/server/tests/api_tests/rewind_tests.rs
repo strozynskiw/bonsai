@@ -111,6 +111,12 @@ async fn rewind_api_restores_all_modes_and_invalidates_old_event_replay() {
             "{mode}: {}",
             response.text().await.unwrap_or_default()
         );
+        let answer: Value = response.json().await.unwrap();
+        let prompt = list["checkpoints"][0]["prompt"].clone();
+        assert_eq!(
+            answer["prompt"],
+            if mode == "code" { Value::Null } else { prompt }
+        );
         assert!(h.ctl().snapshot().await.unwrap().0.last_finished.is_none());
         let restored: Value = h
             .get(&format!("/sessions/{}", h.f.id))

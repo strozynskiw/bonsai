@@ -48,6 +48,10 @@ keeps the conversation and its episodes. Older checkpoints without a ledger
 can retain archives through matching markers in the saved conversation.
 Rewind requires the session and its background work to be idle.
 
+After a conversation rewind the removed prompt is back in the composer, ready
+to edit and send. Text you already typed stays instead, and a prompt with
+images is not brought back.
+
 ## Fork a session
 
 `/fork` tries another approach without losing this one. It lists the same
@@ -55,7 +59,8 @@ recent prompts as `/rewind`. Pick one with **↑/↓** and press **Enter**.
 Bonsai closes and reopens in a new session that keeps everything before that
 prompt. Its files are a separate Git worktree copied from the project checkout,
 including uncommitted changes. An older prompt copies less conversation; it
-does not roll back files.
+does not roll back files. The prompt you picked waits in the composer until the
+fork has its first turn, as after a rewind.
 
 - `/resume <id>` or `/sessions` moves between a fork and its parent. Bonsai
   reopens itself when the other session works in a different folder. Stop

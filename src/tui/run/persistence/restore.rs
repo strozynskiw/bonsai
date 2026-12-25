@@ -338,6 +338,12 @@ impl PreparedResume {
             &selection,
             summary.source_plan_id,
         );
+        if summary.forked_from.is_some() {
+            match deps.storage.fork_prompt(session_id).await {
+                Ok(prompt) => app.composer.offer_text(prompt),
+                Err(error) => tracing::warn!(%error, "failed to read the forked message"),
+            }
+        }
         app.notices.session_hint = None;
         app.set_session_toast(match summary.forked_from {
             Some(parent) => {

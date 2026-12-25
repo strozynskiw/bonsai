@@ -37,8 +37,8 @@
   "publish_preview": {"session_id":7,"revision":"7d793037a0760186574b0282f2f435e7","branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","remote":"origin","url":"https://github.com/ada/project.git","repository":"ada/project","base":"main","commits":["fix: validate parser input"],"commit_count":1,"pull_request":null,"title":"fix: validate parser input","body":"Rejects empty input.","blocked":null},
   "publish": {"session_id":7,"branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","url":"https://github.com/ada/project/pull/12","created":true},
   "pull_request": {"session_id":7,"pull_request":{"number":12,"url":"https://github.com/ada/project/pull/12","title":"fix: validate parser input","state":"open","draft":true,"checks":{"passed":2,"failed":1,"pending":0,"cancelled":0,"failures":["lint"]}}},
-  "fork": {"session_id":8,"parent_id":7,"checkpoint_id":1,"state":"forked"},
-  "rewind": {"session_id":7,"checkpoint_id":1,"mode":"both","state":"rewound"},
+  "fork": {"session_id":8,"parent_id":7,"checkpoint_id":1,"state":"forked","prompt":"Fix the parser"},
+  "rewind": {"session_id":7,"checkpoint_id":1,"mode":"both","state":"rewound","prompt":"Fix the parser"},
   "saved_plan": {
     "summary": {"id": 1, "title": "Parser fix", "branch": null, "source_session_id": 7, "status": "draft", "execution_session_id": null, "saved_at_ms": 1, "updated_at_ms": 1, "section_count": 0, "task_count": 1},
     "plan": {"title": "Parser fix", "sections": [], "questions": [], "tasks": [{"text": "Validate input", "done": false}], "phases": [], "findings": [], "revision": 1}
