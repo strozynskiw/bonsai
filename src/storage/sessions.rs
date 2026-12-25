@@ -477,6 +477,17 @@ impl Storage {
         Ok(())
     }
 
+    /// Names a session only while it has no title of its own.
+    pub(crate) async fn seed_session_summary(&self, id: SessionId, summary: &str) -> Result<()> {
+        sqlx::query("UPDATE sessions SET summary = ? WHERE id = ? AND TRIM(summary) = ''")
+            .bind(summary.trim())
+            .bind(id.as_i64())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to name session {id}"))?;
+        Ok(())
+    }
+
     pub async fn set_session_run_selection(
         &self,
         session_id: SessionId,

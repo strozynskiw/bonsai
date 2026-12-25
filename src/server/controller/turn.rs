@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::{SharedGoalClock, TurnInput};
 use crate::agent::{AgentRunResult, QueuedUserMessageCommand};
 use crate::completion_report::CompletionStatus;
+use crate::protocol::TranscriptItem;
 use crate::runtime::RuntimeCore;
 use crate::runtime::run_session::{RunDeadline, RunKeepAlive, RunLease, RunTimeout};
 use crate::server::inspection::InspectionSources;
@@ -129,14 +130,67 @@ pub(super) async fn execute_turn(
             inspections,
         },
     };
+    let title = title_source(&input, prompt, sink);
     let mut admission = execution.admit(&input, keep_alive).await?;
     let executed = execution.execute_admitted(input, &admission).await?;
     let settled = execution.settle_children(&mut admission, executed).await?;
+    if let Some(title) = title.filter(|_| settled.answered()) {
+        execution.name_untitled(&title).await;
+    }
     let report = execution.build_report(&admission, &settled).await?;
     execution.complete(&admission, settled, report).await
 }
 
+/// The words that can name an untitled session, as the reader sees them.
+/// Retrying repeats an earlier request, so that request is the subject.
+fn title_source(input: &TurnInput, prompt: &str, sink: &SessionSink) -> Option<String> {
+    match input {
+        TurnInput::Checks(_) => None,
+        TurnInput::Review { display, .. } | TurnInput::PlanComment { display } => {
+            Some(display.clone())
+        }
+        TurnInput::Resume(_) => sink
+            .transcript()
+            .into_iter()
+            .rev()
+            .find_map(|item| match item {
+                TranscriptItem::UserMessage { text }
+                | TranscriptItem::UserImageMessage { text, .. }
+                    if text != prompt =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            }),
+        TurnInput::Prompt | TurnInput::Images(_) | TurnInput::Plan { .. } => {
+            Some(prompt.to_owned())
+        }
+    }
+}
+
+impl SettledTurn {
+    /// The model took the request on. A rejected one must not name a session.
+    fn answered(&self) -> bool {
+        self.exhaustion.is_some()
+            || match &self.result {
+                Ok(_) => true,
+                Err(error) => error.is::<crate::provider::AfterToolResult>(),
+            }
+    }
+}
+
 impl TurnExecution<'_> {
+    /// Many models never call `set_session_title`, so fall back to the request
+    /// like the terminal does. A title the model did set stays.
+    async fn name_untitled(&self, source: &str) {
+        let Some(title) = crate::persistence::derive_session_title(source) else {
+            return;
+        };
+        if let Err(error) = self.storage.seed_session_summary(self.id, &title).await {
+            tracing::warn!(%error, "failed to seed session title");
+        }
+    }
+
     async fn settle_children(
         &mut self,
         admission: &mut TurnAdmission,

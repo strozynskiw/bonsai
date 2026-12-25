@@ -96,6 +96,11 @@ async fn failed_run_recovery_is_fenced_idempotent_and_works_after_resume() {
             .await
             .unwrap();
         wait_http_idle(&h).await;
+        assert_eq!(
+            stored_title(&h).await,
+            "",
+            "a refused request names nothing"
+        );
         for route in [
             format!("/sessions/{}", h.f.id),
             format!("/sessions/{}/export?format=json", h.f.id),
@@ -174,6 +179,7 @@ async fn failed_run_recovery_is_fenced_idempotent_and_works_after_resume() {
         h.f.mock.immediate.store(true, Ordering::SeqCst);
         h.f.mock.release.notify_one();
         wait_http_idle(&h).await;
+        assert_eq!(stored_title(&h).await, "Explain the project");
         let completed_replay: Value = h
             .post(&path, retry)
             .send()
@@ -228,6 +234,11 @@ async fn failure_recovery_never_queues_into_a_running_goal() {
             .is_none()
     );
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+async fn stored_title(h: &HttpFixture) -> String {
+    let stored = h.f.db.storage.session_summary(h.f.id).await.unwrap();
+    stored.unwrap().summary
 }
 
 async fn wait_http_idle(h: &HttpFixture) {
