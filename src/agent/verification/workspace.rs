@@ -821,13 +821,27 @@ pub(super) fn change_stamp(metadata: &std::fs::Metadata) -> String {
 }
 
 /// A second write within one clock tick keeps the stamp. Remember only files
-/// that have been left alone for longer than that.
+/// that have been left alone for longer than that. This reads the same clock as
+/// the stamp: `cp -p` and `tar` give a file written just now an old
+/// modification time.
 pub(super) fn settled(metadata: &std::fs::Metadata) -> bool {
-    metadata
-        .modified()
-        .ok()
+    last_change(metadata)
         .and_then(|time| time.elapsed().ok())
         .is_some_and(|age| age > std::time::Duration::from_secs(1))
+}
+
+#[cfg(unix)]
+fn last_change(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+
+    let seconds = u64::try_from(metadata.ctime()).ok()?;
+    let nanos = u32::try_from(metadata.ctime_nsec()).ok()?;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(seconds, nanos))
+}
+
+#[cfg(not(unix))]
+fn last_change(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    metadata.modified().ok()
 }
 
 /// Content hash of a regular file, reused while its change stamp stays the

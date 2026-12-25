@@ -467,21 +467,16 @@ mod tests {
         let root = tempfile::tempdir().expect("temp project");
         let root = root.path();
         let path = root.join("a.txt");
-        let write = |text: &str| {
-            std::fs::write(&path, text).expect("write");
-            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(old))
-                .expect("age the file");
-        };
+        let write = |text: &str| std::fs::write(&path, text).expect("write");
         let cache = FileTextCache::default();
         for (old, new) in [("one\n", "two\n"), ("six\n", "ten\n")] {
             write(old);
+            // Only a file left alone for a second is remembered.
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
             let before = CommandBaseline::capture(root, WorkspaceCapture::FilesOnly, &cache)
                 .await
                 .expect("baseline");
+            assert_eq!(cache.0.lock().expect("cache").len(), 1);
             write(new);
             let changes = before.changes(root).await;
             assert_eq!(
@@ -489,5 +484,23 @@ mod tests {
                 [format!("Modified a.txt: -{} +{}", old.trim(), new.trim())]
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_with_a_restored_date_is_not_remembered() {
+        let root = tempfile::tempdir().expect("temp project");
+        let path = root.path().join("a.txt");
+        std::fs::write(&path, "one\n").expect("write");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
+            .expect("restore an old date");
+        let cache = FileTextCache::default();
+        CommandBaseline::capture(root.path(), WorkspaceCapture::FilesOnly, &cache)
+            .await
+            .expect("baseline");
+        assert!(cache.0.lock().expect("cache").is_empty());
     }
 }
