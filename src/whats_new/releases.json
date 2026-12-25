@@ -1,3 +1,34 @@
 {
-  "releases": []
+  "releases": [
+    {
+      "version": "0.10.0",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "title": "Commit and open a pull request with /finish",
+          "detail": "See the changed files, run the project's checks, then commit to a new branch or open a pull request without leaving bonsai."
+        },
+        {
+          "title": "Fork from an earlier prompt",
+          "detail": "/fork opens a new session on a copy of your files from before any prompt. The current session and files stay as they are."
+        },
+        {
+          "title": "Review edits code first",
+          "detail": "/changes walks through every recorded edit, including what shell commands changed, with the request behind it."
+        },
+        {
+          "title": "Run shell commands with !",
+          "detail": "Start a message with ! to run it as a shell command, so the agent can see the result too."
+        },
+        {
+          "title": "A sandbox on more Linux systems",
+          "detail": "Without Bubblewrap, commands are now confined with Landlock. Run /doctor to see what protects your system."
+        },
+        {
+          "title": "Slash commands in scripts",
+          "detail": "bonsai -p now runs commands such as /ctx, /cost and /doctor and prints the result without calling a model."
+        }
+      ]
+    }
+  ]
 }
