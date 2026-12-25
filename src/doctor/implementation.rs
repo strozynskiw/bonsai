@@ -282,6 +282,9 @@ pub(crate) async fn collect(context: DoctorContext<'_>) -> DoctorReport {
     DoctorReport::new(checks)
 }
 
+/// Selects the provider for prompts and servers started from the shell.
+const PROVIDER_ENV: &str = "BONSAI_PROVIDER";
+
 /// Build a standalone report for the `bonsai doctor` CLI entry point.
 pub(crate) async fn collect_standalone(
     project_root: &Path,
@@ -294,8 +297,15 @@ pub(crate) async fn collect_standalone(
         .map(|storage| storage.home_dir().to_path_buf())
         .or_else(|| discovered_paths.map(|paths| paths.home_dir().to_path_buf()))
         .unwrap_or_else(|| PathBuf::from(".bonsai"));
-    let report =
-        collect_from_storage(project_root, network_mode, storage.as_ref(), &home_dir).await;
+    let requested = std::env::var(PROVIDER_ENV).ok();
+    let report = collect_from_storage(
+        project_root,
+        network_mode,
+        storage.as_ref(),
+        &home_dir,
+        requested.as_deref(),
+    )
+    .await;
     if let Some(storage) = storage {
         storage.close().await;
     }
@@ -307,6 +317,7 @@ async fn collect_from_storage(
     network_mode: DoctorNetworkMode,
     storage: Option<&Storage>,
     home_dir: &Path,
+    requested_provider: Option<&str>,
 ) -> DoctorReport {
     let admitted_root = admitted_project_root(storage, project_root).await;
     let trusted = admitted_root.is_some();
@@ -328,7 +339,15 @@ async fn collect_from_storage(
         .ok()
         .or_else(|| ModelCatalog::load_builtin().ok());
     let registry = catalog.as_ref().map(ProviderRegistry::from_catalog);
-    let session_store = diagnostic_session(storage, catalog.as_ref()).await;
+    let mut session_store = diagnostic_session(storage, catalog.as_ref()).await;
+    let requested_provider = requested_provider
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if let (Some(store), Some(id)) = (session_store.as_mut(), requested_provider) {
+        // An unknown id stays selected, so the provider check reports it.
+        store.ensure_provider(id);
+        store.set_current_kind_id(id);
+    }
     let sandbox = CommandSandbox::from_config(
         crate::sandbox::detect_backend(),
         project_root,
@@ -351,7 +370,7 @@ async fn collect_from_storage(
     } else {
         (None, None)
     };
-    collect(DoctorContext {
+    let mut report = collect(DoctorContext {
         project_root,
         storage,
         catalog: catalog.as_ref(),
@@ -365,7 +384,15 @@ async fn collect_from_storage(
         mcp_reachability: mcp_reachability.as_ref(),
         release_status: release_status.as_ref(),
     })
-    .await
+    .await;
+    if requested_provider.is_some()
+        && let Some(check) = report.checks.iter_mut().find(|c| c.id == "provider_auth")
+    {
+        check.summary.push_str(" Selected by ");
+        check.summary.push_str(PROVIDER_ENV);
+        check.summary.push('.');
+    }
+    report
 }
 
 async fn diagnostic_session(
@@ -1166,9 +1193,14 @@ default_base_url = "http://localhost:11434/v1"
                 std::fs::write(home.join("providers/user.toml"), provider("user-only"))?;
             }
             let check = || async {
-                let report =
-                    collect_from_storage(root, DoctorNetworkMode::Offline, Some(storage), home)
-                        .await;
+                let report = collect_from_storage(
+                    root,
+                    DoctorNetworkMode::Offline,
+                    Some(storage),
+                    home,
+                    None,
+                )
+                .await;
                 report
                     .checks
                     .into_iter()
@@ -1195,6 +1227,48 @@ default_base_url = "http://localhost:11434/v1"
             );
             assert!(admitted_project_root(None, root).await.is_none());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_provider_requested_by_the_environment_is_the_one_checked() -> anyhow::Result<()> {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let storage = &fixture.storage;
+        let home = storage.home_dir();
+        std::fs::create_dir_all(home.join("providers"))?;
+        std::fs::write(
+            home.join("providers/user.toml"),
+            r#"[[connections]]
+id = "local"
+display_name = "Local"
+auth = "optional-api-key"
+transport = "openai-chat"
+default_base_url = "http://localhost:11434/v1"
+"#,
+        )?;
+        let project = tempfile::tempdir()?;
+        let project = project.path();
+        let check = |requested| async move {
+            collect_from_storage(
+                project,
+                DoctorNetworkMode::Offline,
+                Some(storage),
+                home,
+                requested,
+            )
+            .await
+            .checks
+            .into_iter()
+            .find(|check| check.id == "provider_auth")
+            .unwrap()
+        };
+        let local = check(Some("local")).await;
+        assert!(local.summary.starts_with("Local is "), "{}", local.summary);
+        assert!(local.summary.ends_with("Selected by BONSAI_PROVIDER."));
+        let unknown = check(Some("nope")).await;
+        assert_eq!(unknown.status, DoctorStatus::Fail);
+        assert!(unknown.summary.contains("not present"));
+        assert!(!check(Some(" ")).await.summary.contains("BONSAI_PROVIDER"));
         Ok(())
     }
 
