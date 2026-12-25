@@ -19,6 +19,21 @@ impl TestStorage {
         Self { temp_dir, storage }
     }
 
+    /// Fail every later save of an authorization decision, as a full disk would.
+    pub(crate) async fn refuse_authorization_records(&self) {
+        for statement in [
+            "CREATE TRIGGER simulate_full_disk BEFORE INSERT ON authorization_decisions \
+             BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END",
+            // Other connections of the pool can still hold the old schema.
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+        ] {
+            sqlx::query(statement)
+                .execute(&self.storage.pool)
+                .await
+                .expect("test storage should accept the failure trigger");
+        }
+    }
+
     pub(crate) fn project_path(&self) -> &Path {
         self.temp_dir.path()
     }

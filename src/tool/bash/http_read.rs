@@ -290,7 +290,7 @@ impl BashTool {
         if verdict == GateVerdict::Deny {
             self.authorization_ledger
                 .record(&plan, permission, level, "deny", "matching deny rule")
-                .await;
+                .await?;
             bail!("HTTPS read blocked by command or domain policy");
         }
         if !explicit_ask && self.permissions.has_exception(&key) {
@@ -303,7 +303,7 @@ impl BashTool {
                     "allow",
                     "scoped HTTPS session grant",
                 )
-                .await;
+                .await?;
             return Ok(Some((key, ReadApproval::Session)));
         }
         if !blocked && !explicit_ask && matches!(verdict, GateVerdict::AutoApproved { .. }) {
@@ -318,7 +318,7 @@ impl BashTool {
                     "allow",
                     "automatic anonymous HTTPS read on a listed host",
                 )
-                .await;
+                .await?;
             return Ok(Some((key, ReadApproval::Automatic)));
         }
         let network = if blocked {
@@ -377,7 +377,7 @@ impl BashTool {
                         "deny",
                         "HTTPS permission denied or unavailable",
                     )
-                    .await;
+                    .await?;
                 bail!("Anonymous HTTPS read denied or approval unavailable. No shell command ran.");
             }
         };
@@ -405,7 +405,7 @@ impl BashTool {
                     "user allowed HTTPS once"
                 },
             )
-            .await;
+            .await?;
         Ok(Some((
             key,
             if session {

@@ -580,3 +580,74 @@ async fn extension_tools_ask_unless_they_only_read() {
         assert_eq!(outcome(result), expected, "{declared:?}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_risky_runs_without_its_audit_record() {
+    for level in [ApprovalLevel::Balanced, ApprovalLevel::Yolo] {
+        let mut bench = Bench::new(level, false).await;
+        bench.db.refuse_authorization_records().await;
+        for command in ["rm src/a.rs", "git push origin master", "rm -rf src"] {
+            let (_, allowed) = bench.request(command, PermissionDecision::AllowOnce).await;
+            assert!(!allowed, "{command} at {}", level.label());
+        }
+        // Routine work goes on, so a full disk does not stop everything.
+        for command in ["git status", "cargo test", "echo hi > src/b.rs"] {
+            let (answer, _) = bench.request(command, PermissionDecision::Deny).await;
+            assert_eq!(answer, Answer::Allow, "{command} at {}", level.label());
+        }
+        assert!(bench.records(10).await.is_empty());
+    }
+
+    // The whole way through each tool, at the level that never asks.
+    let bench = Bench::new(ApprovalLevel::Yolo, false).await;
+    bench.db.refuse_authorization_records().await;
+    let root = &bench.fixture.project_root;
+    let error = bench
+        .tool
+        .execute(json!({ "command": "rm src/a.rs" }))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with("Not run:"), "{error:#}");
+    assert!(root.join("src/a.rs").exists());
+
+    let policy = ActionPolicy::with_ledger(
+        PermissionManager::memory_only(),
+        Arc::new(InteractionService::noninteractive()),
+        bench.tool.yolo_mode.clone(),
+        bench.tool.authorization_ledger.clone(),
+    );
+    let write = crate::tool::write::WriteTool::with_hooks_and_locks(
+        root.clone(),
+        bench.fixture.read_tracker.clone(),
+        bench.tool.yolo_mode.clone(),
+        Arc::new(crate::hooks::HookEngine::disabled()),
+        WorkspaceLockContext::disabled(root.clone()),
+        policy,
+    );
+    let error = write
+        .execute(json!({ "path": ".env", "content": "KEY=2\n" }))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("Not run:"), "{error:#}");
+    assert_eq!(
+        std::fs::read_to_string(root.join(".env")).unwrap(),
+        "KEY=1\n"
+    );
+
+    let gate = ExtensionGate::new(
+        PermissionManager::memory_only(),
+        Arc::new(InteractionService::noninteractive()),
+        bench.tool.yolo_mode.clone(),
+        bench.tool.authorization_ledger.clone(),
+    );
+    let declared = DeclaredCapabilities {
+        capabilities: vec![Capability::Write],
+        batching: BatchingPolicy::default(),
+    };
+    let error = gate
+        .authorize("mcp.notes.add", "mcp.notes.add", "notes", &declared, "{}")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with("Not run:"), "{error:#}");
+}

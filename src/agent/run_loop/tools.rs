@@ -179,7 +179,14 @@ impl Agent {
                 serde_json::Value::Bool(true),
             );
         }
-        record_effect_authorization(tool_registry, &tool_call.name, effect_policy).await;
+        record_effect_authorization(tool_registry, &tool_call.name, effect_policy)
+            .await
+            .map_err(|error| {
+                Box::new((
+                    ToolOutput::Text(format!("Error: {error:#}")),
+                    crate::output::ToolExecutionStatus::Failed,
+                ))
+            })?;
         let hook_name = tool.hook_match_name().to_string();
         let args = match run_pre_tool_hook(
             hooks,
@@ -386,21 +393,22 @@ async fn record_effect_authorization(
     tool_registry: &ToolRegistry,
     tool_name: &str,
     effect_policy: crate::tool::ToolEffectPolicy,
-) {
+) -> anyhow::Result<()> {
     match effect_policy {
         crate::tool::ToolEffectPolicy::LocalState => {
             tool_registry
                 .authorization_ledger()
                 .record_internal(tool_name)
-                .await;
+                .await
         }
         crate::tool::ToolEffectPolicy::Delegated => {
             tool_registry
                 .authorization_ledger()
                 .record_delegation(tool_name)
-                .await;
+                .await
         }
         crate::tool::ToolEffectPolicy::ReadOnly | crate::tool::ToolEffectPolicy::SelfAuthorized => {
+            Ok(())
         }
     }
 }

@@ -343,7 +343,7 @@ impl WebFetchTool {
             AuthorizationVerdict::Deny => {
                 self.authorization_ledger
                     .record(plan, permission, level, "deny", "matching deny rule")
-                    .await;
+                    .await?;
                 anyhow::bail!("Fetching from '{host}' is blocked by a permission rule.")
             }
             AuthorizationVerdict::AutoApproved {
@@ -361,7 +361,7 @@ impl WebFetchTool {
                             "autonomy ceiling"
                         },
                     )
-                    .await;
+                    .await?;
                 return Ok(None);
             }
             AuthorizationVerdict::NeedsPrompt => {}
@@ -375,7 +375,7 @@ impl WebFetchTool {
                     "allow",
                     "user previously allowed once",
                 )
-                .await;
+                .await?;
             return Ok(None);
         }
         Ok(Some(permission))
@@ -463,7 +463,7 @@ impl WebFetchTool {
                 "deny",
                 "sandbox network denied",
             )
-            .await;
+            .await?;
         anyhow::bail!(
             "{label} is blocked: the sandbox is active with network denied. Allow network with `/sandbox` or disable the sandbox to access the web."
         )
@@ -487,14 +487,14 @@ impl WebFetchTool {
                 once_approved.insert(host.to_string());
                 self.authorization_ledger
                     .record(plan, permission, level, "allow", "user allowed once")
-                    .await;
+                    .await?;
                 Ok(())
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowMatching)) => {
                 self.domain_permissions.allow_for_session(host);
                 self.authorization_ledger
                     .record(plan, permission, level, "allow", "user allowed for session")
-                    .await;
+                    .await?;
                 Ok(())
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowForProject)) => {
@@ -506,7 +506,7 @@ impl WebFetchTool {
                 );
                 self.authorization_ledger
                     .record(plan, permission, level, "allow", reason)
-                    .await;
+                    .await?;
                 Ok(())
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::DenyForProject)) => {
@@ -518,19 +518,19 @@ impl WebFetchTool {
                 );
                 self.authorization_ledger
                     .record(plan, permission, level, "deny", reason)
-                    .await;
+                    .await?;
                 anyhow::bail!("Permission denied by user to fetch from '{host}'.")
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => {
                 self.authorization_ledger
                     .record(plan, permission, level, "deny", "user denied")
-                    .await;
+                    .await?;
                 anyhow::bail!("Permission denied by user to fetch from '{host}'.")
             }
             Err(InteractionStatus::Noninteractive) => {
                 self.authorization_ledger
                     .record(plan, permission, level, "deny", "prompt unavailable")
-                    .await;
+                    .await?;
                 anyhow::bail!(
                     "Domain '{host}' is not allowed and prompting is unavailable in noninteractive mode. Approve it in the TUI (allow for project), or run with a higher --autonomy level."
                 )
@@ -538,7 +538,7 @@ impl WebFetchTool {
             Err(_) => {
                 self.authorization_ledger
                     .record(plan, permission, level, "deny", "prompt cancelled")
-                    .await;
+                    .await?;
                 anyhow::bail!("Permission request cancelled for '{host}'.")
             }
             Ok(_) => {
@@ -550,7 +550,7 @@ impl WebFetchTool {
                         "deny",
                         "unexpected prompt response",
                     )
-                    .await;
+                    .await?;
                 anyhow::bail!("Unexpected response to the domain permission request for '{host}'.")
             }
         }

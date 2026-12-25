@@ -374,6 +374,9 @@ Two floors bound even an explicit allow:
 - The ledger keeps every high-risk and destructive decision until its session is
   deleted. Lower-risk decisions are kept only while they are among the session's
   newest 500 decisions.
+- A high-risk or destructive action runs only after its record is saved, at
+  `yolo` too. If saving fails, for example because the disk is full, the action
+  is refused with the reason. Routine work goes on.
 - `/permissions remove <id>` deletes a persisted rule by id.
 - Rules persist in SQLite per project (plus a global scope); when no database
   is available, "always for project" degrades to a session rule.

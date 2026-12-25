@@ -329,7 +329,7 @@ impl BashTool {
             GateVerdict::Deny => {
                 self.authorization_ledger
                     .record(plan, permission, level, "deny", "matching deny rule")
-                    .await;
+                    .await?;
                 anyhow::bail!("Command not allowed by permission rules: {command}")
             }
             GateVerdict::AutoApproved {
@@ -358,7 +358,7 @@ impl BashTool {
                             "autonomy ceiling"
                         },
                     )
-                    .await;
+                    .await?;
                 Ok(CommandDecision::Standard(EscapeApproval::None))
             }
             GateVerdict::NeedsPrompt => match request {
@@ -380,7 +380,7 @@ impl BashTool {
                                 "allow",
                                 "similar commands in this session",
                             )
-                            .await;
+                            .await?;
                         return Ok(CommandDecision::Similar(family.key.clone()));
                     }
                     self.prompt_for_permission(prompt, analysis, family).await
@@ -418,7 +418,7 @@ impl BashTool {
                     "deny",
                     "matching deny rule",
                 )
-                .await;
+                .await?;
             anyhow::bail!("Command not allowed by permission rules: {command}");
         }
         if self.yolo_mode.level() < ApprovalLevel::Balanced {
@@ -442,7 +442,7 @@ impl BashTool {
                 "allow",
                 "planning capability",
             )
-            .await;
+            .await?;
         Ok(())
     }
 
@@ -541,7 +541,7 @@ impl BashTool {
             )?;
             self.authorization_ledger
                 .record(plan, permission, level, decision, reason)
-                .await;
+                .await?;
             return Ok(CommandDecision::Similar(family.key.clone()));
         }
         let reason = match answer {
@@ -571,7 +571,7 @@ impl BashTool {
         };
         self.authorization_ledger
             .record(plan, permission, level, decision, reason)
-            .await;
+            .await?;
         match answer.refusal(command) {
             Some(refusal) => Err(anyhow::anyhow!(refusal)),
             None => Ok(CommandDecision::Standard(EscapeApproval::None)),
@@ -675,12 +675,12 @@ impl BashTool {
         let (decision, reason) = answer.ledger_entry();
         self.authorization_ledger
             .record(command_plan, permission, level, decision, reason)
-            .await;
+            .await?;
         match approval {
             Some(approval) => {
                 self.authorization_ledger
                     .record(&escape_plan, fallback_permission(), level, decision, reason)
-                    .await;
+                    .await?;
                 Ok(approval)
             }
             None => Err(anyhow::anyhow!(answer.refusal(command).unwrap_or_default())),
@@ -735,7 +735,7 @@ impl BashTool {
                     "allow",
                     "cached session sandbox escape",
                 )
-                .await;
+                .await?;
             return Ok(EscapeApproval::Cached);
         }
         let kind = if let Some(family) = &family {
@@ -806,7 +806,7 @@ impl BashTool {
         let (decision, reason) = answer.sandbox_ledger_entry();
         self.authorization_ledger
             .record(&plan, permission, level, decision, reason)
-            .await;
+            .await?;
         answer.sandbox_result(command)
     }
 
@@ -844,7 +844,7 @@ impl BashTool {
                 "allow",
                 reason,
             )
-            .await;
+            .await?;
         Ok(EscapeApproval::Similar(access))
     }
 }

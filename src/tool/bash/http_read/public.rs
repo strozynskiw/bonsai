@@ -303,7 +303,7 @@ impl BashTool {
                     "deny",
                     "command or service denied",
                 )
-                .await;
+                .await?;
             bail!("Public request denied by command or domain policy");
         }
         let approval = if policy.explicit_ask {
@@ -369,7 +369,7 @@ impl BashTool {
                         "deny",
                         "public operation declined",
                     )
-                    .await;
+                    .await?;
                 bail!("Anonymous operation declined or approval unavailable");
             }
         }
@@ -399,7 +399,7 @@ impl BashTool {
                     "automatic public service operation without credentials"
                 },
             )
-            .await;
+            .await?;
         self.run_pre_bash_hook(command, context).await?;
         let execute = async {
             validate()?;

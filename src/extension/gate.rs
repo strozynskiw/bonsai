@@ -92,7 +92,7 @@ impl ExtensionGate {
             GateVerdict::Deny => {
                 self.authorization_ledger
                     .record(&plan, permission, level, "deny", "matching deny rule")
-                    .await;
+                    .await?;
                 anyhow::bail!("Extension tool '{display_id}' is blocked by a permission rule.")
             }
             GateVerdict::AutoApproved {
@@ -110,7 +110,7 @@ impl ExtensionGate {
                             "autonomy ceiling"
                         },
                     )
-                    .await;
+                    .await?;
                 Ok(())
             }
             GateVerdict::NeedsPrompt => {
@@ -228,7 +228,7 @@ impl ExtensionGate {
         let decision = if result.is_ok() { "allow" } else { "deny" };
         self.authorization_ledger
             .record(plan, permission, level, decision, reason)
-            .await;
+            .await?;
         result
     }
 }

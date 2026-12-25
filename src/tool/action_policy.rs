@@ -371,7 +371,7 @@ impl AuthorizationLedger {
         reason
     }
 
-    pub(crate) async fn record_internal(&self, tool_name: &str) {
+    pub(crate) async fn record_internal(&self, tool_name: &str) -> Result<()> {
         let plan = ActionPlan::new("internal", tool_name, [ActionEffect::InternalState]);
         self.record(
             &plan,
@@ -383,10 +383,10 @@ impl AuthorizationLedger {
             "allow",
             "built-in internal-state contract",
         )
-        .await;
+        .await
     }
 
-    pub(crate) async fn record_delegation(&self, tool_name: &str) {
+    pub(crate) async fn record_delegation(&self, tool_name: &str) -> Result<()> {
         let plan = ActionPlan::new(
             "delegation",
             tool_name,
@@ -402,9 +402,16 @@ impl AuthorizationLedger {
             "allow",
             "delegated tools retain their own effect gates",
         )
-        .await;
+        .await
     }
 
+    /// Save one decision before the action it is about starts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a high-risk or destructive action was allowed but
+    /// its record could not be saved. The action must not run then, because
+    /// nothing would show that it did. Lower tiers and refusals go ahead.
     pub(crate) async fn record(
         &self,
         plan: &ActionPlan,
@@ -412,7 +419,7 @@ impl AuthorizationLedger {
         autonomy: ApprovalLevel,
         decision: &'static str,
         reason: &'static str,
-    ) {
+    ) -> Result<()> {
         let effects = plan.effect_labels();
         let subject = compact_redacted_subject(plan.subject());
         let sandbox_posture = self.sandbox_posture();
@@ -448,10 +455,16 @@ impl AuthorizationLedger {
 
         let (Some(storage), Some(active_session_id)) = (&self.storage, &self.active_session_id)
         else {
-            return;
+            return Ok(());
         };
+        let needs_evidence = decision == "allow" && plan.tier() >= RiskTier::High;
         let Some(session_id) = *active_session_id.lock().await else {
-            return;
+            anyhow::ensure!(
+                !needs_evidence,
+                "Not run: there is no session to save the audit record of this {} action in.",
+                plan.tier().label()
+            );
+            return Ok(());
         };
         let decision_record = NewAuthorizationDecision {
             tool_call_id: context
@@ -472,7 +485,13 @@ impl AuthorizationLedger {
             .await
         {
             tracing::warn!(%error, "failed to persist authorization decision");
+            anyhow::ensure!(
+                !needs_evidence,
+                "Not run: bonsai could not save the audit record of this {} action ({error:#}). Check that the disk has free space and ~/.bonsai is writable, then try again.",
+                plan.tier().label()
+            );
         }
+        Ok(())
     }
 
     fn sandbox_posture(&self) -> String {
@@ -625,7 +644,7 @@ impl ActionPolicy {
             AuthorizationVerdict::Deny => {
                 self.ledger
                     .record(plan, permission, level, "deny", "matching deny rule")
-                    .await;
+                    .await?;
                 anyhow::bail!(
                     "Action '{}' is blocked by a permission rule.",
                     plan.subject()
@@ -646,7 +665,7 @@ impl ActionPolicy {
                             "autonomy ceiling"
                         },
                     )
-                    .await;
+                    .await?;
                 Ok(())
             }
             AuthorizationVerdict::NeedsPrompt => self.prompt(plan, permission, level, diff).await,
@@ -700,7 +719,7 @@ impl ActionPolicy {
             Err(InteractionStatus::Noninteractive) => {
                 self.ledger
                     .record(plan, permission, level, "deny", "prompt unavailable")
-                    .await;
+                    .await?;
                 anyhow::bail!(
                     "Permission prompt unavailable in noninteractive mode for action: {}. Use --autonomy <level>, BONSAI_AUTONOMY, or approve the matching mutation rule in the TUI.",
                     plan.subject()
@@ -709,7 +728,7 @@ impl ActionPolicy {
             Err(_) => {
                 self.ledger
                     .record(plan, permission, level, "deny", "prompt cancelled")
-                    .await;
+                    .await?;
                 anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }
             Ok(_) => {
@@ -721,7 +740,7 @@ impl ActionPolicy {
                         "deny",
                         "unexpected prompt response",
                     )
-                    .await;
+                    .await?;
                 anyhow::bail!(
                     "Unexpected response to the action permission request for {}.",
                     plan.subject()
@@ -745,14 +764,14 @@ impl ActionPolicy {
             PermissionDecision::AllowOnce => {
                 self.ledger
                     .record(plan, permission, level, "allow", "user allowed once")
-                    .await;
+                    .await?;
                 Ok(())
             }
             PermissionDecision::AllowMatching => {
                 self.permissions.allow_for_session(scope()?);
                 self.ledger
                     .record(plan, permission, level, "allow", "user allowed for session")
-                    .await;
+                    .await?;
                 Ok(())
             }
             PermissionDecision::AllowForProject => {
@@ -764,7 +783,7 @@ impl ActionPolicy {
                 );
                 self.ledger
                     .record(plan, permission, level, "allow", reason)
-                    .await;
+                    .await?;
                 Ok(())
             }
             PermissionDecision::DenyForProject => {
@@ -776,13 +795,13 @@ impl ActionPolicy {
                 );
                 self.ledger
                     .record(plan, permission, level, "deny", reason)
-                    .await;
+                    .await?;
                 anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }
             PermissionDecision::Deny | PermissionDecision::AllowSimilar => {
                 self.ledger
                     .record(plan, permission, level, "deny", "user denied")
-                    .await;
+                    .await?;
                 anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }
         }

@@ -612,7 +612,8 @@ impl HookEngine {
         let sandbox_blocks_http = matches!(&hook.def.action, HookAction::Http { .. })
             && self.sandbox.is_active()
             && self.sandbox.deny_network();
-        self.authorization_ledger
+        let recorded = self
+            .authorization_ledger
             .record(
                 &plan,
                 PermissionMatch {
@@ -632,7 +633,11 @@ impl HookEngine {
                 },
             )
             .await;
-        let raw = if sandbox_blocks_http {
+        let raw = if let Err(error) = recorded {
+            actions::RawOutcome::Failed {
+                error: format!("{error:#}"),
+            }
+        } else if sandbox_blocks_http {
             actions::RawOutcome::Failed {
                 error: "HTTP hook blocked because the active command sandbox denies network; use `/sandbox net off` to allow it."
                     .to_string(),
