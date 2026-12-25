@@ -1000,8 +1000,8 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .connect input { width: 100%; height: 36px; margin: 6px 0 4px; border-radius: 6px; border: 1px solid var(--control-border); background: var(--bg); padding: 0 10px; font-family: var(--mono); }
 .connect .error { color: var(--error); min-height: 1em; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-.button.danger { border-color: var(--error); color: var(--error); }
-.button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transparent); }
+.button.danger:not(:disabled) { border-color: var(--error); color: var(--error); }
+.button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 12%, transparent); }
 
 /* Recovery keeps the selected message, effects and final action together. */
 .fork-note { margin: 0 0 18px; font-size: var(--type-body); line-height: 1.5; }
