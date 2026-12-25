@@ -217,7 +217,7 @@ fn main() -> anyhow::Result<()> {
             }
             let report =
                 block_on_with_shutdown(doctor::collect_standalone(&project_root, request.network))?;
-            println!("{}", report.render(request.format)?);
+            write_stdout(&format!("{}\n", report.render(request.format)?))?;
             if report.has_failures() {
                 std::process::exit(1);
             }
@@ -262,10 +262,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        CliMode::Completions { shell } => {
-            print!("{}", completions::render(shell));
-            Ok(())
-        }
+        CliMode::Completions { shell } => write_stdout(completions::render(shell)),
         CliMode::Update { check_only } => {
             logging::init_headless_tracing();
             let paths = storage::BonsaiPaths::discover()?;
@@ -281,10 +278,7 @@ fn main() -> anyhow::Result<()> {
             report_update_outcome(&outcome);
             Ok(())
         }
-        CliMode::Help => {
-            println!("{}", cli::help_text());
-            Ok(())
-        }
+        CliMode::Help => write_stdout(&format!("{}\n", cli::help_text())),
         CliMode::Version => {
             println!("bonsai {}", env!("CARGO_PKG_VERSION"));
             Ok(())
