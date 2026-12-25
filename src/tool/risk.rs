@@ -974,7 +974,7 @@ const COMMAND_WRAPPERS: &[&str] = &[
 /// Separated value-args spelled as words (`env -u VAR rm …`, `timeout -s KILL 5
 /// rm …`) are a deliberate residual: the next word is taken as the program, so
 /// the worst case is a more-restrictive (not a bypassed) classification.
-fn effective_program_index(words: &[&str]) -> usize {
+pub(super) fn effective_program_index(words: &[&str]) -> usize {
     // `if test …`, `do rm …`: the keyword only introduces the real command.
     let mut index = words
         .iter()

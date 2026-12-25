@@ -1215,6 +1215,37 @@ mod tests {
         );
     }
 
+    /// The shell joins the output to the word next to it, so none of these
+    /// runs the program it seems to name.
+    #[test]
+    fn a_substitution_in_a_program_name_always_asks() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "cat$(echo /tool)",
+                "cat$(cat name)",
+                "cat`echo /tool`",
+                "\"cat$(echo /tool)\"",
+                "cat\"$(echo /tool)\" x",
+                "if cat$(echo /tool); then ls; fi",
+                "ls; cat$(echo /tool)",
+                "ls | cat$(echo /tool)",
+                "echo $(cat$(echo /tool))",
+                "env cat$(echo /tool)",
+                "$(echo ./)tool",
+                "git reset --hard$(true)",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "cat $(git ls-files)",
+                "echo a$(date)b",
+                "git log --since=$(date +%F)",
+            ],
+        );
+    }
+
     #[test]
     fn substitutions_nested_too_deeply_always_ask() {
         let nested = (0..12).fold("rm -rf x".to_string(), |inner, _| {

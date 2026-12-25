@@ -1,3 +1,5 @@
+use crate::tool::risk::effective_program_index;
+
 pub(crate) fn extract_cd_target(command: &str) -> Option<String> {
     let command = command.trim();
     if let Some(target) = command.strip_prefix("cd ") {
@@ -436,13 +438,18 @@ fn collect_permission_commands(
     opaque: &mut bool,
 ) {
     let script = Script::read(command);
-    let (outer, mut bodies) = extract_substitutions(&script.text);
+    let Extracted {
+        outer,
+        joined,
+        mut bodies,
+    } = extract_substitutions(&script.text);
     for text in &script.expanding {
         // Quotes are ordinary characters inside a here-document.
-        bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).1);
+        bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).bodies);
     }
     *opaque |= script.opaque
         || tokenize_shell(&outer).is_none()
+        || builds_program_name(&joined)
         || evaluates_a_value(&outer)
         || script
             .expanding
@@ -562,14 +569,48 @@ fn finish_segment(current: &mut Vec<String>, segments: &mut Vec<Vec<String>>) {
     }
 }
 
+/// Whether a substitution is part of a program's name. `cat$(echo /tool)`
+/// runs `cat/tool`, not `cat`.
+fn builds_program_name(joined: &str) -> bool {
+    split_simple_commands(joined).iter().any(|arguments| {
+        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        words
+            .get(effective_program_index(&words))
+            .is_some_and(|program| program.contains(SUBSTITUTION_PLACEHOLDER))
+    })
+}
+
+/// A command with a placeholder for each substitution.
+#[derive(Debug, Default)]
+struct Extracted {
+    /// Placeholders stand apart from the text around them, so that a flag
+    /// such as `--hard$(…)` is still found.
+    outer: String,
+    /// Placeholders stay attached, as the shell would join the words.
+    joined: String,
+    bodies: Vec<String>,
+}
+
+impl Extracted {
+    fn push(&mut self, ch: char) {
+        self.outer.push(ch);
+        self.joined.push(ch);
+    }
+
+    fn push_substitution(&mut self, body: String) {
+        self.bodies.push(body);
+        push_placeholder(&mut self.outer);
+        self.joined.push_str(SUBSTITUTION_PLACEHOLDER);
+    }
+}
+
 /// Replace each command substitution (`$(...)`, `` `...` ``, `<(...)`, `>(...)`)
 /// with a neutral placeholder token and return the placeholder-substituted
 /// outer command together with the extracted substitution bodies. Single-quoted
 /// spans are treated as literal text (no substitution), matching the shell.
-fn extract_substitutions(command: &str) -> (String, Vec<String>) {
+fn extract_substitutions(command: &str) -> Extracted {
     let chars: Vec<char> = command.chars().collect();
-    let mut outer = String::new();
-    let mut bodies = Vec::new();
+    let mut extracted = Extracted::default();
     let mut i = 0;
     let mut in_single = false;
     let mut in_double = false;
@@ -578,9 +619,9 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         let c = chars[i];
 
         if c == '\\' && !in_single {
-            outer.push(c);
+            extracted.push(c);
             if let Some(&next) = chars.get(i + 1) {
-                outer.push(next);
+                extracted.push(next);
                 i += 2;
             } else {
                 i += 1;
@@ -589,13 +630,13 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         }
         if c == '\'' && !in_double {
             in_single = !in_single;
-            outer.push(c);
+            extracted.push(c);
             i += 1;
             continue;
         }
         if c == '"' && !in_single {
             in_double = !in_double;
-            outer.push(c);
+            extracted.push(c);
             i += 1;
             continue;
         }
@@ -603,11 +644,13 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         if !in_single {
             if chars[i..].starts_with(&['$', '(', '(']) {
                 if let Some(end) = literal_arithmetic(&chars, i) {
-                    outer.push('0');
+                    extracted.push('0');
                     i = end;
                 } else {
                     // Left in place for `evaluates_a_value` to find.
-                    outer.push_str("$((");
+                    for ch in ['$', '(', '('] {
+                        extracted.push(ch);
+                    }
                     i += 3;
                 }
                 continue;
@@ -630,8 +673,7 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
                     }
                     j += 1;
                 }
-                bodies.push(chars[body_start..j.min(chars.len())].iter().collect());
-                push_placeholder(&mut outer);
+                extracted.push_substitution(chars[body_start..j.min(chars.len())].iter().collect());
                 i = j + 1;
                 continue;
             }
@@ -639,18 +681,17 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
                 && let Some(rel) = chars[i + 1..].iter().position(|&x| x == '`')
             {
                 let close = i + 1 + rel;
-                bodies.push(chars[i + 1..close].iter().collect());
-                push_placeholder(&mut outer);
+                extracted.push_substitution(chars[i + 1..close].iter().collect());
                 i = close + 1;
                 continue;
             }
         }
 
-        outer.push(c);
+        extracted.push(c);
         i += 1;
     }
 
-    (outer, bodies)
+    extracted
 }
 
 /// Set the placeholder apart, so that `rm$(…)` does not pass for a program
