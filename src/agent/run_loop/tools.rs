@@ -287,12 +287,27 @@ impl Agent {
                     sink.status(&e.to_string());
                 }
                 (
-                    ToolOutput::Text(format!("Error: {e}")),
+                    ToolOutput::Text(format!("Error: {}", failure_text(&e))),
                     crate::output::ToolExecutionStatus::Failed,
                 )
             }
         }
     }
+}
+
+/// A tool failure with the reasons under it. "Failed to write file" alone
+/// gives the model nothing to act on; "permission denied" does. A cause that
+/// an outer message already quotes is not repeated.
+fn failure_text(error: &anyhow::Error) -> String {
+    let mut text = error.to_string();
+    for cause in error.chain().skip(1) {
+        let cause = cause.to_string();
+        if !cause.is_empty() && !text.contains(&cause) {
+            text.push_str(": ");
+            text.push_str(&cause);
+        }
+    }
+    text
 }
 
 pub(super) async fn mutation_targets(
@@ -614,8 +629,24 @@ pub(super) fn is_delegation_call(tool_registry: &ToolRegistry, tool_call: &ToolC
 
 #[cfg(test)]
 mod tests {
-    use super::verification_binding_arguments_changed;
+    use super::{failure_text, verification_binding_arguments_changed};
     use serde_json::json;
+
+    #[test]
+    fn a_tool_failure_names_its_cause_once() {
+        use anyhow::Context as _;
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let error = Err::<(), _>(denied()).context("Failed to write file: a.txt");
+        assert_eq!(
+            failure_text(&error.unwrap_err()),
+            "Failed to write file: a.txt: permission denied"
+        );
+        let quoted = Err::<(), _>(denied()).with_context(|| format!("No access: {}", denied()));
+        assert_eq!(
+            failure_text(&quoted.unwrap_err()),
+            "No access: permission denied"
+        );
+    }
 
     #[test]
     fn verification_binding_allows_timeout_changes_but_not_command_or_cwd_changes() {
