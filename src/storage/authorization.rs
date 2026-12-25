@@ -7,6 +7,8 @@ use sqlx::Row;
 use super::{SessionId, Storage};
 use crate::util::time::now_ms;
 
+/// Lower-risk decisions are trimmed once this many newer decisions exist in
+/// their session. High-risk and destructive ones stay as audit evidence.
 const MAX_DECISIONS_PER_SESSION: i64 = 500;
 
 #[derive(Debug, Clone)]
@@ -84,6 +86,7 @@ impl Storage {
                 r#"
             DELETE FROM authorization_decisions
             WHERE session_id = ?
+              AND risk_tier IN ('read-only', 'low', 'medium')
               AND id NOT IN (
                 SELECT id FROM authorization_decisions
                 WHERE session_id = ?
@@ -157,6 +160,7 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool::RiskTier;
 
     #[tokio::test]
     async fn decisions_round_trip_in_newest_first_order() {
@@ -193,5 +197,73 @@ mod tests {
         assert_eq!(records[0].subject, "second");
         assert_eq!(records[1].subject, "first");
         assert_eq!(records[0].effects, ["code-execution"]);
+    }
+
+    async fn record(storage: &Storage, session: SessionId, subject: &str, tier: RiskTier) {
+        storage
+            .record_authorization_decision(
+                session,
+                NewAuthorizationDecision {
+                    tool_call_id: None,
+                    surface: "bash",
+                    subject,
+                    effects: &["code-execution"],
+                    risk_tier: tier.label(),
+                    rule_source: "default",
+                    autonomy_level: "yolo",
+                    sandbox_posture: "none:off,network:allow",
+                    decision: "allow",
+                    reason: "autonomy ceiling",
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retention_keeps_high_risk_and_destructive_decisions() {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let session = fixture.start_session().await;
+        let storage = &fixture.storage;
+        record(storage, session, "curl", RiskTier::High).await;
+        record(storage, session, "rm -rf build", RiskTier::Destructive).await;
+        for _ in 0..MAX_DECISIONS_PER_SESSION {
+            record(storage, session, "git status", RiskTier::ReadOnly).await;
+        }
+
+        let mut kept: Vec<String> = storage
+            .recent_authorization_decisions(session, usize::MAX)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|record| record.risk_tier)
+            .filter(|tier| tier != RiskTier::ReadOnly.label())
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept,
+            ["destructive", "high"],
+            "routine decisions pushed out audit evidence"
+        );
+    }
+
+    #[tokio::test]
+    async fn retention_still_trims_every_lower_risk_tier() {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let session = fixture.start_session().await;
+        let storage = &fixture.storage;
+        for tier in [RiskTier::ReadOnly, RiskTier::Low, RiskTier::Medium] {
+            record(storage, session, "old", tier).await;
+        }
+        for _ in 0..MAX_DECISIONS_PER_SESSION {
+            record(storage, session, "new", RiskTier::ReadOnly).await;
+        }
+
+        let kept = storage
+            .recent_authorization_decisions(session, usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(kept.len(), MAX_DECISIONS_PER_SESSION as usize);
+        assert!(kept.iter().all(|record| record.subject == "new"));
     }
 }
