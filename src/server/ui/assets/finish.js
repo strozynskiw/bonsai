@@ -66,7 +66,7 @@ export function receiptText({ commit, branch, files }) {
 
 const REASONS = {
   session_busy: 'Wait for the agent to finish.',
-  workspace_untrusted: 'Trust this project in bonsai to commit from here.',
+  workspace_untrusted: 'To commit from here, open this project in the bonsai terminal app and trust it.',
   slot_busy: 'An agent is working in the checkout. Commit when it is idle.',
   changes_moved: 'The files or branch changed since you looked. Check the list, then commit again.',
   interrupted_acceptance: 'The last attempt was interrupted. Check the branch before trying again.',

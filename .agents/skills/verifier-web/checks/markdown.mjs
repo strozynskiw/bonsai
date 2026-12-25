@@ -51,6 +51,12 @@ for (const fence of ['```rust title="a.rs"', '````', '```js {1,3}']) {
 assert.deepEqual(tags(renderMarkdown('```x``` y')), ['p']);
 
 // Headings interrupt paragraphs, retain inline formatting and keep HTML inert.
+// Models often put a file name in bold code.
+const nested = renderMarkdown('**`shop/checkout.py:12`** and *`x`*').firstChild;
+assert.deepEqual(tags(nested), ['strong', '#text', 'em']);
+assert.deepEqual(tags(nested.childNodes[0]), ['code']);
+assert.equal(nested.textContent, 'shop/checkout.py:12 and x');
+
 const headings = renderMarkdown('Before\n## Workspace **checked** ##\nAfter\n###### `<script>`\n#nospace\n####### too many');
 assert.deepEqual(tags(headings), ['p', 'h2', 'p', 'h6', 'p']);
 assert.equal(headings.childNodes[1].textContent, 'Workspace checked');

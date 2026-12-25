@@ -291,11 +291,11 @@ function inline(text, origin = 0, mapText = null, inTable = false) {
       out.append(code);
     } else if (match[2]) {
       const strong = element('strong');
-      strong.append(mappedText(token.slice(2, -2), origin + match.index + 2, mapText));
+      strong.append(inline(token.slice(2, -2), origin + match.index + 2, mapText, inTable));
       out.append(strong);
     } else if (match[3]) {
       const em = element('em');
-      em.append(mappedText(token.slice(1, -1), origin + match.index + 1, mapText));
+      em.append(inline(token.slice(1, -1), origin + match.index + 1, mapText, inTable));
       out.append(em);
     } else if (match[5]) {
       const skip = inTable ? 1 : 0;

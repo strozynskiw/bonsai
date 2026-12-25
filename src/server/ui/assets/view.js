@@ -421,7 +421,8 @@ function taskNotice(item) {
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
   const edits = tools.flatMap(t => editFiles(t.diff));
-  const files = new Set(edits.map(file => file.path)).size;
+  const paths = new Set(edits.map(file => file.path));
+  const files = paths.size;
   const reads = [];
   let commands = 0, tasks = 0, other = 0;
   for (const tool of tools) {
@@ -435,7 +436,7 @@ function updateReadSummary(summary, entries) {
   const label = [
     summarizeReads(reads),
     commands && 'Ran ' + plural(commands, 'command'),
-    files && 'Edited ' + plural(files, 'file'),
+    files && 'Edited ' + (files === 1 ? [...paths][0].split('/').pop() : plural(files, 'file')),
     tasks && plural(tasks, 'task update'),
     other && plural(other, 'tool call'),
   ].filter(Boolean).join(' · ');
