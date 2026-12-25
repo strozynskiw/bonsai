@@ -412,7 +412,7 @@ pub(crate) async fn refresh_models_dev_cache(
     }
 
     let content = fetch_models_dev_catalog(
-        &reqwest::Client::new(),
+        &crate::provider::http_client(),
         &config.url,
         MODELS_DEV_FETCH_TIMEOUT,
         MAX_MODELS_DEV_RESPONSE_BYTES,

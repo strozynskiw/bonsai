@@ -2,6 +2,7 @@ pub(crate) mod ansi;
 pub(crate) mod env;
 pub(crate) mod format;
 pub(crate) mod git;
+pub(crate) mod http;
 pub(crate) mod shell;
 pub(crate) mod slug;
 pub(crate) mod sync;

@@ -271,17 +271,18 @@ pub(crate) async fn find_verified_update(
 }
 
 pub(crate) fn release_client() -> Result<reqwest::Client, ReleaseError> {
-    reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if is_allowed_redirect(attempt.url()) {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
-        .build()
-        .map_err(|_| ReleaseError::Network)
+    crate::util::http::build_client(|| {
+        reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if is_allowed_redirect(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+    })
+    .map_err(|_| ReleaseError::Network)
 }
 
 fn is_allowed_redirect(url: &reqwest::Url) -> bool {

@@ -700,7 +700,7 @@ pub(crate) fn http_client() -> reqwest::Client {
     static CLIENT: std::sync::Mutex<Option<(tokio::runtime::Id, reqwest::Client)>> =
         std::sync::Mutex::new(None);
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return reqwest::Client::new();
+        return new_client();
     };
     let mut cached = CLIENT
         .lock()
@@ -710,9 +710,14 @@ pub(crate) fn http_client() -> reqwest::Client {
     {
         return client.clone();
     }
-    let client = reqwest::Client::new();
+    let client = new_client();
     *cached = Some((handle.id(), client.clone()));
     client
+}
+
+fn new_client() -> reqwest::Client {
+    // The bundled certificates always load, so the default is never reached.
+    crate::util::http::build_client(reqwest::Client::builder).unwrap_or_default()
 }
 
 #[cfg(test)]

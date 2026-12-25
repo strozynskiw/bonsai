@@ -94,7 +94,7 @@ async fn pinned_http_client(
     let addresses =
         crate::tool::resolve_safe_http_addresses(host, port, OAUTH_CONNECT_TIMEOUT, allow_private)
             .await?;
-    let redirect = match redirect_policy {
+    let redirect = || match redirect_policy {
         OAuthHttpRedirectPolicy::Follow => reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= MAX_OAUTH_REDIRECTS {
                 return attempt.error(std::io::Error::other("OAuth HTTP redirect limit exceeded"));
@@ -113,17 +113,19 @@ async fn pinned_http_client(
         OAuthHttpRedirectPolicy::Stop => reqwest::redirect::Policy::none(),
         _ => reqwest::redirect::Policy::none(),
     };
-    let builder = reqwest::Client::builder()
-        .redirect(redirect)
-        .connect_timeout(OAUTH_CONNECT_TIMEOUT)
-        .timeout(timeout)
-        .user_agent(concat!("bonsai/", env!("CARGO_PKG_VERSION")));
-    let builder = if host.parse::<IpAddr>().is_ok() {
-        builder
-    } else {
-        builder.resolve_to_addrs(host, &addresses)
-    };
-    builder.build().context("failed to build OAuth HTTP client")
+    crate::util::http::build_client(|| {
+        let builder = reqwest::Client::builder()
+            .redirect(redirect())
+            .connect_timeout(OAUTH_CONNECT_TIMEOUT)
+            .timeout(timeout)
+            .user_agent(concat!("bonsai/", env!("CARGO_PKG_VERSION")));
+        if host.parse::<IpAddr>().is_ok() {
+            builder
+        } else {
+            builder.resolve_to_addrs(host, &addresses)
+        }
+    })
+    .context("failed to build OAuth HTTP client")
 }
 
 pub(super) async fn pinned_resource_client(server_url: &str) -> Result<reqwest::Client> {

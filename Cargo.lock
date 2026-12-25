@@ -730,6 +730,7 @@ dependencies = [
  "uuid",
  "vt100",
  "walkdir 3.1.1",
+ "webpki-root-certs",
  "windows-sys 0.101.0",
  "wiremock",
  "zopfli",

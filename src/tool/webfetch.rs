@@ -700,7 +700,11 @@ impl WebFetchTool {
     /// client to the approved address set. A fresh client is intentional: a
     /// cached resolver result would let a later DNS rebinding change the peer
     /// after validation.
-    async fn client_builder(&self, url: &Url) -> Result<reqwest::ClientBuilder> {
+    async fn pinned_client(
+        &self,
+        url: &Url,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Client> {
         let host = url.host_str().context("URL has no host")?;
         let port = url
             .port_or_known_default()
@@ -713,26 +717,25 @@ impl WebFetchTool {
         )
         .await?;
 
-        let builder = Client::builder()
-            // Manual redirect handling: every hop is resolved, validated, and
-            // authorized independently before it can connect.
-            .redirect(Policy::none())
-            .connect_timeout(self.limits.connect_timeout)
-            .user_agent(concat!("bonsai/", env!("CARGO_PKG_VERSION")));
-        let builder = if host.parse::<IpAddr>().is_ok() {
-            builder
-        } else {
-            // Pin a DNS host to precisely the addresses we just validated.
-            builder.resolve_to_addrs(host, &addresses)
-        };
-        Ok(builder)
+        crate::util::http::build_client(|| {
+            let builder = Client::builder()
+                // Manual redirect handling: every hop is resolved, validated, and
+                // authorized independently before it can connect.
+                .redirect(Policy::none())
+                .connect_timeout(self.limits.connect_timeout)
+                .user_agent(concat!("bonsai/", env!("CARGO_PKG_VERSION")));
+            configure(if host.parse::<IpAddr>().is_ok() {
+                builder
+            } else {
+                // Pin a DNS host to precisely the addresses we just validated.
+                builder.resolve_to_addrs(host, &addresses)
+            })
+        })
+        .context("failed to build the WebFetch HTTP client")
     }
 
     async fn client_for(&self, url: &Url) -> Result<Client> {
-        self.client_builder(url)
-            .await?
-            .build()
-            .context("failed to build the WebFetch HTTP client")
+        self.pinned_client(url, |builder| builder).await
     }
 
     pub(super) fn scoped_permission(&self, url: &Url) -> PermissionMatch {
@@ -757,7 +760,9 @@ impl WebFetchTool {
         );
         let deadline = Instant::now() + self.limits.total_timeout;
         validate()?;
-        let client = self.client_builder(url).await?.no_proxy().build()?;
+        let client = self
+            .pinned_client(url, reqwest::ClientBuilder::no_proxy)
+            .await?;
         validate()?;
         self.robots_for_read(url, deadline, None, Some(&client))
             .await?;
@@ -801,7 +806,9 @@ impl WebFetchTool {
     ) -> Result<(String, bool)> {
         let deadline = Instant::now() + self.limits.total_timeout;
         validate()?;
-        let client = self.client_builder(url).await?.no_proxy().build()?;
+        let client = self
+            .pinned_client(url, reqwest::ClientBuilder::no_proxy)
+            .await?;
         validate()?;
         self.robots_for_read(url, deadline, None, Some(&client))
             .await?;

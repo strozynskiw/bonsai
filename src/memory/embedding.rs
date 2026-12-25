@@ -175,7 +175,7 @@ mod model2vec {
         tokio::fs::create_dir_all(model_dir)
             .await
             .with_context(|| format!("creating {}", model_dir.display()))?;
-        let client = reqwest::Client::new();
+        let client = crate::provider::http_client();
         for name in MODEL_FILES {
             let target = model_dir.join(name);
             if target.is_file() {

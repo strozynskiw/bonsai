@@ -523,7 +523,7 @@ impl WebSearchTool {
                     )
                     .await?
             }
-            None => Client::new(),
+            None => crate::provider::http_client(),
         };
         let results = backend
             .search(&client, &request, cancellation.as_ref())

@@ -1322,6 +1322,54 @@ async fn artifact_rejects_sandbox_escape_even_under_yolo() -> Result<()> {
     Ok(())
 }
 
+/// Slim container images ship no CA certificates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_system_without_certificates_can_still_run_a_prompt() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(COMPLETION_RESPONSE),
+        )
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let no_certificates = home.path().join("no-certificates");
+    std::fs::create_dir(&no_certificates)?;
+    let mut command = tokio::process::Command::new(surface_binary()?);
+    command
+        .current_dir(project.path())
+        .env_clear()
+        .kill_on_drop(true)
+        .env("SSL_CERT_FILE", "/dev/null")
+        .env("SSL_CERT_DIR", &no_certificates)
+        .env("HOME", home.path())
+        .env("BONSAI_HOME", home.path().join("state"))
+        .env("PATH", inherited_path())
+        .env("BONSAI_DOTENV", "0")
+        .env("BONSAI_DISABLE_KEYRING", "1")
+        .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+        .env("BONSAI_MEMORY_EMBEDDINGS", "off")
+        .env("BONSAI_PROVIDER", "openai-compatible")
+        .env("OPENAI_COMPATIBLE_MODEL", "acceptance-model")
+        .env("OPENAI_COMPATIBLE_API_KEY", "qualification-synthetic")
+        .env("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri()))
+        .args(["-p", "Say hello.", "--isolation", "off"]);
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .context("the prompt timed out")??;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("fixture complete"));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_malformed_stream_never_reports_completed() -> Result<()> {
     let project = tempfile::tempdir()?;
