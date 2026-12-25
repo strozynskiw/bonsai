@@ -733,6 +733,16 @@ pub(crate) fn truncate_phase(phase: &str, max_chars: usize) -> String {
     }
 }
 
+/// Text that cannot end the escape sequence it is written in. The model names
+/// the session, and a control character in the name would let the rest of it
+/// reach the terminal as commands.
+fn single_line(text: &str) -> String {
+    crate::util::ansi::strip_terminal_controls(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Compute the terminal tab/window title string.
 ///
 /// Emitted via OSC each frame so the VS Code (and any other) terminal tab
@@ -771,8 +781,8 @@ pub fn terminal_title(app: &AppState) -> String {
     };
 
     match app.current_session_title() {
-        Some(title) => format!("{}bonsai · {}", prefix, title),
-        None => format!("{}bonsai", prefix),
+        Some(title) => format!("{prefix}bonsai · {}", single_line(&title)),
+        None => format!("{prefix}bonsai"),
     }
 }
 
@@ -844,6 +854,25 @@ mod tests {
 
         app.tick = 2;
         assert_eq!(terminal_title(&app), "⠙ bonsai · Polish terminal title");
+    }
+
+    #[test]
+    fn terminal_title_carries_no_control_characters() {
+        let mut app = AppState::new(
+            "codex",
+            "test-model".to_string(),
+            "bonsai".to_string(),
+            None,
+        );
+        for (summary, title) in [
+            ("Fix\u{7}\u{1b}]52;c;cm0=\u{7} it", "bonsai · Fix it"),
+            ("Fix\u{1b}\\\u{1b}[2Jit", "bonsai · Fixit"),
+            ("Fix\u{9c}\u{9b}2J it", "bonsai · Fix2J it"),
+            ("Fix\nthe\ttitle", "bonsai · Fix the title"),
+        ] {
+            app.session.summary = summary.to_string();
+            assert_eq!(terminal_title(&app), title);
+        }
     }
 
     #[test]
