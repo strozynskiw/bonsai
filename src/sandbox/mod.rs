@@ -14,7 +14,8 @@
 //! into both spawn sites plus the agent, so `/sandbox on|off` is visible
 //! everywhere immediately.
 //!
-//! macOS uses Seatbelt via `sandbox-exec`; Linux uses Bubblewrap when available.
+//! macOS uses Seatbelt via `sandbox-exec`; Linux uses Bubblewrap, or Landlock
+//! where Bubblewrap is missing or cannot run.
 //! The default posture is on-when-available with network denied; users may
 //! explicitly relax either setting through `/sandbox` or environment/config.
 
@@ -23,6 +24,8 @@ mod policy;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod landlock;
 #[cfg(target_os = "linux")]
 mod linux;
 
@@ -51,6 +54,9 @@ pub(crate) enum SandboxBackend {
         executable: PathBuf,
         network_deny_supported: bool,
     },
+    /// Linux Landlock, applied by bonsai itself. Constructed only on Linux.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Landlock { tcp_deny_supported: bool },
     /// No OS sandbox available (unsupported OS, or the backend tool is missing).
     Unavailable,
 }
@@ -71,12 +77,47 @@ impl SandboxBackend {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_landlock(tcp_deny_supported: bool) -> Self {
+        Self::Landlock { tcp_deny_supported }
+    }
+
     /// Whether this backend can actually confine a command.
     pub(crate) fn is_available(&self) -> bool {
         !matches!(self, Self::Unavailable)
     }
 
-    /// Whether this backend can enforce a network-deny policy.
+    /// Whether this backend leaves no known way around it, so that it can stand
+    /// in for a prompt. Landlock cannot block every network protocol or changes
+    /// to the mode and owner of files.
+    pub(crate) fn confines_fully(&self) -> bool {
+        matches!(self, Self::SeatbeltExec { .. } | Self::Bubblewrap { .. })
+    }
+
+    /// Whether at least TCP connections can be blocked.
+    pub(crate) fn blocks_tcp(&self) -> bool {
+        self.supports_network_deny()
+            || matches!(
+                self,
+                Self::Landlock {
+                    tcp_deny_supported: true
+                }
+            )
+    }
+
+    /// What a requested network block misses on this backend, for display.
+    /// `None` when it blocks everything.
+    pub(crate) fn network_gap(&self) -> Option<&'static str> {
+        if self.supports_network_deny() {
+            None
+        } else if self.blocks_tcp() {
+            Some("TCP only")
+        } else {
+            Some("unenforced")
+        }
+    }
+
+    /// Whether this backend can block all network access of a command.
     pub(crate) fn supports_network_deny(&self) -> bool {
         matches!(
             self,
@@ -92,6 +133,7 @@ impl SandboxBackend {
         match self {
             Self::SeatbeltExec { .. } => "seatbelt",
             Self::Bubblewrap { .. } => "bubblewrap",
+            Self::Landlock { .. } => "landlock",
             Self::Unavailable => "none",
         }
     }
@@ -108,7 +150,7 @@ pub(crate) fn detect_backend() -> SandboxBackend {
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(backend) = linux::detect_backend() {
+        if let Some(backend) = linux::detect_backend().or_else(landlock::detect_backend) {
             return backend;
         }
     }
@@ -385,6 +427,8 @@ impl CommandSandbox {
             } else {
                 "process and built-in network blocked"
             }
+        } else if self.is_active() && self.deny_network() && self.inner.backend.blocks_tcp() {
+            "process TCP blocked, other traffic not, built-in network blocked"
         } else if self.is_active() && self.deny_network() {
             "process block unenforced, built-in network blocked"
         } else if self.deny_network() {
@@ -401,6 +445,15 @@ impl CommandSandbox {
     /// implicit side-effect of how much the agent auto-approves.
     pub(crate) fn is_active(&self) -> bool {
         self.is_enabled() && self.inner.backend.is_available()
+    }
+
+    /// The level that applies to bash. High-risk commands run unasked only
+    /// behind a boundary that fully confines them.
+    pub(crate) fn bash_level(
+        &self,
+        level: crate::tool::ApprovalLevel,
+    ) -> crate::tool::ApprovalLevel {
+        level.for_bash(self.is_active() && self.inner.backend.confines_fully())
     }
 
     /// The policy that would be enforced right now: writes confined to the
@@ -574,6 +627,13 @@ impl CommandSandbox {
                 self.inner.backend.clone(),
                 policy,
             )),
+            SandboxBackend::Landlock { .. } => Some(landlock::wrap(
+                shell,
+                script,
+                cwd,
+                self.inner.backend.clone(),
+                policy,
+            )),
             _ => None,
         }
     }
@@ -689,6 +749,7 @@ fn plain_command(shell: &str, script: &str, cwd: &Path) -> Command {
 pub(crate) struct SpawnDecision {
     pub confined: bool,
     pub backend: SandboxBackend,
+    /// Networking was blocked, with Landlock only in part.
     pub network_denied: bool,
     /// Set when requested confinement couldn't be fully honored (e.g. network
     /// deny on a backend that can't enforce it). Filesystem confinement still

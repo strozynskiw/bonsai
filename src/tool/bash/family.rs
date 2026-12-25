@@ -179,7 +179,7 @@ impl BashTool {
     /// A family is an alternative to an ordinary prompt, never permission to
     /// start a PTY, a background job, or an unconfined retry.
     pub(super) async fn command_family(&self, prepared: &PreparedCommand) -> Option<Family> {
-        let level = self.yolo_mode.level().for_bash(self.sandbox.is_active());
+        let level = self.sandbox.bash_level(self.yolo_mode.level());
         if level.auto_approves(RiskTier::High)
             || self.capability != BashCapability::Coding
             || !matches!(prepared.mode, RunMode::Foreground)

@@ -2,7 +2,7 @@
 //! macOS `sandbox-exec`: configure the child sandbox, then run `shell -c`.
 
 use std::path::Path;
-use std::process::{Command as StdCommand, Stdio};
+use std::process::{Command as StdCommand, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use tokio::process::Command;
@@ -51,38 +51,34 @@ fn probe_bubblewrap(executable: &Path, network: NetworkMode) -> bool {
         .arg("--")
         .arg("/bin/sh")
         .arg("-c")
-        .arg("true")
+        .arg("true");
+    probe(&mut command).is_some_and(|status| status.success())
+}
+
+/// Run a probe without input or output. `None` when it cannot start or does
+/// not finish in time.
+pub(super) fn probe(command: &mut StdCommand) -> Option<ExitStatus> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(_) => return false,
-    };
-
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() >= PROBE_TIMEOUT => {
-                if let Err(err) = child.kill() {
-                    tracing::debug!(%err, "sandbox probe child already dead (kill)");
-                }
-                if let Err(err) = child.wait() {
-                    tracing::debug!(%err, "sandbox probe child already reaped (wait)");
-                }
-                return false;
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(10));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(_) => {
+            Ok(None) | Err(_) => {
                 if let Err(err) = child.kill() {
                     tracing::debug!(%err, "sandbox probe child already dead (kill)");
                 }
                 if let Err(err) = child.wait() {
                     tracing::debug!(%err, "sandbox probe child already reaped (wait)");
                 }
-                return false;
+                return None;
             }
         }
     }

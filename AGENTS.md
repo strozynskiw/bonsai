@@ -92,6 +92,7 @@ src/
 models/                 builtin/connections.toml + example connector/model TOML
 tests/                  integration layers needing a real binary:
                         server_preview.rs, acp_smoke.rs, surface_smoke.rs,
+                        landlock_sandbox.rs,
                         performance_baseline.rs,
                         plus fixtures/upgrade runtime snapshots
 ```
@@ -107,7 +108,8 @@ is still the default for new tests. `tests/` is reserved for layers that need a
 real process: `server_preview.rs` launches `bonsai serve` with an isolated
 HOME/DB and drives it end to end, `acp_smoke.rs` drives `bonsai acp` over stdio
 the way Zed does, `surface_smoke.rs` guards the headless/TUI
-surfaces, and `performance_baseline.rs` is `--ignored` and run by the release
+surfaces, `landlock_sandbox.rs` tries to break out of the Landlock fallback, and
+`performance_baseline.rs` is `--ignored` and run by the release
 workflow per target.
 
 ## Adding a tool

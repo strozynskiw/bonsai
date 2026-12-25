@@ -88,7 +88,10 @@ pub(super) fn sandbox_lines(
                 "allowed"
             },
             if deny_network { p.error } else { p.success },
-            net_unenforced.then_some("unenforced"),
+            net_unenforced.then(|| match sandbox.backend().network_gap() {
+                Some(gap) if sandbox.is_active() => gap,
+                _ => "unenforced",
+            }),
         ),
         sandbox_description(sandbox.network_summary()),
         sandbox_description(if cursor == 0 {

@@ -528,6 +528,11 @@ impl AuthorizationLedger {
         };
         let network = if self.sandbox.process_network_denied() {
             "deny"
+        } else if self.sandbox.is_active()
+            && self.sandbox.deny_network()
+            && self.sandbox.backend().blocks_tcp()
+        {
+            "deny-tcp"
         } else if self.sandbox.deny_network() {
             "unenforced"
         } else {

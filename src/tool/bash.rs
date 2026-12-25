@@ -1766,6 +1766,10 @@ fn failure_looks_sandbox_related(body: &str, network_denied: bool) -> bool {
         "temporary failure in name resolution",
         "network is unreachable",
         "no route to host",
+        // Landlock refuses the connection itself, after name resolution.
+        "could not connect to server",
+        "couldn't connect to server",
+        "connect eacces",
     ];
     let lower = body.to_ascii_lowercase();
     FILE.iter().any(|sig| lower.contains(sig))

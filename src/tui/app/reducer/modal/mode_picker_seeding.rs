@@ -79,9 +79,9 @@ fn mode_picker_note_for(app: &AppState, axis: ModeAxisId) -> Option<&'static str
         },
         ModeAxisId::SandboxNetwork => match app.sandbox.as_ref() {
             Some(sandbox)
-                if sandbox.deny_network() && !sandbox.backend().supports_network_deny() =>
+                if sandbox.deny_network() && sandbox.backend().network_gap().is_some() =>
             {
-                Some("unenforced")
+                sandbox.backend().network_gap()
             }
             Some(sandbox) if !sandbox.is_enabled() => Some("no effect while off"),
             _ => None,

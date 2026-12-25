@@ -345,6 +345,12 @@ fn sandbox_posture(app: &AppState) -> &'static str {
     if !sandbox.is_enabled() {
         return "off; approval rules still apply";
     }
+    if sandbox.backend().blocks_tcp() && !sandbox.backend().supports_network_deny() {
+        return match sandbox.network_mode() {
+            NetworkMode::Allow => "on, network allowed",
+            _ => "on; blocks TCP but not all other network traffic",
+        };
+    }
     if !sandbox.backend().supports_network_deny() {
         return "on; cannot limit the network here";
     }

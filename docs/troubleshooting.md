@@ -67,7 +67,8 @@ interactive session — see [Security model](security.md#workspace-trust).
 
 **Sandbox unavailable.** `/sandbox` reports the missing backend and next
 action (macOS needs `/usr/bin/sandbox-exec`; Linux needs `bwrap` *and*
-working namespace creation — containers often block it). Autonomy and
+working namespace creation — containers often block it — or a kernel with
+[Landlock](sandbox.md#landlock-fallback), which confines less). Autonomy and
 permission rules still apply, but no OS confinement is claimed, and
 `auto-accept` degrades to `balanced` behavior.
 

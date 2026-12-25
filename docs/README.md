@@ -36,7 +36,7 @@ directory covers both interfaces, the shared runtime and its integrations.
 | Document | What it covers |
 | --- | --- |
 | [Autonomy and permissions](autonomy-and-permissions.md) | Autonomy levels, command risk classification, permission rules |
-| [Sandbox](sandbox.md) | OS command confinement: Seatbelt, Bubblewrap, writable roots, network policy |
+| [Sandbox](sandbox.md) | OS command confinement: Seatbelt, Bubblewrap, Landlock, writable roots, network policy |
 | [Security model](security.md) | Trust boundaries, workspace trust, untrusted content, credentials, redaction, release signing |
 
 ## Extending bonsai

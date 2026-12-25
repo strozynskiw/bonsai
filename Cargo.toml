@@ -170,6 +170,9 @@ serde-saphyr = { version = "3.0.0", default-features = false, features = ["deser
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+
 [dev-dependencies]
 wiremock = "0.6.5"
 # Paused-clock control (`start_paused`) for deterministic timeout tests.

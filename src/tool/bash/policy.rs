@@ -243,7 +243,7 @@ impl BashTool {
         confinement: Confinement,
     ) -> Result<CommandDecision> {
         let configured_level = self.yolo_mode.level();
-        let level = configured_level.for_bash(self.sandbox.is_active());
+        let level = self.sandbox.bash_level(configured_level);
         // Below auto-accept, unread code keeps its one-time prompt.
         let confinement = if level == ApprovalLevel::AutoAccept {
             confinement

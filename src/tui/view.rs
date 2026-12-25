@@ -525,7 +525,7 @@ fn approval_marker_label(app: &AppState) -> &'static str {
     if app
         .sandbox
         .as_ref()
-        .is_some_and(|s| level.for_bash(s.is_active()) != level)
+        .is_some_and(|s| s.bash_level(level) != level)
     {
         "auto-accept · Bash → balanced"
     } else {
@@ -592,6 +592,19 @@ fn approval_status_pill(app: &AppState) -> Span<'static> {
 fn sandbox_label(sandbox: &crate::sandbox::CommandSandbox) -> &'static str {
     if sandbox.process_network_denied() {
         "sandbox no-net"
+    } else if matches!(
+        sandbox.backend(),
+        crate::sandbox::SandboxBackend::Landlock { .. }
+    ) && sandbox.is_active()
+    {
+        // Name the weaker fallback, because Bash keeps more prompts with it.
+        if sandbox.deny_network() && sandbox.backend().blocks_tcp() {
+            "landlock no-tcp"
+        } else if sandbox.deny_network() {
+            "landlock net unenforced"
+        } else {
+            "landlock on"
+        }
     } else if sandbox.is_active() && sandbox.deny_network() {
         "sandbox net unenforced"
     } else if sandbox.is_active() {

@@ -514,8 +514,8 @@ fn sandbox_confinement_note(app: &AppState) -> Option<String> {
 
 fn sandbox_network_note(app: &AppState) -> Option<String> {
     match app.sandbox.as_ref() {
-        Some(sandbox) if sandbox.deny_network() && !sandbox.backend().supports_network_deny() => {
-            Some("unenforced".to_string())
+        Some(sandbox) if sandbox.deny_network() && sandbox.backend().network_gap().is_some() => {
+            sandbox.backend().network_gap().map(str::to_string)
         }
         Some(sandbox) if !sandbox.is_enabled() => Some("no effect while off".to_string()),
         Some(sandbox) if sandbox.network_mode() == crate::sandbox::NetworkMode::Auto => {

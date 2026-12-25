@@ -18,7 +18,38 @@ yolo does not turn the sandbox off; leaving confinement is always an explicit
 | --- | --- | --- |
 | macOS | Seatbelt | `/usr/bin/sandbox-exec -p <profile>` with a generated SBPL profile: allow default, deny `file-write*` except the writable roots (+ `/dev/null`, `/dev/tty`, pty devices), optionally deny `network*`. `sandbox-exec` execs into the shell, so process-group signals reach the real child. |
 | Linux | Bubblewrap | `/usr/bin/bwrap --unshare-all --die-with-parent --ro-bind / /`, re-binding each writable root read-write; network allowed only by adding `--share-net`. A **startup probe** actually spawns a bwrap sandbox to confirm namespace creation works; a second probe checks whether network isolation is supported (containers often block it, degrading to "network deny unenforced" with a visible warning). |
+| Linux without a working Bubblewrap | Landlock | Bonsai starts itself as a helper that gives up its own write rights with [Landlock](https://docs.kernel.org/userspace-api/landlock.html) (Linux 5.13 or newer), keeps them for the writable roots, and then becomes the shell. A startup probe runs this once. If the rules cannot be applied, the command does not run. It leaves [some gaps](#landlock-fallback). |
 | Other | none | `/sandbox on` reports that no backend is available. Autonomy and permission rules still apply, but no OS confinement is claimed. |
+
+### Landlock fallback
+
+Bubblewrap stays the first choice. Landlock takes over when `bwrap` is not
+installed or cannot create namespaces, which is common in containers. Writes
+are limited to the same roots. The rest depends on the kernel:
+
+| Linux | What Landlock adds |
+| --- | --- |
+| 5.13 | Creating, writing, deleting and renaming files outside the roots is blocked. Moving files between folders fails everywhere, even inside the project. |
+| 5.19 | Moving files between folders inside the roots works. |
+| 6.2 | Emptying a file outside the roots with `truncate` is blocked too. |
+| 6.7 | TCP connections and listening on TCP ports are blocked. |
+| 6.12 | Signals to processes outside the sandbox and connections to their abstract sockets are blocked. |
+| 7.2 | UDP is blocked as well. |
+
+Some things stay possible on every version, unlike with Bubblewrap:
+
+- Changing the mode, owner, times or attributes of your own files outside the
+  roots.
+- Network traffic that is neither TCP nor UDP. Before 7.2 this includes UDP
+  and therefore name lookups.
+- Seeing other processes.
+
+Bonsai therefore treats Landlock as a second line of defense, not as a reason
+to ask less. Bash `auto-accept` keeps the prompts of `balanced`, and features
+that need a complete network block stay off: automatic public reads and
+downloads, read pipelines and network exceptions. The marker below the input
+says `landlock no-tcp`, or `landlock net unenforced` before 6.7, and `/doctor`
+shows a warning that names the backend.
 
 ## Writable roots
 
@@ -43,7 +74,8 @@ Resolved once at startup, canonicalized and de-duplicated:
 ## Network policy
 
 Process networking is blocked by default. Seatbelt appends `(deny network*)`; Bubblewrap simply
-omits `--share-net` from the unshared namespace. Both `auto` and `deny` enforce
+omits `--share-net` from the unshared namespace. Landlock blocks TCP only, see
+[above](#landlock-fallback). Both `auto` and `deny` enforce
 this block. When the Linux backend cannot isolate networking,
 the status and command output say the denial is **unenforced** rather than
 silently claiming confinement.
@@ -241,8 +273,8 @@ Env wins over the `[sandbox]` config section, per the normal
 ## Interactions with the rest of the system
 
 - **Bash auto-accept requires the sandbox.** The Bash `auto-accept` level
-  honors its high-risk ceiling only while the sandbox is active; otherwise
-  it behaves as `balanced`. See
+  honors its high-risk ceiling only while Seatbelt or Bubblewrap is active;
+  otherwise, also with Landlock, it behaves as `balanced`. See
   [Autonomy and permissions](autonomy-and-permissions.md#autonomy-levels).
 - **In-process network calls respect it.** WebFetch/WebSearch and HTTP hooks
   refuse to run when the sandbox denies network, recording the denial in the
@@ -261,5 +293,6 @@ Env wins over the `[sandbox]` config section, per the normal
 | Shared sandbox handle & env defaults | `src/sandbox/mod.rs` |
 | Seatbelt profile | `src/sandbox/macos.rs` |
 | Bubblewrap wrapper & probes | `src/sandbox/linux.rs` |
+| Landlock helper & probe | `src/sandbox/landlock.rs`, break-out tests in `tests/landlock_sandbox.rs` |
 | Writable-root policy & escapes | `src/sandbox/policy.rs` |
 | Doctor enforcement probe | `src/doctor/` |

@@ -153,7 +153,8 @@ scripts (`./scripts/build.sh`, `bash scripts/x.sh`), language runtimes
 `uv run pytest`, `npx tsc`, `tar`) without asking when all of these hold:
 
 - The command stays in an active sandbox that blocks its network. With
-  `/sandbox net allow`, without a backend or for a sandbox escape, it asks.
+  `/sandbox net allow`, without a backend, with Landlock or for a sandbox
+  escape, it asks.
 - No part has a known destructive shape. `rm -rf`, `git reset --hard`, force
   pushes, `sudo`, `sh -c`, `eval` and pipes into a shell always ask. So does
   inline code that names a mass removal such as `shutil.rmtree`.
@@ -168,8 +169,9 @@ How the levels interact with other controls
 - The `Alt+M` cycle is `ask → conservative → balanced → auto-accept → ask`.
   It **never lands on yolo** — removing the guardrails is always an explicit
   command.
-- Bash uses the `auto-accept` high ceiling only when OS confinement is
-  active. Without it, Bash uses `balanced`. File tools, MCP and WebFetch
+- Bash uses the `auto-accept` high ceiling only when Seatbelt or Bubblewrap
+  is active. Without them, or with the weaker
+  [Landlock fallback](sandbox.md#landlock-fallback), Bash uses `balanced`. File tools, MCP and WebFetch
   keep the selected level. Check `/autonomy status` for the effective shell
   level and network posture.
 - All five levels respect matching deny rules, including the Bash deny floor.

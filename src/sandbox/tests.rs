@@ -71,6 +71,74 @@ fn bubblewrap_backend_reports_capabilities() {
 }
 
 #[test]
+fn landlock_confines_but_never_replaces_a_prompt() {
+    use crate::tool::ApprovalLevel::{AutoAccept, Balanced, Yolo};
+
+    let project = tempfile::tempdir().unwrap();
+    for (backend, auto_accept) in [
+        (SandboxBackend::test_seatbelt(), AutoAccept),
+        (SandboxBackend::test_bubblewrap(true), AutoAccept),
+        (SandboxBackend::test_landlock(true), Balanced),
+        (SandboxBackend::test_landlock(false), Balanced),
+        (SandboxBackend::Unavailable, Balanced),
+    ] {
+        let sandbox = CommandSandbox::new(backend.clone(), project.path());
+        sandbox.set_enabled(true);
+        assert_eq!(sandbox.bash_level(AutoAccept), auto_accept, "{backend:?}");
+        assert_eq!(sandbox.bash_level(Yolo), Yolo, "{backend:?}");
+    }
+
+    let sandbox = CommandSandbox::new(SandboxBackend::test_landlock(true), project.path());
+    sandbox.set_deny_network(true);
+    assert!(sandbox.is_active());
+    // A partial block must not open the ways that rely on a complete one.
+    assert!(!sandbox.process_network_denied());
+    assert!(!sandbox.auto_https_available());
+    assert!(sandbox.offline_filter().is_none());
+    assert!(sandbox.network_summary().contains("TCP blocked"));
+    let old_kernel = SandboxBackend::test_landlock(false);
+    assert_eq!(old_kernel.network_gap(), Some("unenforced"));
+    assert_eq!(old_kernel.label(), "landlock");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_command_names_the_roots_and_reports_a_partial_block() {
+    let policy = SandboxPolicy {
+        writable_roots: vec!["/proj".into(), "/tmp/work".into()],
+        deny_network: true,
+    };
+    for (tcp, reason) in [(true, "not all other"), (false, "needs Linux 6.7")] {
+        let (cmd, decision) = super::landlock::wrap(
+            "/bin/sh",
+            "echo hi",
+            Path::new("/proj"),
+            SandboxBackend::test_landlock(tcp),
+            &policy,
+        );
+        assert_eq!(cmd.as_std().get_program(), "/proc/self/exe");
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            [
+                "__landlock-exec",
+                "--deny-network",
+                "--write",
+                "/proj",
+                "--write",
+                "/tmp/work",
+                "--",
+                "/bin/sh",
+                "-c",
+                "echo hi"
+            ]
+        );
+        assert!(decision.confined);
+        assert_eq!(decision.network_denied, tcp);
+        assert!(decision.degraded.unwrap().contains(reason));
+    }
+}
+
+#[test]
 fn policy_includes_project_root() {
     let proj = tempfile::tempdir().unwrap();
     let sb = CommandSandbox::new(SandboxBackend::Unavailable, proj.path());

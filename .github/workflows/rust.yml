@@ -41,6 +41,9 @@ jobs:
     - name: Check
       run: cargo check --locked --all-targets
     - name: Run tests
+      env:
+        # Fail instead of skip when the Landlock break-out tests cannot run.
+        BONSAI_REQUIRE_LANDLOCK: "1"
       run: cargo test --locked
     - name: Qualify interrupted cross-file recovery offline
       run: python3 -B eval/interrupted.py --binary target/debug/bonsai

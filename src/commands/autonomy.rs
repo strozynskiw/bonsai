@@ -39,10 +39,10 @@ pub(crate) fn autonomy_status_message(
     if let Some(sandbox) = sandbox {
         status.push_str(&format!(
             " Bash {} · {}",
-            level.for_bash(sandbox.is_active()).label(),
+            sandbox.bash_level(level).label(),
             sandbox.network_summary()
         ));
-        let effective = level.for_bash(sandbox.is_active());
+        let effective = sandbox.bash_level(level);
         if effective.prefers_sandbox_variants() && sandbox.is_active() {
             if sandbox.auto_https_enabled() {
                 status.push_str(" · Selected anonymous HTTPS reads, GitHub and npm lookups, and remote Git references can feed offline filters. Isolated Git and locked Cargo fetches can run separately.");

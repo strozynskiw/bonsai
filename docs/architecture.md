@@ -34,7 +34,7 @@ src/
   hooks/ mcp/ extension/ resource/   extensibility: hooks, MCP, gates, file-based resources
   lsp/ symbol/          language servers; tree-sitter extractors
   memory/               persistent memory stores + hybrid retrieval
-  sandbox/              Seatbelt/Bubblewrap confinement
+  sandbox/              Seatbelt/Bubblewrap/Landlock confinement
   context.rs episode.rs peer.rs recovery.rs redact.rs goal.rs
   permissions.rs interaction.rs run_budget.rs workspace_trust.rs
   self_review.rs completion_report.rs verification.rs

@@ -190,7 +190,7 @@ impl BashTool {
         prepared: &PreparedCommand,
         read: &Read,
     ) -> ReadPolicy {
-        let level = self.yolo_mode.level().for_bash(self.sandbox.is_active());
+        let level = self.sandbox.bash_level(self.yolo_mode.level());
         let domain = web.scoped_permission(&read.url);
         let explicit =
             |p: &PermissionMatch| p.permission == Permission::Ask && p.source.is_remembered();

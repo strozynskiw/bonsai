@@ -1576,6 +1576,31 @@ mod tests {
     }
 
     #[test]
+    fn meta_line_names_the_landlock_fallback() {
+        for (tcp, deny, expected) in [
+            (true, true, "landlock no-tcp"),
+            (false, true, "landlock net unenforced"),
+            (true, false, "landlock on"),
+        ] {
+            let mut app = AppState::new(
+                "codex",
+                "test-model".to_string(),
+                "workspace".to_string(),
+                None,
+            );
+            let sandbox = crate::sandbox::CommandSandbox::new(
+                crate::sandbox::SandboxBackend::test_landlock(tcp),
+                std::path::Path::new("."),
+            );
+            sandbox.set_enabled(true);
+            sandbox.set_deny_network(deny);
+            app.sandbox = Some(sandbox);
+
+            assert!(line_text(&meta_line(&app, 130)).contains(expected));
+        }
+    }
+
+    #[test]
     fn meta_line_renders_inactive_sandbox_marker() {
         let mut app = AppState::new(
             "codex",

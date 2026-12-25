@@ -61,7 +61,12 @@ pub(crate) fn sandbox_net_message(sandbox: &CommandSandbox) -> String {
         return sandbox.network_summary().to_string();
     }
     let word = network_word(on);
-    if on && !sandbox.backend().supports_network_deny() {
+    if on && sandbox.backend().blocks_tcp() && !sandbox.backend().supports_network_deny() {
+        format!(
+            "Network egress set to {word}, but the active backend ({}) blocks TCP only.",
+            sandbox.backend().label(),
+        )
+    } else if on && !sandbox.backend().supports_network_deny() {
         format!(
             "Network egress set to {word}, but the active backend ({}) can't enforce it.",
             sandbox.backend().label(),
@@ -81,11 +86,7 @@ fn sandbox_status_message(sandbox: &CommandSandbox) -> String {
     };
     // Flag a network-deny intent the active backend can't actually enforce, so it
     // isn't silently non-functional.
-    let network = if policy.deny_network && !sandbox.backend().supports_network_deny() {
-        "denied (unenforced)"
-    } else {
-        network_word(policy.deny_network)
-    };
+    let network = network_state(sandbox);
     let roots = policy
         .writable_roots
         .iter()
@@ -103,7 +104,12 @@ fn network_word(deny: bool) -> &'static str {
 }
 
 fn network_state(sandbox: &CommandSandbox) -> &'static str {
-    if sandbox.deny_network() && !sandbox.backend().supports_network_deny() {
+    if sandbox.deny_network()
+        && sandbox.backend().blocks_tcp()
+        && !sandbox.backend().supports_network_deny()
+    {
+        "denied (TCP only)"
+    } else if sandbox.deny_network() && !sandbox.backend().supports_network_deny() {
         "denied (unenforced)"
     } else {
         network_word(sandbox.deny_network())

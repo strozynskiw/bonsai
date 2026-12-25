@@ -650,7 +650,7 @@ async fn sandbox_check(sandbox: &CommandSandbox, project_root: &Path) -> DoctorC
             "sandbox",
             "Sandbox",
             "No supported OS sandbox backend is available.",
-            "Keep autonomy at ask or conservative; on Linux install Bubblewrap, then rerun `/doctor`.",
+            "Keep autonomy at ask or conservative; on Linux install Bubblewrap or use a kernel with Landlock (5.13 or newer), then rerun `/doctor`.",
         );
     }
     if !sandbox.is_active() {
@@ -662,7 +662,31 @@ async fn sandbox_check(sandbox: &CommandSandbox, project_root: &Path) -> DoctorC
         );
     }
     let outcome = probe_sandbox_enforcement(sandbox, project_root).await;
+    if matches!(outcome, SandboxProbeOutcome::Enforced { .. }) && !backend.confines_fully() {
+        return partial_sandbox_check(&backend, sandbox.deny_network());
+    }
     sandbox_probe_check(backend.label(), sandbox.deny_network(), outcome)
+}
+
+/// The fallback works, but it is worth knowing what it leaves open.
+fn partial_sandbox_check(
+    backend: &crate::sandbox::SandboxBackend,
+    network_deny_requested: bool,
+) -> DoctorCheck {
+    let network = match (network_deny_requested, backend.blocks_tcp()) {
+        (false, _) => "network is allowed by configuration",
+        (true, true) => "it blocks TCP connections but not all other network traffic",
+        (true, false) => "it cannot block the network on this kernel (needs Linux 6.7)",
+    };
+    DoctorCheck::warning(
+        "sandbox",
+        "Sandbox",
+        format!(
+            "{} allowed its control write and blocked a write outside configured roots; {network}. Bash asks as without a sandbox.",
+            backend.label()
+        ),
+        "Install Bubblewrap for full confinement, then restart Bonsai and rerun `/doctor`.",
+    )
 }
 
 async fn probe_sandbox_enforcement(
@@ -1424,6 +1448,23 @@ default_base_url = "http://localhost:11434/v1"
             let check = sandbox_probe_check("test", true, outcome);
             assert_eq!(check.status, DoctorStatus::Fail);
             assert!(check.next_action.is_some());
+        }
+    }
+
+    #[test]
+    fn landlock_fallback_is_named_with_what_it_leaves_open() {
+        use crate::sandbox::SandboxBackend;
+
+        for (tcp, deny, expected) in [
+            (true, true, "not all other network traffic"),
+            (false, true, "needs Linux 6.7"),
+            (true, false, "allowed by configuration"),
+        ] {
+            let check = partial_sandbox_check(&SandboxBackend::test_landlock(tcp), deny);
+            assert_eq!(check.status, DoctorStatus::Warning);
+            assert!(check.summary.starts_with("landlock "), "{}", check.summary);
+            assert!(check.summary.contains(expected), "{}", check.summary);
+            assert!(check.next_action.unwrap().contains("Bubblewrap"));
         }
     }
 

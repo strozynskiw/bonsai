@@ -45,7 +45,8 @@ See [Architecture](architecture.md) and [Agents and modes](agents.md).
 (coding, plan, review). *Autonomy* picks which actions run without an approval
 prompt (`ask` → `yolo`, with a destructive floor below `yolo`). The *sandbox*
 picks what a spawned command is physically allowed to do (write confinement +
-network denial via Seatbelt or Bubblewrap). See
+network denial via Seatbelt or Bubblewrap, with Landlock as a weaker Linux
+fallback). See
 [Autonomy and permissions](autonomy-and-permissions.md) and
 [Sandbox](sandbox.md).
 

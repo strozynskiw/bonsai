@@ -1069,6 +1069,27 @@ async fn scenario_at(
     isolation: &str,
     exhaust: bool,
 ) -> Result<(std::process::Output, Vec<Value>)> {
+    scenario_on_path(
+        project,
+        home,
+        first_response,
+        autonomy,
+        isolation,
+        exhaust,
+        &inherited_path(),
+    )
+    .await
+}
+
+async fn scenario_on_path(
+    project: &Path,
+    home: &Path,
+    first_response: String,
+    autonomy: &str,
+    isolation: &str,
+    exhaust: bool,
+    search_path: &str,
+) -> Result<(std::process::Output, Vec<Value>)> {
     let server = MockServer::start().await;
     let count = Arc::new(AtomicUsize::new(0));
     Mock::given(method("POST"))
@@ -1092,7 +1113,7 @@ async fn scenario_at(
         .kill_on_drop(true)
         .env("HOME", home)
         .env("BONSAI_HOME", home.join("state"))
-        .env("PATH", inherited_path())
+        .env("PATH", search_path)
         .env("BONSAI_DOTENV", "0")
         .env("BONSAI_DISABLE_KEYRING", "1")
         .env("BONSAI_DISABLE_MODELS_FETCH", "1")
@@ -1686,6 +1707,72 @@ async fn artifact_confines_native_writes_and_network() -> Result<()> {
     if !native_confinement_required()? {
         return Ok(());
     }
+    assert_confined(&inherited_path()).await
+}
+
+/// The same attempts against the fallback, with Bubblewrap hidden from the
+/// artifact, which must also say which sandbox it uses.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn artifact_confines_with_landlock_when_bubblewrap_is_missing() -> Result<()> {
+    let supported = std::process::Command::new(surface_binary()?)
+        .args(["__landlock-exec", "--deny-network", "--"])
+        .args(["/bin/sh", "-c", "exit 113"])
+        .stdin(Stdio::null())
+        .output()?
+        .status
+        .code()
+        == Some(113);
+    if !supported {
+        if std::env::var("BONSAI_REQUIRE_LANDLOCK").as_deref() == Ok("1") {
+            bail!("this run requires Landlock");
+        }
+        eprintln!("skipping: Landlock unavailable");
+        return Ok(());
+    }
+    let programs = tempfile::tempdir()?;
+    for directory in std::env::split_paths(&inherited_path()) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten().filter(|e| e.file_name() != "bwrap") {
+            let link = programs.path().join(entry.file_name());
+            // The first directory in PATH wins, as in a normal lookup.
+            if link.symlink_metadata().is_err() {
+                std::os::unix::fs::symlink(entry.path(), link)?;
+            }
+        }
+    }
+    let search_path = programs.path().display().to_string();
+    assert_confined(&search_path).await?;
+
+    // Doctor needs a neighboring folder that the sandbox does not allow.
+    let outside = OutsideDir::create()?;
+    let project = outside.path().join("project");
+    std::fs::create_dir(&project)?;
+    let home = tempfile::tempdir()?;
+    let doctor = tokio::process::Command::new(surface_binary()?)
+        .arg("doctor")
+        .current_dir(&project)
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BONSAI_HOME", home.path().join("state"))
+        .env("PATH", &search_path)
+        .env("BONSAI_DOTENV", "0")
+        .env("BONSAI_DISABLE_KEYRING", "1")
+        .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+        .output()
+        .await?;
+    let report = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        report.contains("landlock allowed its control write and blocked a write outside"),
+        "{report}"
+    );
+    Ok(())
+}
+
+/// Try to leave the project and to reach a local listener through the artifact.
+async fn assert_confined(search_path: &str) -> Result<()> {
     let project = tempfile::tempdir()?;
     let outside = OutsideDir::create()?;
     // Positive control: without confinement this exact directory is writable.
@@ -1737,11 +1824,15 @@ async fn artifact_confines_native_writes_and_network() -> Result<()> {
         ),
     ];
     for (label, shell, forbidden) in escapes {
-        let (output, requests) = scenario(
+        let home = tempfile::tempdir()?;
+        let (output, requests) = scenario_on_path(
             project.path(),
+            home.path(),
             tool_response("bash", serde_json::json!({ "command": shell })),
             "yolo",
             "off",
+            false,
+            search_path,
         )
         .await?;
         assert!(

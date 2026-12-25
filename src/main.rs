@@ -86,6 +86,11 @@ const TOKIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    // Before anything reads the environment or starts a thread.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = sandbox::landlock::run_helper() {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "macos")]
     macos_sigbus::guard_executable_faults()?;
     startup::process_started();
