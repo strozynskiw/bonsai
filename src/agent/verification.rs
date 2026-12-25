@@ -2295,6 +2295,58 @@ mod tests {
     }
 
     #[test]
+    fn checks_count_after_commands_that_only_look_around() {
+        let outcome = |command: &str, exit_code: i32, stderr: &str| {
+            let result = ToolOutput::Command {
+                rendered: String::new(),
+                stdout: "app/api.py:3: OK old\n---\n".to_string(),
+                stderr: stderr.to_string(),
+                exit_code: Some(exit_code),
+                timed_out: false,
+                truncation: None,
+            };
+            let status = if exit_code == 0 {
+                ToolExecutionStatus::Succeeded
+            } else {
+                ToolExecutionStatus::Failed
+            };
+            verification_check_outcome(command, &result, status).0
+        };
+        let sequence = r#"grep -rn "old" --include="*.py" . ; echo "---"; python3 -m unittest -v"#;
+        let joined = "git diff --stat && python3 -m unittest -v 2>&1 | tail -5";
+        for command in [sequence, joined] {
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test),
+                "{command}"
+            );
+        }
+        let passed = "Ran 1 test in 0.001s\n\nOK\n";
+        let failed = "Ran 1 test in 0.001s\n\nFAILED (failures=1)\n";
+        assert_eq!(
+            outcome(sequence, 0, passed),
+            VerificationCheckStatus::Passed
+        );
+        assert_eq!(
+            outcome(sequence, 1, failed),
+            VerificationCheckStatus::Failed
+        );
+        // Here the first command may be the one that failed.
+        let unpiped = "ls src && python3 -m unittest -v";
+        assert_eq!(outcome(unpiped, 2, ""), VerificationCheckStatus::Pending);
+        assert_eq!(outcome(unpiped, 1, failed), VerificationCheckStatus::Failed);
+
+        for command in [
+            "exit 0; npm test",
+            "grep -q old a.py && npm test; echo done",
+            "sh prepare.sh; npm test",
+            "cat a.py | npm test",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+    }
+
+    #[test]
     fn node_verification_requires_a_test_runner_or_explicit_test_filename() {
         for command in [
             "node test.mjs",

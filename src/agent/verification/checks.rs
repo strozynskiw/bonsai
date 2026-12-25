@@ -238,12 +238,12 @@ struct VerificationShell {
     follow_up: FollowUp,
 }
 
-/// What `&&` runs once the checks have passed.
+/// What else shares the command's exit status with the checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FollowUp {
     None,
-    /// Something else. Overall success still proves that the checks passed, but
-    /// a failure alone does not say whose it was.
+    /// Something joined by `&&`. Overall success still proves that the checks
+    /// passed, but a failure alone does not say whose it was.
     OtherCommand,
 }
 
@@ -271,8 +271,52 @@ impl VerificationShell {
     }
 }
 
+/// Drop the commands that only look around before the first check, such as
+/// `grep -rn old src; echo ---; npm test`. Tells whether `&&` joins the last of
+/// them to the check.
+///
+/// Nothing is dropped unless the check ends the command: only then does the
+/// exit status say that it ran and passed.
+fn drop_leading_inspection(segments: &mut Vec<crate::tool::VerificationShellSegment>) -> FollowUp {
+    // Programs that cannot end the shell or change what a later word means.
+    const INSPECTION: &[&str] = &[
+        "cat", "diff", "echo", "egrep", "file", "find", "git", "grep", "head", "ls", "pwd", "rg",
+        "sort", "stat", "tail", "tree", "uniq", "wc",
+    ];
+    let Some(first) = segments
+        .iter()
+        .position(|segment| verification_check_format(&segment.arguments).is_some())
+    else {
+        return FollowUp::None;
+    };
+    let (leading, rest) = segments.split_at(first);
+    let inspects = leading.iter().all(|segment| {
+        segment
+            .arguments
+            .first()
+            .is_some_and(|program| INSPECTION.contains(&program.as_str()))
+    });
+    let ends_the_command = rest.iter().enumerate().all(|(index, segment)| {
+        !segment.status_masked || rest.get(index + 1).is_some_and(|next| next.piped_input)
+    });
+    let Some(last) = leading.last() else {
+        return FollowUp::None;
+    };
+    if !inspects || !ends_the_command || rest[0].piped_input {
+        return FollowUp::None;
+    }
+    let joined = if last.status_masked {
+        FollowUp::None
+    } else {
+        FollowUp::OtherCommand
+    };
+    segments.drain(..first);
+    joined
+}
+
 fn verification_segments(command: &str) -> Option<VerificationShell> {
     let mut segments = crate::tool::verification_shell_segments(command)?;
+    let joined = drop_leading_inspection(&mut segments);
     let mut masked_check = false;
     let mut last_output_marker = None;
     for (index, segment) in segments.iter().enumerate() {
@@ -298,7 +342,7 @@ fn verification_segments(command: &str) -> Option<VerificationShell> {
                 return Some(VerificationShell {
                     segments,
                     output_end: Some(output_end),
-                    follow_up: FollowUp::None,
+                    follow_up: joined,
                 });
             }
             let is_check = |segment: &crate::tool::VerificationShellSegment| {
@@ -324,7 +368,7 @@ fn verification_segments(command: &str) -> Option<VerificationShell> {
     Some(VerificationShell {
         segments,
         output_end: None,
-        follow_up: FollowUp::None,
+        follow_up: joined,
     })
 }
 
