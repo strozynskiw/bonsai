@@ -1195,9 +1195,18 @@ impl BashTool {
             network_denied,
             cargo_output,
         } = result;
-        if exit_code == Some(141) && !timed_out && command::ends_in_read_only_head(command) {
+        let nothing_matched = exit_code == Some(1)
+            && !timed_out
+            && stderr.is_empty()
+            && command::ends_in_read_only_search(command);
+        if nothing_matched
+            || exit_code == Some(141) && !timed_out && command::ends_in_read_only_head(command)
+        {
             exit_code = Some(0);
             summary.exit_code = exit_code;
+        }
+        if nothing_matched && body.trim().is_empty() {
+            body = "No matches.".to_string();
         }
         if canonical_check.is_some() {
             body = cargo_output.unwrap_or_else(|| {
@@ -1593,22 +1602,6 @@ fn shell_failure_hint(command: &str, body: &str, exit_code: Option<i32>) -> Opti
         return segments.iter().any(|part| {
             part.piped_input && part.arguments.first().is_some_and(|name| name == "head")
         }).then_some("Exit 141 may mean head closed the pipe early (SIGPIPE). For checks, inspect saved output or use a filter that reads to the end, such as sed -n '1,40p'.");
-    }
-    if code == 1
-        && body.trim().is_empty()
-        && let Some(parts) = command::verification_shell_segments(command)
-        && let [first, rest @ ..] = parts.as_slice()
-        && first
-            .arguments
-            .first()
-            .is_some_and(|s| matches!(s.as_str(), "grep" | "rg"))
-        && rest
-            .iter()
-            .all(|part| part.piped_input && part.arguments.first().is_some_and(|s| s == "head"))
-    {
-        return Some(
-            "Search exit 1 can mean no matches. Check the pattern and path before retrying. The built-in grep tool reports empty searches explicitly.",
-        );
     }
     let body = body.to_ascii_lowercase();
     if code != 127 && !body.contains("command not found") && !body.contains("not recognized as") {
@@ -2619,25 +2612,6 @@ mod tests {
     }
 
     #[test]
-    fn search_exit_hint_is_limited_to_empty_searches() {
-        for cmd in ["grep -n needle file", "rg needle src | head -40"] {
-            assert!(
-                shell_failure_hint(cmd, "", Some(1))
-                    .unwrap()
-                    .contains("no matches")
-            );
-            assert!(shell_failure_hint(cmd, "No such file", Some(1)).is_none());
-        }
-        for cmd in [
-            "cargo test | grep failed",
-            "grep x f && false",
-            "grep x f | head; false",
-        ] {
-            assert!(shell_failure_hint(cmd, "", Some(1)).is_none());
-        }
-    }
-
-    #[test]
     fn shell_hints_preserve_real_failures_and_ignore_unrelated_output() {
         assert!(
             shell_failure_hint("cargo test | head -40", "", Some(141))
@@ -2846,6 +2820,31 @@ mod tests {
             .await
             .expect("an inactive sandbox must not prompt for an escape");
         assert!(rendered_command_output(output).contains("moot"));
+    }
+
+    #[tokio::test]
+    async fn exploring_pipelines_that_stop_early_or_find_nothing_succeed() {
+        let fixture = TestFixture::new();
+        let numbers = (0..200_000).map(|n| format!("line {n}\n"));
+        std::fs::write(
+            fixture.project_root.join("a.txt"),
+            numbers.collect::<String>(),
+        )
+        .unwrap();
+        let service = Arc::new(InteractionService::noninteractive());
+        let tool = escape_tool(&fixture, service, CommandSandbox::disabled());
+        for (command, shown) in [
+            ("cat a.txt | head -1", "line 0"),
+            ("grep needle a.txt | head -5", "No matches."),
+        ] {
+            let output = tool.execute(json!({"command": command})).await.unwrap();
+            assert!(output.execution_status().is_success(), "{command}");
+            assert!(rendered_command_output(output).contains(shown), "{command}");
+        }
+        for command in ["grep needle missing.txt", "ls missing.txt | head -1"] {
+            let output = tool.execute(json!({"command": command})).await.unwrap();
+            assert!(!output.execution_status().is_success(), "{command}");
+        }
     }
 
     #[tokio::test]

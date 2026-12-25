@@ -1542,35 +1542,102 @@ fn without_stderr_redirects(tokens: &[String]) -> Vec<String> {
 /// asked for was printed. Anything that writes, builds or tests was really cut
 /// short, and so was whatever `&&` holds back after an earlier pipeline.
 pub(crate) fn ends_in_read_only_head(command: &str) -> bool {
+    final_pipeline(command).is_some_and(|pipeline| {
+        matches!(pipeline.stages.as_slice(), [_, .., last] if first_word(last) == Some("head"))
+            && pipeline.is_read_only()
+    })
+}
+
+/// Whether exit 1 without an error message means that a search found nothing.
+///
+/// `grep` and `rg` report that with exit 1 and a real problem with exit 2. The
+/// search has to be in the last pipeline, and only `cd` may stand before it in
+/// an `&&` list: anything else could have failed instead. A quiet search asks
+/// for the exit status itself, so that one is left alone.
+pub(crate) fn ends_in_read_only_search(command: &str) -> bool {
+    final_pipeline(command).is_some_and(|pipeline| {
+        pipeline
+            .joined
+            .iter()
+            .all(|part| first_word(part) == Some("cd"))
+            && pipeline.stages.iter().any(|stage| {
+                let mut words = stage.split_whitespace();
+                let searches = match words.next() {
+                    Some("grep" | "egrep" | "fgrep" | "rg") => true,
+                    Some("git") => words.next() == Some("grep"),
+                    _ => false,
+                };
+                searches && !words.any(is_quiet_option)
+            })
+            && pipeline.is_read_only()
+    })
+}
+
+fn is_quiet_option(word: &str) -> bool {
+    match word.strip_prefix('-') {
+        Some(long) if long.starts_with('-') => matches!(long, "-quiet" | "-silent"),
+        Some(short) => short.contains('q'),
+        None => false,
+    }
+}
+
+fn first_word(text: &str) -> Option<&str> {
+    text.split_whitespace().next()
+}
+
+/// The pipeline whose exit status a command reports.
+struct FinalPipeline<'a> {
+    text: &'a str,
+    stages: Vec<&'a str>,
+    /// Commands that `&&` puts before it.
+    joined: Vec<&'a str>,
+}
+
+impl FinalPipeline<'_> {
+    fn is_read_only(&self) -> bool {
+        classify_bash(&analyze_command(self.text)) == RiskTier::ReadOnly
+    }
+}
+
+/// `None` when the status may come from elsewhere: `||`, a background job,
+/// several lines, or a pipeline that `&&` puts in front.
+fn final_pipeline(command: &str) -> Option<FinalPipeline<'_>> {
     if command.contains('\n') {
-        return false;
+        return None;
     }
     let mut pipeline_start = 0;
     let mut stage_start = 0;
-    let mut piped = false;
+    let mut stages = Vec::new();
+    let mut joined = Vec::new();
     while let Some((offset, separator)) = first_shell_separator(&command[stage_start..]) {
         let end = stage_start + offset;
+        let stage = command[stage_start..end].trim();
         match separator {
             ShellSeparator::Pipe => {
-                piped = true;
+                stages.push(stage);
                 stage_start = end + 1;
             }
-            ShellSeparator::And if piped => return false,
+            ShellSeparator::And if !stages.is_empty() => return None,
             ShellSeparator::And => {
+                joined.push(stage);
                 stage_start = end + 2;
                 pipeline_start = stage_start;
             }
             ShellSeparator::Sequence => {
-                piped = false;
+                stages.clear();
+                joined.clear();
                 stage_start = end + 1;
                 pipeline_start = stage_start;
             }
-            ShellSeparator::Unsupported => return false,
+            ShellSeparator::Unsupported => return None,
         }
     }
-    piped
-        && command[stage_start..].split_whitespace().next() == Some("head")
-        && classify_bash(&analyze_command(command[pipeline_start..].trim())) == RiskTier::ReadOnly
+    stages.push(command[stage_start..].trim());
+    Some(FinalPipeline {
+        text: command[pipeline_start..].trim(),
+        stages,
+        joined,
+    })
 }
 
 fn is_control_operator(token: &str) -> bool {
@@ -1812,6 +1879,31 @@ mod tests {
             "ls; echo cat a.rs",
         ] {
             assert!(shown(command, true).is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_final_search_may_report_that_nothing_matched() {
+        for command in [
+            "grep -rn 'account_id' --include='*.py' . | head -100",
+            "rg old src",
+            "cd src && git grep old",
+            "ls; grep -c old a.rs 2>/dev/null",
+            "cat a.rs | grep old | wc -l",
+        ] {
+            assert!(ends_in_read_only_search(command), "{command}");
+        }
+        for command in [
+            "test -f a.rs && grep old a.rs",
+            "grep old a.rs; false",
+            "grep old a.rs || false",
+            "diff a.rs b.rs",
+            "echo grep",
+            "grep -rq old src",
+            "rg --quiet old",
+            "cargo test | grep FAILED",
+        ] {
+            assert!(!ends_in_read_only_search(command), "{command}");
         }
     }
 

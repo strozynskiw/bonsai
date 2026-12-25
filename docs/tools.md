@@ -194,7 +194,9 @@ persistent shell state (`cd` carries over between calls).
   and `grep` contribute partial evidence for their file operands. So does a
   `cat`, `head` or `tail` inside a longer command such as `ls; cat a.txt`.
 - Exit 141 from a read-only pipeline into `head` counts as success: `head` had
-  enough and stopped the programs before it.
+  enough and stopped the programs before it. A read-only `grep` or `rg` that
+  finds nothing also succeeds and says `No matches.` With `-q`, the exit code
+  stays as it is.
 
 ### `terminal`
 Control the interactive PTYs started by `bash interactive:true`:
