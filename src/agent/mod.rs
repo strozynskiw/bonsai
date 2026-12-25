@@ -436,6 +436,8 @@ pub(crate) struct VerificationState {
     pub(crate) background_verification_bindings: HashMap<String, BackgroundVerificationCapture>,
     pub(crate) after_edit_verification_pending: bool,
     pub(crate) after_edit_verification_injected: bool,
+    /// Project text kept to show what the next command changes.
+    file_texts: verification::command_changes::FileTextCache,
 }
 
 /// Pre-execution evidence retained while a Bash verification runs detached.
@@ -2157,6 +2159,7 @@ pub use types::{
 pub(crate) use types::{CompletionSource, ContextMessageSnapshot, NativeReplaySnapshot};
 use types::{context_message_seq, format_context_message_id};
 use usage_ledger::*;
+use verification::command_changes::{CommandBaseline, CommandChanges};
 use verification::workspace::{
     WorktreeSnapshot, capture_verification_workspace_binding, capture_worktree_snapshot,
     capture_worktree_snapshot_including,

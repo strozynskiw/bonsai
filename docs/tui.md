@@ -106,7 +106,8 @@ show up to two changed lines in the transcript.
   session, or the latest recorded edit on the first visit. Switching files
   preserves each position during the visit. With no patch it opens Work.
   Click `/changes · Code first` in the sidebar or press `d` on a selected
-  transcript edit to open a patch. Use `[` and `]` to move between changes,
+  transcript edit to open a patch. Files that a shell command changed are
+  included, except binary, credential and very large ones. Use `[` and `]` to move between changes,
   on into the file's earlier and later edits,
   `←` and `→` to pan, and `c` to copy the selected source line.
 - At 104 columns or more, `v` switches between unified and split views.
@@ -209,7 +210,8 @@ reports, errors, and blue peer-message cards.
   outcomes such as `failed`, `denied`, `interrupted` or `exit 1`.
   The output can cover a different range. Its original line numbers stay
   intact, and `Output 2/5` means the second row of the recorded result.
-- **Tool details** open on `1 Results`, including recorded changes for edits.
+- **Tool details** open on `1 Results`, including recorded changes for edits
+  and for shell commands that wrote to the project.
   A recorded task update groups active and pending tasks above completed
   and cancelled ones. Warnings and partial updates stay in their original form.
   Use `2 Command` for the full shell command or other tool arguments,

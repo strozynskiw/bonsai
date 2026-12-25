@@ -104,8 +104,8 @@ struct ToolExecutionOutcome {
 /// state afterwards to attribute the batch's effects.
 struct BatchBaselines {
     diagnostic: Option<crate::lsp::DiagnosticSnapshot>,
-    /// Snapshot for a foreground bash call (trusted workspaces only).
-    bash: Option<WorktreeSnapshot>,
+    /// The project before a foreground bash call.
+    bash: Option<Arc<CommandBaseline>>,
     /// Snapshot for a delegation (trusted workspaces only).
     delegated: Option<WorktreeSnapshot>,
     /// Todo list before a `todowrite`, to credit resolved items as progress.
@@ -923,7 +923,7 @@ impl Agent {
             let results = self
                 .run_timed_batch(
                     batch,
-                    child_budget,
+                    (child_budget, baselines.bash.clone()),
                     &tool_decisions,
                     &mut outcome.interrupted_mid_tools,
                     &mut queued_messages,
@@ -1041,7 +1041,10 @@ impl Agent {
     async fn run_timed_batch(
         &mut self,
         batch: Vec<ToolCall>,
-        child_budget: crate::run_budget::ChildBudget,
+        (child_budget, command_baseline): (
+            crate::run_budget::ChildBudget,
+            Option<Arc<CommandBaseline>>,
+        ),
         tool_decisions: &ToolDecisions,
         interrupted_mid_tools: &mut bool,
         queued_messages: &mut QueuedMessageState<'_, '_>,
@@ -1073,10 +1076,15 @@ impl Agent {
                     root: self.project_root.clone(),
                     hub: self.lsp_hub.clone(),
                 });
+            // Beside other calls, nobody can tell which one changed a file.
+            let command_scope = command_baseline
+                .filter(|_| batch_width == 1)
+                .map(|baseline| (baseline, self.project_root.clone()));
             self.run_tool_batch(
                 batch,
                 &ToolCallEnv {
                     mutation_scope,
+                    command_scope,
                     background_wakes: self.background_wakes.clone(),
                     tool_registry: tool_registry.clone(),
                     tool_decisions,
@@ -1375,7 +1383,9 @@ impl Agent {
                 self.lsp_diagnostic_baseline_for_batch(eligible_calls).await
             };
             let bash = if foreground_bash {
-                capture_worktree_snapshot(&self.project_root, capture).await
+                CommandBaseline::capture(&self.project_root, capture, &self.verification.file_texts)
+                    .await
+                    .map(Arc::new)
             } else {
                 None
             };
@@ -1457,7 +1467,9 @@ impl Agent {
         );
         self.attach_detached_subagents(&results, launch_group_id.as_deref());
         let mut diagnostic = baselines.diagnostic;
+        let mut command_changes = None;
         for mut completed in results {
+            command_changes = command_changes.or(completed.changes.take());
             if let Some(refreshed) = completed.targets.diagnostics.take() {
                 diagnostic = Some(*refreshed);
             }
@@ -1487,7 +1499,7 @@ impl Agent {
             .await?;
         }
         self.record_bash_changes(
-            baselines.bash,
+            (baselines.bash, command_changes),
             sink,
             &mut outcome.tool_observations[observation_start..],
             &mut successful_rust_edits,
@@ -1542,24 +1554,15 @@ impl Agent {
 
     async fn record_bash_changes(
         &mut self,
-        baseline: Option<WorktreeSnapshot>,
+        (baseline, observed): (Option<Arc<CommandBaseline>>, Option<Box<CommandChanges>>),
         sink: &SharedSink,
         observations: &mut [ToolCallObservation],
         successful_rust_edits: &mut Vec<PathBuf>,
     ) {
-        let bash_changed_paths = if let Some(baseline) = baseline {
-            match capture_worktree_snapshot_including(
-                &self.project_root,
-                &baseline.paths(),
-                self.workspace_capture(),
-            )
-            .await
-            {
-                Some(current) => baseline.changed_paths(&current),
-                None => Vec::new(),
-            }
-        } else {
-            Vec::new()
+        let bash_changed_paths = match (observed, baseline) {
+            (Some(observed), _) => observed.paths,
+            (None, Some(baseline)) => baseline.changed_paths(&self.project_root).await,
+            (None, None) => Vec::new(),
         };
         if !bash_changed_paths.is_empty() {
             sink.workspace_changed(

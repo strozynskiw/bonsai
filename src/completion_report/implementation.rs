@@ -710,6 +710,29 @@ struct CompletionEvidenceState {
     started_at_ms: i64,
 }
 
+impl CompletionEvidenceState {
+    fn add_diff(&mut self, diff: &FileDiff, intent: &str) {
+        let intent = compact_intent(intent);
+        for file in diff.files() {
+            let path = crate::redact::redact(&file.path).into_owned();
+            let entry =
+                self.changed_files
+                    .entry(path.clone())
+                    .or_insert_with(|| CompletionFileChange {
+                        path,
+                        status: file.status,
+                        intent: intent.clone(),
+                        added_lines: 0,
+                        removed_lines: 0,
+                    });
+            entry.status = file.status;
+            entry.intent.clone_from(&intent);
+            entry.added_lines = entry.added_lines.saturating_add(file.added_lines);
+            entry.removed_lines = entry.removed_lines.saturating_add(file.removed_lines);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ToolInvocationKey {
     name: String,
@@ -817,24 +840,13 @@ impl CompletionEvidenceCollector {
         let Some(diff) = diff else {
             return;
         };
-        let intent = compact_intent(result);
-        for file in diff.files() {
-            let path = crate::redact::redact(&file.path).into_owned();
-            let entry =
-                state
-                    .changed_files
-                    .entry(path.clone())
-                    .or_insert_with(|| CompletionFileChange {
-                        path,
-                        status: file.status,
-                        intent: intent.clone(),
-                        added_lines: 0,
-                        removed_lines: 0,
-                    });
-            entry.status = file.status;
-            entry.intent.clone_from(&intent);
-            entry.added_lines = entry.added_lines.saturating_add(file.added_lines);
-            entry.removed_lines = entry.removed_lines.saturating_add(file.removed_lines);
+        state.add_diff(diff, result);
+    }
+
+    /// Count what a shell command changed, whether or not it succeeded.
+    pub(crate) fn record_command_changes(&self, diff: &FileDiff) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.add_diff(diff, "changed by a shell command");
         }
     }
 

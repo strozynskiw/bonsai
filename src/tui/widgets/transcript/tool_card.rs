@@ -721,6 +721,9 @@ fn shell_rows(
     if pending {
         return rows;
     }
+    if let Some(diff) = activity.recorded_changes() {
+        rows.push(command_changes_row(diff, width));
+    }
     if status == ToolStatus::Succeeded {
         let warning = footer.and_then(|s| {
             s.lines()
@@ -792,6 +795,34 @@ fn shell_rows(
         rows.push(Line::styled(fill(&text, width), style));
     }
     rows
+}
+
+/// `Changed 3 files  +12 -4` under a command that wrote to the project.
+fn command_changes_row(diff: &crate::diff::FileDiff, width: usize) -> Line<'static> {
+    let p = theme::palette();
+    let stats = diff.stats();
+    let counts = format!("  +{} -{}", stats.added, stats.removed);
+    let what = match diff.file_count() {
+        1 => command::clean(&diff.path),
+        count => format!("{count} files"),
+    };
+    let label = excerpt(
+        &format!("    Changed {what}"),
+        0,
+        width.saturating_sub(counts.width()),
+    );
+    let mut spans = vec![Span::styled(label, theme::muted())];
+    if spans_width(&spans) + counts.width() <= width {
+        spans.push(Span::styled(
+            format!("  +{}", stats.added),
+            theme::body(p.added),
+        ));
+        spans.push(Span::styled(
+            format!(" -{}", stats.removed),
+            theme::body(p.removed),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// Output rows under a command the agent ran.

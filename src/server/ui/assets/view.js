@@ -26,7 +26,7 @@ function addUnique(map, key, value) {
 function uniqueTools(items, forReview = false) {
   const candidates = new Map();
   for (const item of items) {
-    if (forReview && !item.diff) continue;
+    if (forReview && !recordedDiff(item)) continue;
     const key = toolDisclosureKey(item, forReview);
     if (key) addUnique(candidates, key, item.key);
   }
@@ -121,7 +121,7 @@ export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
         ? { batch, edits: new Map(), reply: null } : null;
     } else if (turn && item.kind === 'tool') {
       turn.reply = null;
-      if (item.diff) editFiles(item.diff).forEach((file, i) => {
+      editFiles(recordedDiff(item)).forEach((file, i) => {
         if (!turn.edits.has(file.path)) turn.edits.set(file.path, []);
         turn.edits.get(file.path).push({ file, key: item.key + ':' + i, itemKey: item.key, fileIndex: i });
       });
@@ -145,8 +145,8 @@ export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
   let remaining = turns.size;
   for (let i = items.length - 1; i >= 0 && remaining; i--) {
     const item = items[i];
-    if (item.kind === 'tool' && item.diff) {
-      for (const file of editFiles(item.diff)) later.add(file.path);
+    if (item.kind === 'tool') {
+      for (const file of editFiles(recordedDiff(item))) later.add(file.path);
     }
     const reply = turns.get(item);
     if (reply) {
@@ -420,7 +420,7 @@ function taskNotice(item) {
 
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
-  const edits = tools.flatMap(t => editFiles(t.diff));
+  const edits = tools.flatMap(t => editFiles(recordedDiff(t)));
   const paths = new Set(edits.map(file => file.path));
   const files = paths.size;
   const reads = [];
@@ -644,6 +644,17 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
     if (result.stdout || result.stderr) appendCommandOutput(details, result, recordedEnding(result));
     else if (recorded || live) details.append(el('div', 'command-empty', waiting ? 'Not started yet' : live ? 'Waiting for output…' : 'No output'));
     if (recorded) details.append(el('div', 'command-meta mono', commandMeta(item.content)));
+    const changed = editFiles(item.changes);
+    if (changed.length) {
+      const label = el('span', 'command-changes', 'Changed ' + (changed.length === 1 ? changed[0].path.split('/').pop() : plural(changed.length, 'file')) + ' ');
+      label.append(fileTotals(changed));
+      summary.append(label);
+      changed.forEach((file, index) => {
+        const section = el('div', 'edit-file');
+        section.append(editHead(file, item.key + ':' + index));
+        details.append(section);
+      });
+    }
   } else if (text) {
     if (tasks && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
     details.append(el('pre', 'tool-output', text));
@@ -902,6 +913,11 @@ function requestedLines(name, {offset = 1, limit, start_line, end_line}) {
 }
 
 /** Files recorded by one mutation, in the tool's order. Paths stay inert text. */
+/** What a call did to files: its own edit, or what a command changed. */
+export function recordedDiff(item) {
+  return item.diff ?? item.changes ?? null;
+}
+
 export function editFiles(diff) {
   return [diff, ...(diff?.additional_files ?? [])].filter(file => typeof file?.path === 'string' && file.path.length);
 }
@@ -920,7 +936,7 @@ export function previewComment(button, items) {
   if (!source) return null;
   const { itemKey, fileIndex, hunkIndex, index, line } = source;
   const item = items.find(row => row.key === itemKey);
-  const file = editFiles(item?.diff)[fileIndex];
+  const file = item && editFiles(recordedDiff(item))[fileIndex];
   const lines = file?.hunks?.[hunkIndex]?.lines;
   if (lines?.[index] !== line) return null;
   const anchor = `${editAnchors(items).get(itemKey) ?? itemKey}:${fileIndex}:${hunkIndex}:${index}`;

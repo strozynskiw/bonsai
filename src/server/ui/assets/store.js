@@ -252,8 +252,9 @@ function toolFromActivity(session, a) {
     timing: a.timing ?? null,
     inspection: result?.inspection ?? null,
     diff: a.diff ?? (result?.content?.type === 'edit' ? result.content.diff : null),
+    changes: result?.changes ?? null,
   });
-  recordFiles(session, item.diff);
+  recordFiles(session, item.diff ?? item.changes);
 }
 
 function recordFiles(session, diff) {
@@ -447,6 +448,8 @@ export function applyEvent(session, ev) {
         item.diff = item.content.diff;
         recordFiles(session, item.diff);
       }
+      item.changes = ev.result?.changes ?? null;
+      recordFiles(session, item.changes);
       touch(session, item);
       break;
     }

@@ -480,6 +480,9 @@ impl OutputSink for HeadlessSink {
             self.tool_output(id, &result.preview);
         } else {
             self.record_tool_finished_output(id, &result.preview, result.status, result.diff());
+            if let Some(changes) = &result.changes {
+                self.completion_evidence.record_command_changes(changes);
+            }
         }
         self.recorder.tool_result(id, result);
     }

@@ -43,12 +43,22 @@ impl Agent {
         };
         self.wait_for_detached_readers(&call, &registry, &cancellation, &sink)
             .await;
+        let command_scope = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => None,
+            baseline = CommandBaseline::capture(
+                &self.project_root,
+                self.workspace_capture(),
+                &self.verification.file_texts,
+            ) => baseline.map(|baseline| (Arc::new(baseline), self.project_root.clone())),
+        };
         // If the wait was cancelled, the batch reports the call as interrupted.
         let results = self
             .run_tool_batch(
                 vec![call],
                 &ToolCallEnv {
                     mutation_scope: None,
+                    command_scope,
                     background_wakes: self.background_wakes.clone(),
                     tool_registry: registry,
                     tool_decisions: &ToolDecisions::default(),

@@ -59,6 +59,57 @@ fn text(message: &ChatCompletionRequestMessage) -> String {
     crate::agent::output::message_content_string(message)
 }
 
+#[derive(Default)]
+struct ChangesSink(std::sync::Mutex<Vec<(ToolExecutionStatus, Vec<String>)>>);
+
+impl OutputSink for ChangesSink {
+    fn tool_result(&self, _id: &str, result: crate::protocol::ToolResult) {
+        let files = result
+            .changes
+            .iter()
+            .flat_map(|diff| diff.files())
+            .map(|file| {
+                format!(
+                    "{} +{} -{}",
+                    file.path, file.added_lines, file.removed_lines
+                )
+            })
+            .collect();
+        self.0.lock().unwrap().push((result.status, files));
+    }
+}
+
+#[tokio::test]
+async fn a_result_says_what_the_command_changed_even_when_it_failed() {
+    let Harness {
+        fixture, mut agent, ..
+    } = harness(ApprovalLevel::AutoAccept);
+    std::fs::write(fixture.project_root.join("a.txt"), "one\ntwo\n").unwrap();
+    let sink = Arc::new(ChangesSink::default());
+    for command in [
+        "cat a.txt",
+        "echo three >> a.txt; echo new > b.txt",
+        "echo four >> a.txt; exit 3",
+    ] {
+        agent
+            .run_user_command(command, CancellationToken::new(), sink.clone())
+            .await
+            .unwrap();
+    }
+    let seen = sink.0.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [
+            (ToolExecutionStatus::Succeeded, vec![]),
+            (
+                ToolExecutionStatus::Succeeded,
+                vec!["a.txt +1 -0".to_string(), "b.txt +1 -0".to_string()]
+            ),
+            (ToolExecutionStatus::Failed, vec!["a.txt +1 -0".to_string()]),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn output_joins_the_next_turn_as_framed_untrusted_data() {
     let Harness {

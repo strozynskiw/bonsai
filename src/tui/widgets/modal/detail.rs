@@ -693,8 +693,9 @@ pub(super) fn tool_detail_lines(
     if let Some(model) = subagent_model {
         lines.push(kv("model", model, theme::palette().text));
     }
-    append_tool_diff(&mut lines, activity, root);
-    if activity.name == "bash" {
+    if activity.name != "bash" {
+        append_tool_diff(&mut lines, activity, root);
+    } else {
         let retained = result_body.as_deref().unwrap_or_default();
         let body = if activity.status == ToolStatus::Running {
             retained
@@ -718,6 +719,10 @@ pub(super) fn tool_detail_lines(
                 rows.push(Line::default());
                 rows.push(section_header("Last output"));
                 rows.extend(command::results(&cmd, tail, usize::MAX));
+            }
+            if activity.recorded_changes().is_some() {
+                rows.push(Line::default());
+                append_tool_diff(&mut rows, activity, root);
             }
             return rows;
         }
@@ -832,7 +837,7 @@ fn append_tool_diff(
     activity: &ToolActivity,
     root: &std::path::Path,
 ) {
-    if let Some(diff) = &activity.diff {
+    if let Some(diff) = activity.shown_diff() {
         if diff.file_count() > 1 {
             let stats = diff.stats();
             lines.push(Line::from(vec![

@@ -16,7 +16,7 @@ import { RewindDialog } from './rewind.js';
 import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } from './checks.js';
-import { activityText, plural, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { activityText, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -107,8 +107,8 @@ export function createConsole({
       const changes = section === 'Changes';
       const paths = new Set();
       for (const tool of tools) {
-        if (changes && !tool.diff) continue;
-        if (changes) for (const file of editFiles(tool.diff)) paths.add(file.path);
+        if (changes && !recordedDiff(tool)) continue;
+        if (changes) for (const file of editFiles(recordedDiff(tool))) paths.add(file.path);
         add(tool, () => renderTool(tool, id => state.api.inspection(s.id, id), changes));
       }
       if (changes) for (const file of report?.changed_files ?? []) {

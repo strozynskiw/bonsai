@@ -126,7 +126,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         {
             read_files.insert(path);
         }
-        if let Some(diff) = &activity.diff {
+        if let Some(diff) = activity.shown_diff() {
             for file in diff.files() {
                 edited_files.insert(file.path.clone());
             }

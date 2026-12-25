@@ -674,6 +674,14 @@ stays structured — render those too instead of showing only `path`. The pinned
 example is the `tool_result` entry in
 [server-contract.json](server-contract.json).
 
+A foreground shell command that changed project files has the same diff in
+`changes`, next to its `command` content and also when it failed. `changes` is
+absent when nothing changed or nothing can be shown. It leaves out binary files,
+files over 256 KiB, credential files such as `.env`, and whatever is past 100
+files or 512 KiB of diff text for one command. The completion report still
+names every changed file. Commands that ran in parallel or in the background
+have no `changes`.
+
 ### Mission control metadata
 
 Each session list entry includes `pending_requests`, an array of

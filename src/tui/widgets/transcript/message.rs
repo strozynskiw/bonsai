@@ -516,7 +516,7 @@ fn render_linear_tool(
         Some(text) => tool_result_body(text),
         None => String::new(),
     };
-    if let Some(diff) = &activity.diff {
+    if let Some(diff) = activity.shown_diff() {
         let stats = diff.stats();
         if !body.is_empty() {
             body.push('\n');

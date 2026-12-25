@@ -37,4 +37,18 @@ applyEvent(live, {kind:'tool_started',id:'terminal',name:'bash',arguments:'{}'})
 assert.equal(live.items[1].timing, null, 'a reused provider call id cannot inherit the prior duration');
 applyEvent(live, {kind:'tool_result',id:'terminal',result});
 assert.equal(commandDetails(live.items[1]).duration, null, 'older live servers do not fabricate elapsed time');
+// A command that rewrote files keeps its output and carries their diffs.
+const changes = {path:'a.py',status:'modified',added_lines:2,removed_lines:1,hunks:[],
+  additional_files:[{path:'b.py',status:'created',added_lines:3,removed_lines:0,hunks:[]}]};
+const { collectChanges } = await import(`${dir}/review.js`);
+const wrote = {...result, status:'failed', changes};
+applyEvent(live, {kind:'tool_started',id:'script',name:'bash',arguments:'{}'});
+applyEvent(live, {kind:'tool_result',id:'script',result:wrote,timing});
+const reloaded = applySnapshot(emptySession(4), {transcript:[
+  {type:'tool_activity',data:{id:'script',name:'bash',arguments:'{}',status:'failed',tool_result:wrote,timing}}]});
+for (const session of [live, reloaded]) {
+  assert.equal(session.items.at(-1).diff ?? null, null, 'a command is not shown as an edit');
+  assert.deepEqual([...session.files], [['a.py',{added:2,removed:1}],['b.py',{added:3,removed:0}]]);
+  assert.deepEqual([...collectChanges(session.items).keys()], ['a.py','b.py']);
+}
 console.log('replacement tool output checks passed');

@@ -67,7 +67,7 @@ fn open_selected_execution_group_tool(app: &mut AppState) {
 fn open_selected_execution_group_diff(app: &mut AppState) {
     if let Some(selected) = app
         .selected_execution_group_tool()
-        .filter(|tool| tool.accepted_edit())
+        .filter(|tool| tool.recorded_changes().is_some())
     {
         let state = crate::tui::inspect::Inspection::new(
             app,

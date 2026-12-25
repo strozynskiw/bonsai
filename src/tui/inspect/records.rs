@@ -195,11 +195,16 @@ impl Document {
                 if diff.truncated { " partial" } else { "" }
             )),
             summary: format!(
-                "Edit {edit} · {} +{} -{}{}",
+                "Edit {edit} · {}{} +{} -{}{}",
                 match diff.status {
                     crate::diff::DiffStatus::Created => "created",
                     crate::diff::DiffStatus::Modified => "modified",
                     crate::diff::DiffStatus::Deleted => "deleted",
+                },
+                if tool.diff.is_none() {
+                    " by a command"
+                } else {
+                    ""
                 },
                 diff.added_lines,
                 diff.removed_lines,
@@ -393,9 +398,8 @@ impl Catalog {
                 _ => continue,
             };
             for tool in tools {
-                if tool.accepted_edit()
+                if let Some(diff) = tool.recorded_changes()
                     && (tool.id.is_empty() || seen.insert(tool.id.as_str()))
-                    && let Some(diff) = tool.diff.as_deref()
                 {
                     let index = catalog.docs.len();
                     catalog.latest = Some(index);

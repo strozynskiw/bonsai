@@ -21,6 +21,8 @@ pub(super) struct ToolCallEnv<'a> {
     pub(super) tool_registry: Arc<ToolRegistry>,
     pub(super) tool_decisions: &'a ToolDecisions,
     pub(super) mutation_scope: Option<MutationScope>,
+    /// Set for a lone foreground command: what to compare the project with.
+    pub(super) command_scope: Option<(Arc<CommandBaseline>, PathBuf)>,
     pub(super) sink: SharedSink,
     pub(super) cancellation_token: CancellationToken,
     pub(super) delegation_cancellation: Option<CancellationToken>,
@@ -66,6 +68,7 @@ impl Agent {
             prepared = Self::prepare_tool_execution(&env, &tool_call, batch_is_parallel) => prepared,
         };
         let mut targets = MutationTargets::default();
+        let mut changes = None;
         let (mut result, status) = match prepared {
             Err(outcome) => *outcome,
             Ok(PreparedTool {
@@ -111,6 +114,12 @@ impl Agent {
                 if status.is_success() {
                     targets = prepared_targets;
                 }
+                // A command that failed or was stopped may still have written.
+                if status != crate::output::ToolExecutionStatus::Started
+                    && let Some((baseline, root)) = &env.command_scope
+                {
+                    changes = Some(Box::new(Box::pin(baseline.changes(root)).await));
+                }
                 (result, status)
             }
         };
@@ -127,6 +136,7 @@ impl Agent {
             output: result,
             status,
             targets,
+            changes,
         }
     }
 

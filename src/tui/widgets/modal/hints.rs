@@ -461,7 +461,7 @@ pub(super) const SCROLL_COPY: &[(&str, &str)] = &[
 pub(super) fn tool_hints(
     activity: Option<&ToolActivity>,
 ) -> &'static [(&'static str, &'static str)] {
-    if activity.is_some_and(|tool| tool.diff.is_some()) {
+    if activity.is_some_and(|tool| tool.shown_diff().is_some()) {
         SCROLL_DIFF_COPY
     } else {
         TOOL_HINTS

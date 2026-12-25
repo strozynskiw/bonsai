@@ -2264,7 +2264,7 @@ pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
 }
 
 /// Whether a path, wherever it is, names a well-known place for credentials.
-pub(in crate::tool) fn names_credentials(path: &str) -> bool {
+pub(crate) fn names_credentials(path: &str) -> bool {
     const PLACES: &[&str] = &[
         ".env",
         ".ssh",

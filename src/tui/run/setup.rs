@@ -561,6 +561,9 @@ impl OutputSink for TuiSink {
                 result.status,
                 result.diff(),
             );
+            if let Some(changes) = &result.changes {
+                self.completion_evidence.record_command_changes(changes);
+            }
         }
         let _ = self.sender.send(UiEvent::ToolResult {
             id: id.to_string(),

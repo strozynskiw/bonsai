@@ -339,6 +339,16 @@ pub(crate) fn changed_paths(transcript: &[TranscriptItem]) -> BTreeSet<String> {
         {
             paths.extend(diff.files().map(|file| file.path.clone()));
         }
+        let by_command = tool
+            .tool_result
+            .as_ref()
+            .and_then(|result| result.changes.as_deref());
+        paths.extend(
+            by_command
+                .into_iter()
+                .flat_map(|diff| diff.files())
+                .map(|file| file.path.clone()),
+        );
     };
     for item in transcript {
         match item {

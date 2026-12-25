@@ -947,7 +947,7 @@ fn map_group_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
         } if agent_view
             && app
                 .selected_execution_group_tool()
-                .and_then(|activity| activity.diff.as_ref())
+                .and_then(|activity| activity.shown_diff())
                 .is_some() =>
         {
             AppAction::ExecutionGroup(ExecutionGroupAction::OpenSelectedExecutionGroupDiff)

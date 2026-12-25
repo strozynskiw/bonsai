@@ -44,6 +44,14 @@ pub(in crate::agent) struct WorktreeSnapshot {
 }
 
 impl WorktreeSnapshot {
+    pub(super) fn source(&self) -> WorkspaceCapture {
+        self.source
+    }
+
+    pub(super) fn contains(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
     pub(in crate::agent) fn paths(&self) -> Vec<String> {
         self.files.keys().cloned().collect()
     }
@@ -807,13 +815,28 @@ fn fingerprint_listed_file(path: &Path) -> String {
     "other".to_string()
 }
 
+/// Changes whenever a file is written, moved or replaced.
+pub(super) fn change_stamp(metadata: &std::fs::Metadata) -> String {
+    format!("{}:{}", metadata.len(), executable_change_stamp(metadata))
+}
+
+/// A second write within one clock tick keeps the stamp. Remember only files
+/// that have been left alone for longer than that.
+pub(super) fn settled(metadata: &std::fs::Metadata) -> bool {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(1))
+}
+
 /// Content hash of a regular file, reused while its change stamp stays the
 /// same: a snapshot before and after every command must not reread them all.
 fn fingerprint_known_file(path: &Path, metadata: &std::fs::Metadata) -> String {
     type Known = std::collections::HashMap<PathBuf, (String, String)>;
     static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
 
-    let stamp = format!("{}:{}", metadata.len(), executable_change_stamp(metadata));
+    let stamp = change_stamp(metadata);
     if metadata.len() > MAX_HASHED_BYTES {
         return format!("stamp:{stamp}");
     }
@@ -828,14 +851,9 @@ fn fingerprint_known_file(path: &Path, metadata: &std::fs::Metadata) -> String {
         return "unreadable-file".to_string();
     };
     let fingerprint = format!("file:{}:{}", content.len(), blake3::hash(&content));
-    // A second write within one clock tick keeps the stamp. Remember only
-    // files that have been left alone for longer than that.
-    let settled = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.elapsed().ok())
-        .is_some_and(|age| age > std::time::Duration::from_secs(1));
-    if settled && let Ok(mut known) = known.lock() {
+    if settled(metadata)
+        && let Ok(mut known) = known.lock()
+    {
         known.insert(path.to_path_buf(), (stamp, fingerprint.clone()));
     }
     fingerprint
@@ -1077,7 +1095,7 @@ fn digest_serializable(value: &impl serde::Serialize) -> Result<String, std::io:
         .map_err(std::io::Error::other)
 }
 
-async fn git_stdout(root: &Path, args: &[&str]) -> Result<String, std::io::Error> {
+pub(super) async fn git_stdout(root: &Path, args: &[&str]) -> Result<String, std::io::Error> {
     String::from_utf8(git_bytes(root, args).await?)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }

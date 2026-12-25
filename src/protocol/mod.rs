@@ -126,6 +126,10 @@ pub struct ToolResult {
     /// reusable process-local task id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspection: Option<Box<inspection::ToolInspection>>,
+    /// What a shell command did to the project's files. Edit tools carry
+    /// theirs in `content`. Large, binary and credential files are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Box<crate::diff::FileDiff>>,
 }
 
 impl ToolResult {
@@ -166,6 +170,7 @@ impl ToolResult {
             subagent_id: None,
             inspection: None,
             denied_request_id: None,
+            changes: None,
         }
     }
 }

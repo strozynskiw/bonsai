@@ -92,7 +92,9 @@ pub use read_evidence::{ReadCoverage, ReadEvidence, ReadWindow};
 pub use read_region::{ReadRegionTool, ReadSymbolTool};
 pub use read_tracker::ReadTracker;
 pub(crate) use repo_map::build_repo_map;
-pub(crate) use risk::{ApprovalLevel, RiskTier, bash_writes_files, classify_bash};
+pub(crate) use risk::{
+    ApprovalLevel, RiskTier, bash_writes_files, classify_bash, names_credentials,
+};
 pub use set_session_title::SharedActiveSessionId;
 pub(crate) use set_session_title::normalize_session_title;
 pub(crate) use verification_scheduler::VerificationSchedulerContext;
@@ -260,6 +262,7 @@ impl ToolOutput {
             },
             inspection: None,
             denied_request_id: None,
+            changes: None,
         }
     }
     fn transcript_content(&self) -> crate::protocol::ToolResultContent {

@@ -427,7 +427,7 @@ fn open_tool_detail(app: &mut AppState, tool_id: String) {
 fn open_diff_preview(app: &mut AppState, tool_id: String) {
     if let Some(selected) = app
         .tool_activity(&tool_id)
-        .filter(|tool| tool.accepted_edit())
+        .filter(|tool| tool.recorded_changes().is_some())
     {
         let state = crate::tui::inspect::Inspection::new(
             app,

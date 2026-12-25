@@ -78,6 +78,27 @@ fn work_counts_accepted_operations_only_and_lists_each_file_once() {
 }
 
 #[test]
+fn changes_include_what_a_command_did_even_when_it_failed() {
+    let mut app = session();
+    let mut command = edit("bash-1", "src/parser.rs");
+    command.name = "bash".into();
+    command.arguments = r#"{"command":"./rename.sh"}"#.into();
+    command.status = ToolStatus::Failed;
+    let mut result = ToolResult::legacy("exit 1".into(), ToolExecutionStatus::Failed);
+    result.changes = command.diff.take();
+    command.tool_result = Some(Box::new(result));
+    app.transcript.push(TranscriptItem::ToolActivity(command));
+
+    assert_eq!(app.transcript.changed_files()["src/parser.rs"], (2, 2));
+    let state = Inspection::new(&app, Start::Changes, None);
+    assert_eq!(state.data.files["src/parser.rs"].len(), 2);
+    assert_eq!(
+        state.current().unwrap().summary,
+        "Edit 2 of 2 · modified by a command +1 -1"
+    );
+}
+
+#[test]
 fn change_keys_walk_through_every_edit_of_a_file() {
     let mut app = session();
     app.transcript

@@ -960,6 +960,9 @@ impl OutputSink for SessionSink {
         self.attach_inspection(&mut result);
         self.evidence
             .record_tool_result(id, &result.preview, result.status, result.diff());
+        if let Some(changes) = &result.changes {
+            self.evidence.record_command_changes(changes);
+        }
         // Record and publish the same timing under the subscription fence, so
         // reconnecting cannot change the duration the UI already displayed.
         let mut state = self

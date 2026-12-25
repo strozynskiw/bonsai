@@ -407,6 +407,21 @@ impl ToolActivity {
                 .is_none_or(|r| r.status.is_success() && r.denied_request_id.is_none())
     }
 
+    /// What this call did to the project: an accepted edit, or the files a
+    /// shell command changed, even when that command then failed.
+    pub(crate) fn recorded_changes(&self) -> Option<&crate::diff::FileDiff> {
+        if self.accepted_edit() {
+            return self.diff.as_deref();
+        }
+        self.tool_result.as_deref()?.changes.as_deref()
+    }
+
+    /// The diff to show for this call. Unlike [`Self::recorded_changes`], it
+    /// includes an edit that was only proposed.
+    pub(crate) fn shown_diff(&self) -> Option<&crate::diff::FileDiff> {
+        self.diff.as_deref().or_else(|| self.recorded_changes())
+    }
+
     /// Trust the structured tool result, never a line of command output.
     pub(crate) fn failure_label(&self) -> Option<String> {
         use crate::protocol::{ToolExecutionStatus as Status, ToolResultContent};
@@ -664,11 +679,9 @@ impl TranscriptModel {
                 };
                 for diff in tools
                     .iter()
-                    .filter(|tool| {
-                        tool.accepted_edit()
-                            && (tool.id.is_empty() || seen.insert(tool.id.as_str()))
-                    })
-                    .filter_map(|tool| tool.diff.as_deref())
+                    .filter_map(|tool| tool.recorded_changes().map(|diff| (tool, diff)))
+                    .filter(|(tool, _)| tool.id.is_empty() || seen.insert(tool.id.as_str()))
+                    .map(|(_, diff)| diff)
                     .flat_map(|diff| diff.files())
                 {
                     let entry = changed.entry(diff.path.clone()).or_insert((0, 0));

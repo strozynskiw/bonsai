@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 import { FinishPanel } from './finish.js';
@@ -127,8 +127,8 @@ export function collectChanges(items) {
   const files = new Map();
   const anchors = editAnchors(items);
   for (const item of items) {
-    if (item.kind !== 'tool' || !item.diff) continue;
-    editFiles(item.diff).forEach((diff, index) => {
+    if (item.kind !== 'tool') continue;
+    editFiles(recordedDiff(item)).forEach((diff, index) => {
       const file = files.get(diff.path) ?? { path: diff.path, added: 0, removed: 0, edits: [] };
       file.added += diff.added_lines ?? 0;
       file.removed += diff.removed_lines ?? 0;
@@ -257,8 +257,8 @@ export function previewChanges(preview) {
   return files;
 }
 
-/** Files the runs changed outside the edit tools, for example with a script.
- * The chat holds no diff for them, but a review has to name them. */
+/** Files the runs changed that have no diff in the chat: too large, binary,
+ * a credential file, or from an older version. A review has to name them. */
 export function changedWithoutDiff(items, files) {
   const paths = new Set(items.flatMap(item => item.kind === 'completion' ? item.report?.changed_files ?? [] : []).map(file => file.path));
   return [...paths].filter(path => !files.has(path)).map(path => ({ path, byCommand: true }));
@@ -498,13 +498,14 @@ export class ReviewView {
         // Start with the run's first file in the list, at its newest edit.
         const newest = new Map();
         for (const tool of reportTools(this.#selectedRun.report, session.items)) {
-          const path = tool.diff?.path;
-          if (changed.has(path) && !newest.has(path)) newest.set(path, tool);
+          editFiles(recordedDiff(tool)).forEach(({path}, index) => {
+            if (changed.has(path) && !newest.has(path)) newest.set(path, tool.key + ':' + index);
+          });
         }
         const path = [...files.keys()].find(path => newest.has(path)) ?? newest.keys().next().value;
         if (path) {
           this.path = path;
-          this.focusTarget = 'edit:' + newest.get(path).key + ':0';
+          this.focusTarget = 'edit:' + newest.get(path);
         }
       }
       this.explicitPath = !!this.path;
@@ -984,7 +985,7 @@ export class ReviewView {
     const comments = this.entries();
     const append = (file, node, preview = true) => {
       const li = el('li');
-      node.title = file.byCommand ? `${file.path} · changed by a command, which records no diff`
+      node.title = file.byCommand ? `${file.path} · changed by a command, no diff recorded`
         : `${file.path} · +${file.added} −${file.removed}` + (preview ? '' : ' · binary or too large');
       rows.push({ li, path: file.path, button: preview ? node : null });
       li.append(node);
@@ -1131,7 +1132,7 @@ export class ReviewView {
       const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
       pane.append(el('div', 'empty', loading ? 'Loading worktree changes…'
         : this.path ? 'No text diff for this file.'
-        : !files.size && omitted.some(f => f.byCommand) ? 'A command changed these files, so bonsai has no diff to show. Use git diff to see it.'
+        : !files.size && omitted.some(f => f.byCommand) ? 'A command changed these files and no diff was recorded. Use git diff to see them.'
         : offset && !inWorktree ? 'See Files for earlier messages.' : this.#selectedRun ? 'No diff for this run.' : 'Nothing to review yet.'));
       return finish();
     }

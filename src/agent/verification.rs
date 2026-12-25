@@ -1,4 +1,5 @@
 mod checks;
+pub(super) mod command_changes;
 pub(super) mod workspace;
 
 use super::*;

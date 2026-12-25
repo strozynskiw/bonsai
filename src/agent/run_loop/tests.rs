@@ -191,6 +191,7 @@ async fn parallel_or_bound_check_rejects_arguments_rewritten_after_planning() {
         let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
             ToolCallEnv {
                 mutation_scope: None,
+                command_scope: None,
                 background_wakes: None,
                 tool_registry: registry.clone(),
                 tool_decisions: &rejections,
@@ -471,6 +472,7 @@ async fn tool_runtime_budget_interrupts_a_stalled_tool() {
     let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
         ToolCallEnv {
             mutation_scope: None,
+            command_scope: None,
             background_wakes: None,
             tool_registry: Arc::new(registry),
             tool_decisions: &ToolDecisions::default(),
@@ -510,6 +512,7 @@ async fn zero_duration_budget_wins_over_ready_tool_execution() {
     let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
         ToolCallEnv {
             mutation_scope: None,
+            command_scope: None,
             background_wakes: None,
             tool_registry: Arc::new(registry),
             tool_decisions: &ToolDecisions::default(),
@@ -625,6 +628,7 @@ fn delegated_effect_refinement_only_proves_a_lone_noop() {
         },
         status: crate::output::ToolExecutionStatus::Succeeded,
         targets: MutationTargets::default(),
+        changes: None,
     };
 
     let mut noop = vec![result("noop")];
@@ -1980,6 +1984,7 @@ async fn only_resolver_selected_calls_are_rewritten_and_labelled() {
         let ToolCallResult { output, status, .. } = Agent::execute_single_tool_call(
             ToolCallEnv {
                 mutation_scope: None,
+                command_scope: None,
                 background_wakes: None,
                 tool_registry: registry.clone(),
                 tool_decisions: &ToolDecisions {
