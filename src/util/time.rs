@@ -27,6 +27,20 @@ pub(crate) fn system_time_from_ms(ms: i64) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::from_millis(ms as u64))
 }
 
+/// How long ago something happened, in its largest whole unit.
+pub(crate) fn relative_age(updated_at_ms: i64) -> String {
+    let elapsed_secs = now_ms().saturating_sub(updated_at_ms).max(0) / 1000;
+    if elapsed_secs < 60 {
+        "<1m ago".to_string()
+    } else if elapsed_secs < 60 * 60 {
+        format!("{}m ago", elapsed_secs / 60)
+    } else if elapsed_secs < 60 * 60 * 24 {
+        format!("{}h ago", elapsed_secs / (60 * 60))
+    } else {
+        format!("{}d ago", elapsed_secs / (60 * 60 * 24))
+    }
+}
+
 /// Whole milliseconds in a `Duration`, saturating instead of wrapping.
 pub(crate) fn duration_to_ms(duration: Duration) -> u64 {
     duration.as_millis().min(u64::MAX as u128) as u64

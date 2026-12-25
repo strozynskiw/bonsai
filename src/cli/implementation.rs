@@ -59,6 +59,10 @@ pub(crate) enum CliMode {
     Export {
         command: crate::session_export::ExportCommand,
     },
+    /// `bonsai sessions` — list this project's chats.
+    Sessions {
+        command: super::sessions::SessionsCommand,
+    },
     Completions {
         shell: CompletionShell,
     },
@@ -241,6 +245,16 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         }
         return Ok(CliMode::Export {
             command: crate::session_export::ExportCommand::parse(export_args)?,
+        });
+    }
+
+    if args.get(1).is_some_and(|arg| arg == "sessions") {
+        let options = args.get(2..).unwrap_or_default();
+        if matches!(options, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
+            return Ok(CliMode::Help);
+        }
+        return Ok(CliMode::Sessions {
+            command: super::sessions::SessionsCommand::parse(options)?,
         });
     }
 
@@ -524,6 +538,7 @@ Usage:
   bonsai doctor [--json] [--online | --gc]
   bonsai update [--check]
   bonsai bug --description <text> [--include-log]
+  bonsai sessions [--limit <n>] [--json]   list this project's sessions and their ids
   bonsai export <session-id> [--format md|json] [--reasoning] [--output <path>]
   bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
   bonsai completions bash|zsh|fish
@@ -539,8 +554,9 @@ Install from source:
 
 Resume a session:
   -c/--continue resumes the most recent session for this project; pass a
-  session id (e.g. `bonsai -c 52`) to resume a specific one. On exit, bonsai
-  prints the session id and the exact command to bring it back.
+  session id (e.g. `bonsai -c 52`) to resume a specific one. `bonsai sessions`
+  lists the ids. On exit, bonsai also prints the exact command to bring the
+  session back.
 
 Provider authentication:
   Use /authorize in the TUI to save provider auth in the session store.

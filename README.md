@@ -730,10 +730,12 @@ Return structured output:
 bonsai -p "run the tests and report failures" --output-format json
 ```
 
-Resume the latest session:
+Resume the latest session, or list them and pick one:
 
 ```sh
 bonsai -c
+bonsai sessions
+bonsai -c 52
 ```
 
 Delegate a task from another agent and get one small JSON object back

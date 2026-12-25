@@ -277,22 +277,6 @@ pub(in crate::tui::widgets) fn truncate_ascii(text: &str, width: usize) -> Strin
     value
 }
 
-pub(super) fn relative_age(updated_at_ms: i64) -> String {
-    let elapsed_secs = crate::util::time::now_ms()
-        .saturating_sub(updated_at_ms)
-        .max(0)
-        / 1000;
-    if elapsed_secs < 60 {
-        "<1m ago".to_string()
-    } else if elapsed_secs < 60 * 60 {
-        format!("{}m ago", elapsed_secs / 60)
-    } else if elapsed_secs < 60 * 60 * 24 {
-        format!("{}h ago", elapsed_secs / (60 * 60))
-    } else {
-        format!("{}d ago", elapsed_secs / (60 * 60 * 24))
-    }
-}
-
 /// Leave room for adjacent choices even when they also have long titles.
 /// A single search result can use the entire available height.
 pub(super) fn title_rows(height: usize, count: usize) -> usize {

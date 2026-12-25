@@ -530,7 +530,7 @@ fn turn_age(created_at_ms: i64) -> String {
     if created_at_ms <= 0 {
         return "n/a".to_string();
     }
-    super::picker_common::relative_age(created_at_ms)
+    crate::util::time::relative_age(created_at_ms)
 }
 
 /// Short note column: assessment + attributed cause; the full sentence lives

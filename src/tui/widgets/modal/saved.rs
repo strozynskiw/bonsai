@@ -2,6 +2,7 @@ use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::picker_common::*;
 use super::*;
 use crate::tui::session_picker::{SessionPicker, SessionView, session_title};
+use crate::util::time::relative_age;
 
 pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionPicker) {
     let (recent, archived) = picker.counts();

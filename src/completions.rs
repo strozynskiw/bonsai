@@ -46,11 +46,19 @@ const BASH: &str = r#"_bonsai() {
   esac
 
   if (( COMP_CWORD == 1 )); then
-    COMPREPLY=( $(compgen -W "eval model-catalog doctor update recovery completions serve acp review bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
+    COMPREPLY=( $(compgen -W "sessions export web ui eval model-catalog doctor update recovery completions serve acp review bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
     return
   fi
 
   case "$command" in
+    sessions)
+      COMPREPLY=( $(compgen -W "--limit --json -h --help" -- "$cur") )
+      return
+      ;;
+    export)
+      COMPREPLY=( $(compgen -W "--format --reasoning --output -h --help" -- "$cur") )
+      return
+      ;;
     doctor)
       COMPREPLY=( $(compgen -W "--json --online -h --help" -- "$cur") )
       return
@@ -100,6 +108,10 @@ _bonsai() {
   if (( CURRENT == 2 )); then
     local -a commands
     commands=(
+      'sessions:list the sessions of this project'
+      'export:write a session transcript'
+      'web:open the web UI'
+      'ui:open the desktop app'
       'eval:run an evaluation suite or adapter'
       'model-catalog:validate a models.dev catalog'
       'doctor:run release diagnostics'
@@ -120,6 +132,8 @@ _bonsai() {
   fi
 
   case "${words[2]}" in
+    sessions) _values 'sessions option' --limit --json -h --help; return ;;
+    export) _values 'export option' --format --reasoning --output -h --help; return ;;
     doctor) _values 'doctor option' --json --online -h --help; return ;;
     update) _values 'update option' --check -h --help; return ;;
     recovery) _values 'recovery command' list inspect merge keep discard; return ;;
@@ -142,6 +156,15 @@ const FISH: &str = r#"function __fish_bonsai_needs_command
 end
 
 complete -c bonsai -f
+complete -c bonsai -n __fish_bonsai_needs_command -a sessions -d 'List the sessions of this project'
+complete -c bonsai -n '__fish_seen_subcommand_from sessions' -l limit -x
+complete -c bonsai -n '__fish_seen_subcommand_from sessions' -l json
+complete -c bonsai -n __fish_bonsai_needs_command -a export -d 'Write a session transcript'
+complete -c bonsai -n '__fish_seen_subcommand_from export' -l format -xa 'md json'
+complete -c bonsai -n '__fish_seen_subcommand_from export' -l reasoning
+complete -c bonsai -n '__fish_seen_subcommand_from export' -l output -rF
+complete -c bonsai -n __fish_bonsai_needs_command -a web -d 'Open the web UI'
+complete -c bonsai -n __fish_bonsai_needs_command -a ui -d 'Open the desktop app'
 complete -c bonsai -n __fish_bonsai_needs_command -a eval -d 'Run an evaluation suite or adapter'
 complete -c bonsai -n __fish_bonsai_needs_command -a model-catalog -d 'Validate a models.dev catalog'
 complete -c bonsai -n __fish_bonsai_needs_command -a doctor -d 'Run release diagnostics'
@@ -184,6 +207,10 @@ mod tests {
         ] {
             let script = render(shell);
             for token in [
+                "sessions",
+                "export",
+                "web",
+                "ui",
                 "eval",
                 "model-catalog",
                 "doctor",

@@ -6,9 +6,9 @@ use crate::context_view::telemetry::{compact_tokens, format_cost_micros};
 use crate::storage::{ModelUsage, UsageDashboard};
 use crate::tui::event::UsageTab;
 
-use super::picker_common::relative_age;
 use super::usage::{approximate_cost, format_duration_units, sparkline};
 use super::*;
+use crate::util::time::relative_age;
 
 pub(super) fn usage_tab_lines(
     dashboard: &UsageDashboard,

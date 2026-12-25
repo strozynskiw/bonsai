@@ -143,7 +143,8 @@ a session to keep it. Project files and saved plans are never touched.
 ## Resume
 
 - `bonsai -c` resumes the latest session for the project; `bonsai -c <id>`
-  a specific one. In the TUI, `/sessions` lists, `/resume [id]` resumes,
+  a specific one. `bonsai sessions` lists the ids, newest activity first;
+  `--limit <n>` shows more than 20 and `--json` is for scripts. In the TUI, `/sessions` lists, `/resume [id]` resumes,
   `/forget <id>` deletes, `/search <query>` searches message history.
   Both `bonsai -c` and `/resume` without an ID skip archived sessions.
   An explicit ID restores an archived session on successful resume.

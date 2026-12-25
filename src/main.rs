@@ -238,24 +238,24 @@ fn main() -> anyhow::Result<()> {
             match block_on_with_shutdown(session_export::run_cli(command))? {
                 Ok(written) => {
                     match written {
-                        session_export::CliOutput::Stdout(text) => {
-                            use std::io::Write as _;
-                            let mut stdout = std::io::stdout().lock();
-                            // A closed pipe (`| head`) is the reader's choice, not an error.
-                            if let Err(err) = stdout
-                                .write_all(text.as_bytes())
-                                .and_then(|()| stdout.flush())
-                                && err.kind() != std::io::ErrorKind::BrokenPipe
-                            {
-                                return Err(err.into());
-                            }
-                        }
+                        session_export::CliOutput::Stdout(text) => write_stdout(&text)?,
                         session_export::CliOutput::File(path) => {
                             println!("Exported session to {}", path.display());
                         }
                     }
                     Ok(())
                 }
+                Err(err) => {
+                    eprintln!("{err:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        CliMode::Sessions { command } => {
+            logging::init_headless_tracing();
+            let project = std::env::current_dir()?;
+            match block_on_with_shutdown(command.run(&project))? {
+                Ok(text) => write_stdout(&text),
                 Err(err) => {
                     eprintln!("{err:#}");
                     std::process::exit(1);
@@ -289,6 +289,20 @@ fn main() -> anyhow::Result<()> {
             println!("bonsai {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+    }
+}
+
+/// Print a whole result. A closed pipe (`| head`) is the reader's choice, not
+/// an error.
+fn write_stdout(text: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => Err(err.into()),
+        _ => Ok(()),
     }
 }
 
