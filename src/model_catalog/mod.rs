@@ -645,11 +645,18 @@ impl ModelCatalog {
         model: &str,
     ) -> Option<ResolvedModel> {
         let connection = self.connections.get(connection_id)?;
-        let live = self.live_model_for_connection_model(connection_id, model);
         let canonical: ModelId = model
             .parse()
             .or_else(|_err| format!("{connection_id}/{model}").parse())
             .ok()?;
+        // Sessions store the canonical name, which the server does not list.
+        let live = self
+            .live_model_for_connection_model(connection_id, model)
+            .or_else(|| {
+                (canonical.catalog_provider() == connection_id.as_str())
+                    .then(|| self.live_model_for_connection_model(connection_id, canonical.model()))
+                    .flatten()
+            });
         // A model served from this machine or the LAN is whatever that server
         // loaded. A public catalog row that happens to share its name says
         // nothing about the window or capabilities this box actually serves, so

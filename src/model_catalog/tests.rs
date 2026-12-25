@@ -1447,6 +1447,58 @@ fn discovered_model_without_target_resolves_via_shadow_from_models_dev() {
     );
 }
 
+/// `/model` saves the canonical name. Looking that up again has to lead back to
+/// the name the server lists, or every request asks for an unknown model.
+#[test]
+fn a_saved_listed_model_keeps_the_name_the_server_knows() {
+    let spec = load_catalog_sources(
+        &[source(
+            "connections.toml",
+            r#"
+                    [[connections]]
+                    id = "lan"
+                    display_name = "LAN"
+                    auth = "optional-api-key"
+                    transport = "openai-chat"
+                    default_base_url = "http://127.0.0.1:11434/v1"
+                    default_endpoint_path = "chat/completions"
+                    default_token_counter = "heuristic"
+                "#,
+        )],
+        &[],
+    )
+    .unwrap();
+    let catalog = ModelCatalog::from_spec(spec);
+    let connection = connection_id("lan");
+    let listed = |name| AvailableModel::with_metadata(name, Some(32_000), None, Vec::new());
+    catalog
+        .write_live_availability(
+            &connection,
+            LiveModelAvailability {
+                models: ["qwen3:8b", "org/model", "lan/own"].map(listed).into(),
+                ..LiveModelAvailability::default()
+            },
+        )
+        .unwrap();
+
+    for name in ["qwen3:8b", "org/model", "lan/own"] {
+        let picked = catalog.resolve_connection_model(&connection, name).unwrap();
+        assert_eq!(picked.remote_model_id.as_ref(), name);
+        let saved = picked.model_id.to_string();
+        let reloaded = catalog
+            .resolve_connection_model(&connection, &saved)
+            .unwrap_or_else(|| panic!("{saved} no longer resolves"));
+        assert_eq!(reloaded.remote_model_id.as_ref(), name);
+        assert_eq!(reloaded.context_window, Some(32_000));
+    }
+    assert!(
+        catalog
+            .resolve_connection_model(&connection, "other/qwen3:8b")
+            .is_none(),
+        "another provider's model is not this one"
+    );
+}
+
 #[test]
 fn local_endpoint_shadow_ignores_public_catalog_metadata() {
     // A LAN server that serves a model sharing a public model's name must
