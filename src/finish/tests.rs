@@ -200,6 +200,27 @@ async fn a_refusing_hook_leaves_the_branch_index_and_files_alone() {
     }
 }
 
+#[tokio::test]
+async fn a_missing_git_identity_says_what_to_set() {
+    let repo = Repo::new();
+    repo.write("new.txt", "new\n");
+    repo.git(&["config", "user.name", ""]);
+    let before = repo.state();
+    let error = repo
+        .commit(&["new.txt"], new_branch("feat/x"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("git config --global user.name"), "{error}");
+    assert!(!error.contains("fatal"), "{error}");
+    assert_eq!(repo.state(), before);
+
+    repo.git(&["config", "user.name", "Ada Example"]);
+    repo.commit(&["new.txt"], new_branch("feat/x"))
+        .await
+        .unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_refusing_hook_returns_to_a_detached_head() {

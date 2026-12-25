@@ -564,7 +564,8 @@ async fn commit_paths(
 ///
 /// # Errors
 ///
-/// Fails with Git's or the hook's own message.
+/// Fails with Git's or the hook's own message, or names the missing setting
+/// when Git does not know who is committing.
 pub(crate) async fn git_commit(
     repository: &Path,
     message: &str,
@@ -582,7 +583,24 @@ pub(crate) async fn git_commit(
         input,
     )
     .await?;
+    if !output.status.success() && !knows_committer(repository).await {
+        anyhow::bail!(NO_IDENTITY);
+    }
     ensure_git_success(&output)
+}
+
+const NO_IDENTITY: &str = "Git needs your name and email to commit. Set them in a terminal, then try again: \
+    git config --global user.name \"Your Name\" and git config --global user.email \"you@example.com\"";
+
+/// Whether Git has a name and email to sign a commit with. It is asked, not
+/// its error text read, because that text is translated.
+async fn knows_committer(repository: &Path) -> bool {
+    for role in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        if run_git_stdout(repository, &["var", role]).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// NUL-separated pathspecs that match each path literally from the root.
