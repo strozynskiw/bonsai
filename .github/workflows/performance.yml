@@ -33,8 +33,21 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7.0.1
+      # The same two binaries the release job measures.
+      - name: Build the shipping binary and its transcript memory control
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target }}
+        run: |
+          cargo rustc --release --locked --bin bonsai -- --cfg bonsai_perf_unbounded_layout_cache
+          cp target/release/bonsai target/release/bonsai-pre-eviction
+          cargo build --release --locked
+          cp target/release/bonsai target/release/bonsai-shipping
       - name: Measure and compare the native release binary
         env:
+          BONSAI_PERF_BINARY: target/release/bonsai-shipping
+          BONSAI_PERF_PRE_EVICTION_BINARY: target/release/bonsai-pre-eviction
+          BONSAI_PERF_LONG_SESSION_SAMPLES: "1"
+          BONSAI_PERF_STARTUP_BUDGET_MS: "record"
           BONSAI_PERF_REPORT: target/perf/${{ matrix.target }}.json
           BONSAI_PERF_SAMPLES: "5"
           BONSAI_PERF_RUNNER_CLASS: ${{ matrix.os }}
