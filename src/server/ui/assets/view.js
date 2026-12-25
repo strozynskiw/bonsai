@@ -394,6 +394,15 @@ export function summarizeReads(tools) {
   return capitalize(parts.join(', ')) + (running ? '…' : '');
 }
 
+/** Tools that act on the chat itself. Their wire names say little to a reader. */
+const TOOL_TITLES = {
+  plan_replace_draft: 'Plan',
+  plan_set_title: 'Plan title',
+  start_new_plan: 'New plan',
+  set_session_title: 'Chat title',
+  goal_complete: 'Goal',
+  memory_write: 'Memory',
+};
 const taskTool = item => item.name === 'todowrite' || item.name === 'todo_write';
 
 // Keep exceptional receipts visible even among a long run of ordinary updates.
@@ -616,7 +625,7 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
   const tasks = taskTool(item);
   const {details, summary} = toolCard(
     item.status + (waiting ? ' waiting' : '') + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
-    command ? 'Terminal' : tasks ? 'Tasks' : item.name,
+    command ? 'Terminal' : tasks ? 'Tasks' : TOOL_TITLES[item.name] ?? item.name,
     taskNotice(item) || summarizeArgs(item), waiting ? 'Waiting for you' : TOOL_STATUS[item.status] ?? item.status,
     commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
@@ -872,7 +881,7 @@ export function summarizeArgs(item) {
     return item.name === 'glob' ? text : [text, args.glob ?? args.include, args.type].filter(s => typeof s === 'string' && s).join(' · ');
   }
   const path = root ?? args.file_path;
-  const value = path ?? pattern ?? args.command ?? query ?? args.url;
+  const value = path ?? pattern ?? args.command ?? query ?? args.url ?? (Object.hasOwn(TOOL_TITLES, item.name) ? args.title : undefined);
   if (typeof value !== 'string') return '';
   if (path && item.name === 'read_symbol' && typeof query === 'string') return value + ' ' + query;
   if (path && READ_ONLY[item.name] === FILE_READ) return value + requestedLines(item.name, args);

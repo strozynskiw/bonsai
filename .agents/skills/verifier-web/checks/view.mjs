@@ -74,3 +74,12 @@ assert.equal(formatCost(410000), '$0.41');
   assert.equal(waitNotice(null).canMove, false);
   console.log('wait notice ok');
 }
+
+// The subject of a title change is the title, not a blank row.
+{
+  const { summarizeArgs } = await import(`${dir}/view.js`);
+  const row = (name, args) => summarizeArgs({ kind: 'tool', name, args: JSON.stringify(args) });
+  assert.equal(row('set_session_title', { title: 'Fix dates' }), 'Fix dates');
+  assert.equal(row('plan_replace_draft', { title: 'Calendar', sections: [] }), 'Calendar');
+  assert.equal(row('mcp__docs__page', { title: 'Fix dates' }), '', 'other tools keep their own arguments');
+}
