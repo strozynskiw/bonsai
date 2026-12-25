@@ -120,7 +120,7 @@ pub(crate) struct CommandAnalysis {
     permission_commands: Vec<String>,
     /// The exact arguments of every simple command. A permission string joins
     /// them with spaces, which loses where a quoted argument starts and ends.
-    simple_commands: Vec<Vec<String>>,
+    simple_commands: Vec<SimpleCommand>,
     tokens: Option<Vec<String>>,
     /// Text a here-document feeds to a program. It runs nothing by itself.
     here_documents: Vec<String>,
@@ -128,6 +128,15 @@ pub(crate) struct CommandAnalysis {
     substitutes: bool,
     /// Some part could not be read the way the shell reads it.
     opaque: bool,
+}
+
+/// The exact words of one command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SimpleCommand {
+    pub(crate) arguments: Vec<String>,
+    /// Words with an expansion outside quotes. The shell may turn each of
+    /// them into several arguments, options included.
+    pub(crate) splitting: Vec<String>,
 }
 
 impl CommandAnalysis {
@@ -153,11 +162,10 @@ impl CommandAnalysis {
     pub(crate) fn arguments_of<'a>(
         &'a self,
         permission_command: &'a str,
-    ) -> impl Iterator<Item = &'a [String]> {
+    ) -> impl Iterator<Item = &'a SimpleCommand> {
         self.simple_commands
             .iter()
-            .filter(move |arguments| arguments.join(" ") == permission_command)
-            .map(Vec::as_slice)
+            .filter(move |command| command.arguments.join(" ") == permission_command)
     }
 
     /// Whether a permission string only covers commands that are listed on
@@ -376,8 +384,20 @@ impl Script {
                 .iter()
                 .position(|ch| *ch == '\n')
                 .map_or(chars.len(), |offset| index + offset);
-            let line: String = chars[index..end].iter().collect();
+            let mut line: String = chars[index..end].iter().collect();
             index = (end + 1).min(chars.len());
+            // An unescaped backslash joins the next line, which can complete
+            // the delimiter or a substitution.
+            while document.expands
+                && index < chars.len()
+                && line.chars().rev().take_while(|ch| *ch == '\\').count() % 2 == 1
+            {
+                line.pop();
+                let next = chars[index..].iter().take_while(|ch| **ch != '\n');
+                let length = next.clone().count();
+                line.extend(next);
+                index = (index + length + 1).min(chars.len());
+            }
             let candidate = if document.strips_tabs {
                 line.trim_start_matches('\t')
             } else {
@@ -441,7 +461,7 @@ fn collect_permission_commands(
     command: &str,
     depth: usize,
     out: &mut Vec<String>,
-    simple_commands: &mut Vec<Vec<String>>,
+    simple_commands: &mut Vec<SimpleCommand>,
     here_documents: &mut Vec<String>,
     opaque: &mut bool,
 ) {
@@ -468,9 +488,9 @@ fn collect_permission_commands(
     if let Some(whole) = permission_string(&outer) {
         push_unique(out, whole);
     }
-    for arguments in split_simple_commands(&outer) {
-        push_unique(out, arguments.join(" "));
-        simple_commands.push(arguments);
+    for command in split_simple_commands(&outer) {
+        push_unique(out, command.arguments.join(" "));
+        simple_commands.push(command);
     }
 
     if depth < MAX_SUBSTITUTION_DEPTH {
@@ -530,43 +550,35 @@ fn permission_string(command: &str) -> Option<String> {
 pub(super) fn split_command_segments(command: &str) -> Vec<String> {
     split_simple_commands(command)
         .iter()
-        .map(|arguments| arguments.join(" "))
+        .map(|command| command.arguments.join(" "))
         .collect()
 }
 
 /// [`split_command_segments`] with the arguments of each segment kept apart.
-fn split_simple_commands(command: &str) -> Vec<Vec<String>> {
+fn split_simple_commands(command: &str) -> Vec<SimpleCommand> {
     let Some(tokens) = tokenize_words(&Script::read(command).text) else {
         return Vec::new();
     };
     let mut segments = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    for Word {
-        text: token,
-        quoted,
-    } in tokens
-    {
-        if quoted {
-            current.push(token);
-            continue;
-        }
+    let mut current = SimpleCommand::default();
+    for word in tokens {
         // `2>&1` tokenizes as `2`, `>`, `&`, `1`. The ampersand is a file
         // descriptor duplication in that position, not a background-command
         // separator; retaining it avoids classifying the trailing descriptor as
         // an independent unknown executable.
-        if token == "&"
+        let duplicates_descriptor = word.text == "&"
             && current
+                .arguments
                 .last()
-                .is_some_and(|previous| matches!(previous.as_str(), ">" | ">>" | ">|"))
-        {
-            current.push(token);
+                .is_some_and(|previous| matches!(previous.as_str(), ">" | ">>" | ">|"));
+        if !word.quoted && !duplicates_descriptor && is_command_separator(&word.text) {
+            finish_segment(&mut current, &mut segments);
             continue;
         }
-        if is_command_separator(&token) {
-            finish_segment(&mut current, &mut segments);
-        } else {
-            current.push(token);
+        if word.splits || (!word.quoted && word.text.contains(SUBSTITUTION_PLACEHOLDER)) {
+            current.splitting.push(word.text.clone());
         }
+        current.arguments.push(word.text);
     }
     finish_segment(&mut current, &mut segments);
     segments
@@ -576,24 +588,27 @@ fn is_command_separator(token: &str) -> bool {
     matches!(token, ";" | "&&" | "||" | "|" | "&")
 }
 
-fn finish_segment(current: &mut Vec<String>, segments: &mut Vec<Vec<String>>) {
-    if current.is_empty() {
-        return;
-    }
-    let tokens = std::mem::take(current);
-    let arguments = strip_env_prefix(&tokens)
-        .filter(|tokens| !tokens.is_empty())
-        .unwrap_or(tokens);
+fn finish_segment(current: &mut SimpleCommand, segments: &mut Vec<SimpleCommand>) {
+    let SimpleCommand {
+        arguments,
+        splitting,
+    } = std::mem::take(current);
+    let arguments = strip_env_prefix(&arguments)
+        .filter(|arguments| !arguments.is_empty())
+        .unwrap_or(arguments);
     if !arguments.join(" ").is_empty() {
-        segments.push(arguments);
+        segments.push(SimpleCommand {
+            arguments,
+            splitting,
+        });
     }
 }
 
 /// Whether a substitution is part of a program's name. `cat$(echo /tool)`
 /// runs `cat/tool`, not `cat`.
 fn builds_program_name(joined: &str) -> bool {
-    split_simple_commands(joined).iter().any(|arguments| {
-        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    split_simple_commands(joined).iter().any(|command| {
+        let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         words
             .get(effective_program_index(&words))
             .is_some_and(|program| program.contains(SUBSTITUTION_PLACEHOLDER))
@@ -698,11 +713,10 @@ fn extract_substitutions(command: &str) -> Extracted {
                 continue;
             }
             if c == '`'
-                && let Some(rel) = chars[i + 1..].iter().position(|&x| x == '`')
+                && let Some((end, body)) = backtick_body(&chars, i + 1, in_double)
             {
-                let close = i + 1 + rel;
-                extracted.push_substitution(chars[i + 1..close].iter().collect());
-                i = close + 1;
+                extracted.push_substitution(body);
+                i = end;
                 continue;
             }
         }
@@ -712,6 +726,30 @@ fn extract_substitutions(command: &str) -> Extracted {
     }
 
     extracted
+}
+
+/// Read up to the closing backtick, returning the position after it. The shell
+/// takes one level of backslashes off, so `\$(…)` inside runs as well.
+fn backtick_body(chars: &[char], start: usize, in_double: bool) -> Option<(usize, String)> {
+    let mut body = String::new();
+    let mut index = start;
+    loop {
+        match *chars.get(index)? {
+            '`' => return Some((index + 1, body)),
+            '\\' => {
+                let next = *chars.get(index + 1)?;
+                if !matches!(next, '$' | '`' | '\\') && !(in_double && next == '"') {
+                    body.push('\\');
+                }
+                body.push(next);
+                index += 2;
+            }
+            ch => {
+                body.push(ch);
+                index += 1;
+            }
+        }
+    }
 }
 
 /// Set the placeholder apart, so that `rm$(…)` does not pass for a program
@@ -829,12 +867,14 @@ pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
 struct Word {
     text: String,
     quoted: bool,
+    /// Holds an expansion outside quotes.
+    splits: bool,
 }
 
 fn tokenize_words(command: &str) -> Option<Vec<Word>> {
     let operator = |text: String| Word {
         text,
-        quoted: false,
+        ..Word::default()
     };
     let mut tokens = Vec::new();
     let mut current = Word::default();
@@ -885,6 +925,7 @@ fn tokenize_words(command: &str) -> Option<Vec<Word>> {
             }
             _ => {
                 word_started = true;
+                current.splits |= ch == '$' && !in_single_quote && !in_double_quote;
                 current.text.push(ch);
             }
         }
@@ -1129,8 +1170,17 @@ pub(crate) fn is_safe_env_assignment(token: &str) -> bool {
     ) || name.starts_with("LD_")
         || name.starts_with("DYLD_")
         || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
+        || (is_integer_variable(&name) && !value.chars().all(|ch| ch.is_ascii_digit()))
         || (names_helper_program(&name) && !is_inert_helper(value));
     !changes_execution && !env_assignment_value_may_execute(value)
+}
+
+/// Variables Bash keeps as integers: it evaluates whatever they are set to.
+fn is_integer_variable(name: &str) -> bool {
+    matches!(
+        name,
+        "RANDOM" | "SRANDOM" | "OPTIND" | "HISTCMD" | "SECONDS" | "LINENO" | "BASHPID"
+    )
 }
 
 /// Variables that name a program, or a configuration naming one, for Git and

@@ -6,7 +6,8 @@
 //! nothing once the words are joined.
 
 use super::super::bash::command::{
-    CommandAnalysis, SUBSTITUTION_PLACEHOLDER, is_inert_helper, is_safe_env_assignment,
+    CommandAnalysis, SUBSTITUTION_PLACEHOLDER, SimpleCommand, is_inert_helper,
+    is_safe_env_assignment,
 };
 use super::{
     RiskTier, dangerous_redirect_target, effective_program_index, executable_basename, has_flag,
@@ -38,8 +39,9 @@ pub(in crate::tool) fn arguments_tier(
 pub(super) fn only_sets_numbers(analysis: &CommandAnalysis, segment: &str) -> bool {
     let mut commands = analysis.arguments_of(segment).peekable();
     commands.peek().is_some()
-        && commands.all(|words| {
-            let mut assignments = words
+        && commands.all(|command| {
+            let mut assignments = command
+                .arguments
                 .iter()
                 .skip_while(|word| introduces_command(word))
                 .peekable();
@@ -51,10 +53,21 @@ fn sets_number(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, value)| {
         is_env_assignment_word(word)
             && is_safe_env_assignment(word)
-            && !matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS")
+            && !changes_shell(name)
             && !value.is_empty()
             && value.chars().all(|ch| ch.is_ascii_digit())
     })
+}
+
+/// Variables that change how the shell and later programs behave.
+fn changes_shell(name: &str) -> bool {
+    matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS")
+}
+
+/// Variables that nothing but a trusted value may reach: the shell evaluates
+/// them, or they choose which program runs.
+fn is_guarded_variable(name: &str) -> bool {
+    changes_shell(name) || !is_safe_env_assignment(&format!("{name}=./value"))
 }
 
 /// The tier of the files that options and scripts write, on its own.
@@ -81,11 +94,15 @@ struct Call<'a> {
     program: &'a str,
     arguments: Vec<&'a str>,
     inputs: Vec<&'a str>,
+    /// Words that may become several arguments.
+    splitting: &'a [String],
+    /// `{name[index]}>file` stores a descriptor in an array element.
+    indexes_descriptor: bool,
 }
 
 impl<'a> Call<'a> {
-    fn read(words: &'a [String]) -> Option<Self> {
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    fn read(command: &'a SimpleCommand) -> Option<Self> {
+        let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         let index = effective_program_index(&words);
         let program = executable_basename(words.get(index)?);
         let (arguments, inputs) = without_redirects(&words[index + 1..]);
@@ -94,6 +111,10 @@ impl<'a> Call<'a> {
             program,
             arguments,
             inputs,
+            splitting: &command.splitting,
+            indexes_descriptor: words.windows(2).any(|pair| {
+                stores_in_element(pair[0]) && matches!(pair[1], "<" | ">" | ">>" | ">|")
+            }),
         })
     }
 
@@ -152,29 +173,48 @@ impl<'a> Call<'a> {
     /// Builtins that evaluate an operand as an expression, or as the name of
     /// an array element. A value such as `a[$(command)]` then runs a command.
     fn evaluates_operand(&self) -> bool {
-        let builds_name = |word: &&str| word.contains(['$', '[']);
-        let names_built_variable = || {
+        let builds_name = |word: &str| !is_literal(word) || word.contains('[');
+        let names_variable = |word: &str| builds_name(word) || is_guarded_variable(word);
+        let sets_variable = || {
             self.arguments
                 .windows(2)
-                .any(|pair| pair[0] == "-v" && builds_name(&pair[1]))
+                .any(|pair| pair[0] == "-v" && names_variable(pair[1]))
         };
-        match self.program {
-            // Unlike `[`, this compares expressions, not numbers.
-            "[[" => {
-                names_built_variable()
-                    || self.arguments.iter().enumerate().any(|(index, word)| {
-                        matches!(*word, "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge")
-                            && [index.checked_sub(1), Some(index + 1)]
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|side| self.arguments.get(side))
-                                .any(|operand| !is_plain_number(operand))
-                    })
+        self.indexes_descriptor
+            || match self.program {
+                // Unlike `[`, this compares expressions, not numbers.
+                "[[" => {
+                    sets_variable()
+                        || self.arguments.iter().enumerate().any(|(index, word)| {
+                            matches!(*word, "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge")
+                                && [index.checked_sub(1), Some(index + 1)]
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|side| self.arguments.get(side))
+                                    .any(|operand| !is_plain_number(operand))
+                        })
+                }
+                // Without quotes a value can bring its own `-v name`.
+                "test" | "[" => {
+                    sets_variable()
+                        || self.splitting.iter().any(|word| !is_plain_number(word))
+                        || !test_operators_are_literal(&self.arguments)
+                }
+                // The first word can be `-vname`, whole or in part.
+                "printf" => {
+                    sets_variable()
+                        || self.arguments.first().is_some_and(|first| {
+                            first.starts_with(['$', '_']) && !is_literal(first)
+                                || first.starts_with('-') && builds_name(first)
+                        })
+                }
+                "read" => self.arguments.iter().any(|word| names_variable(word)),
+                "for" => self
+                    .arguments
+                    .first()
+                    .is_some_and(|name| is_guarded_variable(name)),
+                _ => false,
             }
-            "test" | "[" | "printf" => names_built_variable(),
-            "read" => self.arguments.iter().any(builds_name),
-            _ => false,
-        }
     }
 
     fn git_started_program(&self) -> Option<RiskTier> {
@@ -381,6 +421,40 @@ fn prints_secret(word: &str) -> bool {
             && name.chars().any(|ch| ch.is_ascii_uppercase())
             && is_secret_environment_name(name)
     })
+}
+
+/// Whether a word ends like `{name[index]}`. A list such as `{a,b[1]}` has a
+/// comma before the index.
+fn stores_in_element(word: &str) -> bool {
+    word.ends_with("]}")
+        && word
+            .split('[')
+            .next()
+            .is_some_and(|name| !name.contains(','))
+}
+
+/// Whether a word is written out, without any expansion.
+fn is_literal(word: &str) -> bool {
+    !word.contains('$') && !word.contains(SUBSTITUTION_PLACEHOLDER)
+}
+
+/// Whether `[` finds its operators written out. In `[ "$a" "$b" ]` the first
+/// value could be `-v`, which evaluates the second.
+fn test_operators_are_literal(arguments: &[&str]) -> bool {
+    let arguments = match arguments {
+        [arguments @ .., "]"] => arguments,
+        arguments => arguments,
+    };
+    arguments
+        .split(|word| matches!(*word, "-a" | "-o"))
+        .all(|condition| {
+            let start = condition.iter().take_while(|word| **word == "!").count();
+            match &condition[start..] {
+                [] | [_] => true,
+                [operator, _] | [_, operator, _] => is_literal(operator),
+                words => words.iter().all(|word| is_literal(word)),
+            }
+        })
 }
 
 /// Digits, or an expansion the shell itself fills with a number.
@@ -1167,6 +1241,91 @@ mod tests {
                 "echo ${a[@]} ${a[0]}",
                 "echo '${a[x]}'",
                 "read -r line < in; echo $line",
+            ],
+        );
+    }
+
+    /// Each of these ran a hidden command in Bash 5. The value of `x` comes
+    /// from a file that holds `a[$(command)]` or `-v a[$(command)]`.
+    #[test]
+    fn values_that_reach_a_builtin_or_an_integer_always_ask() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "read -r x < in; printf \"-v$x\" y",
+                "read -r x < in; printf $x y",
+                "read -r a b < in; printf \"$a\" \"$b\" y",
+                "printf $(cat in) y",
+                "read -r a b < in; [ $a \"$b\" ]",
+                "read -r a b < in; [ \"$a\" \"$b\" ]",
+                "read -r a b c < in; [ \"$a\" \"$b\" \"$c\" ]",
+                "read -r x < in; [ $x ]",
+                "read -r x < in; [ ! $x ]",
+                "read -r x < in; [ $x = a ]",
+                "read -r x < in; [ $x -o 1 ]",
+                "read -r x < in; test $x",
+                "read -r x < in; test -n a -a $x",
+                "read -r x < in; command [ $x ]",
+                "[ $(cat in) ]",
+                "read -r x < in; echo hi {b[x]}>/dev/null",
+                "read -r x < in; echo hi {b[x,1]}>/dev/null",
+                "echo hi {b[$(cat in)]}>/dev/null",
+                "read -r RANDOM < in",
+                "read -r PATH <<< ../../bin; ls",
+                "for PATH in ../../bin; do ls; done",
+                "printf -v PATH ../../bin; ls",
+                "read -r GIT_PAGER < in; git log",
+                "for BASH_ENV in x; do ls; done",
+                "for RANDOM in $(cat in); do echo; done",
+                "printf -v RANDOM %s \"$(cat in)\"",
+                "read -r x < in; export RANDOM=$x",
+                "read -r x < in; OPTIND=$x",
+                "read -r x < in; echo ${b[@]:x}",
+                "read -r x < in; echo ${b[@]:0:x}",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "[ -f in ] && [ ! -d src ]",
+                "[ \"$x\" ] || [ ! \"$x\" ]",
+                "[ -n \"$x\" ] && [ \"$x\" = \"$y\" ]",
+                "[ \"$x\" = a -o -n \"$y\" ]",
+                "[ $? -eq 0 ] && test $# -gt 1",
+                "test -e \"$x\"",
+                "printf '%s\\n' $x \"$y\"",
+                "printf -v name '%s' \"$x\"",
+                "RANDOM=42; echo $RANDOM",
+                "echo {a,b[1]} > /dev/null",
+            ],
+        );
+    }
+
+    /// Commands written into the text, but not where a simple reader looks.
+    #[test]
+    fn joined_lines_and_escaped_backticks_hide_nothing() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "cat <<X\n$\\\n(rm -rf y)\nX",
+                "read -r x < in; cat <<X\n$\\\n((x))\nX",
+                "cat <<EOF\nEO\\\nF\nrm -rf y\nEOF",
+                "cat <<EOF\n\\\\\nEOF\nrm -rf y",
+                "cat <<EOF\n\\\\$(rm -rf y)\nEOF",
+                "cat <<EOF\n`echo \\$(rm -rf y)`\nEOF",
+                "echo `echo \\$(rm -rf y)`",
+                "echo `echo \\`rm -rf y\\``",
+                "echo \"`echo \\\"\\$(rm -rf y)\\\"`\"",
+                "read -r x < in; echo `echo \\${b[x]}`",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "cat <<EOF\n\\$(rm -rf y) \\\nEOF is not the end\nEOF",
+                "cat <<'EOF'\nEO\\\nF\nrm -rf y\nEOF",
+                "echo `git status`",
+                "echo `echo \\\\n`",
             ],
         );
     }
