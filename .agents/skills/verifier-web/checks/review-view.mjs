@@ -1112,6 +1112,7 @@ console.log('Live, reconnected and paged review anchors passed');
   history.offset = 1;
   views.openReview(null, button);
   assert.ok(find('See Files for earlier messages.'));
+  assert.ok(!find('by command'), 'the diff may be in an earlier message');
   assert.ok(!find('+ after'), 'the later edit must not impersonate the unloaded one');
   history.offset = 0;
   history.items.unshift(edit);
@@ -1121,6 +1122,9 @@ console.log('Live, reconnected and paged review anchors passed');
   history.items = [{kind:'user',key:'start'}, edit, next, selected];
   views.openReview(null, button);
   assert.ok(find('1 of 2'), 'a run opens at its first file, not at its last edit');
+  history.items = [{kind:'user',key:'start'}, selected];
+  views.openReview(null, button);
+  assert.ok(root.all().some(n => /^A command changed these files/.test(n.textContent)));
   for (const kind of ['user', 'retried', 'completion']) {
     history.items = [before, {kind,key:'boundary'}, selected, after, latest];
     views.openReview(null, button);

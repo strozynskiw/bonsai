@@ -1212,7 +1212,8 @@ export function renderCompletion(result, verification, review = false) {
   } else if (files) {
     const changes = el('button', 'link-button file-count', count);
     changes.title = 'Show changes in chat';
-    if (changed_files.every(f => Number.isSafeInteger(f.added_lines) && Number.isSafeInteger(f.removed_lines))) {
+    // A file changed by a command has no counted lines, so a total would lie.
+    if (changed_files.every(f => Number.isSafeInteger(f.added_lines) && Number.isSafeInteger(f.removed_lines) && f.added_lines + f.removed_lines > 0)) {
       changes.append(fileTotals(changed_files));
     }
     completionLinks.set(changes, result);
@@ -1462,7 +1463,10 @@ export function renderPrompt(request, onAnswer, response = {}) {
     actions.append(button('Dismiss', 'quiet', () => answer({ kind: 'question', choices: null })));
   } else {
     const target = promptTarget(request);
-    if (target) card.append(renderTarget(target));
+    // The reason follows the command. Keep it in sight below a long script.
+    const [, shown, reason] = /^([^]*)\n((?:Always ask|Needs approval) · .+)$/.exec(target) ?? [, target];
+    if (shown) card.append(renderTarget(shown));
+    if (reason) card.append(el('div', 'question', reason));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
     const decisions = request.decisions ?? [];
     // Session and project answers stay in reach. Only a lasting refusal, or an

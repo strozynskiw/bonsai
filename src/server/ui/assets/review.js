@@ -463,7 +463,9 @@ export class ReviewView {
     if (inWorktree) this.#syncWorktree(summary, edits);
     else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
-    const omitted = inWorktree ? this.worktree?.preview?.omitted ?? [] : changedWithoutDiff(session.items, edits);
+    const omitted = inWorktree ? this.worktree?.preview?.omitted ?? [] 
+      // An unloaded earlier message may still hold the diff.
+      : session.offset ? [] : changedWithoutDiff(session.items, edits);
     const { positions } = this.current;
     // Both the check mark and the scroll offset belong to a specific diff.
     // An empty preview while fetching the worktree isn't a revision.
@@ -572,7 +574,7 @@ export class ReviewView {
     const panels = [
       this.#header(title, inWorktree),
       this.#fileList(files, inWorktree, omitted, session),
-      this.#diffPane(files, inWorktree, session.offset),
+      this.#diffPane(files, inWorktree, session.offset, omitted),
       this.#side(inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
     ];
     // Keep an open dialog mounted through layout changes and live updates.
@@ -1099,7 +1101,7 @@ export class ReviewView {
     return picker;
   }
 
-  #diffPane(files, inWorktree, offset) {
+  #diffPane(files, inWorktree, offset, omitted) {
     const column = el('div', 'review-diff');
     const pane = el('section', 'review-body');
     this.diffBody = pane;
@@ -1129,6 +1131,7 @@ export class ReviewView {
       const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
       pane.append(el('div', 'empty', loading ? 'Loading worktree changes…'
         : this.path ? 'No text diff for this file.'
+        : !files.size && omitted.some(f => f.byCommand) ? 'A command changed these files, so bonsai has no diff to show. Use git diff to see it.'
         : offset && !inWorktree ? 'See Files for earlier messages.' : this.#selectedRun ? 'No diff for this run.' : 'Nothing to review yet.'));
       return finish();
     }
