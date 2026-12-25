@@ -1042,6 +1042,96 @@ async fn resume_migrates_legacy_volatile_system_tail_to_append_only_state() {
     assert!(states[0].contains("git branch: master"));
 }
 
+/// Restore a session saved by `saved` into an agent that runs in `current`.
+async fn reopened_system_prompt(
+    provider: Box<MockProvider>,
+    saved: &str,
+    current: crate::context::ProjectContextSnapshot,
+) -> String {
+    let fixture = TestFixture::new();
+    let mut agent = Agent::builder(
+        provider,
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .project_context_snapshot(current)
+    .build()
+    .unwrap();
+    agent
+        .restore_context_messages(vec![
+            system_message(AgentMode::Coding, saved),
+            test_user_message("continue"),
+        ])
+        .await
+        .unwrap();
+    message_content(&agent.context_messages()[0])
+}
+
+/// A fork runs in its own worktree, but it starts from its parent's messages.
+#[tokio::test]
+async fn a_reopened_session_names_the_folder_it_runs_in() {
+    for provider in [MockProvider::empty, MockProvider::empty_append_only] {
+        let parent = cache_strategy_test_context();
+        let mut fork = cache_strategy_test_context();
+        fork.environment = fork.environment.replace("- cwd: /repo", "- cwd: /fork");
+        assert_ne!(fork.environment, parent.environment);
+
+        let system = reopened_system_prompt(provider(), &parent.cacheable_prefix(), fork).await;
+        assert!(system.contains("- cwd: /fork"), "{system}");
+        assert!(!system.contains("- cwd: /repo"), "{system}");
+    }
+}
+
+#[tokio::test]
+async fn a_reopened_session_follows_a_trust_decision() {
+    for provider in [MockProvider::empty, MockProvider::empty_append_only] {
+        let restricted = cache_strategy_test_context().restrict_untrusted_workspace();
+        let trusted = cache_strategy_test_context();
+
+        let system =
+            reopened_system_prompt(provider(), &restricted.cacheable_prefix(), trusted).await;
+        assert!(!system.contains("workspace trust: restricted"), "{system}");
+    }
+}
+
+#[tokio::test]
+async fn a_reopened_session_shows_the_current_git_state() {
+    let saved = cache_strategy_test_context();
+    let mut current = cache_strategy_test_context();
+    current.volatile_state = current
+        .volatile_state
+        .replace("git branch: master", "git branch: topic");
+    assert_ne!(current.volatile_state, saved.volatile_state);
+
+    let system = reopened_system_prompt(MockProvider::empty(), &saved.render(), current).await;
+    assert!(system.contains("git branch: topic"), "{system}");
+    assert!(!system.contains("git branch: master"), "{system}");
+}
+
+/// Everything else keeps the saved bytes, so the provider's cache still holds.
+#[tokio::test]
+async fn an_append_only_session_reopened_in_place_keeps_its_prefix() {
+    let saved = cache_strategy_test_context();
+    let mut current = cache_strategy_test_context();
+    current.repo_map = "changed".to_string();
+
+    let system = reopened_system_prompt(
+        MockProvider::empty_append_only(),
+        &saved.cacheable_prefix(),
+        current,
+    )
+    .await;
+    assert_eq!(
+        system,
+        message_content(&system_message(
+            AgentMode::Coding,
+            &saved.cacheable_prefix()
+        ))
+    );
+}
+
 #[tokio::test]
 async fn system_prompt_suffix_is_inserted_before_project_context_and_survives_mode_switch() {
     let fixture = TestFixture::new();
@@ -1946,11 +2036,11 @@ async fn context_report_uses_restored_system_text_when_project_snapshot_changed(
         peer_status: String::new(),
     };
     let old_context = crate::context::ProjectContextSnapshot {
-        environment: "## Environment\n- cwd: /old".to_string(),
+        environment: "## Environment\n- cwd: /current".to_string(),
         volatile_state: String::new(),
         steering_files: vec![crate::context::SteeringFileContext {
             name: "AGENTS.md".to_string(),
-            directory: std::path::PathBuf::from("/old"),
+            directory: std::path::PathBuf::from("/current"),
             body: "old restored rules".to_string(),
             truncated: false,
         }],
@@ -1963,7 +2053,8 @@ async fn context_report_uses_restored_system_text_when_project_snapshot_changed(
         peer_status: String::new(),
     };
     let mut agent = Agent::builder(
-        MockProvider::empty(),
+        // Reopened in the same folder, this one keeps its saved prompt.
+        MockProvider::empty_append_only(),
         empty_registry(),
         empty_registry(),
         fixture.read_tracker.clone(),

@@ -61,9 +61,9 @@ does not roll back files.
   reopens itself when the other session works in a different folder. Stop
   background work first.
 - `/sessions` labels each fork with its parent, such as `fork of #12`.
-- A fork starts with fresh usage and no goal, plan or todos. It keeps the
-  parent's cache key, so a provider may reuse the shared history from its
-  cache. That is up to the provider.
+- A fork starts with fresh usage and no goal, plan or todos. The model is told
+  the fork's own folder, so expect the provider to read the shared history
+  again once instead of taking it from its cache.
 - Changes in the fork's worktree reach your project only when you apply them;
   see [Recovery](recovery.md). Changes in another session's worktree are not
   copied into a fork.

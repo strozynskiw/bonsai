@@ -101,6 +101,8 @@ pub struct ProjectContextSnapshot {
     pub peer_status: String,
 }
 
+const RESTRICTED_WORKSPACE_LINE: &str = "\n- workspace trust: restricted (project steering, hooks, MCP, skills, and agents are inert until trusted)";
+
 impl ProjectContextSnapshot {
     pub(crate) fn set_environment_model(&mut self, model: &str) {
         const MODEL_LINE: &str = "\n- model: ";
@@ -109,6 +111,19 @@ impl ProjectContextSnapshot {
             let length = rest.find('\n').unwrap_or(rest.len());
             self.environment.replace_range(start..start + length, model);
         }
+    }
+
+    /// Whether a saved system prompt names this folder and the same trust.
+    pub(crate) fn matches_workspace_of(&self, prompt: &str) -> bool {
+        const FOLDER_LINE: &str = "- cwd: ";
+        let folder = |text: &str| {
+            text.lines()
+                .find(|line| line.starts_with(FOLDER_LINE))
+                .map(str::to_string)
+        };
+        folder(&self.environment) == folder(prompt)
+            && self.environment.contains(RESTRICTED_WORKSPACE_LINE)
+                == prompt.contains(RESTRICTED_WORKSPACE_LINE)
     }
 
     pub(crate) fn refresh_environment_date(&mut self) -> bool {
@@ -147,9 +162,7 @@ impl ProjectContextSnapshot {
     #[must_use]
     pub fn restrict_untrusted_workspace(mut self) -> Self {
         self.steering_files.clear();
-        self.environment.push_str(
-            "\n- workspace trust: restricted (project steering, hooks, MCP, skills, and agents are inert until trusted)",
-        );
+        self.environment.push_str(RESTRICTED_WORKSPACE_LINE);
         self
     }
 
@@ -910,10 +923,14 @@ fn project_type(root: &Path) -> Option<String> {
 ///
 /// A dirty path is attributed only when this session recorded a change to it.
 fn git_summary(root: &Path, owned: Option<&BTreeSet<String>>) -> Vec<String> {
-    let branch =
-        git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| !b.is_empty() && b != "HEAD");
+    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| !b.is_empty());
     let Some(branch) = branch else {
         return Vec::new();
+    };
+    let branch = if branch == "HEAD" {
+        "none (detached HEAD)"
+    } else {
+        &branch
     };
 
     let mut lines = vec![format!("- git branch: {branch}")];
@@ -1289,6 +1306,32 @@ mod tests {
             recompute_volatile_state(dir.path(), None),
             project_context_snapshot(dir.path()).volatile_state
         );
+    }
+
+    /// Forks and isolated runs work in a worktree without a branch.
+    #[test]
+    fn git_summary_covers_a_checkout_without_a_branch() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        assert!(git_summary(dir.path(), None).is_empty(), "no commit yet");
+        git(&["commit", "--allow-empty", "-qm", "first"]);
+        git(&["checkout", "-q", "--detach"]);
+        std::fs::write(dir.path().join("new.txt"), "x").unwrap();
+
+        let lines = git_summary(dir.path(), None);
+        assert_eq!(lines[0], "- git branch: none (detached HEAD)");
+        assert_eq!(lines[1], "- git: 1 uncommitted change");
+        assert!(lines[2].starts_with("- last commit: "));
     }
 
     #[test]

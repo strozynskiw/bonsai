@@ -1503,44 +1503,46 @@ impl Agent {
     }
 
     fn normalize_project_state_cache_strategy(&mut self, reason: ProjectStateNormalization) {
-        if self.project_context.is_none() {
+        let Some(context) = self.project_context.as_ref() else {
             return;
-        }
+        };
         if !self.appends_project_state_history() {
             let (ids, _) =
                 Self::normalize_message_ids(self.messages.len(), self.message_ids.clone());
             let messages = std::mem::take(&mut self.messages);
             let mut retained_messages = Vec::with_capacity(messages.len());
             let mut retained_ids = Vec::with_capacity(ids.len());
-            let mut removed_project_state = false;
             for (message, id) in messages.into_iter().zip(ids) {
                 if !is_project_state_message(&message) {
                     retained_messages.push(message);
                     retained_ids.push(id);
-                } else {
-                    removed_project_state = true;
                 }
             }
             self.messages = retained_messages;
             self.message_ids = retained_ids;
             self.advisories.last_volatile_context_message = None;
-            if removed_project_state || reason == ProjectStateNormalization::ProviderSwitch {
-                self.rebuild_project_system_context();
-            }
+            // A restored message zero holds the folder and git state of the
+            // run that saved it.
+            self.rebuild_project_system_context();
             return;
         }
 
-        let has_legacy_volatile_tail = self
+        let outdated = self
             .messages
             .first()
             .and_then(try_message_content_string)
-            .is_some_and(|text| text.contains(crate::context::VOLATILE_STATE_HEADING));
-        if !has_legacy_volatile_tail && reason == ProjectStateNormalization::RestoredHistory {
+            .is_some_and(|text| {
+                text.contains(crate::context::VOLATILE_STATE_HEADING)
+                    || !context.matches_workspace_of(&text)
+            });
+        if !outdated && reason == ProjectStateNormalization::RestoredHistory {
             return;
         }
         // IMPORTANT CACHE MIGRATION: sessions persisted under a mutable
         // provider embed git/read state in message zero. Only a provider/model
-        // with an explicit append-only policy converts that row.
+        // with an explicit append-only policy converts that row. A fork or a
+        // new trust decision replaces it too: a cached prefix is not worth a
+        // model that works in the wrong folder.
         self.rebuild_project_system_context();
         self.advisories.last_volatile_context_message = None;
     }
