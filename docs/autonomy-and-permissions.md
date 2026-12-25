@@ -34,9 +34,8 @@ How classification works:
   inside them. `if`, `for`, `while` and `[ … ]` take the tier of the
   commands inside them.
 - **Quoted text and values run nothing.** A quoted `|` or `;` is an argument.
-  `name=value` is read-only when the value is written out, and high when it is
-  an option or a private path. A value from a variable or a command, as in
-  `x=$(cat file)`, is destructive.
+  `x=5` is read-only. An assignment of anything but a number is destructive,
+  because the value can change what a later command does.
 - **Evaluated values always ask.** Bash runs the command in a value such as
   `a[$(command)]` wherever it evaluates that value, and the value may come from
   a file. So `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`, `[[ $x -eq 0 ]]` and

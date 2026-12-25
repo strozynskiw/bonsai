@@ -30,44 +30,30 @@ pub(in crate::tool) fn arguments_tier(
         .max()
 }
 
-/// The tier of `name=value` without a command. A literal value runs nothing,
-/// but a later command may expand it, so an option or a private path still asks.
-pub(super) fn bare_assignment_tier(analysis: &CommandAnalysis, segment: &str) -> Option<RiskTier> {
-    let mut highest = None;
-    for words in analysis.arguments_of(segment) {
-        let assignments = words
-            .iter()
-            .skip_while(|word| introduces_command(word))
-            .collect::<Vec<_>>();
-        if assignments.is_empty() {
-            return None;
-        }
-        for word in assignments {
-            highest = highest.max(Some(assignment_tier(word)?));
-        }
-    }
-    highest
+/// Whether a permission string only sets variables to plain numbers.
+///
+/// Any other value can change what a later command does. `p=-` completes an
+/// option in `git grep ${p}O…`, and `RANDOM=x` makes the shell evaluate the
+/// value of `x`.
+pub(super) fn only_sets_numbers(analysis: &CommandAnalysis, segment: &str) -> bool {
+    let mut commands = analysis.arguments_of(segment).peekable();
+    commands.peek().is_some()
+        && commands.all(|words| {
+            let mut assignments = words
+                .iter()
+                .skip_while(|word| introduces_command(word))
+                .peekable();
+            assignments.peek().is_some() && assignments.all(|word| sets_number(word))
+        })
 }
 
-fn assignment_tier(word: &str) -> Option<RiskTier> {
-    let (name, value) = word
-        .split_once('=')
-        .filter(|_| is_env_assignment_word(word))?;
-    // Only a value written out here is known. One taken from a variable or a
-    // command may come from a file, and a later command could evaluate it.
-    if !is_safe_env_assignment(word) || value.contains('$') {
-        return Some(RiskTier::Destructive);
-    }
-    // These change how later commands behave.
-    let changes_shell = matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS");
-    let hides_argument = value
-        .to_lowercase()
-        .split_whitespace()
-        .any(|part| (part.starts_with('-') && part.len() > 1) || looks_like_sensitive_path(part));
-    Some(if changes_shell || hides_argument {
-        RiskTier::High
-    } else {
-        RiskTier::ReadOnly
+fn sets_number(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, value)| {
+        is_env_assignment_word(word)
+            && is_safe_env_assignment(word)
+            && !matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS")
+            && !value.is_empty()
+            && value.chars().all(|ch| ch.is_ascii_digit())
     })
 }
 
@@ -1186,29 +1172,31 @@ mod tests {
     }
 
     #[test]
-    fn literal_assignments_run_nothing_but_keep_their_risk() {
+    fn only_assignments_of_a_number_stop_asking() {
         assert_all(
             RiskTier::ReadOnly,
             &[
                 "x=5",
                 "x=5; echo $x",
-                "a=1 b='two words'",
+                "a=1 b=22",
+                "x=$((60 * 60))",
                 "for i in 1 2; do n=5; done",
-            ],
-        );
-        assert_all(
-            RiskTier::High,
-            &[
-                "o=--output=src/main.rs; git diff $o",
-                "o='x -o'; sort $o",
-                "f=.env; cat $f",
-                "f=~/.ssh/config; cat $f",
-                "HOME=x; git status",
             ],
         );
         assert_all(
             RiskTier::Destructive,
             &[
+                "read -r x < in; RANDOM=x",
+                "read -r x < in; RANDOM='b[x]'",
+                "p=-; git grep ${p}O../../bin/ls foo",
+                "p=O../../bin/ls; git grep -$p foo",
+                "e=; git grep ${e}-O./x foo",
+                "o=--output=src/main.rs; git diff $o",
+                "o='x -o'; sort $o",
+                "f=.env; cat $f",
+                "x=5 f=.env; cat $f",
+                "HOME=x; git status",
+                "IFS=5",
                 "n=$(rm -rf x)",
                 "n=$(cat in); echo $n",
                 "n=`cat in`",

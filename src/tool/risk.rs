@@ -258,8 +258,8 @@ impl Confinement {
         if analysis.is_opaque() {
             return RiskTier::Destructive;
         }
-        if let Some(tier) = arguments::bare_assignment_tier(analysis, segment) {
-            return tier;
+        if arguments::only_sets_numbers(analysis, segment) {
+            return RiskTier::ReadOnly;
         }
         // A string that joins several commands is no command itself, and each
         // of its parts is judged on its own.
