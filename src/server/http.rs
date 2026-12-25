@@ -110,6 +110,16 @@ impl Api {
         };
         format!("{scheme}://{}", self.0.host)
     }
+    /// The bearer token in `headers`, when it is valid for this workspace.
+    pub(crate) async fn valid_bearer(&self, headers: &HeaderMap) -> Option<String> {
+        let secret = bearer(headers)?;
+        let token = self.0.storage.api_token(&auth::digest(secret)).await;
+        token
+            .ok()
+            .flatten()
+            .filter(|token| token.workspace == self.0.root)
+            .map(|_| secret.to_owned())
+    }
     fn origin_allowed(&self, origin: &str) -> bool {
         origin == self.own_origin() || self.0.config.origins.iter().any(|o| o == origin)
     }
@@ -326,25 +336,23 @@ fn check_preflight(req: &Request) -> Result<()> {
     }
     Ok(())
 }
+/// The secret of the only `Authorization` header, if it looks like a token.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let mut headers = headers.get_all("authorization").iter();
+    let secret = headers.next()?.to_str().ok()?.strip_prefix("Bearer ")?;
+    (headers.next().is_none() && secret.len() == 43).then_some(secret)
+}
+
 async fn authenticate_request(api: &Api, req: &mut Request, request: &str) -> Result<()> {
-    let mut headers = req.headers().get_all("authorization").iter();
-    let bearer = headers
-        .next()
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .filter(|v| v.len() == 43);
-    let token = if headers.next().is_none() {
-        match bearer {
-            Some(secret) => api
-                .0
-                .storage
-                .api_token(&auth::digest(secret))
-                .await
-                .map_err(|_| Failure::internal())?,
-            None => None,
-        }
-    } else {
-        None
+    let bearer = bearer(req.headers());
+    let token = match bearer {
+        Some(secret) => api
+            .0
+            .storage
+            .api_token(&auth::digest(secret))
+            .await
+            .map_err(|_| Failure::internal())?,
+        None => None,
     };
     let Some(token) = token.filter(|t| t.workspace == api.0.root) else {
         api.0

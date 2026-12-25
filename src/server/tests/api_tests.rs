@@ -4854,6 +4854,33 @@ async fn launch_code_trades_once_for_the_token_on_the_own_origin_only() {
 }
 
 #[tokio::test]
+async fn a_signed_in_page_gets_a_code_for_its_next_reload() {
+    let h = HttpFixture::new().await;
+    let own = h.url.trim_end_matches("/api/experimental/v0").to_owned();
+    let ask = |origin: &str, token: &str| {
+        h.client
+            .post(format!("{own}/ui/launch"))
+            .header("origin", origin)
+            .bearer_auth(token)
+            .send()
+    };
+    let r = ask("https://evil.test", &h.token).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = ask(&own, &"x".repeat(43)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = ask(&own, &h.token).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let body: Value = r.json().await.unwrap();
+    assert!(!body.to_string().contains(&h.token));
+    let code = body["code"].as_str().unwrap();
+    assert_eq!(
+        h.api.0.launch.redeem(code).as_deref(),
+        Some(h.token.as_str())
+    );
+}
+
+#[tokio::test]
 async fn provider_setup_requires_operator_scope_and_never_echoes_credentials() {
     let mut h = HttpFixture::new().await;
     for scopes in [

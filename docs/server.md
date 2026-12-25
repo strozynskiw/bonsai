@@ -71,7 +71,7 @@ These paths are outside `/api/experimental/v0` and grant no API access:
 | Path | Purpose |
 | --- | --- |
 | `GET /`, `GET /ui/*`, `GET /s/<id>[/review\|/plan]`, `GET /plans[/<id>]`, `GET /settings` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing). Session, review, plan, library and settings deep links serve the page itself |
-| `POST /ui/launch` | Trades the one-time code `bonsai web` put in the sign-in link's fragment for the startup token. Own-origin `Origin` required; single use; expires after 120 s; `Cache-Control: no-store` |
+| `POST /ui/launch` | Trades the one-time code `bonsai web` put in the sign-in link's fragment for the startup token. Own-origin `Origin` required; single use; expires after 120 s; `Cache-Control: no-store`. With a valid bearer token instead of a body it answers `{code}`, which signs the same tab in after its next reload: single use, held in server memory only, valid for 7 days or until the server stops |
 
 Cargo optimizes and precompresses the embedded assets without Node.js.
 It minifies scripts and strips standalone top-level stylesheet comments,

@@ -252,7 +252,8 @@ struct LaunchRequest {
     code: String,
 }
 
-/// Exchanges a one-time launch code for the startup token.
+/// Exchanges a one-time code for its token, or a token for the code that signs
+/// the page in again after a reload.
 ///
 /// Only a same-origin POST from the served page qualifies: the request must
 /// carry the server's own Origin, so another site cannot redeem a code it
@@ -270,6 +271,15 @@ async fn redeem(api: &Api, req: Request) -> Response {
     if !same_origin {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if req.headers().contains_key(header::AUTHORIZATION) {
+        let Some(token) = api.valid_bearer(req.headers()).await else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        return match api.0.launch.issue_reload(token) {
+            Ok(code) => no_store(serde_json::json!({ "code": code })),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    }
     let Ok(body) = to_bytes(req.into_body(), LAUNCH_BODY_LIMIT).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
@@ -279,7 +289,11 @@ async fn redeem(api: &Api, req: Request) -> Response {
     let Some(token) = api.0.launch.redeem(&request.code) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let mut response = axum::Json(serde_json::json!({ "token": token })).into_response();
+    no_store(serde_json::json!({ "token": token }))
+}
+
+fn no_store(body: serde_json::Value) -> Response {
+    let mut response = axum::Json(body).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

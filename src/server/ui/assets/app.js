@@ -131,8 +131,10 @@ function wireConnection() {
     e.preventDefault();
     dom.connectError.textContent = '';
     try {
-      await connect(dom.token.value.trim());
+      const token = dom.token.value.trim();
+      await connect(token);
       dom.token.value = '';
+      keepSignedIn(token);
       dom.connect.close();
       announce();
     } catch (err) {
@@ -141,30 +143,52 @@ function wireConnection() {
   });
 }
 
+const RELOAD_CODE = 'bonsai.reload-code';
+
 /**
- * `bonsai web` opens the page on `/#launch=<code>`. Strip the code from the
- * address bar first, then trade it once for the token.
- * @returns {Promise<string | null>}
+ * @param {Record<string, string>} headers
+ * @param {string} [body]
+ * @returns {Promise<any>} The answer, or null when the server refused.
  */
-async function redeemLaunchCode() {
-  const match = /^#launch=([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
-  if (!match) return null;
-  history.replaceState(null, '', window.location.pathname);
+async function postLaunch(headers, body) {
   try {
     const response = await fetch('/ui/launch', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: match[1] }),
-      credentials: 'omit',
-      redirect: 'error',
-      cache: 'no-store',
+      method: 'POST', headers, body, credentials: 'omit', redirect: 'error', cache: 'no-store',
     });
-    if (!response.ok) return null;
-    const body = await response.json();
-    return typeof body.token === 'string' ? body.token : null;
+    return response.ok ? await response.json() : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Trades a one-time code for the token. The code comes from the sign-in link
+ * (`/#launch=<code>`, stripped from the address bar first) or was kept by this
+ * tab for its reload.
+ * @returns {Promise<{ token: string | null, launch: boolean }>}
+ */
+async function redeemCode() {
+  const link = /^#launch=([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
+  if (link) history.replaceState(null, '', window.location.pathname);
+  let code = link?.[1] ?? null;
+  try {
+    code ??= sessionStorage.getItem(RELOAD_CODE);
+    sessionStorage.removeItem(RELOAD_CODE);
+  } catch { /* Without storage, a reload asks for the token. */ }
+  const body = code && await postLaunch({ 'content-type': 'application/json' }, JSON.stringify({ code }));
+  return { token: typeof body?.token === 'string' ? body.token : null, launch: !!link };
+}
+
+/**
+ * Lets this tab sign in again after a reload. Only a one-time code is stored,
+ * never the token.
+ * @param {string} token
+ */
+async function keepSignedIn(token) {
+  const body = await postLaunch({ authorization: `Bearer ${token}` });
+  try {
+    if (typeof body?.code === 'string') sessionStorage.setItem(RELOAD_CODE, body.code);
+  } catch { /* As above. */ }
 }
 
 async function main() {
@@ -176,10 +200,13 @@ async function main() {
   // once and drop the global so later scripts cannot read it.
   const shell = /** @type {any} */ (window).__BONSAI_SHELL_TOKEN__;
   delete (/** @type {any} */ (window).__BONSAI_SHELL_TOKEN__);
-  const handed = typeof shell === 'string' ? shell : await redeemLaunchCode();
+  const { token: handed, launch } = typeof shell === 'string'
+    ? { token: shell, launch: false }
+    : await redeemCode();
   if (typeof handed === 'string' && handed.length === 43) {
+    if (!shell) keepSignedIn(handed);
     try {
-      await connect(handed, !shell);
+      await connect(handed, launch);
       announce();
       return;
     } catch {
