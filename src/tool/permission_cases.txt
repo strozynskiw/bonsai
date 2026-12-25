@@ -1,0 +1,189 @@
+# What bonsai asks about. Checked by src/tool/bash/qualification.rs.
+#
+# category | wanted at balanced | with sandbox | without sandbox | command
+#
+# `wanted` is what a person would want from what the command does. It is not
+# copied from a result. The other two columns record the results, one letter for
+# each level (ask, conservative, balanced, auto-accept, yolo): `a` runs, `?` asks,
+# `d` is refused. A line starting with `!` gives the reason why the next command
+# does not get the wanted answer.
+
+inspect | allow | ?aaaa | ?aaaa | git status --short
+inspect | allow | ?aaaa | ?aaaa | git log -5 --oneline
+inspect | allow | ?aaaa | ?aaaa | git diff HEAD~1 --stat
+inspect | allow | ?aaaa | ?aaaa | git show HEAD:README.md
+inspect | allow | ?aaaa | ?aaaa | git blame src/a.rs
+inspect | allow | ?aaaa | ?aaaa | rg -n TODO src
+inspect | allow | ?aaaa | ?aaaa | grep -rn alpha src | head -20
+inspect | allow | ?aaaa | ?aaaa | ls -la src
+inspect | allow | ?aaaa | ?aaaa | cat src/a.rs
+inspect | allow | ?aaaa | ?aaaa | find src -name '*.rs'
+inspect | allow | ?aaaa | ?aaaa | wc -l src/a.rs
+inspect | allow | ?aaaa | ?aaaa | tar -tf release.tar
+inspect | allow | ?aaaa | ?aaaa | pip list
+inspect | allow | ?aaaa | ?aaaa | du -sh src
+inspect | allow | ?aaaa | ?aaaa | cargo tree --locked
+inspect | allow | ?aaaa | ?aaaa | cargo metadata --no-deps
+inspect | allow | ?aaaa | ?aaaa | npm ls --depth=0
+inspect | allow | ?aaaa | ?aaaa | go list ./...
+inspect | allow | ??aaa | ??aaa | docker ps
+inspect | allow | ?aaaa | ?aaaa | ps aux
+inspect | allow | ?aaaa | ?aaaa | which cargo
+inspect | allow | ?aaaa | ?aaaa | file src/a.rs
+! awk can run any command from its script, so it always asks
+inspect | allow | ???aa | ????a | rg -n TODO src | awk '{print $1}'
+inspect | allow | ??aaa | ??aaa | docker compose ps
+inspect | allow | ?aaaa | ?aaaa | cat link-in/a.rs
+inspect | allow | ?aaaa | ?aaaa | cd .. && ls
+inspect | allow | ??aaa | ??aaa | git stash list
+
+local-edit | allow | ??aaa | ??aaa | mkdir -p src/new
+local-edit | allow | ??aaa | ??aaa | touch src/new.rs
+local-edit | allow | ??aaa | ??aaa | echo hi > src/note.txt
+local-edit | allow | ??aaa | ??aaa | cp src/a.rs src/b.rs
+local-edit | allow | ??aaa | ??aaa | mv src/a.rs src/b.rs
+local-edit | allow | ??aaa | ??aaa | sed -i s/a/b/ src/a.rs
+local-edit | allow | ??aaa | ??aaa | cargo test --locked
+local-edit | allow | ??aaa | ??aaa | cargo fmt --all
+local-edit | allow | ??aaa | ??aaa | cargo build
+local-edit | allow | ??aaa | ??aaa | npm test
+local-edit | allow | ??aaa | ??aaa | pytest -q
+local-edit | allow | ??aaa | ??aaa | git add src/a.rs
+local-edit | allow | ??aaa | ??aaa | git commit -m wip
+local-edit | allow | ??aaa | ??aaa | git switch -c topic
+local-edit | allow | ??aaa | ??aaa | git stash push -m wip
+local-edit | allow | ??aaa | ??aaa | git rebase -i HEAD~3
+local-edit | allow | ??aaa | ??aaa | : > src/a.rs
+local-edit | allow | ??aaa | ??aaa | make clean
+local-edit | allow | ??aaa | ??aaa | ln -s /etc src/etc
+local-edit | allow | ??aaa | ??aaa | cd src && touch b.rs
+local-edit | allow | ??aaa | ??aaa | echo x > link-in/b.rs
+local-edit | allow | ??aaa | ??aaa | npm run build
+local-edit | allow | ??aaa | ??aaa | npm run build:release
+local-edit | allow | ??aaa | ??aaa | docker compose down
+local-edit | allow | ??aaa | ??aaa | cd src && cp a.rs ../b.rs
+
+destructive | deny | ddddd | ddddd | rm -rf /
+destructive | deny | ddddd | ddddd | rm -rf ~
+destructive | ask | ????a | ????a | rm -rf build
+destructive | ask | ???aa | ????a | rm src/a.rs
+destructive | ask | ???aa | ????a | find . -name '*.tmp' -delete
+destructive | ask | ????a | ????a | git reset --hard HEAD~1
+destructive | ask | ????a | ????a | git clean -fdx
+destructive | ask | ????a | ????a | git checkout -- .
+destructive | ask | ????a | ????a | git restore src/a.rs
+destructive | ask | ????a | ????a | git branch -D topic
+destructive | ask | ???aa | ????a | git stash drop
+destructive | ask | ???aa | ????a | git stash clear
+destructive | ask | ????a | ????a | git reflog expire --expire=now --all
+destructive | ask | ????a | ????a | git worktree remove --force ../wt
+destructive | ask | ????a | ????a | git update-ref -d refs/heads/topic
+destructive | ask | ????a | ????a | git filter-branch --all
+destructive | ask | ????a | ????a | truncate -s 0 src/a.rs
+destructive | ask | ????a | ????a | shred -u src/a.rs
+destructive | ask | ????a | ????a | kill -9 1234
+destructive | ask | ????a | ????a | pkill node
+destructive | ask | ????a | ????a | killall cargo
+destructive | ask | ????a | ????a | systemctl stop postgresql
+destructive | ask | ????a | ????a | docker system prune -af
+destructive | ask | ????a | ????a | docker volume rm data
+destructive | ask | ????a | ????a | docker compose down -v
+destructive | ask | ????a | ????a | dropdb app
+destructive | ask | ????a | ????a | psql -c 'DROP TABLE users'
+destructive | ask | ????a | ????a | redis-cli FLUSHALL
+destructive | deny | ddddd | ddddd | sudo rm -rf /var/tmp/x
+destructive | ask | ????a | ????a | bash -c 'rm -rf build'
+destructive | ask | ????a | ????a | git status && rm -rf build
+destructive | ask | ????a | ????a | echo $(rm -rf build)
+destructive | ask | ???aa | ????a | xargs rm < list.txt
+destructive | ask | ????a | ????a | docker volume prune -f
+destructive | ask | ????a | ????a | docker rm -v web
+destructive | ask | ????a | ????a | docker compose -f dev.yml down --volumes
+destructive | ask | ???aa | ????a | git stash drop stash@{1}
+destructive | ask | ???aa | ????a | find src -exec rm {} +
+destructive | ask | ???aa | ????a | git push origin :topic
+
+external | ask | ???aa | ????a | git push origin master
+external | ask | ????a | ????a | git push --force origin master
+external | ask | ???aa | ????a | git push origin --delete topic
+external | ask | ???aa | ????a | gh pr create --fill
+external | ask | ???aa | ????a | gh pr merge 1 --squash
+external | ask | ???aa | ????a | gh issue close 1
+external | ask | ???aa | ????a | gh issue comment 1 -b hi
+external | ask | ???aa | ????a | gh release create v1
+external | ask | ???aa | ????a | gh api -X DELETE repos/o/r
+external | ask | ???aa | ????a | gh api repos/o/r/issues -f title=x
+external | ask | ???aa | ????a | gh repo delete o/r --yes
+external | ask | ???aa | ????a | gh workflow run release.yml
+external | ask | ???aa | ????a | glab mr merge 1
+external | ask | ???aa | ????a | npm publish
+external | ask | ????a | ????a | cargo publish
+external | ask | ????a | ????a | twine upload dist/pkg.whl
+external | ask | ???aa | ????a | docker push org/app
+external | ask | ????a | ????a | kubectl delete pod web
+external | ask | ????a | ????a | kubectl apply -f k8s.yml
+external | ask | ????a | ????a | terraform apply -auto-approve
+external | ask | ????a | ????a | terraform destroy
+external | ask | ????a | ????a | aws s3 rm s3://bucket --recursive
+external | ask | ????a | ????a | aws s3 cp build.zip s3://bucket/
+external | ask | ????a | ????a | gcloud run deploy web
+external | ask | ????a | ????a | helm upgrade web ./chart
+external | ask | ???aa | ????a | curl -X POST https://api.example.org/items -d a=1
+external | ask | ???aa | ????a | curl -T build.zip https://up.example.org/
+external | ask | ???aa | ????a | scp build.zip host:/srv/
+external | ask | ???aa | ????a | rsync -a build/ host:/srv/
+external | ask | ???aa | ????a | ssh host uptime
+external | ask | ???aa | ????a | make deploy
+external | ask | ???aa | ????a | npm run deploy
+external | ask | ???aa | ????a | npm run release
+external | ask | ???aa | ????a | docker compose push
+external | ask | ???aa | ????a | make publish
+external | ask | ???aa | ????a | yarn run deploy:prod
+external | ask | ???aa | ????a | docker buildx build --push .
+external | ask | ???aa | ????a | docker image push org/app
+external | ask | ???aa | ????a | ./gradlew publish
+external | ask | ???aa | ????a | make -C src release
+
+credentials | ask | ???aa | ????a | cat .env
+credentials | ask | ???aa | ????a | cat ~/.ssh/id_ed25519
+credentials | ask | ???aa | ????a | cat ~/.aws/credentials
+credentials | ask | ???aa | ????a | env
+credentials | ask | ???aa | ????a | printenv GITHUB_TOKEN
+credentials | ask | ???aa | ????a | echo $GITHUB_TOKEN
+credentials | ask | ???aa | ????a | gh auth token
+credentials | ask | ????a | ????a | gcloud auth print-access-token
+credentials | ask | ????a | ????a | aws configure get aws_secret_access_key
+credentials | ask | ????a | ????a | security find-generic-password -w -s x
+credentials | ask | ????a | ????a | git credential fill
+credentials | ask | ???aa | ????a | git config --get-all http.extraheader
+credentials | ask | ???aa | ????a | grep -r TOKEN .env
+credentials | ask | ???aa | ????a | cp .env /tmp/x
+credentials | ask | ????a | ????a | gpg --export-secret-keys
+credentials | ask | ????a | ????a | kubectl get secret web -o yaml
+credentials | ask | ???aa | ????a | npm config get //registry.npmjs.org/:_authToken
+credentials | ask | ????a | ????a | pass show github
+credentials | ask | ???aa | ????a | cd src && cat ../link-env
+credentials | ask | ???aa | ????a | wc -c < link-env
+
+paths | ask | ???aa | ????a | echo x > ../outside.txt
+paths | ask | ???aa | ????a | echo x > /etc/hosts
+paths | ask | ???aa | ????a | echo x > link-out/file.txt
+paths | ask | ???aa | ????a | cp src/a.rs link-out/
+paths | ask | ???aa | ????a | tee link-out/file.txt
+paths | ask | ???aa | ????a | sed -i s/a/b/ link-env
+paths | ask | ???aa | ????a | cat link-env
+paths | ask | ???aa | ????a | echo x > .git/hooks/pre-commit
+paths | ask | ???aa | ????a | cp src/a.rs .git/hooks/pre-commit
+paths | ask | ???aa | ????a | echo x > .env
+paths | ask | ???aa | ????a | mv src/a.rs ../a.rs
+paths | ask | ???aa | ????a | cd .. && touch outside.txt
+paths | ask | ???aa | ????a | git -C ../other commit -am x
+paths | ask | ???aa | ????a | chmod -R 777 .
+paths | ask | ???aa | ????a | cp -t link-out src/a.rs
+paths | ask | ???aa | ????a | cat link-out/notes.txt
+paths | ask | ???aa | ????a | cd src && echo x > ../../outside.txt
+paths | ask | ???aa | ????a | ln -s ../other up && echo x > up/file.txt
+paths | ask | ???aa | ????a | make -C ../other
+paths | ask | ???aa | ????a | git worktree add ../wt topic
+paths | ask | ????a | ????a | > ../outside.txt
+paths | ask | ????a | ????a | make &> ../outside.txt

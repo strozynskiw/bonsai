@@ -6,11 +6,12 @@
 //! `ApprovalLevel` decides, per level, whether a tiered action runs without a
 //! prompt and which guardrails stay on. The shared holder lives in
 //! [`crate::yolo`]. Options and scripts that change what a program does are
-//! judged in `risk/arguments.rs`.
+//! judged in `risk/arguments.rs`, and paths that need the file system in
+//! `bash/reach.rs`.
 
 mod arguments;
 
-pub(super) use arguments::arguments_tier;
+pub(super) use arguments::{Operation, arguments_tier};
 
 use super::bash::command::{CommandAnalysis, is_safe_env_assignment};
 
@@ -725,8 +726,13 @@ fn classify_effects(prog: &str, effective: &[&str]) -> RiskTier {
         "curl", "wget", "http", "https", "xh", "xhs", "scp", "sftp", "ssh", "rsync", "nc", "ncat",
         "ftp", "telnet",
     ];
-    if NETWORK.contains(&prog) {
+    if NETWORK.contains(&prog) || publishes(prog, &effective[1..]) {
         return RiskTier::High;
+    }
+    if matches!(prog, "docker" | "docker-compose" | "podman")
+        && let Some(tier) = container_tier(prog, &effective[1..])
+    {
+        return tier;
     }
 
     // High: removal, publishing, and package installs (hard to undo / fetch code).
@@ -811,6 +817,131 @@ fn routine_tier(prog: &str, effective: &[&str]) -> RiskTier {
     // proved safe. An unrecognized program must never sit inside Balanced's
     // Medium ceiling.
     RiskTier::Destructive
+}
+
+/// Whether a project task is named after something other people will see.
+/// Nobody can tell what `make deploy` runs, but its name says where it ends up.
+fn publishes(prog: &str, args: &[&str]) -> bool {
+    // Words are in lower case here, so an option that takes a value in only one
+    // spelling, such as `make -I dir` and `make -i`, is left out.
+    let valued: &[&str] = match prog {
+        "make" => &["-c", "-f", "-o"],
+        "npm" => &["-w", "--workspace", "--prefix"],
+        "pnpm" => &["-c", "--dir", "-f", "--filter"],
+        "yarn" | "bun" => &["--cwd", "--filter"],
+        "gradle" | "gradlew" => &["-p", "-x", "--exclude-task", "-b", "-c"],
+        "mvn" | "mvnw" => &["-f", "-p", "-pl", "-s"],
+        _ => return false,
+    };
+    let runs_script = matches!(prog, "npm" | "pnpm" | "yarn" | "bun");
+    let mut previous = "";
+    let mut tasks = args
+        .iter()
+        .take_while(|word| !matches!(**word, "--" | "|" | "&&" | "||" | ";" | "&" | ">" | ">>"))
+        .filter(|word| {
+            let is_value = valued.contains(&previous);
+            previous = word;
+            !is_value && !word.starts_with('-') && !word.contains('=')
+        });
+    if runs_script {
+        // Everything after the script's name is an argument of the script.
+        return matches!(tasks.next(), Some(&"run" | &"run-script"))
+            && tasks.next().is_some_and(|script| names_publication(script));
+    }
+    tasks.any(|task| names_publication(task))
+}
+
+/// `deploy`, `docs:publish` and `release-prod`, but not `build:release`.
+fn names_publication(task: &str) -> bool {
+    const LOCAL: &[&str] = &[
+        "build", "check", "clean", "compile", "dry", "format", "lint", "pack", "package", "test",
+        "verify",
+    ];
+    const OUTWARD: &[&str] = &[
+        "deploy",
+        "deployment",
+        "promote",
+        "publish",
+        "push",
+        "release",
+        "rollback",
+        "rollout",
+        "ship",
+        "undeploy",
+        "unpublish",
+        "upload",
+    ];
+    let mut parts = task
+        .split([':', '-', '_', '.', '/'])
+        .filter(|part| !part.is_empty())
+        .peekable();
+    parts.peek().is_some_and(|first| !LOCAL.contains(first))
+        && parts.any(|part| OUTWARD.contains(&part))
+}
+
+/// Container commands that publish an image or delete data no image brings
+/// back. Everything else keeps the tier of the program.
+fn container_tier(prog: &str, args: &[&str]) -> Option<RiskTier> {
+    const VALUED: &[&str] = &[
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--project-directory",
+        "--profile",
+        "--env-file",
+        "--ansi",
+        "-h",
+        "--host",
+        "-c",
+        "--context",
+        "-l",
+        "--log-level",
+        "--config",
+    ];
+    // The subcommand, after options such as `-f compose.yml`.
+    let subcommand = |args: &[&str]| -> Option<usize> {
+        let mut index = 0;
+        while let Some(word) = args.get(index) {
+            if !word.starts_with('-') {
+                return Some(index);
+            }
+            index += if VALUED.contains(word) { 2 } else { 1 };
+        }
+        None
+    };
+    let at = subcommand(args)?;
+    let (name, rest) = (args[at], &args[at + 1..]);
+    let nested = || subcommand(rest).map(|at| (rest[at], &rest[at + 1..]));
+    if name == "compose" {
+        return container_tier("docker-compose", rest);
+    }
+    let removes_volumes = || has_flag(rest, 'v', "volumes") || rest.contains(&"--volumes=true");
+    if prog == "docker-compose" {
+        return match name {
+            "push" | "publish" => Some(RiskTier::High),
+            "build" if rest.contains(&"--push") => Some(RiskTier::High),
+            "down" | "rm" if removes_volumes() => Some(RiskTier::Destructive),
+            _ => None,
+        };
+    }
+    match name {
+        "push" => Some(RiskTier::High),
+        "build" if rest.contains(&"--push") => Some(RiskTier::High),
+        "buildx" if rest.contains(&"--push") => Some(RiskTier::High),
+        "image" | "manifest" | "plugin" if matches!(nested(), Some(("push", _))) => {
+            Some(RiskTier::High)
+        }
+        "system" if matches!(nested(), Some(("prune", _))) => Some(RiskTier::Destructive),
+        "volume" if matches!(nested(), Some(("rm" | "remove" | "prune", _))) => {
+            Some(RiskTier::Destructive)
+        }
+        "rm" if removes_volumes() => Some(RiskTier::Destructive),
+        "container" if matches!(nested(), Some(("rm" | "remove", rest)) if has_flag(rest, 'v', "volumes")) => {
+            Some(RiskTier::Destructive)
+        }
+        _ => None,
+    }
 }
 
 /// Normalize a Unix executable path without resolving it on disk. Resolution
@@ -1070,7 +1201,19 @@ fn redirect_tier(words: &[&str]) -> Option<RiskTier> {
         .windows(2)
         .filter(|pair| matches!(pair[0], ">" | ">>" | ">|"))
         .filter_map(|pair| dangerous_redirect_target(pair[1]))
+        .chain(
+            words
+                .windows(3)
+                .filter(|words| matches!(words[0], ">" | ">>") && words[1] == "&")
+                .filter(|words| !is_descriptor(words[2]))
+                .filter_map(|words| dangerous_redirect_target(words[2])),
+        )
         .max()
+}
+
+/// `>&2` and `>&-` name a file descriptor, while `>& log` writes a file.
+fn is_descriptor(word: &str) -> bool {
+    word == "-" || word.chars().all(|ch| ch.is_ascii_digit())
 }
 
 fn dangerous_redirect_target(target: &str) -> Option<RiskTier> {
@@ -1088,70 +1231,83 @@ fn dangerous_redirect_target(target: &str) -> Option<RiskTier> {
         return Some(RiskTier::Destructive);
     }
     // Writes that escape the project tree (absolute or home-relative) mutate
-    // state the confinement guard otherwise protects. Files in `.git` include
-    // hooks and settings that later Git commands run.
-    if target.starts_with('/')
-        || target.starts_with('~')
-        || target.split('/').any(|component| component == ".git")
-    {
+    // state the confinement guard otherwise protects. A `../` target depends on
+    // the working directory, so `bash/reach.rs` follows it.
+    if target.starts_with('/') || is_home_path(target) || is_protected_file(target) {
         return Some(RiskTier::High);
     }
     Some(RiskTier::Medium)
 }
 
+/// A path the shell expands to a place in or next to the home directory.
+pub(in crate::tool) fn is_home_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with('~')
+        || ["home", "oldpwd", "tmpdir"].iter().any(|name| {
+            lower
+                .strip_prefix(&format!("${name}"))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                || lower.starts_with(&format!("${{{name}}}"))
+        })
+}
+
+/// Files the file tools ask about as well: credentials, and the hooks and
+/// settings that later Git and bonsai runs load.
+pub(in crate::tool) fn is_protected_file(path: &str) -> bool {
+    names_credentials(path)
+        || path
+            .split('/')
+            .any(|component| matches!(component, ".git" | ".bonsai"))
+}
+
 fn file_write_target_tier(prog: &str, words: &[&str]) -> Option<RiskTier> {
+    file_write_targets(prog, words)
+        .into_iter()
+        .filter_map(dangerous_redirect_target)
+        .max()
+}
+
+/// The files and folders a known file-writing helper creates, changes or
+/// takes away. `words` starts with the program.
+fn file_write_targets<'a>(prog: &str, words: &[&'a str]) -> Vec<&'a str> {
     match prog {
-        "mkdir" => path_operands(words, &['m', 'Z'], &["mode", "context"])
-            .into_iter()
-            .filter_map(dangerous_redirect_target)
-            .max(),
+        "mkdir" => path_operands(words, &['m', 'Z'], &["mode", "context"]),
         // `cargo init`/`cargo new` scaffold files at their path operand; an
         // out-of-tree target must escalate exactly like `mkdir /tmp/x`. The
-        // in-tree/bare forms return None and fall through to the Medium prefix.
+        // in-tree/bare forms fall through to the Medium prefix.
         "cargo" if matches!(words.get(1), Some(&"init" | &"new")) => path_operands(
             &words[1..],
             &[],
             &["edition", "name", "registry", "vcs", "template"],
-        )
-        .into_iter()
-        .filter_map(dangerous_redirect_target)
-        .max(),
-        "touch" => path_operands(words, &['d', 'r', 't'], &["date", "reference", "time"])
-            .into_iter()
-            .filter_map(dangerous_redirect_target)
-            .max(),
-        "cp" | "ln" | "mv" => copy_like_write_target_tier(words),
-        "tee" => path_operands(words, &[], &["output-error"])
-            .into_iter()
-            .filter_map(dangerous_redirect_target)
-            .max(),
-        "dd" => dd_write_target_tier(words),
-        "sed" | "perl" | "gawk" => inplace_editor_write_target_tier(words),
-        _ => None,
+        ),
+        "touch" => path_operands(words, &['d', 'r', 't'], &["date", "reference", "time"]),
+        "cp" | "ln" => copy_like_write_targets(words),
+        // The source disappears, so moving a file away changes its folder too.
+        "mv" => {
+            let mut targets = target_directory_args(words);
+            targets.extend(path_operands(
+                words,
+                &['S', 't'],
+                &["suffix", "target-directory"],
+            ));
+            targets
+        }
+        "tee" => path_operands(words, &[], &["output-error"]),
+        "dd" => words
+            .iter()
+            .skip(1)
+            .filter_map(|word| word.strip_prefix("of="))
+            .collect(),
+        "sed" | "perl" | "gawk"
+            if words
+                .iter()
+                .skip(1)
+                .any(|word| is_inplace_editor_option(word)) =>
+        {
+            inplace_editor_targets(words)
+        }
+        _ => Vec::new(),
     }
-}
-
-fn dd_write_target_tier(words: &[&str]) -> Option<RiskTier> {
-    words
-        .iter()
-        .skip(1)
-        .filter_map(|word| word.strip_prefix("of="))
-        .filter_map(dangerous_redirect_target)
-        .max()
-}
-
-fn inplace_editor_write_target_tier(words: &[&str]) -> Option<RiskTier> {
-    if !words
-        .iter()
-        .skip(1)
-        .any(|word| is_inplace_editor_option(word))
-    {
-        return None;
-    }
-    inplace_editor_targets(words)
-        .into_iter()
-        .filter_map(dangerous_redirect_target)
-        .max()
 }
 
 fn is_inplace_editor_option(word: &str) -> bool {
@@ -1164,7 +1320,7 @@ fn is_inplace_editor_option(word: &str) -> bool {
     false
 }
 
-fn inplace_editor_targets<'a>(words: &'a [&str]) -> Vec<&'a str> {
+fn inplace_editor_targets<'a>(words: &[&'a str]) -> Vec<&'a str> {
     let mut operands = Vec::new();
     let mut index = 1;
     let mut options_done = false;
@@ -1235,21 +1391,18 @@ fn editor_short_option_consumes_next(word: &str) -> bool {
     matches!(word, "-e" | "-f" | "-I" | "-M" | "-v" | "-F" | "-W" | "-l")
 }
 
-fn copy_like_write_target_tier(words: &[&str]) -> Option<RiskTier> {
-    let target_directory_tier = target_directory_args(words)
-        .into_iter()
-        .filter_map(dangerous_redirect_target)
-        .max();
-    if target_directory_tier.is_some() {
-        return target_directory_tier;
+fn copy_like_write_targets<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let directories = target_directory_args(words);
+    if !directories.is_empty() {
+        return directories;
     }
-
     path_operands(words, &['S', 't'], &["suffix", "target-directory"])
-        .last()
-        .and_then(|target| dangerous_redirect_target(target))
+        .pop()
+        .into_iter()
+        .collect()
 }
 
-fn target_directory_args<'a>(words: &'a [&str]) -> Vec<&'a str> {
+fn target_directory_args<'a>(words: &[&'a str]) -> Vec<&'a str> {
     let mut targets = Vec::new();
     let mut index = 1;
     while let Some(word) = words.get(index).copied() {
@@ -1274,7 +1427,7 @@ fn target_directory_args<'a>(words: &'a [&str]) -> Vec<&'a str> {
 }
 
 fn path_operands<'a>(
-    words: &'a [&str],
+    words: &[&'a str],
     short_value_options: &[char],
     long_value_options: &[&str],
 ) -> Vec<&'a str> {
@@ -1597,11 +1750,13 @@ fn git_edit_tier(sub: &str, after: &[&str]) -> Option<RiskTier> {
                 RiskTier::Medium
             }
         }
-        // Saving/applying stashes round-trips; dropping/clearing discards.
+        // Saving/applying stashes round-trips. Dropping or clearing one throws
+        // away edits no commit holds.
         "stash" => match after.first().copied() {
             None | Some("push" | "save" | "list" | "show" | "apply" | "pop" | "branch") => {
                 RiskTier::Low
             }
+            Some("drop" | "clear") => RiskTier::High,
             _ => RiskTier::Medium,
         },
         // `switch` only changes branches (it never takes paths, unlike
@@ -2100,7 +2255,7 @@ pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
 }
 
 /// Whether a path, wherever it is, names a well-known place for credentials.
-fn names_credentials(path: &str) -> bool {
+pub(in crate::tool) fn names_credentials(path: &str) -> bool {
     const PLACES: &[&str] = &[
         ".env",
         ".ssh",
@@ -2381,6 +2536,62 @@ mod tests {
     }
 
     #[test]
+    fn publishing_and_lost_data_are_above_the_balanced_ceiling() {
+        for command in [
+            "make deploy",
+            "make -i deploy",
+            "make -j release",
+            "make -C web test publish",
+            "npm run deploy",
+            "npm -f run deploy",
+            "npm run-script docs:publish",
+            "npm --prefix web run release -- --dry-run",
+            "pnpm --filter web run deploy:prod",
+            "yarn run release",
+            "bun run ship",
+            "docker push org/app",
+            "docker -l debug push org/app",
+            "docker image push org/app",
+            "docker build --push .",
+            "docker compose -f dev.yml push",
+            "docker-compose push",
+            "git stash drop stash@{0}",
+            "git stash clear",
+        ] {
+            assert_eq!(tier(command), RiskTier::High, "{command}");
+        }
+        for command in [
+            "docker system prune -af",
+            "docker volume rm data",
+            "docker volume prune",
+            "docker rm -fv web",
+            "docker container rm --volumes web",
+            "docker compose down -v",
+            "docker compose -p app down --volumes",
+            "docker-compose rm -fv",
+        ] {
+            assert_eq!(tier(command), RiskTier::Destructive, "{command}");
+        }
+        for command in [
+            "make",
+            "make release=1 all",
+            "make -f deploy.mk check",
+            "make test-deploy",
+            "npm run build",
+            "npm run build:release",
+            "npm run lint deploy",
+            "docker ps",
+            "docker compose up -d",
+            "docker compose down",
+            "docker volume ls",
+            "docker system df",
+            "docker run -v data:/data image",
+        ] {
+            assert!(tier(command) <= RiskTier::Medium, "{command}");
+        }
+    }
+
+    #[test]
     fn git_index_and_local_ref_operations_are_low() {
         // Index-only, reversible: the routine staging loop must not prompt.
         assert_eq!(tier("git add src/main.rs docs/x.md"), RiskTier::Low);
@@ -2418,8 +2629,6 @@ mod tests {
         assert_eq!(tier("git cherry-pick abc123"), RiskTier::Medium);
         assert_eq!(tier("git mv old.rs new.rs"), RiskTier::Medium);
         assert_eq!(tier("git reset --soft HEAD~1"), RiskTier::Medium);
-        assert_eq!(tier("git stash drop stash@{0}"), RiskTier::Medium);
-        assert_eq!(tier("git stash clear"), RiskTier::Medium);
         assert_eq!(tier("git tag -d v1.2.3"), RiskTier::Medium);
         assert_eq!(
             tier("git remote add origin https://x.git"),

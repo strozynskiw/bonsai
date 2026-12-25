@@ -11,9 +11,10 @@ use super::super::bash::command::{
 };
 use super::super::bash::words::{Variables, strip_placeholder};
 use super::{
-    RiskTier, dangerous_redirect_target, effective_program_index, executable_basename, has_flag,
-    introduces_command, is_env_assignment_word, is_workspace_path, looks_like_sensitive_path,
-    names_credentials, path_operands, stream_arguments,
+    RiskTier, dangerous_redirect_target, effective_program_index, executable_basename,
+    file_write_targets, has_flag, introduces_command, is_descriptor, is_env_assignment_word,
+    is_workspace_path, looks_like_sensitive_path, names_credentials, path_operands,
+    stream_arguments,
 };
 use crate::verification_scheduler::is_secret_environment_name;
 
@@ -122,6 +123,8 @@ struct Call<'a> {
     /// The same for the words in front of the program.
     written_prefix: &'a [Word],
     inputs: Vec<&'a str>,
+    /// Files that `>` and its variants write.
+    outputs: Vec<&'a str>,
     variables: &'a Variables,
     /// `{name[index]}>file` stores a descriptor in an array element.
     indexes_descriptor: bool,
@@ -132,7 +135,7 @@ impl<'a> Call<'a> {
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         let index = effective_program_index(&words);
         let selected = words.get(index)?;
-        let (written, inputs) = without_redirects(&command.words[index + 1..]);
+        let (written, inputs, outputs) = without_redirects(&command.words[index + 1..]);
         Some(Self {
             prefix: words[..index].to_vec(),
             program: executable_basename(selected),
@@ -141,6 +144,7 @@ impl<'a> Call<'a> {
             written,
             written_prefix: &command.words[..index],
             inputs,
+            outputs,
             variables,
             indexes_descriptor: words.windows(2).any(|pair| {
                 stores_in_element(pair[0]) && matches!(pair[1], "<" | ">" | ">>" | ">|")
@@ -501,18 +505,7 @@ impl<'a> Call<'a> {
     /// A file that an option or a script writes.
     fn write(&self) -> Option<RiskTier> {
         let words = self.words();
-        let target = match self.program {
-            "sort" => option_value(&self.arguments, 'o', "kStT", "--output"),
-            "tree" => option_value(&self.arguments, 'o', "LIP", "--output"),
-            "uniq" => path_operands(
-                &words,
-                &['f', 's', 'w'],
-                &["skip-fields", "skip-chars", "check-chars"],
-            )
-            .get(1)
-            .copied(),
-            _ => None,
-        };
+        let target = self.option_target(&words);
         if target.is_some() {
             return target.and_then(dangerous_redirect_target);
         }
@@ -544,6 +537,38 @@ impl<'a> Call<'a> {
         Some(tier)
     }
 
+    /// The file an option or a second operand names as the output.
+    fn option_target(&self, words: &[&'a str]) -> Option<&'a str> {
+        match self.program {
+            "sort" => option_value(&self.arguments, 'o', "kStT", "--output"),
+            "tree" => option_value(&self.arguments, 'o', "LIP", "--output"),
+            "uniq" => path_operands(
+                words,
+                &['f', 's', 'w'],
+                &["skip-fields", "skip-chars", "check-chars"],
+            )
+            .get(1)
+            .copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether the first operand is a search text or a script, not a file.
+    fn starts_with_pattern(&self) -> bool {
+        matches!(
+            self.program,
+            "grep" | "egrep" | "fgrep" | "rg" | "sed" | "jq" | "fd"
+        ) && !self.arguments.iter().any(|argument| {
+            matches!(*argument, "--files" | "--from-file")
+                || ["--regexp", "--file", "--expression"]
+                    .iter()
+                    .any(|option| argument.starts_with(option))
+                || (argument.starts_with('-')
+                    && !argument.starts_with("--")
+                    && argument.contains(['e', 'f']))
+        })
+    }
+
     /// Credentials that would end up in the conversation.
     fn secret_read(&self) -> Option<RiskTier> {
         let reads = match self.program {
@@ -573,10 +598,83 @@ impl<'a> Call<'a> {
     }
 }
 
-/// Split redirects off, returning the files that are read. A quoted `>` is an
-/// ordinary argument, as in `sort -t '>' -u`.
-fn without_redirects(words: &[Word]) -> (Vec<&Word>, Vec<&str>) {
+/// The parts of one simple command that name files, for checks that look at
+/// the file system.
+#[derive(Debug)]
+pub(in crate::tool) struct Operation<'a> {
+    pub(in crate::tool) program: &'a str,
+    pub(in crate::tool) arguments: Vec<&'a str>,
+    /// Files and folders the command creates, changes or removes.
+    pub(in crate::tool) writes: Vec<String>,
+    /// Files whose text the command can show.
+    pub(in crate::tool) reads: Vec<&'a str>,
+}
+
+impl<'a> Operation<'a> {
+    pub(in crate::tool) fn read(
+        analysis: &'a CommandAnalysis,
+        command: &'a SimpleCommand,
+    ) -> Option<Self> {
+        let call = Call::read(command, analysis.variables())?;
+        let words = call.words();
+        let mut writes = call.outputs.clone();
+        writes.extend(call.option_target(&words));
+        writes.extend(file_write_targets(call.program, &words));
+        if call.program == "git" {
+            writes.extend(GitCall::read(&call.arguments).and_then(|git| git.new_folder()));
+        }
+        let mut writes: Vec<String> = writes.into_iter().map(str::to_owned).collect();
+        if call.program == "sed" {
+            writes.extend(SedCall::read(&call.arguments).outputs);
+        }
+        let mut reads = call.inputs.clone();
+        if shows_files(call.program) {
+            reads.extend(
+                call.arguments
+                    .iter()
+                    .copied()
+                    .filter(|argument| !argument.starts_with('-'))
+                    .skip(usize::from(call.starts_with_pattern())),
+            );
+        }
+        Some(Self {
+            program: call.program,
+            arguments: call.arguments,
+            writes,
+            reads,
+        })
+    }
+}
+
+/// Programs that print what is in the files they are given.
+fn shows_files(program: &str) -> bool {
+    stream_arguments(program).is_some()
+        || matches!(
+            program,
+            "find"
+                | "fd"
+                | "sed"
+                | "diff"
+                | "cmp"
+                | "comm"
+                | "column"
+                | "paste"
+                | "join"
+                | "tac"
+                | "rev"
+                | "fold"
+                | "fmt"
+                | "expand"
+                | "unexpand"
+                | "zcat"
+        )
+}
+
+/// Split redirects off, returning the files that are read and written. A
+/// quoted `>` is an ordinary argument, as in `sort -t '>' -u`.
+fn without_redirects(words: &[Word]) -> (Vec<&Word>, Vec<&str>, Vec<&str>) {
     let (mut arguments, mut inputs) = (Vec::<&Word>::new(), Vec::new());
+    let mut outputs = Vec::new();
     let mut index = 0;
     while let Some(word) = words.get(index) {
         let operator = if word.quoted { "" } else { word.text.as_str() };
@@ -587,7 +685,16 @@ fn without_redirects(words: &[Word]) -> (Vec<&Word>, Vec<&str>) {
             }
             (">" | ">>" | ">|", Some(target)) => {
                 // `2>&1` is four words.
-                index += if target.text == "&" { 3 } else { 2 };
+                let duplicates = !target.quoted && target.text == "&";
+                let file = if duplicates {
+                    words
+                        .get(index + 2)
+                        .filter(|word| !is_descriptor(&word.text))
+                } else {
+                    Some(target)
+                };
+                outputs.extend(file.map(|word| word.text.as_str()));
+                index += if duplicates { 3 } else { 2 };
                 if arguments
                     .last()
                     .is_some_and(|last| matches!(last.text.as_str(), "0" | "1" | "2"))
@@ -601,7 +708,7 @@ fn without_redirects(words: &[Word]) -> (Vec<&Word>, Vec<&str>) {
             }
         }
     }
-    (arguments, inputs)
+    (arguments, inputs, outputs)
 }
 
 /// `--name`, `--name=value` or an abbreviation of at least `shortest` bytes.
@@ -892,7 +999,42 @@ impl<'a> GitCall<'a> {
         }
     }
 
+    /// The folder a new checkout or repository goes to.
+    fn new_folder(&self) -> Option<&'a str> {
+        let words: Vec<&'a str> = match (self.subcommand, self.rest.as_slice()) {
+            ("worktree", ["add", rest @ ..]) => {
+                std::iter::once("add").chain(rest.iter().copied()).collect()
+            }
+            ("worktree", ["move", _, folder, ..]) => return Some(folder),
+            ("init", rest) => std::iter::once("init")
+                .chain(rest.iter().copied())
+                .collect(),
+            _ => return None,
+        };
+        path_operands(
+            &words,
+            &['b', 'B'],
+            &["reason", "initial-branch", "template", "separate-git-dir"],
+        )
+        .first()
+        .copied()
+    }
+
+    /// Settings that hold a token or a password.
+    fn names_secret_setting(&self) -> bool {
+        self.subcommand == "config"
+            && self.rest.iter().any(|argument| {
+                let name = argument.to_ascii_lowercase();
+                ["extraheader", "token", "password", "secret"]
+                    .iter()
+                    .any(|part| name.contains(part))
+            })
+    }
+
     fn reads_secret(&self) -> bool {
+        if self.names_secret_setting() {
+            return true;
+        }
         let shows_content = match self.subcommand {
             "show" | "diff" | "blame" | "cat-file" | "grep" => true,
             "log" => self
@@ -956,6 +1098,8 @@ fn git_setting_starts_program(key: &str, value: &str) -> bool {
 struct SedCall {
     tier: Option<RiskTier>,
     written: Option<RiskTier>,
+    /// The files behind `written`.
+    outputs: Vec<String>,
     reads_secret: bool,
 }
 
@@ -1186,6 +1330,7 @@ impl<'a> SedScript<'a> {
     fn write(&mut self, call: &mut SedCall) {
         let target = self.line().trim();
         call.written = call.written.max(dangerous_redirect_target(target));
+        call.outputs.push(target.to_owned());
     }
 
     /// Text for `a`, `i` and `c` ends at a line break without a backslash.

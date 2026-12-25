@@ -1,0 +1,701 @@
+//! Where the files of a command really are.
+//!
+//! The risk classifier reads a command as text, so `../notes.txt`, a symbolic
+//! link and a `cd ..` in front all look like ordinary workspace paths to it.
+//! This check follows them on disk. It can only add a prompt, never remove one,
+//! and it does not replace the sandbox: a program can still open other files
+//! than the ones its arguments name.
+
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+
+use super::command::{CommandAnalysis, PATH_SUBSTITUTION_PLACEHOLDER, SUBSTITUTION_PLACEHOLDER};
+use crate::tool::risk::{
+    Confinement, Operation, RiskTier, is_home_path, is_protected_file, names_credentials,
+};
+
+/// Matches the limit Linux puts on links in one path.
+const MAX_LINKS: usize = 40;
+/// More possible directories than this count as an unknown one.
+const MAX_PLACES: usize = 16;
+
+/// Why a command that looks routine needs approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    WritesOutside,
+    WritesProtected,
+    RunsOutside,
+    ReadsCredentials,
+    ReadsOutside,
+}
+
+impl Reach {
+    /// The same tier as an absolute path outside the project.
+    pub(super) const TIER: RiskTier = RiskTier::High;
+
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::WritesOutside => "writes outside the project",
+            Self::WritesProtected => "changes a protected file",
+            Self::RunsOutside => "runs outside the project",
+            Self::ReadsCredentials => "a link leads to credentials",
+            Self::ReadsOutside => "a link leads outside the project",
+        }
+    }
+}
+
+/// The first reason `command` needs approval because of where its files are.
+/// `cwd` and `root` are canonical paths.
+pub(super) fn reach(
+    analysis: &CommandAnalysis,
+    command: &str,
+    cwd: &Path,
+    root: &Path,
+) -> Option<Reach> {
+    let mut walk = Walk {
+        root,
+        start: cwd,
+        places: vec![Place::At(cwd.to_path_buf())],
+        previous: vec![Place::At(cwd.to_path_buf())],
+        planned_links: Vec::new(),
+        order: Order::of(command),
+    };
+    analysis.simple_commands().iter().find_map(|simple| {
+        let operation = Operation::read(analysis, simple)?;
+        let tier = Confinement::Open.tier_in(analysis, &simple.arguments.join(" "));
+        walk.visit(&operation, tier)
+    })
+}
+
+/// A working directory the command may have at some point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Place {
+    At(PathBuf),
+    /// Known to be elsewhere, or not known at all.
+    Elsewhere,
+}
+
+/// Whether every `cd` in a request surely took effect for what follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// Only `&&`: nothing later runs unless the `cd` worked.
+    Chain,
+    /// Only `;` or line breaks: a `cd` to an existing folder works.
+    Sequence,
+    /// Pipes, subshells or conditions: a `cd` may not reach the next command.
+    Unclear,
+}
+
+impl Order {
+    /// Quoted text counts too, which can only make the answer less certain.
+    fn of(command: &str) -> Self {
+        let background = command
+            .replace("&&", "")
+            .replace(">&", "")
+            .replace("&>", "")
+            .contains('&');
+        let conditional = command.split_whitespace().any(|word| {
+            matches!(
+                word.trim_end_matches(';'),
+                "if" | "for" | "while" | "until" | "case" | "then" | "do"
+            )
+        });
+        let sequence = command.trim().contains([';', '\n']);
+        let chain = command.contains("&&");
+        if background || conditional || command.contains(['|', '(', '`']) || (sequence && chain) {
+            Self::Unclear
+        } else if sequence {
+            Self::Sequence
+        } else {
+            Self::Chain
+        }
+    }
+}
+
+struct Walk<'a> {
+    root: &'a Path,
+    start: &'a Path,
+    places: Vec<Place>,
+    previous: Vec<Place>,
+    /// Links an earlier part of the same request creates, with their targets.
+    planned_links: Vec<(PathBuf, PathBuf)>,
+    order: Order,
+}
+
+impl Walk<'_> {
+    fn visit(&mut self, operation: &Operation<'_>, tier: RiskTier) -> Option<Reach> {
+        if matches!(operation.program, "cd" | "pushd" | "popd") {
+            self.change_directory(operation);
+            return self.check_writes(&self.places, operation);
+        }
+        let places = self.places_of(operation);
+        if tier > RiskTier::ReadOnly && places.iter().any(|place| !self.is_inside(place)) {
+            return Some(Reach::RunsOutside);
+        }
+        let found = self
+            .check_writes(&places, operation)
+            .or_else(|| self.check_reads(&places, operation));
+        if operation.program == "ln" {
+            self.plan_links(&places, operation);
+        }
+        found
+    }
+
+    fn is_inside(&self, place: &Place) -> bool {
+        matches!(place, Place::At(path) if path.starts_with(self.root))
+    }
+
+    fn change_directory(&mut self, operation: &Operation<'_>) {
+        let mut operands = operation
+            .arguments
+            .iter()
+            .copied()
+            .skip_while(|argument| *argument != "-" && argument.starts_with('-'));
+        let mut operand = operands.next().map(str::trim);
+        // Without quotes, `cd $(pwd)/../other` arrives as two words.
+        let joined = operand
+            .filter(|first| first.starts_with(SUBSTITUTION_PLACEHOLDER))
+            .zip(operands.next())
+            .map(|(first, rest)| format!("{first}{rest}"));
+        if let Some(joined) = &joined {
+            operand = Some(joined);
+        }
+        let mut next = match (operation.program, operand) {
+            ("popd", _) | (_, Some("-")) => self.previous.clone(),
+            (_, None) => vec![Place::Elsewhere],
+            (_, Some(target)) => self.enter(&self.places, target),
+        };
+        let took_effect = match self.order {
+            Order::Chain => true,
+            Order::Sequence => next
+                .iter()
+                .all(|place| matches!(place, Place::At(path) if path.is_dir())),
+            Order::Unclear => false,
+        };
+        if !took_effect {
+            next.extend(self.places.iter().cloned());
+        }
+        let mut unique: Vec<Place> = Vec::new();
+        for place in next {
+            if !unique.contains(&place) {
+                unique.push(place);
+            }
+        }
+        if unique.len() > MAX_PLACES {
+            unique = vec![Place::Elsewhere];
+        }
+        self.previous = std::mem::replace(&mut self.places, unique);
+    }
+
+    /// The directories `target` leads to from each of `places`.
+    fn enter(&self, places: &[Place], target: &str) -> Vec<Place> {
+        // `cd "$(git rev-parse --show-toplevel)/src"` and `cd "$(pwd)"`.
+        if let Some(rest) = target.strip_prefix(PATH_SUBSTITUTION_PLACEHOLDER) {
+            // With quotes, a space stands between the two.
+            let rest = rest.trim_start().trim_start_matches('/');
+            return [Some(self.start), repository_of(self.start)]
+                .into_iter()
+                .flatten()
+                .map(|base| self.step(&Place::At(base.to_path_buf()), rest))
+                .collect();
+        }
+        places
+            .iter()
+            .map(|place| self.step(place, target))
+            .collect()
+    }
+
+    fn step(&self, place: &Place, target: &str) -> Place {
+        if is_home_path(target) || !is_literal(target) {
+            return Place::Elsewhere;
+        }
+        let base = match place {
+            Place::At(base) => base.as_path(),
+            Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
+            Place::Elsewhere => return Place::Elsewhere,
+        };
+        self.resolve(&base.join(target))
+            .map_or(Place::Elsewhere, Place::At)
+    }
+
+    /// `git -C dir` and `make -C dir` choose a directory for one command.
+    fn places_of(&self, operation: &Operation<'_>) -> Vec<Place> {
+        let mut places = self.places.clone();
+        if !matches!(operation.program, "git" | "make") {
+            return places;
+        }
+        let mut arguments = operation.arguments.iter().copied();
+        while let Some(argument) = arguments.next() {
+            let folder = if argument == "-C" || argument == "--directory" {
+                arguments.next()
+            } else if operation.program == "git" && !argument.starts_with('-') {
+                // Later `-C` options belong to the subcommand.
+                break;
+            } else {
+                argument
+                    .strip_prefix("--directory=")
+                    .or_else(|| argument.strip_prefix("-C").filter(|rest| !rest.is_empty()))
+            };
+            if let Some(folder) = folder {
+                places = self.enter(&places, folder);
+            }
+            if operation.program == "git" && matches!(argument, "-c" | "--namespace") {
+                arguments.next();
+            }
+        }
+        places
+    }
+
+    fn check_writes(&self, places: &[Place], operation: &Operation<'_>) -> Option<Reach> {
+        operation
+            .writes
+            .iter()
+            .filter(|target| !target.is_empty() && !target.starts_with("/dev/"))
+            .find_map(|target| {
+                if is_home_path(target) {
+                    return Some(Reach::WritesOutside);
+                }
+                places
+                    .iter()
+                    .find_map(|place| self.check_write(place, target))
+            })
+    }
+
+    fn check_write(&self, place: &Place, target: &str) -> Option<Reach> {
+        let base = match place {
+            Place::At(base) => base.as_path(),
+            Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
+            Place::Elsewhere => return Some(Reach::WritesOutside),
+        };
+        let (known, rest) = split_literal(target);
+        // `$name/../..` could be anywhere.
+        if rest.split('/').any(|part| part.contains("..")) {
+            return Some(Reach::WritesOutside);
+        }
+        let mut candidates = vec![base.join(known)];
+        if let Some(pattern) = rest.split('/').next().filter(|part| !part.is_empty()) {
+            candidates.extend(matching_links(&base.join(known), pattern));
+        }
+        candidates.iter().find_map(|path| {
+            let Some(resolved) = self.resolve(path) else {
+                return Some(Reach::WritesOutside);
+            };
+            match resolved.strip_prefix(self.root) {
+                Err(_) => Some(Reach::WritesOutside),
+                Ok(inside) => inside
+                    .to_str()
+                    .is_none_or(is_protected_file)
+                    .then_some(Reach::WritesProtected),
+            }
+        })
+    }
+
+    /// Reads are judged by name elsewhere, so only links are followed here.
+    fn check_reads(&self, places: &[Place], operation: &Operation<'_>) -> Option<Reach> {
+        operation.reads.iter().find_map(|target| {
+            places.iter().find_map(|place| {
+                let Place::At(base) = place else {
+                    return None;
+                };
+                let (known, rest) = split_literal(target);
+                let mut candidates = vec![base.join(known)];
+                if let Some(pattern) = rest.split('/').next().filter(|part| !part.is_empty()) {
+                    candidates.extend(matching_links(&base.join(known), pattern));
+                }
+                candidates.iter().find_map(|path| self.check_read(path))
+            })
+        })
+    }
+
+    fn check_read(&self, path: &Path) -> Option<Reach> {
+        let resolved = self.resolve(path)?;
+        let named = without_dots(path);
+        if resolved == named {
+            return None;
+        }
+        let inside = resolved.strip_prefix(self.root);
+        let shown = inside.as_ref().map_or(resolved.as_path(), |path| *path);
+        if shown.to_str().is_none_or(names_credentials) {
+            return Some(Reach::ReadsCredentials);
+        }
+        (inside.is_err() && named.starts_with(self.root)).then_some(Reach::ReadsOutside)
+    }
+
+    /// Remember what `ln -s` is about to create, so that a later part of the
+    /// same request cannot use the link before it exists on disk.
+    fn plan_links(&mut self, places: &[Place], operation: &Operation<'_>) {
+        let symbolic = operation.arguments.iter().any(|argument| {
+            *argument == "--symbolic"
+                || (argument.starts_with('-')
+                    && !argument.starts_with("--")
+                    && argument.contains('s'))
+        });
+        if !symbolic {
+            return;
+        }
+        let operands: Vec<&str> = operation
+            .arguments
+            .iter()
+            .copied()
+            .filter(|argument| !argument.starts_with('-'))
+            .collect();
+        let (sources, name) = match operands.as_slice() {
+            [] => return,
+            [source] => (std::slice::from_ref(source), None),
+            [sources @ .., name] => (sources, Some(*name)),
+        };
+        for place in places {
+            let Place::At(base) = place else { continue };
+            for source in sources {
+                let target = if is_home_path(source) || !is_literal(source) {
+                    PathBuf::from("/")
+                } else {
+                    PathBuf::from(source)
+                };
+                let file = Path::new(source).file_name().unwrap_or_default();
+                let link = base.join(name.unwrap_or_default());
+                // The last operand can be the link or the folder it goes to.
+                for link in [link.join(file), link] {
+                    if let Some(link) = self.resolve_parent(&link) {
+                        self.planned_links.push((link, target.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_parent(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?;
+        Some(self.resolve(path.parent()?)?.join(name))
+    }
+
+    /// Follow every link in `path`, also when its end does not exist yet.
+    /// Returns `None` when the links go round in a circle.
+    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        let mut resolved = PathBuf::new();
+        let mut pending: Vec<OsString> = Vec::new();
+        push_components(&mut pending, &mut resolved, path);
+        let mut links = 0;
+        while let Some(part) = pending.pop() {
+            if part == ".." {
+                resolved.pop();
+                continue;
+            }
+            resolved.push(&part);
+            let planned = self
+                .planned_links
+                .iter()
+                .find(|(link, _)| *link == resolved)
+                .map(|(_, target)| target.clone());
+            if let Some(target) = planned.or_else(|| std::fs::read_link(&resolved).ok()) {
+                links += 1;
+                if links > MAX_LINKS {
+                    return None;
+                }
+                resolved.pop();
+                push_components(&mut pending, &mut resolved, &target);
+            }
+        }
+        Some(resolved)
+    }
+}
+
+/// Queue the parts of `path`, last one first. An absolute path starts over.
+fn push_components(pending: &mut Vec<OsString>, resolved: &mut PathBuf, path: &Path) {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                if matches!(component, Component::Prefix(_)) || !resolved.has_root() {
+                    resolved.push(component.as_os_str());
+                } else {
+                    *resolved = PathBuf::from(component.as_os_str());
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => parts.push(OsString::from("..")),
+            Component::Normal(name) => parts.push(name.to_owned()),
+        }
+    }
+    pending.extend(parts.into_iter().rev());
+}
+
+/// Take `.` and `..` out of a path without looking at the disk.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                clean.pop();
+            }
+            component => clean.push(component),
+        }
+    }
+    clean
+}
+
+fn is_literal(text: &str) -> bool {
+    split_literal(text).1.is_empty()
+}
+
+/// Split a path in front of the first folder or file name the shell fills in.
+fn split_literal(path: &str) -> (&str, &str) {
+    let mut start = 0;
+    for part in path.split_inclusive('/') {
+        if part.contains(['$', '`', '*', '?', '[', '{']) || part.contains(SUBSTITUTION_PLACEHOLDER)
+        {
+            return path.split_at(start);
+        }
+        start += part.len();
+    }
+    (path, "")
+}
+
+/// Links in `folder` that a file name pattern can stand for.
+fn matching_links(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+    if !pattern.contains(['*', '?', '[']) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    // A pattern this library cannot read, braces included, may match anything.
+    let pattern = (!pattern.contains(['{', '$', '`']))
+        .then(|| glob::Pattern::new(pattern).ok())
+        .flatten();
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .filter(|entry| {
+            pattern.as_ref().is_none_or(|pattern| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_none_or(|name| pattern.matches(name))
+            })
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// The top folder of the Git checkout that holds `path`.
+fn repository_of(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|folder| folder.join(".git").exists())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::tool::bash::command::analyze_command;
+    use std::os::unix::fs::symlink;
+
+    struct Project {
+        _parent: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            let parent = tempfile::tempdir().unwrap();
+            let base = parent.path().canonicalize().unwrap();
+            let root = base.join("project");
+            std::fs::create_dir_all(root.join("src/deep")).unwrap();
+            std::fs::create_dir_all(root.join("docs")).unwrap();
+            std::fs::create_dir_all(base.join("other")).unwrap();
+            std::fs::write(base.join("other/notes.txt"), "text").unwrap();
+            for file in ["src/a.rs", "src/b.rs", ".env"] {
+                std::fs::write(root.join(file), "text").unwrap();
+            }
+            symlink(base.join("other"), root.join("away")).unwrap();
+            symlink("../other", root.join("away-relative")).unwrap();
+            symlink("away", root.join("hop")).unwrap();
+            symlink("src", root.join("near")).unwrap();
+            symlink(".env", root.join("settings")).unwrap();
+            symlink("loop-b", root.join("loop-a")).unwrap();
+            symlink("loop-a", root.join("loop-b")).unwrap();
+            symlink(base.join("other/new.txt"), root.join("dangling")).unwrap();
+            Self {
+                _parent: parent,
+                root,
+            }
+        }
+
+        fn reach(&self, command: &str) -> Option<Reach> {
+            reach(&analyze_command(command), command, &self.root, &self.root)
+        }
+
+        fn assert_all(&self, expected: Option<Reach>, commands: &[&str]) {
+            for command in commands {
+                assert_eq!(self.reach(command), expected, "{command}");
+            }
+        }
+    }
+
+    #[test]
+    fn writes_are_followed_out_of_the_project() {
+        Project::new().assert_all(
+            Some(Reach::WritesOutside),
+            &[
+                "echo x > ../out.txt",
+                "echo x >> ../out.txt",
+                "make >& ../out.txt",
+                "echo x > src/../../out.txt",
+                "echo x > away/out.txt",
+                "echo x > away-relative/out.txt",
+                "echo x > hop/out.txt",
+                "echo x > dangling",
+                "echo x > loop-a",
+                "echo x > near/../../out.txt",
+                "echo x > $HOME/out.txt",
+                "echo x > ${HOME}/out.txt",
+                "echo x > $name/../../out.txt",
+                "echo x > away/$name",
+                "touch ../a ok",
+                "mkdir -p ../dir",
+                "cp src/a.rs away/",
+                "cp -t ../ src/a.rs",
+                "mv src/a.rs ../a.rs",
+                "mv ../other/notes.txt src/",
+                "echo x | tee src/ok ../out.txt",
+                "sed -i s/a/b/ aw*",
+                "sed -i s/a/b/ away/notes.txt",
+                "sed -n 'w ../out.txt' src/a.rs",
+                "sort -o ../out.txt src/a.rs",
+                "uniq src/a.rs ../out.txt",
+                "git worktree add ../tree",
+                "git worktree add -b topic ../tree main",
+                "git init ../new",
+                "ln -s ../other up && echo x > up/out.txt",
+                "ln -s ../other; echo x > other/out.txt",
+                "ln -s /etc src && touch src/etc/hosts",
+            ],
+        );
+    }
+
+    #[test]
+    fn commands_are_followed_into_other_folders() {
+        let project = Project::new();
+        project.assert_all(
+            Some(Reach::RunsOutside),
+            &[
+                "cd .. && touch out.txt",
+                "cd .. && git commit -m x",
+                "cd ../other; cargo build",
+                "cd ..; echo x > out.txt",
+                "cd $(pwd)/../other && make",
+                "cd \"$(pwd)/../other\" && make",
+                "cd away && make",
+                "cd && touch out.txt",
+                "cd ~ && touch out.txt",
+                "cd \"$HOME\" && touch out.txt",
+                "cd \"$folder\" && make",
+                "pushd .. && make",
+                "git -C ../other commit -am x",
+                "git -C .. -C other commit -am x",
+                "git -c a.b=c -C ../other commit -am x",
+                "make -C ../other",
+                "make -C../other all",
+                "make --directory=../other",
+                "(cd ..; make)",
+                "if true; then cd ..; fi; make",
+                "ls | cd src; cd ..; make",
+            ],
+        );
+        // The first `cd` may not have happened, so `..` may be outside.
+        project.assert_all(
+            Some(Reach::WritesOutside),
+            &[
+                "cd src | cat; echo x > ../out.txt",
+                "cd missing; echo x > ../out.txt",
+                "false && cd src; echo x > ../out.txt",
+            ],
+        );
+    }
+
+    #[test]
+    fn protected_files_are_found_behind_links() {
+        let project = Project::new();
+        project.assert_all(
+            Some(Reach::WritesProtected),
+            &[
+                "echo x > settings",
+                "sed -i s/a/b/ settings",
+                "echo x > .env",
+                "cd src && echo x > ../.env",
+                "echo x > .git/hooks/pre-commit",
+                "ln -s .git g && echo x > g/config",
+            ],
+        );
+        project.assert_all(
+            Some(Reach::ReadsCredentials),
+            &[
+                "cat settings",
+                "head -5 ./settings",
+                "grep KEY settings",
+                "wc -c < settings",
+                "cd src && cat ../settings",
+                "cat sett*",
+                "grep -e KEY settings",
+                "grep -A 3 KEY settings",
+                "rg --files settings",
+                "sed -n p settings",
+                "ln -s .env x && cat x",
+            ],
+        );
+        project.assert_all(
+            Some(Reach::ReadsOutside),
+            &["cat away/notes.txt", "rg text hop", "find away-relative"],
+        );
+    }
+
+    #[test]
+    fn work_inside_the_project_is_left_alone() {
+        Project::new().assert_all(
+            None,
+            &[
+                "echo x > out.txt",
+                "echo x > ./src/../out.txt",
+                "echo x > near/out.txt",
+                "echo x > src/$name.txt",
+                "echo x > \"$name\"",
+                "cargo test > /dev/null 2>&1",
+                "make 2>&1 | tail -5",
+                "cp src/a.rs src/c.rs",
+                "mv src/a.rs docs/",
+                "sed -i s/a/b/ src/*.rs",
+                "cd src && cp a.rs ../docs/",
+                "cd src && cd .. && touch out.txt",
+                "cd src; cp a.rs ../docs/",
+                "cd src/deep && touch ../../out.txt",
+                "cd src && cd - && make",
+                "cd \"$(git rev-parse --show-toplevel)\" && cargo test",
+                "cd src && cargo test | tail -5",
+                "(cd src && make)",
+                "mkdir -p build && cd build && touch ../out.txt",
+                "for f in src/*.rs; do mv \"$f\" \"docs/x\"; done",
+                "git -C src commit -m x",
+                "make -C src",
+                "git worktree add tree",
+                "ln -s ../other up",
+                "ln -s src code && echo x > code/a.rs",
+                "cat near/a.rs",
+                "cat src/a.rs",
+                "cat ../other/notes.txt",
+                "cd .. && ls",
+                "git -C ../other status",
+                "grep -rn settings src",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_checkout_above_the_project_is_outside() {
+        let project = Project::new();
+        std::fs::create_dir(project.root.parent().unwrap().join(".git")).unwrap();
+        assert_eq!(
+            project.reach("cd \"$(git rev-parse --show-toplevel)\" && make"),
+            Some(Reach::RunsOutside)
+        );
+    }
+}

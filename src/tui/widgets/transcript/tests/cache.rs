@@ -131,6 +131,24 @@ fn pending_interpreter_invalidates_the_live_console_without_animation() {
 }
 
 #[test]
+fn a_prompt_that_gives_its_reason_still_marks_the_waiting_command() {
+    let _guard = theme_guard();
+    let mut app = test_app();
+    app.modal = Some(crate::tui::event::ModalKind::Detail(
+        crate::tui::event::DetailModal::PermissionPrompt {
+            request_id: 8,
+            command: "sleep 1\nNeeds approval · writes outside the project".into(),
+            origin: None,
+            scope: crate::interaction::ApprovalScope::ExactCommand,
+        },
+    ));
+    assert_eq!(
+        super::super::tool_card::pending_permission_command(&app),
+        Some("sleep 1")
+    );
+}
+
+#[test]
 fn streaming_append_rerenders_only_the_tail() {
     let _guard = theme_guard();
     let mut app = test_app();

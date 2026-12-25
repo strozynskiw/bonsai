@@ -960,7 +960,11 @@ pub(super) fn pending_permission_command(app: &AppState) -> Option<&str> {
         ),
         Some(crate::tui::event::ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt { command, .. },
-        )) => Some(command.as_str()),
+        )) => Some(
+            command
+                .rsplit_once("\nNeeds approval · ")
+                .map_or(command.as_str(), |(cmd, _)| cmd),
+        ),
         Some(crate::tui::event::ModalKind::Detail(
             crate::tui::event::DetailModal::SandboxEscalationPrompt { command, .. },
         )) => Some(command.as_str()),

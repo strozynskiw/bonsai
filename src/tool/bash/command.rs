@@ -162,6 +162,12 @@ impl CommandAnalysis {
         &self.permission_commands
     }
 
+    /// Every simple command in the order the request lists them, followed by
+    /// the ones inside its substitutions.
+    pub(crate) fn simple_commands(&self) -> &[SimpleCommand] {
+        &self.simple_commands
+    }
+
     /// The exact arguments behind one permission string. A string that covers
     /// several commands has none; each of them has its own.
     pub(crate) fn arguments_of<'a>(

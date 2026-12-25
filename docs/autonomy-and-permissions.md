@@ -11,15 +11,16 @@ classification, the autonomy ladder, and the permission-rule system.
 Every shell command is classified into an ordered risk tier before it runs.
 Classification is deliberately concentrated in one auditable file
 (`src/tool/risk.rs`, with the checks on arguments in
-`src/tool/risk/arguments.rs`):
+`src/tool/risk/arguments.rs` and the check of where files really are in
+`src/tool/bash/reach.rs`):
 
 | Tier | Meaning | Examples |
 | --- | --- | --- |
 | `read-only` | Reversible, no side effects beyond reading | `ls -la`, `git status`, `git diff`, `git branch` (listing), `gh --version` |
 | `low` | Reversible, in-project, low blast radius | `cargo test`, `npm run build`, `git add <paths>`, `git stash`, branch/tag creation, `git merge --abort` |
 | `medium` | Mutating but recoverable | `cargo build --release`, `make`, `git commit`, `git fetch`/`pull`/`merge`/`rebase`, `docker` |
-| `high` | Hard to undo or wide blast radius | `rm file.txt`, `git push`, `npm install`, `curl https://…`, `gh pr create` |
-| `destructive` | Always-ask floor; catastrophic or irreversible | `rm -rf build/`, `git push --force`, `git reset --hard`, `git checkout <path>` (discards edits), `curl … \| sh` |
+| `high` | Hard to undo or wide blast radius | `rm file.txt`, `git push`, `git stash drop`, `npm install`, `npm run deploy`, `docker push`, `curl https://…`, `gh pr create` |
+| `destructive` | Always-ask floor; catastrophic or irreversible | `rm -rf build/`, `git push --force`, `git reset --hard`, `git checkout <path>` (discards edits), `docker volume rm`, `curl … \| sh` |
 
 How classification works:
 
@@ -71,8 +72,21 @@ How classification works:
   substring — `… | sh` is destructive, `… | sha256sum` is not, and the
   spaceless `curl x|sh` is still caught.
 - **Write redirects escalate, never de-escalate**: a relative target is at
-  least medium, an absolute or `~` target or a file in `.git` at least high,
-  a raw `/dev/*` device destructive. `rm -rf build > /tmp/log` stays destructive.
+  least medium, an absolute, `~` or `$HOME` target at least high, and so is a
+  credential file such as `.env` or anything in `.git` or `.bonsai`. A raw
+  `/dev/*` device is destructive. `rm -rf build > /tmp/log` stays destructive.
+- **Paths are followed on disk.** A command is at least high when it writes
+  outside the project or to a protected file by way of `../`, a symbolic link
+  or an earlier `cd`, and when it does more than read in a folder outside
+  (`cd .. && make`, `git -C ../other commit`). So is reading credentials or
+  files outside through a link. When a folder is only known at run time, as in
+  `cd "$dir" && make`, bonsai asks. This covers the files a command names;
+  a target that is itself a variable (`> "$file"`) and what a program opens by
+  itself are left to the [sandbox](sandbox.md).
+- **Names that publish ask.** `make`, Gradle and Maven tasks and package scripts
+  called `deploy`, `publish`, `release`, `push`, `upload` and the like are high,
+  also as part of a name (`deploy:prod`). `build:release` and `test-deploy` are
+  not. Nothing can tell what other names do.
 - **Arguments count, not only the program.** An option, variable, setting or
   script that starts another program is destructive: `sort --compress-program`,
   `git grep -O`, `git -c core.pager=…`, `GIT_EXTERNAL_DIFF=…`,
@@ -84,7 +98,8 @@ How classification works:
   `.aws`, key material, or absolute/home paths is high. Other readers, such as
   `base64`, `diff`, `sed`, `git show HEAD:.env` and `wc < .env`, are high for
   credential files. Bare `env`/`printenv` is high (it dumps secrets) and
-  deliberately not allowlisted; so is printing a variable such as
+  deliberately not allowlisted; so are Git settings that hold a token
+  (`git config http.extraheader`) and printing a variable such as
   `$OPENAI_API_KEY`. `${OPENAI_API_KEY:+set}` only tells whether it is set.
 - Destructive **shapes** are order- and spelling-independent: `rm` with any
   recursive *and* force flags, force pushes in all spellings
@@ -339,7 +354,8 @@ Two floors bound even an explicit allow:
   autonomy ceilings — that's its purpose — but never a destructive-tier
   action outside yolo. Built-in default allows do *not* bypass the ceiling.
 - The **structural floor**: an allowlisted program can't carry a dangerous
-  redirect or a pipe-into-shell past the ceiling; structure is re-checked on
+  redirect, a path that leads out of the project or a pipe-into-shell past the
+  ceiling; structure is re-checked on
   the allow path. An approval for the exact command and working directory can
   remember that specific non-destructive action; the destructive floor remains.
 
@@ -395,7 +411,8 @@ unrecognized is a denial. See [Agent Client Protocol](acp.md#permissions).
 
 | Concern | Location |
 | --- | --- |
-| Risk tiers & classifier | `src/tool/risk.rs`, `src/tool/risk/arguments.rs` |
+| Risk tiers & classifier | `src/tool/risk.rs`, `src/tool/risk/arguments.rs`, `src/tool/bash/reach.rs` |
+| What is asked about, case by case | `src/tool/permission_cases.txt`, `src/tool/bash/qualification.rs` |
 | Command tokenizing/segmentation | `src/tool/bash/command.rs` |
 | Bash gate | `src/tool/bash/policy.rs` |
 | Typed action plans & verdicts | `src/tool/action_policy.rs` |

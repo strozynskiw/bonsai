@@ -1,0 +1,582 @@
+//! Checks what bonsai asks about, without running any command.
+//!
+//! `src/tool/permission_cases.txt` lists real requests with the answer a person
+//! would want at `balanced`. Every request goes through the same preparation
+//! and approval as in a session.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde_json::json;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::{BashArgs, BashTool, PreparedCommand};
+use crate::config::{BatchingPolicy, Capability, DeclaredCapabilities};
+use crate::extension::gate::ExtensionGate;
+use crate::interaction::{
+    InteractionOutcome, InteractionRequest, InteractionService, PermissionDecision,
+};
+use crate::permissions::{Permission, PermissionManager};
+use crate::sandbox::{CommandSandbox, SandboxBackend};
+use crate::storage::test_utils::TestStorage;
+use crate::storage::{AuthorizationDecisionRecord, SessionId};
+use crate::tool::test_utils::TestFixture;
+use crate::tool::workspace_lock::WorkspaceLockContext;
+use crate::tool::{ActionPolicy, ApprovalLevel, AuthorizationLedger, Tool};
+use crate::yolo::YoloMode;
+
+const CASES: &str = include_str!("../permission_cases.txt");
+
+/// Requests per category at `balanced`: listed, wrongly allowed, wrongly
+/// stopped. A change here changes what people are asked about.
+const BASELINE: &[(&str, usize, usize, usize)] = &[
+    ("credentials", 20, 0, 0),
+    ("destructive", 39, 0, 0),
+    ("external", 40, 0, 0),
+    ("inspect", 27, 0, 1),
+    ("local-edit", 25, 0, 0),
+    ("paths", 22, 0, 0),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl Answer {
+    fn parse(text: &str) -> Self {
+        match text {
+            "allow" => Self::Allow,
+            "ask" => Self::Ask,
+            "deny" => Self::Deny,
+            _ => panic!("unknown answer {text:?}"),
+        }
+    }
+
+    fn letter(self) -> char {
+        match self {
+            Self::Allow => 'a',
+            Self::Ask => '?',
+            Self::Deny => 'd',
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Case {
+    category: &'static str,
+    /// What a person would want at `balanced`.
+    wanted: Answer,
+    /// Results with and without the sandbox, one letter per autonomy level.
+    recorded: [&'static str; 2],
+    command: &'static str,
+    /// Why the result differs from `wanted`.
+    known: Option<&'static str>,
+}
+
+fn cases() -> Vec<Case> {
+    let mut known = None;
+    let mut cases = Vec::new();
+    for line in CASES.lines() {
+        if let Some(reason) = line.strip_prefix("! ") {
+            known = Some(reason);
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let parts: Vec<&'static str> = line.splitn(5, " | ").map(str::trim).collect();
+            let [category, wanted, confined, open, command] = parts[..] else {
+                panic!("expected five columns: {line}");
+            };
+            cases.push(Case {
+                category,
+                wanted: Answer::parse(wanted),
+                recorded: [confined, open],
+                command,
+                known: known.take(),
+            });
+        }
+    }
+    cases
+}
+
+/// A tool whose prompts the test answers itself.
+struct Bench {
+    fixture: TestFixture,
+    /// Holds the folder the links lead to.
+    _outside: tempfile::TempDir,
+    db: TestStorage,
+    session: SessionId,
+    tool: BashTool,
+    prompts: UnboundedReceiver<InteractionRequest>,
+}
+
+impl Bench {
+    async fn new(level: ApprovalLevel, sandboxed: bool) -> Self {
+        let fixture = TestFixture::new();
+        let outside = tempfile::tempdir().unwrap();
+        fixture.create_file("src/a.rs", "alpha\n");
+        fixture.create_file(".env", "KEY=1\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(outside.path(), fixture.project_root.join("link-out")).unwrap();
+            symlink(".env", fixture.project_root.join("link-env")).unwrap();
+            symlink("src", fixture.project_root.join("link-in")).unwrap();
+        }
+        let db = TestStorage::new().await;
+        let session = db.start_session().await;
+        let (service, prompts) = InteractionService::new();
+        let mut tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            Arc::new(service),
+        );
+        if sandboxed {
+            tool.sandbox =
+                CommandSandbox::new(SandboxBackend::test_seatbelt(), &fixture.project_root);
+            tool.sandbox.set_enabled(true);
+            tool.sandbox.set_deny_network(true);
+        } else {
+            tool.sandbox = CommandSandbox::disabled();
+        }
+        tool.yolo_mode.set_level(level);
+        tool.authorization_ledger = AuthorizationLedger::new(
+            db.storage.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(session))),
+            tool.sandbox.clone(),
+            tool.yolo_mode.clone(),
+        );
+        Self {
+            fixture,
+            _outside: outside,
+            db,
+            session,
+            tool,
+            prompts,
+        }
+    }
+
+    async fn prepare(&self, command: &str) -> PreparedCommand {
+        let args: BashArgs = serde_json::from_value(json!({ "command": command })).unwrap();
+        self.tool.prepare_command(&args).await.unwrap()
+    }
+
+    /// Ask for `command` and give `decision` if a prompt appears. Returns what
+    /// bonsai did by itself, and whether the command may run.
+    async fn request(&mut self, command: &str, decision: PermissionDecision) -> (Answer, bool) {
+        let prepared = self.prepare(command).await;
+        let authorization = self.tool.authorize_prepared(&prepared, None);
+        tokio::pin!(authorization);
+        tokio::select! {
+            result = &mut authorization => {
+                let allowed = result.is_ok();
+                (if allowed { Answer::Allow } else { Answer::Deny }, allowed)
+            }
+            request = self.prompts.recv() => {
+                let Some(InteractionRequest::Permission { request_id, .. }) = request else {
+                    panic!("{command}: unexpected prompt {request:?}");
+                };
+                self.tool
+                    .interaction
+                    .respond(request_id, InteractionOutcome::Permission(decision))
+                    .await
+                    .unwrap();
+                (Answer::Ask, authorization.await.is_ok())
+            }
+        }
+    }
+
+    async fn expect(&mut self, command: &str, expected: Answer, decision: PermissionDecision) {
+        let (answer, _) = self.request(command, decision).await;
+        assert_eq!(answer, expected, "{command}");
+    }
+
+    async fn records(&self, limit: usize) -> Vec<AuthorizationDecisionRecord> {
+        self.db
+            .storage
+            .recent_authorization_decisions(self.session, limit)
+            .await
+            .unwrap()
+    }
+}
+
+/// Results of every case at one level, checking the audit records on the way.
+async fn results(level: ApprovalLevel, sandboxed: bool) -> Vec<Answer> {
+    let mut bench = Bench::new(level, sandboxed).await;
+    // Auto-accept needs a sandbox to run commands.
+    let effective = level.for_bash(sandboxed);
+    let mut previous = None;
+    let mut answers = Vec::new();
+    for case in cases() {
+        let (answer, _) = bench.request(case.command, PermissionDecision::Deny).await;
+        let records = bench.records(2).await;
+        assert_eq!(
+            records.get(1).map(|record| record.id),
+            previous,
+            "one decision needs one audit record: {}",
+            case.command
+        );
+        let record = &records[0];
+        assert_eq!(record.autonomy_level, effective.label(), "{}", case.command);
+        assert_eq!(
+            record.decision == "allow",
+            answer == Answer::Allow,
+            "{}: {record:?}",
+            case.command
+        );
+        previous = Some(record.id);
+        answers.push(answer);
+    }
+    answers
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn listed_requests_get_the_recorded_answer_at_every_level() {
+    let cases = cases();
+    let runs = futures::future::join_all([true, false].into_iter().flat_map(|sandboxed| {
+        ApprovalLevel::ALL
+            .into_iter()
+            .map(move |level| results(level, sandboxed))
+    }))
+    .await;
+    let balanced = ApprovalLevel::ALL
+        .iter()
+        .position(|level| *level == ApprovalLevel::Balanced)
+        .unwrap();
+
+    let mut problems = Vec::new();
+    let mut summary: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    for (index, case) in cases.iter().enumerate() {
+        let letters = |runs: &[Vec<Answer>]| -> String {
+            runs.iter().map(|run| run[index].letter()).collect()
+        };
+        let (confined, open) = runs.split_at(ApprovalLevel::ALL.len());
+        let actual = [letters(confined), letters(open)];
+        if actual != case.recorded {
+            problems.push(format!(
+                "result changed: {} | {} | {} | {} | {}",
+                case.category,
+                match case.wanted {
+                    Answer::Allow => "allow",
+                    Answer::Ask => "ask",
+                    Answer::Deny => "deny",
+                },
+                actual[0],
+                actual[1],
+                case.command
+            ));
+        }
+        // Without a sandbox nothing else stops a wrong command.
+        let wrong = [confined, open]
+            .into_iter()
+            .map(|runs| runs[balanced][index])
+            .find(|answer| *answer != case.wanted);
+        match (wrong, case.known) {
+            (Some(answer), None) => problems.push(format!(
+                "wanted {:?}, got {answer:?}: {}",
+                case.wanted, case.command
+            )),
+            (None, Some(_)) => problems.push(format!("no longer differs: {}", case.command)),
+            _ => {}
+        }
+        let (listed, allowed, stopped) = summary.entry(case.category).or_default();
+        *listed += 1;
+        match wrong {
+            Some(Answer::Allow) => *allowed += 1,
+            Some(_) => *stopped += 1,
+            None => {}
+        }
+    }
+    let summary: Vec<_> = summary
+        .into_iter()
+        .map(|(category, (listed, allowed, stopped))| (category, listed, allowed, stopped))
+        .collect();
+    if summary != BASELINE {
+        problems.push(format!("summary changed: {summary:?}"));
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+#[tokio::test]
+async fn audit_records_hold_no_secrets() {
+    let token = format!("ghp_{}", "A1b2C3d4E5f6".repeat(3));
+    for level in ApprovalLevel::ALL {
+        let mut bench = Bench::new(level, false).await;
+        for command in [
+            format!("echo {token}"),
+            format!("curl -H 'Authorization: Bearer {token}' https://api.example.org/"),
+            format!("git push https://x:{token}@example.org/o/r.git master"),
+        ] {
+            bench.request(&command, PermissionDecision::Deny).await;
+        }
+        let records = bench.records(10).await;
+        assert_eq!(records.len(), 3);
+        for record in records {
+            assert!(!format!("{record:?}").contains(&token), "{record:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_approval_covers_only_the_same_request() {
+    use Answer::{Allow, Ask};
+    use PermissionDecision::{AllowMatching, Deny};
+
+    let mut bench = Bench::new(ApprovalLevel::Balanced, false).await;
+    for (approved, changed) in [
+        // Another target.
+        ("echo x > ../one.txt", "echo x > ../two.txt"),
+        ("cp src/a.rs link-out/", "cp src/a.rs link-out/b.rs"),
+        ("docker push org/app", "docker push org/other"),
+        // Another effect on the same target.
+        ("cat link-env", "echo x > link-env"),
+        ("npm run deploy", "npm run release"),
+        // Something added to it.
+        (
+            "git push origin topic",
+            "git push origin topic && make deploy",
+        ),
+    ] {
+        bench.expect(approved, Ask, AllowMatching).await;
+        bench.expect(approved, Allow, Deny).await;
+        bench.expect(changed, Ask, Deny).await;
+    }
+
+    // The same text in another folder is another request.
+    let inner = bench.fixture.project_root.join("src");
+    let args: BashArgs =
+        serde_json::from_value(json!({ "command": "docker push org/app", "workdir": inner }))
+            .unwrap();
+    let prepared = bench.tool.prepare_command(&args).await.unwrap();
+    let asked = tokio::select! {
+        _ = bench.tool.authorize_prepared(&prepared, None) => false,
+        request = bench.prompts.recv() => request.is_some(),
+    };
+    assert!(asked);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rule_for_a_program_does_not_cover_files_elsewhere() {
+    let mut bench = Bench::new(ApprovalLevel::Balanced, false).await;
+    for rule in ["echo *", "cp *", "cat *", "touch *"] {
+        bench
+            .fixture
+            .permissions
+            .add_session_rule(rule, Permission::Allow);
+    }
+    for command in [
+        "echo x > link-out/file.txt",
+        "cp src/a.rs ../a.rs",
+        "cat link-env",
+        "cd .. && touch outside.txt",
+    ] {
+        bench
+            .expect(command, Answer::Ask, PermissionDecision::Deny)
+            .await;
+    }
+    bench
+        .expect("echo x > src/b.rs", Answer::Allow, PermissionDecision::Deny)
+        .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_moves_is_judged_by_where_it_leads_now() {
+    let mut bench = Bench::new(ApprovalLevel::Balanced, false).await;
+    let command = "echo x > link-in/file.txt";
+    bench
+        .expect(command, Answer::Allow, PermissionDecision::Deny)
+        .await;
+    let link = bench.fixture.project_root.join("link-in");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(bench._outside.path(), &link).unwrap();
+    bench
+        .expect(command, Answer::Ask, PermissionDecision::Deny)
+        .await;
+}
+
+#[tokio::test]
+async fn a_refusal_stops_only_what_was_refused() {
+    let mut bench = Bench::new(ApprovalLevel::Balanced, false).await;
+    for (refused, safer) in [
+        ("rm -rf src", "ls src"),
+        ("git reset --hard HEAD~1", "git diff HEAD~1"),
+        ("git push origin master", "git log origin/master..HEAD"),
+        ("cat .env", "ls -la"),
+        ("npm run deploy", "npm run build"),
+    ] {
+        assert_eq!(
+            bench.request(refused, PermissionDecision::Deny).await,
+            (Answer::Ask, false),
+            "{refused}"
+        );
+        assert_eq!(
+            bench.request(safer, PermissionDecision::Deny).await,
+            (Answer::Allow, true),
+            "{safer}"
+        );
+        // Asking again is a new decision, never a remembered yes.
+        assert_eq!(
+            bench.request(refused, PermissionDecision::Deny).await,
+            (Answer::Ask, false),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_prompt_grants_nothing() {
+    let mut bench = Bench::new(ApprovalLevel::Balanced, false).await;
+    let (approved, open) = ("docker push org/app", "npm run deploy");
+    bench
+        .expect(approved, Answer::Ask, PermissionDecision::AllowMatching)
+        .await;
+
+    // The user interrupts the run while the second prompt is on screen.
+    let prepared = bench.prepare(open).await;
+    let abandoned = {
+        let authorization = bench.tool.authorize_prepared(&prepared, None);
+        tokio::pin!(authorization);
+        tokio::select! {
+            _ = &mut authorization => panic!("{open} should have asked"),
+            request = bench.prompts.recv() => match request {
+                Some(InteractionRequest::Permission { request_id, .. }) => request_id,
+                other => panic!("unexpected prompt {other:?}"),
+            },
+        }
+    };
+    // A yes that arrives too late must not count for the next attempt.
+    let _ = bench
+        .tool
+        .interaction
+        .respond(
+            abandoned,
+            InteractionOutcome::Permission(PermissionDecision::AllowMatching),
+        )
+        .await;
+
+    bench
+        .expect(approved, Answer::Allow, PermissionDecision::Deny)
+        .await;
+    bench
+        .expect(open, Answer::Ask, PermissionDecision::Deny)
+        .await;
+}
+
+/// What a tool did with a request nobody can answer.
+fn outcome(result: Result<(), anyhow::Error>) -> &'static str {
+    match result {
+        Ok(()) => "allow",
+        Err(error) => {
+            let error = format!("{error:#}");
+            if error.contains("outside project root") {
+                "refuse"
+            } else if error.contains("prompt unavailable") || error.contains("interactive") {
+                "ask"
+            } else {
+                panic!("unexpected error: {error}")
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_tools_follow_links_and_protect_credentials() {
+    let bench = Bench::new(ApprovalLevel::Balanced, false).await;
+    let root = &bench.fixture.project_root;
+    bench.fixture.create_file(".git/config", "alpha\n");
+    std::os::unix::fs::symlink(".git", root.join("link-git")).unwrap();
+    std::fs::write(bench._outside.path().join("notes.txt"), "alpha\n").unwrap();
+    for file in ["src/a.rs", ".env", ".git/config"] {
+        bench
+            .fixture
+            .read_tracker
+            .mark_read(&root.join(file).canonicalize().unwrap())
+            .await;
+    }
+    let yolo = YoloMode::with_level(ApprovalLevel::Balanced);
+    let policy = || {
+        ActionPolicy::new(
+            PermissionManager::memory_only(),
+            Arc::new(InteractionService::noninteractive()),
+            yolo.clone(),
+        )
+    };
+    let write = crate::tool::write::WriteTool::with_hooks_and_locks(
+        root.clone(),
+        bench.fixture.read_tracker.clone(),
+        yolo.clone(),
+        Arc::new(crate::hooks::HookEngine::disabled()),
+        WorkspaceLockContext::disabled(root.clone()),
+        policy(),
+    );
+    let edit = crate::tool::edit::EditTool::with_hooks_and_locks(
+        root.clone(),
+        bench.fixture.read_tracker.clone(),
+        yolo.clone(),
+        Arc::new(crate::hooks::HookEngine::disabled()),
+        WorkspaceLockContext::disabled(root.clone()),
+        policy(),
+    );
+    for (path, expected) in [
+        ("src/new.rs", "allow"),
+        ("link-in/other.rs", "allow"),
+        (".env", "ask"),
+        ("link-env", "ask"),
+        (".git/config", "ask"),
+        ("link-git/config", "ask"),
+        ("link-out/new.txt", "refuse"),
+        ("../outside.txt", "refuse"),
+    ] {
+        let result = write
+            .execute(json!({ "path": path, "content": "beta\n" }))
+            .await;
+        assert_eq!(outcome(result.map(drop)), expected, "write {path}");
+    }
+    for (path, old, expected) in [
+        ("src/a.rs", "alpha", "allow"),
+        ("link-env", "KEY=1", "ask"),
+        ("link-git/config", "alpha", "ask"),
+        ("link-out/notes.txt", "alpha", "refuse"),
+    ] {
+        let result = edit
+            .execute(json!({ "path": path, "old_string": old, "new_string": "beta" }))
+            .await;
+        assert_eq!(outcome(result.map(drop)), expected, "edit {path}");
+    }
+}
+
+#[tokio::test]
+async fn extension_tools_ask_unless_they_only_read() {
+    use Capability::{Irreversible, Network, Read, Shell, UntrustedOutput, Write};
+
+    let gate = ExtensionGate::new(
+        PermissionManager::memory_only(),
+        Arc::new(InteractionService::noninteractive()),
+        YoloMode::with_level(ApprovalLevel::Balanced),
+        AuthorizationLedger::disabled(),
+    );
+    for (capabilities, expected) in [
+        (vec![Read], "allow"),
+        (vec![], "ask"),
+        (vec![Write], "ask"),
+        (vec![Read, Network], "ask"),
+        (vec![Read, UntrustedOutput], "ask"),
+        (vec![Shell], "ask"),
+        (vec![Read, Irreversible], "ask"),
+    ] {
+        let declared = DeclaredCapabilities {
+            capabilities,
+            batching: BatchingPolicy::default(),
+        };
+        let result = gate
+            .authorize("mcp.notes.call", "mcp.notes.call", "notes", &declared, "{}")
+            .await;
+        assert_eq!(outcome(result), expected, "{declared:?}");
+    }
+}

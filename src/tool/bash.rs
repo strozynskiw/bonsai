@@ -47,6 +47,9 @@ mod family;
 mod http_read;
 mod pipeline;
 mod policy;
+#[cfg(test)]
+mod qualification;
+mod reach;
 use policy::{CommandApprovalRequest, CommandDecision, emit_hook_warnings};
 
 #[derive(Deserialize)]

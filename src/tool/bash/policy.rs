@@ -11,6 +11,7 @@ use anyhow::Result;
 use super::BashTool;
 use super::command::CommandAnalysis;
 use super::planning::{PlanningCommand, PlanningCommandKind};
+use super::reach::{Reach, reach};
 use super::session::EscapeApproval;
 use crate::interaction::{
     EscalationDecision, InteractionOutcome, InteractionStatus, PermissionDecision, SandboxAccess,
@@ -175,6 +176,28 @@ fn combine_permissions(
     )
 }
 
+/// Ask about a command whose files are outside the project or protected, unless
+/// the user already approved these exact bytes in this directory. As with a
+/// redirect to an absolute path, a rule for the program does not cover it.
+fn reach_gate(
+    (permission, verdict): (PermissionMatch, GateVerdict),
+    reach: Option<Reach>,
+    exact_approval: Option<PermissionMatch>,
+    level: ApprovalLevel,
+) -> (PermissionMatch, GateVerdict) {
+    let approved = exact_approval.is_some_and(|approval| {
+        approval.permission == Permission::Allow && approval.source.is_remembered()
+    });
+    if reach.is_some()
+        && !approved
+        && !level.auto_approves(Reach::TIER)
+        && matches!(verdict, GateVerdict::AutoApproved { .. })
+    {
+        return (permission, GateVerdict::NeedsPrompt);
+    }
+    (permission, verdict)
+}
+
 /// A hook execution warning is visible but never fatal. Routed to the caller's
 /// sink when a `ToolExecutionContext` is present (the normal run-loop path);
 /// falls back to a trace log for the bare `execute()` path (tests, and any
@@ -197,6 +220,7 @@ struct PromptContext<'a> {
     permission: PermissionMatch,
     level: ApprovalLevel,
     confinement: Confinement,
+    reach: Option<Reach>,
 }
 
 impl BashTool {
@@ -221,7 +245,17 @@ impl BashTool {
         } else {
             Confinement::Open
         };
-        let tier = confinement.classify(analysis);
+        let reach = reach(analysis, command, cwd, &self.canonical_project_root);
+        let tier = confinement
+            .classify(analysis)
+            .max(reach.map_or(RiskTier::ReadOnly, |_| Reach::TIER));
+        // A grant for similar commands names no place outside the project.
+        let request = match request {
+            CommandApprovalRequest::CommandOnly(_) if reach.is_some() => {
+                CommandApprovalRequest::CommandOnly(None)
+            }
+            request => request,
+        };
         let plan =
             ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
         let (permission, verdict) = match self.permissions.check_command_detailed(
@@ -229,12 +263,17 @@ impl BashTool {
             command,
             analysis.permission_commands(),
         ) {
-            Ok(check) => confined_permission_gate(
-                &check.permissions,
-                analysis,
+            Ok(check) => reach_gate(
+                confined_permission_gate(
+                    &check.permissions,
+                    analysis,
+                    check.exact_approval,
+                    level,
+                    confinement,
+                ),
+                reach,
                 check.exact_approval,
                 level,
-                confinement,
             ),
             Err(denied) => (denied, GateVerdict::Deny),
         };
@@ -246,6 +285,7 @@ impl BashTool {
             permission,
             level,
             confinement,
+            reach,
         };
         self.apply_gate_verdict(analysis, request, prompt, verdict)
             .await
@@ -402,6 +442,7 @@ impl BashTool {
             permission,
             level,
             confinement,
+            reach,
         } = prompt;
         let request_command = if plan.tier() == RiskTier::Destructive {
             let segments = super::command::split_command_segments(command);
@@ -426,6 +467,8 @@ impl BashTool {
                     },
                 );
             format!("{command}\nAlways ask · {detail}")
+        } else if let Some(reach) = reach {
+            format!("{command}\nNeeds approval · {}", reach.reason())
         } else {
             command.to_owned()
         };
