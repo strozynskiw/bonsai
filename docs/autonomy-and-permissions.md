@@ -25,14 +25,22 @@ How classification works:
 
 - Commands are tokenized (quotes, escapes, control operators) and split into
   segments across `|`, `&&`, `;`, etc. Command substitutions
-  (`$(…)`, backticks, `<(…)`) are classified **recursively** (depth ≤8). The
-  final tier is the **max across all segments** — a dangerous segment can't
-  hide behind a safe leading command.
+  (`$(…)`, backticks, `<(…)`) are classified **recursively** (depth ≤8;
+  anything deeper is destructive). The final tier is the **max across all
+  segments** — a dangerous segment can't hide behind a safe leading command.
 - **Every line counts.** Unquoted line breaks separate commands. Comments and
   here-document text run nothing, except substitutions in an unquoted
   here-document. `( … )` and `{ …; }` groups take the tier of the commands
   inside them. `if`, `for`, `while` and `[ … ]` take the tier of the
   commands inside them.
+- **Quoted text and values run nothing.** A quoted `|` or `;` is an argument.
+  `x=5` is read-only. An assignment of anything but a number is destructive,
+  because the value can change what a later command does.
+- **Evaluated values always ask.** Bash runs the command in a value such as
+  `a[$(command)]` wherever it evaluates that value, and the value may come from
+  a file. So `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`, `[[ $x -eq 0 ]]` and
+  `test -v "$x"` are destructive. `$((60 * 60))`, `${text:0:7}` and
+  `[ "$x" -eq 0 ]` evaluate nothing but numbers.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.

@@ -10,8 +10,8 @@ use super::super::bash::command::{
 };
 use super::{
     RiskTier, dangerous_redirect_target, effective_program_index, executable_basename, has_flag,
-    is_env_assignment_word, is_workspace_path, looks_like_sensitive_path, names_credentials,
-    path_operands, stream_arguments,
+    introduces_command, is_env_assignment_word, is_workspace_path, looks_like_sensitive_path,
+    names_credentials, path_operands, stream_arguments,
 };
 use crate::verification_scheduler::is_secret_environment_name;
 
@@ -28,6 +28,33 @@ pub(in crate::tool) fn arguments_tier(
                 .max()
         })
         .max()
+}
+
+/// Whether a permission string only sets variables to plain numbers.
+///
+/// Any other value can change what a later command does. `p=-` completes an
+/// option in `git grep ${p}O…`, and `RANDOM=x` makes the shell evaluate the
+/// value of `x`.
+pub(super) fn only_sets_numbers(analysis: &CommandAnalysis, segment: &str) -> bool {
+    let mut commands = analysis.arguments_of(segment).peekable();
+    commands.peek().is_some()
+        && commands.all(|words| {
+            let mut assignments = words
+                .iter()
+                .skip_while(|word| introduces_command(word))
+                .peekable();
+            assignments.peek().is_some() && assignments.all(|word| sets_number(word))
+        })
+}
+
+fn sets_number(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, value)| {
+        is_env_assignment_word(word)
+            && is_safe_env_assignment(word)
+            && !matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS")
+            && !value.is_empty()
+            && value.chars().all(|ch| ch.is_ascii_digit())
+    })
 }
 
 /// The tier of the files that options and scripts write, on its own.
@@ -89,12 +116,7 @@ impl<'a> Call<'a> {
             .prefix
             .iter()
             .any(|word| is_env_assignment_word(word) && !is_safe_env_assignment(word));
-        // `${name@P}` runs the substitutions inside the variable's value.
-        let expands_prompt = self
-            .arguments
-            .iter()
-            .any(|argument| argument.contains("@P}"));
-        if overridden || expands_prompt {
+        if overridden || self.evaluates_operand() {
             return Some(RiskTier::Destructive);
         }
         let starts = match self.program {
@@ -125,6 +147,34 @@ impl<'a> Call<'a> {
             _ => false,
         };
         starts.then_some(RiskTier::Destructive)
+    }
+
+    /// Builtins that evaluate an operand as an expression, or as the name of
+    /// an array element. A value such as `a[$(command)]` then runs a command.
+    fn evaluates_operand(&self) -> bool {
+        let builds_name = |word: &&str| word.contains(['$', '[']);
+        let names_built_variable = || {
+            self.arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-v" && builds_name(&pair[1]))
+        };
+        match self.program {
+            // Unlike `[`, this compares expressions, not numbers.
+            "[[" => {
+                names_built_variable()
+                    || self.arguments.iter().enumerate().any(|(index, word)| {
+                        matches!(*word, "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge")
+                            && [index.checked_sub(1), Some(index + 1)]
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|side| self.arguments.get(side))
+                                .any(|operand| !is_plain_number(operand))
+                    })
+            }
+            "test" | "[" | "printf" => names_built_variable(),
+            "read" => self.arguments.iter().any(builds_name),
+            _ => false,
+        }
     }
 
     fn git_started_program(&self) -> Option<RiskTier> {
@@ -331,6 +381,22 @@ fn prints_secret(word: &str) -> bool {
             && name.chars().any(|ch| ch.is_ascii_uppercase())
             && is_secret_environment_name(name)
     })
+}
+
+/// Digits, or an expansion the shell itself fills with a number.
+fn is_plain_number(word: &str) -> bool {
+    let digits = word.strip_prefix('-').unwrap_or(word);
+    let counts = word
+        .strip_prefix("${#")
+        .and_then(|name| name.strip_suffix('}'))
+        .is_some_and(|name| {
+            let name = name.strip_suffix("[@]").unwrap_or(name);
+            name.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        });
+    counts
+        || matches!(word, "$?" | "$#" | "$$" | "$!")
+        || (!digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()))
 }
 
 /// A Git command split at its subcommand.
@@ -759,6 +825,7 @@ mod tests {
                 "go vet -vettool=./x",
                 "npm run build --script-shell=./x",
                 "echo ${name@P}",
+                "for ((i=0; i<x; i++)); do echo $i; done",
                 "[ 'a[$(rm -rf x)]' -eq 0 ]",
                 "printf -v 'a[$(rm -rf x)]' y",
                 "git status && sort --compress-program=./x list",
@@ -996,6 +1063,209 @@ mod tests {
                 "cat .editorconfig",
             ],
         );
+    }
+
+    #[test]
+    fn quoted_operators_are_ordinary_arguments() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "cut -d '|' -f1 in",
+                "cut -d \"|\" -f2 in | sort",
+                "sort -t '|' -k2 in",
+                "tr ';' '\\n' < in",
+                "tr \\; x < in",
+                "grep '&&' src/main.rs",
+                "git log --format='%h | %s'",
+            ],
+        );
+        assert_eq!(tier("sort -t '|' -o out in"), RiskTier::Medium);
+        assert_eq!(tier("find . -exec grep -l x {} \\; -print"), RiskTier::High);
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "echo '|' | sh",
+                "echo ';' ; rm -rf x",
+                "cut -d '|' in|sh",
+                "grep '&&' in && rm -rf x",
+                "echo ''\\'';rm -rf x",
+            ],
+        );
+    }
+
+    #[test]
+    fn arithmetic_on_numbers_runs_nothing() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "echo $((1+2))",
+                "echo \"$(( (7 + 5) * -3 ))\"",
+                "x=$((60 * 60)); echo $x",
+                "head -n $((2*20)) in",
+                "echo '$((x))'",
+                "echo \\$x",
+            ],
+        );
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "echo $(($(rm -rf x)))",
+                "echo $((a[$(rm -rf x)]))",
+                "echo $((rm -rf x))",
+                "echo $((rm -rf x); id)",
+                "echo $((1+2)); rm -rf x",
+                "$((1+2))",
+            ],
+        );
+    }
+
+    /// Bash runs the command in a value such as `a[$(command)]` wherever it
+    /// evaluates that value, so text from a file could run anything.
+    #[test]
+    fn values_the_shell_evaluates_always_ask() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "for x in 'a[$(rm -rf y)]'; do echo $((x)); done",
+                "for ls in 'a[$(rm -rf y)]'; do echo $((ls)); done",
+                "read -r x < in; echo $((x))",
+                "read -r x < in; echo $((x+1))",
+                "read -r x < in; echo \"$(($x))\"",
+                "read -r x < in; y=$((x))",
+                "read -r x < in; echo $[x]",
+                "read -r x < in; echo ${a[x]}",
+                "read -r x < in; echo ${#a[$x]}",
+                "read -r x < in; echo ${y:x}",
+                "read -r x < in; echo ${y:0:$x}",
+                "read -r x < in; echo ${!x}",
+                "read -r x < in; echo ${@:x} ${*:x}",
+                "read -r x < in; echo ${?:x}",
+                "read -r x < in; y=${x@P}",
+                "read -r x < in; echo ${y:-${a[x]}}",
+                "read -r x < in; cat <<EOF\n${a[x]}\nEOF",
+                "read -r x < in; cat <<EOF\n$((x))\nEOF",
+                "read -r x < in; [[ $x -eq 0 ]]",
+                "read -r x < in; if [[ 0 -lt x ]]; then echo y; fi",
+                "read -r x < in; [[ -v $x ]]",
+                "read -r x < in; test -v \"$x\"",
+                "read -r x < in; [ -v \"$x\" ]",
+                "read -r x < in; printf -v \"$x\" y",
+                "read -r x < in; read \"$x\" < in",
+                "read -r x < in; echo $((x))",
+                "echo $(($(cat in)))",
+                "echo $(echo $((x)))",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "read -r x < in; [ \"$x\" -eq 0 ]",
+                "read -r x < in; [[ $x == abc* ]]",
+                "read -r x < in; echo ${x:-none} ${x:0:7} ${x: -3} ${#x} ${x%.rs}",
+                "[[ $? -eq 0 ]]",
+                "[[ $# -gt 1 ]] || [[ ${#a[@]} -gt 0 ]] || [[ -v name ]]",
+                "echo ${a[@]} ${a[0]}",
+                "echo '${a[x]}'",
+                "read -r line < in; echo $line",
+            ],
+        );
+    }
+
+    #[test]
+    fn only_assignments_of_a_number_stop_asking() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "x=5",
+                "x=5; echo $x",
+                "a=1 b=22",
+                "x=$((60 * 60))",
+                "for i in 1 2; do n=5; done",
+            ],
+        );
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "read -r x < in; RANDOM=x",
+                "read -r x < in; RANDOM='b[x]'",
+                "p=-; git grep ${p}O../../bin/ls foo",
+                "p=O../../bin/ls; git grep -$p foo",
+                "e=; git grep ${e}-O./x foo",
+                "o=--output=src/main.rs; git diff $o",
+                "o='x -o'; sort $o",
+                "f=.env; cat $f",
+                "x=5 f=.env; cat $f",
+                "HOME=x; git status",
+                "IFS=5",
+                "n=$(rm -rf x)",
+                "n=$(cat in); echo $n",
+                "n=`cat in`",
+                "n=$x",
+                "RANDOM=$(cat in)",
+                "RANDOM=$(cat in) true",
+                "export RANDOM=$(cat in)",
+                "f=$(echo ~/.ssh/id_rsa); cat $f",
+                "PATH=./x; ls",
+                "PATH=$(pwd) ls",
+                "GIT_PAGER=$(cat x) git log",
+                "c='rm x'; $c",
+                "x=5 rm -rf y",
+                "x=5; rm -rf y",
+            ],
+        );
+    }
+
+    /// The shell joins the output to the word next to it, so none of these
+    /// runs the program it seems to name.
+    #[test]
+    fn a_substitution_in_a_program_name_always_asks() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "cat$(echo /tool)",
+                "cat$(cat name)",
+                "cat`echo /tool`",
+                "\"cat$(echo /tool)\"",
+                "cat\"$(echo /tool)\" x",
+                "if cat$(echo /tool); then ls; fi",
+                "ls; cat$(echo /tool)",
+                "ls | cat$(echo /tool)",
+                "echo $(cat$(echo /tool))",
+                "env cat$(echo /tool)",
+                "$(echo ./)tool",
+                "git reset --hard$(true)",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "cat $(git ls-files)",
+                "echo a$(date)b",
+                "git log --since=$(date +%F)",
+            ],
+        );
+    }
+
+    /// `git diff$(echo tool)` is `git difftool`, which starts a program.
+    #[test]
+    fn a_substitution_in_a_subcommand_always_asks() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "git diff$(echo tool) -y -x ./tool",
+                "git diff$(cat name) -y -x ./tool",
+                "git diff`echo tool` -y -x ./tool",
+                "git \"diff$(echo tool)\" -y -x ./tool",
+            ],
+        );
+    }
+
+    #[test]
+    fn substitutions_nested_too_deeply_always_ask() {
+        let nested = (0..12).fold("rm -rf x".to_string(), |inner, _| {
+            format!("echo $({inner})")
+        });
+        assert_eq!(tier(&nested), RiskTier::Destructive);
     }
 
     #[test]

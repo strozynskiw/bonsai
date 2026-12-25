@@ -1,3 +1,5 @@
+use crate::tool::risk::effective_program_index;
+
 pub(crate) fn extract_cd_target(command: &str) -> Option<String> {
     let command = command.trim();
     if let Some(target) = command.strip_prefix("cd ") {
@@ -122,6 +124,8 @@ pub(crate) struct CommandAnalysis {
     tokens: Option<Vec<String>>,
     /// Text a here-document feeds to a program. It runs nothing by itself.
     here_documents: Vec<String>,
+    /// The output of another command becomes part of this one.
+    substitutes: bool,
     /// Some part could not be read the way the shell reads it.
     opaque: bool,
 }
@@ -154,6 +158,17 @@ impl CommandAnalysis {
             .iter()
             .filter(move |arguments| arguments.join(" ") == permission_command)
             .map(Vec::as_slice)
+    }
+
+    /// Whether a permission string only covers commands that are listed on
+    /// their own as well.
+    ///
+    /// With a substitution it can say more than its parts: they show
+    /// `git diff$(echo tool)` as `git diff`.
+    pub(crate) fn joins_commands(&self, permission_command: &str) -> bool {
+        !self.substitutes
+            && !self.simple_commands.is_empty()
+            && self.arguments_of(permission_command).next().is_none()
     }
 
     /// The program token (first word after any env-assignment prefix), or `None`
@@ -212,6 +227,7 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
         simple_commands,
         tokens: stripped_tokens,
         here_documents,
+        substitutes: has_substitution(command),
         opaque,
     }
 }
@@ -430,12 +446,23 @@ fn collect_permission_commands(
     opaque: &mut bool,
 ) {
     let script = Script::read(command);
-    let (outer, mut bodies) = extract_substitutions(&script.text);
+    let Extracted {
+        outer,
+        joined,
+        mut bodies,
+    } = extract_substitutions(&script.text);
     for text in &script.expanding {
         // Quotes are ordinary characters inside a here-document.
-        bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).1);
+        bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).bodies);
     }
-    *opaque |= script.opaque || tokenize_shell(&outer).is_none();
+    *opaque |= script.opaque
+        || tokenize_shell(&outer).is_none()
+        || builds_program_name(&joined)
+        || evaluates_a_value(&outer)
+        || script
+            .expanding
+            .iter()
+            .any(|text| evaluates_a_value(&text.replace(['\'', '"'], " ")));
     here_documents.extend(script.here_documents);
 
     if let Some(whole) = permission_string(&outer) {
@@ -457,7 +484,22 @@ fn collect_permission_commands(
                 opaque,
             );
         }
+    } else {
+        // Nobody looks at what is nested deeper.
+        *opaque |= !bodies.is_empty();
     }
+}
+
+/// Whether the shell puts the output of another command into this one.
+fn has_substitution(command: &str) -> bool {
+    let script = Script::read(command);
+    // Quotes are ordinary characters inside a here-document.
+    !extract_substitutions(&script.text).bodies.is_empty()
+        || script.expanding.iter().any(|text| {
+            !extract_substitutions(&text.replace(['\'', '"'], " "))
+                .bodies
+                .is_empty()
+        })
 }
 
 fn push_unique(out: &mut Vec<String>, value: String) {
@@ -494,12 +536,20 @@ pub(super) fn split_command_segments(command: &str) -> Vec<String> {
 
 /// [`split_command_segments`] with the arguments of each segment kept apart.
 fn split_simple_commands(command: &str) -> Vec<Vec<String>> {
-    let Some(tokens) = tokenize_shell(&Script::read(command).text) else {
+    let Some(tokens) = tokenize_words(&Script::read(command).text) else {
         return Vec::new();
     };
     let mut segments = Vec::new();
     let mut current: Vec<String> = Vec::new();
-    for token in tokens {
+    for Word {
+        text: token,
+        quoted,
+    } in tokens
+    {
+        if quoted {
+            current.push(token);
+            continue;
+        }
         // `2>&1` tokenizes as `2`, `>`, `&`, `1`. The ampersand is a file
         // descriptor duplication in that position, not a background-command
         // separator; retaining it avoids classifying the trailing descriptor as
@@ -539,14 +589,48 @@ fn finish_segment(current: &mut Vec<String>, segments: &mut Vec<Vec<String>>) {
     }
 }
 
+/// Whether a substitution is part of a program's name. `cat$(echo /tool)`
+/// runs `cat/tool`, not `cat`.
+fn builds_program_name(joined: &str) -> bool {
+    split_simple_commands(joined).iter().any(|arguments| {
+        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        words
+            .get(effective_program_index(&words))
+            .is_some_and(|program| program.contains(SUBSTITUTION_PLACEHOLDER))
+    })
+}
+
+/// A command with a placeholder for each substitution.
+#[derive(Debug, Default)]
+struct Extracted {
+    /// Placeholders stand apart from the text around them, so that a flag
+    /// such as `--hard$(…)` is still found.
+    outer: String,
+    /// Placeholders stay attached, as the shell would join the words.
+    joined: String,
+    bodies: Vec<String>,
+}
+
+impl Extracted {
+    fn push(&mut self, ch: char) {
+        self.outer.push(ch);
+        self.joined.push(ch);
+    }
+
+    fn push_substitution(&mut self, body: String) {
+        self.bodies.push(body);
+        push_placeholder(&mut self.outer);
+        self.joined.push_str(SUBSTITUTION_PLACEHOLDER);
+    }
+}
+
 /// Replace each command substitution (`$(...)`, `` `...` ``, `<(...)`, `>(...)`)
 /// with a neutral placeholder token and return the placeholder-substituted
 /// outer command together with the extracted substitution bodies. Single-quoted
 /// spans are treated as literal text (no substitution), matching the shell.
-fn extract_substitutions(command: &str) -> (String, Vec<String>) {
+fn extract_substitutions(command: &str) -> Extracted {
     let chars: Vec<char> = command.chars().collect();
-    let mut outer = String::new();
-    let mut bodies = Vec::new();
+    let mut extracted = Extracted::default();
     let mut i = 0;
     let mut in_single = false;
     let mut in_double = false;
@@ -555,9 +639,9 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         let c = chars[i];
 
         if c == '\\' && !in_single {
-            outer.push(c);
+            extracted.push(c);
             if let Some(&next) = chars.get(i + 1) {
-                outer.push(next);
+                extracted.push(next);
                 i += 2;
             } else {
                 i += 1;
@@ -566,18 +650,31 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         }
         if c == '\'' && !in_double {
             in_single = !in_single;
-            outer.push(c);
+            extracted.push(c);
             i += 1;
             continue;
         }
         if c == '"' && !in_single {
             in_double = !in_double;
-            outer.push(c);
+            extracted.push(c);
             i += 1;
             continue;
         }
 
         if !in_single {
+            if chars[i..].starts_with(&['$', '(', '(']) {
+                if let Some(end) = literal_arithmetic(&chars, i) {
+                    extracted.push('0');
+                    i = end;
+                } else {
+                    // Left in place for `evaluates_a_value` to find.
+                    for ch in ['$', '(', '('] {
+                        extracted.push(ch);
+                    }
+                    i += 3;
+                }
+                continue;
+            }
             let opens_paren_subst = matches!(c, '$' | '<' | '>') && chars.get(i + 1) == Some(&'(');
             if opens_paren_subst {
                 let body_start = i + 2;
@@ -596,8 +693,7 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
                     }
                     j += 1;
                 }
-                bodies.push(chars[body_start..j.min(chars.len())].iter().collect());
-                outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+                extracted.push_substitution(chars[body_start..j.min(chars.len())].iter().collect());
                 i = j + 1;
                 continue;
             }
@@ -605,23 +701,143 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
                 && let Some(rel) = chars[i + 1..].iter().position(|&x| x == '`')
             {
                 let close = i + 1 + rel;
-                bodies.push(chars[i + 1..close].iter().collect());
-                outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+                extracted.push_substitution(chars[i + 1..close].iter().collect());
                 i = close + 1;
                 continue;
             }
         }
 
-        outer.push(c);
+        extracted.push(c);
         i += 1;
     }
 
-    (outer, bodies)
+    extracted
+}
+
+/// Set the placeholder apart, so that `rm$(…)` does not pass for a program
+/// name. In `name=$(…)` it is the value.
+fn push_placeholder(outer: &mut String) {
+    let word = outer
+        .rsplit(|ch: char| ch.is_whitespace() || is_control_char(ch))
+        .next()
+        .unwrap_or_default();
+    if is_env_assignment(word) {
+        outer.push_str(SUBSTITUTION_PLACEHOLDER);
+    } else {
+        outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+    }
+}
+
+/// The position after `$((…))` at `start` when it holds only numbers.
+fn literal_arithmetic(chars: &[char], start: usize) -> Option<usize> {
+    let expression = chars.get(start + 3..)?;
+    let mut depth = 0usize;
+    for (index, ch) in expression.iter().enumerate() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                return (index > 0 && expression.get(index + 1) == Some(&')'))
+                    .then_some(start + 3 + index + 2);
+            }
+            ')' => depth -= 1,
+            _ if ch.is_ascii_digit() || " +-*/%<>=!&|^~?:".contains(*ch) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether the shell would evaluate the value of a variable as an expression.
+/// Such a value can hold `a[$(command)]`, and the shell runs that command even
+/// when the value came from a file: `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`
+/// and `${x@P}`.
+fn evaluates_a_value(text: &str) -> bool {
+    let mut rest = text;
+    let (mut single, mut double) = (false, false);
+    while let Some(ch) = rest.chars().next() {
+        let after = &rest[ch.len_utf8()..];
+        rest = after;
+        match ch {
+            '\\' if !single => {
+                let mut skipped = after.chars();
+                skipped.next();
+                rest = skipped.as_str();
+            }
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '$' if !single
+                && (after.starts_with("((")
+                    || after.starts_with('[')
+                    || after.strip_prefix('{').is_some_and(expansion_evaluates)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// [`evaluates_a_value`] for the text after `${`.
+fn expansion_evaluates(expansion: &str) -> bool {
+    if expansion.starts_with('!') {
+        return true;
+    }
+    let name = expansion.strip_prefix('#').unwrap_or(expansion);
+    // One of the special parameters, as in `${@:n}`, or a name.
+    let mut rest = name
+        .strip_prefix(['@', '*', '?', '-', '$', '!'])
+        .unwrap_or_else(|| {
+            name.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        });
+    if let Some(subscript) = rest.strip_prefix('[') {
+        let Some((index, after)) = subscript.split_once(']') else {
+            return true;
+        };
+        if !matches!(index, "@" | "*") && !index.chars().all(|ch| ch.is_ascii_digit()) {
+            return true;
+        }
+        rest = after;
+    }
+    if rest.starts_with("@P") {
+        return true;
+    }
+    // `${x:-text}` and its relatives substitute text. Anything else after the
+    // colon is an offset.
+    rest.strip_prefix(':').is_some_and(|offset| {
+        !offset.starts_with(['-', '=', '+', '?'])
+            && !offset
+                .split('}')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || " :-".contains(ch))
+    })
 }
 
 pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
+    Some(
+        tokenize_words(command)?
+            .into_iter()
+            .map(|word| word.text)
+            .collect(),
+    )
+}
+
+/// A shell word. A quoted `|` is an argument, not an operator.
+#[derive(Debug, Default)]
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
+fn tokenize_words(command: &str) -> Option<Vec<Word>> {
+    let operator = |text: String| Word {
+        text,
+        quoted: false,
+    };
     let mut tokens = Vec::new();
-    let mut current = String::new();
+    let mut current = Word::default();
     let mut word_started = false;
     let mut chars = command.chars().peekable();
     let mut in_single_quote = false;
@@ -631,15 +847,18 @@ pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
         match ch {
             '\'' if !in_double_quote => {
                 word_started = true;
+                current.quoted = true;
                 in_single_quote = !in_single_quote;
             }
             '"' if !in_single_quote => {
                 word_started = true;
+                current.quoted = true;
                 in_double_quote = !in_double_quote;
             }
             '\\' if !in_single_quote => {
                 word_started = true;
-                current.push(chars.next()?);
+                current.quoted = true;
+                current.text.push(chars.next()?);
             }
             ch if ch.is_whitespace() && !in_single_quote && !in_double_quote => {
                 if word_started {
@@ -654,19 +873,19 @@ pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
                 }
                 if ch == '>' && chars.peek().is_some_and(|next| *next == '|') {
                     let next = chars.next().unwrap_or('|');
-                    tokens.push(format!("{ch}{next}"));
+                    tokens.push(operator(format!("{ch}{next}")));
                 } else if matches!(ch, '&' | '|' | '>')
                     && chars.peek().is_some_and(|next| *next == ch)
                 {
                     let next = chars.next().unwrap_or(ch);
-                    tokens.push(format!("{ch}{next}"));
+                    tokens.push(operator(format!("{ch}{next}")));
                 } else {
-                    tokens.push(ch.to_string());
+                    tokens.push(operator(ch.to_string()));
                 }
             }
             _ => {
                 word_started = true;
-                current.push(ch);
+                current.text.push(ch);
             }
         }
     }
@@ -948,7 +1167,13 @@ pub(crate) fn is_inert_helper(value: &str) -> bool {
 }
 
 fn env_assignment_value_may_execute(value: &str) -> bool {
-    value.contains("$(") || value.contains('`') || value.contains("<(") || value.contains(">(")
+    value.contains("$(")
+        || value.contains('`')
+        || value.contains("<(")
+        || value.contains(">(")
+        // The output of a command can be anything, and the shell evaluates
+        // some variables, such as `RANDOM`, as they are set.
+        || value.contains(SUBSTITUTION_PLACEHOLDER)
 }
 
 /// A file a bash command read, tagged with whether the read covered the whole
