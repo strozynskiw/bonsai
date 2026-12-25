@@ -1,3 +1,4 @@
+use super::words::{Contents, Variables, printed_contents};
 use crate::tool::risk::effective_program_index;
 
 pub(crate) fn extract_cd_target(command: &str) -> Option<String> {
@@ -124,6 +125,7 @@ pub(crate) struct CommandAnalysis {
     tokens: Option<Vec<String>>,
     /// Text a here-document feeds to a program. It runs nothing by itself.
     here_documents: Vec<String>,
+    variables: Variables,
     /// The output of another command becomes part of this one.
     substitutes: bool,
     /// Some part could not be read the way the shell reads it.
@@ -134,15 +136,18 @@ pub(crate) struct CommandAnalysis {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SimpleCommand {
     pub(crate) arguments: Vec<String>,
-    /// Words with an expansion outside quotes. The shell may turn each of
-    /// them into several arguments, options included.
-    pub(crate) splitting: Vec<String>,
+    /// How each argument was written, in the same order.
+    pub(crate) words: Vec<Word>,
 }
 
 impl CommandAnalysis {
     /// The strings to check may be incomplete, so none proves the request safe.
     pub(crate) fn is_opaque(&self) -> bool {
         self.opaque
+    }
+
+    pub(crate) fn variables(&self) -> &Variables {
+        &self.variables
     }
 
     pub(crate) fn here_documents(&self) -> &[String] {
@@ -232,6 +237,7 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
     CommandAnalysis {
         permission_command,
         permission_commands,
+        variables: Variables::collect(&simple_commands),
         simple_commands,
         tokens: stripped_tokens,
         here_documents,
@@ -286,6 +292,33 @@ impl Script {
                         script.text.extend(next);
                         after_separator = false;
                     }
+                    continue;
+                }
+                '$' if !quoted && next == Some('$') => {
+                    script.text.push_str("$$");
+                    after_separator = false;
+                    index += 2;
+                    continue;
+                }
+                // `$"…"` is translated text, and an ordinary string to us.
+                '$' if !quoted && next == Some('"') => {
+                    index += 1;
+                    continue;
+                }
+                '$' if !quoted && next == Some('\'') => {
+                    match read_escaped_string(&chars, index + 2) {
+                        Some((end, text)) => {
+                            script.text.push('\'');
+                            script.text.push_str(&text.replace('\'', "'\\''"));
+                            script.text.push('\'');
+                            index = end;
+                        }
+                        None => {
+                            script.opaque = true;
+                            index += 1;
+                        }
+                    }
+                    after_separator = false;
                     continue;
                 }
                 '\'' if !double => single = !single,
@@ -446,6 +479,69 @@ impl HereDocument {
     }
 }
 
+/// Reads the rest of a `$'…'` string from `start`, returning the position after
+/// it and the text its escapes stand for. `None` when that is not plain text.
+fn read_escaped_string(chars: &[char], start: usize) -> Option<(usize, String)> {
+    let mut text = String::new();
+    let mut index = start;
+    // Up to `most` digits after the escape, as the character they stand for.
+    let number = |from: usize, most: usize, radix: u32| {
+        let digits: String = chars
+            .iter()
+            .skip(from)
+            .take(most)
+            .take_while(|ch| ch.is_digit(radix))
+            .collect();
+        let code = u32::from_str_radix(&digits, radix).ok()?;
+        let ch = char::from_u32(code).filter(|_| code != 0)?;
+        Some((from + digits.len(), ch))
+    };
+    loop {
+        let ch = *chars.get(index)?;
+        index += 1;
+        match ch {
+            '\'' => return Some((index, text)),
+            '\\' => {
+                let escape = *chars.get(index)?;
+                index += 1;
+                let plain = match escape {
+                    'a' => '\u{7}',
+                    'b' => '\u{8}',
+                    'e' | 'E' => '\u{1b}',
+                    'f' => '\u{c}',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'v' => '\u{b}',
+                    '\\' | '\'' | '"' | '?' => escape,
+                    'x' | 'u' | 'U' | '0'..='7' => {
+                        let (from, most, radix) = match escape {
+                            'x' => (index, 2, 16),
+                            'u' => (index, 4, 16),
+                            'U' => (index, 8, 16),
+                            _ => (index - 1, 3, 8),
+                        };
+                        let (end, ch) = number(from, most, radix)?;
+                        // A larger byte is only part of a character.
+                        if matches!(escape, 'x' | '0'..='7') && !ch.is_ascii() {
+                            return None;
+                        }
+                        index = end;
+                        ch
+                    }
+                    'c' => return None,
+                    _ => {
+                        text.push('\\');
+                        escape
+                    }
+                };
+                text.push(plain);
+            }
+            _ => text.push(ch),
+        }
+    }
+}
+
 /// Bounds how deep we descend into nested command substitutions when gathering
 /// permission strings. The bodies surfaced before the limit are still checked;
 /// this only stops runaway recursion on pathological input.
@@ -453,6 +549,17 @@ const MAX_SUBSTITUTION_DEPTH: usize = 8;
 
 /// Stands in for a substitution whose body is judged as its own command.
 pub(crate) const SUBSTITUTION_PLACEHOLDER: &str = "__subst__";
+
+/// The same for a command that prints one word and no option, such as
+/// `git merge-base`.
+pub(crate) const PLAIN_SUBSTITUTION_PLACEHOLDER: &str = "__subst__plain";
+
+/// The same for a command that prints numbers, such as `seq`.
+pub(crate) const NUMBER_SUBSTITUTION_PLACEHOLDER: &str = "__subst__number";
+
+/// The same for a command that prints an absolute path, such as `pwd`. It is
+/// no option, but a folder name can hold a space and then one.
+pub(crate) const PATH_SUBSTITUTION_PLACEHOLDER: &str = "__subst__path";
 
 /// Collect the permission-check strings for `command`: the env-stripped whole,
 /// each operator-delimited segment, and — recursively — the body of every
@@ -478,6 +585,7 @@ fn collect_permission_commands(
     *opaque |= script.opaque
         || tokenize_shell(&outer).is_none()
         || builds_program_name(&joined)
+        || builds_git_option(&joined)
         || evaluates_a_value(&outer)
         || script
             .expanding
@@ -575,10 +683,8 @@ fn split_simple_commands(command: &str) -> Vec<SimpleCommand> {
             finish_segment(&mut current, &mut segments);
             continue;
         }
-        if word.splits || (!word.quoted && word.text.contains(SUBSTITUTION_PLACEHOLDER)) {
-            current.splitting.push(word.text.clone());
-        }
-        current.arguments.push(word.text);
+        current.arguments.push(word.text.clone());
+        current.words.push(word);
     }
     finish_segment(&mut current, &mut segments);
     segments
@@ -591,16 +697,15 @@ fn is_command_separator(token: &str) -> bool {
 fn finish_segment(current: &mut SimpleCommand, segments: &mut Vec<SimpleCommand>) {
     let SimpleCommand {
         arguments,
-        splitting,
+        mut words,
     } = std::mem::take(current);
     let arguments = strip_env_prefix(&arguments)
         .filter(|arguments| !arguments.is_empty())
         .unwrap_or(arguments);
     if !arguments.join(" ").is_empty() {
-        segments.push(SimpleCommand {
-            arguments,
-            splitting,
-        });
+        // Only leading assignments were taken off.
+        words.drain(..words.len() - arguments.len());
+        segments.push(SimpleCommand { arguments, words });
     }
 }
 
@@ -612,6 +717,25 @@ fn builds_program_name(joined: &str) -> bool {
         words
             .get(effective_program_index(&words))
             .is_some_and(|program| program.contains(SUBSTITUTION_PLACEHOLDER))
+    })
+}
+
+/// Whether a substitution is part of a Git option's name. A branch can be
+/// called `O./tool`, so `git grep -i$(git branch --show-current)` starts it.
+fn builds_git_option(joined: &str) -> bool {
+    split_simple_commands(joined).iter().any(|command| {
+        let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+        words[effective_program_index(&words).min(words.len())..]
+            .split_first()
+            .is_some_and(|(program, arguments)| {
+                program.rsplit('/').next() == Some("git")
+                    && arguments.iter().any(|word| {
+                        word.starts_with('-')
+                            && word
+                                .split_once(SUBSTITUTION_PLACEHOLDER)
+                                .is_some_and(|(before, _)| !before.contains('='))
+                    })
+            })
     })
 }
 
@@ -633,9 +757,15 @@ impl Extracted {
     }
 
     fn push_substitution(&mut self, body: String) {
+        let placeholder = match printed_contents(&split_simple_commands(&body)) {
+            Contents::Number => NUMBER_SUBSTITUTION_PLACEHOLDER,
+            Contents::Plain => PLAIN_SUBSTITUTION_PLACEHOLDER,
+            Contents::Spaced => PATH_SUBSTITUTION_PLACEHOLDER,
+            Contents::Unknown => SUBSTITUTION_PLACEHOLDER,
+        };
         self.bodies.push(body);
-        push_placeholder(&mut self.outer);
-        self.joined.push_str(SUBSTITUTION_PLACEHOLDER);
+        push_placeholder(&mut self.outer, placeholder);
+        self.joined.push_str(placeholder);
     }
 }
 
@@ -754,15 +884,15 @@ fn backtick_body(chars: &[char], start: usize, in_double: bool) -> Option<(usize
 
 /// Set the placeholder apart, so that `rm$(…)` does not pass for a program
 /// name. In `name=$(…)` it is the value.
-fn push_placeholder(outer: &mut String) {
+fn push_placeholder(outer: &mut String, placeholder: &str) {
     let word = outer
         .rsplit(|ch: char| ch.is_whitespace() || is_control_char(ch))
         .next()
         .unwrap_or_default();
     if is_env_assignment(word) {
-        outer.push_str(SUBSTITUTION_PLACEHOLDER);
+        outer.push_str(placeholder);
     } else {
-        outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
+        outer.push_str(&format!(" {placeholder} "));
     }
 }
 
@@ -863,12 +993,18 @@ pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
 }
 
 /// A shell word. A quoted `|` is an argument, not an operator.
-#[derive(Debug, Default)]
-struct Word {
-    text: String,
-    quoted: bool,
-    /// Holds an expansion outside quotes.
-    splits: bool,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Word {
+    pub(crate) text: String,
+    pub(crate) quoted: bool,
+    /// Holds an expansion outside quotes, which can become several words.
+    pub(crate) splits: bool,
+    /// Holds a `$` the shell acts on.
+    pub(crate) expands: bool,
+    /// Holds an unquoted brace.
+    pub(crate) braces: bool,
+    /// Holds an unquoted file name pattern.
+    pub(crate) globs: bool,
 }
 
 fn tokenize_words(command: &str) -> Option<Vec<Word>> {
@@ -902,13 +1038,13 @@ fn tokenize_words(command: &str) -> Option<Vec<Word>> {
             }
             ch if ch.is_whitespace() && !in_single_quote && !in_double_quote => {
                 if word_started {
-                    tokens.push(std::mem::take(&mut current));
+                    tokens.push(finish_word(&mut current));
                     word_started = false;
                 }
             }
             ch if is_control_char(ch) && !in_single_quote && !in_double_quote => {
                 if word_started {
-                    tokens.push(std::mem::take(&mut current));
+                    tokens.push(finish_word(&mut current));
                     word_started = false;
                 }
                 if ch == '>' && chars.peek().is_some_and(|next| *next == '|') {
@@ -925,7 +1061,11 @@ fn tokenize_words(command: &str) -> Option<Vec<Word>> {
             }
             _ => {
                 word_started = true;
-                current.splits |= ch == '$' && !in_single_quote && !in_double_quote;
+                let bare = !in_single_quote && !in_double_quote;
+                current.expands |= ch == '$' && !in_single_quote;
+                current.splits |= ch == '$' && bare;
+                current.braces |= ch == '{' && bare;
+                current.globs |= matches!(ch, '*' | '?' | '[') && bare;
                 current.text.push(ch);
             }
         }
@@ -935,10 +1075,16 @@ fn tokenize_words(command: &str) -> Option<Vec<Word>> {
         return None;
     }
     if word_started {
-        tokens.push(current);
+        tokens.push(finish_word(&mut current));
     }
 
     Some(tokens)
+}
+
+fn finish_word(current: &mut Word) -> Word {
+    let mut word = std::mem::take(current);
+    word.splits |= !word.quoted && word.text.contains(SUBSTITUTION_PLACEHOLDER);
+    word
 }
 
 fn is_control_char(ch: char) -> bool {
@@ -1167,12 +1313,49 @@ pub(crate) fn is_safe_env_assignment(token: &str) -> bool {
             | "GIT_EXEC_PATH"
             | "GIT_DIR"
             | "GIT_CONFIG_PARAMETERS"
+            | "GIT_TEMPLATE_DIR"
+            | "PROMPT_COMMAND"
+            | "PYTHONSTARTUP"
+            | "PERL5OPT"
+            | "RUBYOPT"
     ) || name.starts_with("LD_")
         || name.starts_with("DYLD_")
         || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
+        || loads_code(&name, value)
         || (is_integer_variable(&name) && !value.chars().all(|ch| ch.is_ascii_digit()))
         || (names_helper_program(&name) && !is_inert_helper(value));
     !changes_execution && !env_assignment_value_may_execute(value)
+}
+
+/// Whether a build or runtime variable names code to load. The usual values,
+/// `RUSTFLAGS='-D warnings'` or `CC=clang`, name none in the project.
+fn loads_code(name: &str, value: &str) -> bool {
+    match name {
+        "CC" | "CXX" | "LD" | "AR" | "HOSTCC" | "HOSTCXX" => {
+            value.contains(|ch: char| ch == '/' || ch.is_whitespace())
+        }
+        "NODE_OPTIONS" => !value.split_whitespace().all(|option| {
+            let option = option.split('=').next().unwrap_or(option);
+            matches!(
+                option,
+                "--max-old-space-size"
+                    | "--max_old_space_size"
+                    | "--no-warnings"
+                    | "--openssl-legacy-provider"
+                    | "--enable-source-maps"
+            )
+        }),
+        _ if name.ends_with("RUSTFLAGS") || name == "RUSTDOCFLAGS" => {
+            ["link", "codegen-backend", "plugin", "@"]
+                .iter()
+                .any(|part| value.contains(part))
+        }
+        _ => {
+            name.starts_with("CARGO_TARGET_")
+                && name.ends_with("_LINKER")
+                && value.contains(|ch: char| ch == '/' || ch.is_whitespace())
+        }
+    }
 }
 
 /// Variables Bash keeps as integers: it evaluates whatever they are set to.

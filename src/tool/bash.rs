@@ -26,6 +26,7 @@ use crate::tool::{
 use crate::yolo::YoloMode;
 
 pub(in crate::tool) mod command;
+pub(in crate::tool) mod words;
 use command::{CommandAnalysis, analyze_command, extract_read_paths};
 pub(in crate::tool) mod inspection;
 
