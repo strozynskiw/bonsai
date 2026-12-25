@@ -1114,6 +1114,10 @@ console.log('Live, reconnected and paged review anchors passed');
   history.items.unshift(edit);
   draw();
   assert.equal(document.activeElement, find('Edit 1 of 2'));
+  const next = {kind:'tool', key:'second-file', diff:file('generated.txt','written after b')};
+  history.items = [{kind:'user',key:'start'}, edit, next, selected];
+  views.openReview(null, button);
+  assert.ok(find('1 of 2'), 'a run opens at its first file, not at its last edit');
   for (const kind of ['user', 'retried', 'completion']) {
     history.items = [before, {kind,key:'boundary'}, selected, after, latest];
     views.openReview(null, button);

@@ -485,11 +485,16 @@ export class ReviewView {
       const changed = new Set(this.#selectedRun.report.changed_files.map(file => file.path));
       if (inWorktree) this.path = [...files.keys()].find(path => changed.has(path));
       else {
+        // Start with the run's first file in the list, at its newest edit.
+        const newest = new Map();
         for (const tool of reportTools(this.#selectedRun.report, session.items)) {
-          if (!tool.diff || !changed.has(tool.diff.path)) continue;
-          this.path = tool.diff.path;
-          this.focusTarget = 'edit:' + tool.key + ':0';
-          break;
+          const path = tool.diff?.path;
+          if (changed.has(path) && !newest.has(path)) newest.set(path, tool);
+        }
+        const path = [...files.keys()].find(path => newest.has(path)) ?? newest.keys().next().value;
+        if (path) {
+          this.path = path;
+          this.focusTarget = 'edit:' + newest.get(path).key + ':0';
         }
       }
       this.explicitPath = !!this.path;
