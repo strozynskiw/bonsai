@@ -10,6 +10,8 @@ pub(in crate::tui::run) struct TerminalSession {
     alternate_screen: bool,
     mouse_capture: bool,
     bracketed_paste: bool,
+    /// The title the terminal shows. `None` until the first one is written.
+    title: Option<String>,
     startup: Option<crate::startup::StartupTimer>,
 }
 
@@ -74,6 +76,7 @@ impl TerminalSession {
             alternate_screen,
             mouse_capture,
             bracketed_paste: true,
+            title: None,
             startup: Some(startup),
         })
     }
@@ -203,6 +206,8 @@ impl TerminalSession {
             }
         };
         if recovered {
+            // Whoever reset the terminal may have changed its title as well.
+            self.title = None;
             drain_pending_terminal_events();
         }
         Ok(recovered)
@@ -228,6 +233,19 @@ impl TerminalSession {
             execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
         }
         self.mouse_capture = enabled;
+        Ok(())
+    }
+
+    /// Show `title`, writing to the terminal only when it changes.
+    pub(in crate::tui::run) fn set_title(&mut self, title: String) -> io::Result<()> {
+        if self.title.as_ref() == Some(&title) {
+            return Ok(());
+        }
+        execute!(
+            self.terminal.backend_mut(),
+            crossterm::terminal::SetTitle(&title)
+        )?;
+        self.title = Some(title);
         Ok(())
     }
 

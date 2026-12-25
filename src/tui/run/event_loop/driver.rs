@@ -147,16 +147,27 @@ impl TuiLoop {
         Ok(Flow::Continue)
     }
 
-    /// Bell/title (and opt-in desktop) notice when a long run ends or a
+    /// Bell, title and opt-in desktop notice when a long run ends or a
     /// prompt starts waiting on the user.
     fn signal_attention(&mut self) {
         use crate::tui::attention;
-        let (event, reset) = self.attention.observe(
+        let (running, needs_input) = (
             attention::is_running(self.app.task_state),
             attention::needs_input(self.app.modal.as_ref()),
-            Instant::now(),
         );
-        attention::signal(self.notify, event, reset);
+        let event = self
+            .attention
+            .observe(running, needs_input, Instant::now())
+            .filter(|_| self.notify != attention::NotifyMode::Off);
+        if event.is_some() || running {
+            // The title keeps the notice until work resumes.
+            let notice = event.filter(|_| !running);
+            self.redraw_requested |= self.app.activity.notice != notice;
+            self.app.activity.notice = notice;
+        }
+        if let Some(event) = event {
+            attention::signal(self.notify, event);
+        }
     }
 
     /// Restores raw mode, reaps a finished snapshot flush, and handles

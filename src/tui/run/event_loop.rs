@@ -373,8 +373,8 @@ fn draw_tui_frame(terminal: &mut TerminalSession, app: &mut AppState) -> Result<
         .draw(|frame| draw_app_frame(frame, app))?;
     terminal.record_first_frame();
 
-    let title = crate::tui::view::terminal_title(app);
-    let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title.as_str()));
+    // A title that cannot be set must not stop the frame.
+    let _ = terminal.set_title(crate::tui::view::terminal_title(app));
     Ok(())
 }
 
