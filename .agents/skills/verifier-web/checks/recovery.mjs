@@ -73,7 +73,7 @@ assert.equal(requests[0].body.request_id, 'same-request');
 assert.match(RETRY_MESSAGE, /completed work/);
 console.log('failed-turn recovery, admission and receipt checks passed');
 const reportOnly = applySnapshot(emptySession(4), {state:'idle', transcript:[transcript[0], transcript[2]],
-  todos:[{status:'in_progress',content:'Verify fixes'}]});
+  todos:[{status:'in_progress',content:'Verify `fixes`'}]});
 reportOnly.items.at(-1).report.caveats = ['Open tasks prevented completion.'];
 assert.equal(retryTarget(reportOnly).summary, 'Retry continues from the current workspace · Next · Verify fixes');
 archived.items[1].text = '429 rate limit';

@@ -21,7 +21,7 @@ export function retryTarget(session) {
   const report = tail.findLast(item => item.kind === 'completion')?.report;
   const request = session.items[start].text ?? '';
   const next = session.todos?.find(t => t.status === 'in_progress') ?? session.todos?.find(t => t.status === 'pending');
-  const remaining = next?.content && 'Next · ' + next.content.trim().replace(/\s+/g,' ').slice(0,100);
+  const remaining = next?.content && 'Next · ' + next.content.replaceAll('`','').trim().replace(/\s+/g,' ').slice(0,100);
   if (report?.status === 'interrupted') {
     const runId = session.runId ?? null;
     const task = request.trim().replace(/\s+/g, ' ') || 'Attached image';
