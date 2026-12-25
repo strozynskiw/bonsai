@@ -42,7 +42,8 @@ Notes that save you time:
 
 - The crate is **binary-only** (no lib target). Run a focused test with a single
   filter: `cargo test <filter>` — and confirm you see `test result: ok`, since a
-  piped tail can mask failures.
+  piped tail can mask failures. `scripts/quick-test.sh <filter>` rebuilds much
+  faster while you edit.
 - Every behavior change needs test coverage next to the code it changes. TUI
   changes get reducer/render coverage (see the existing patterns in
   `src/tui/.../tests`).

@@ -64,6 +64,17 @@ strip = "none"
 # Cargo still reuses unchanged compiled dependencies without that query cache.
 incremental = false
 
+# Unit tests while editing: `scripts/quick-test.sh`, which also sets the stack
+# size this needs. Optimizing this one large crate takes most of a test build,
+# and incremental compilation skips what an edit left alone. The cache takes
+# several gigabytes, all of it in `target/quick`.
+[profile.quick]
+inherits = "test"
+incremental = true
+
+[profile.quick.package.bonsai]
+opt-level = 0
+
 [dependencies]
 async-openai = { version = "0.43.0", features = ["chat-completion", "model"] }
 reqwest = { version = "0.13.5", features = ["stream", "json", "gzip", "brotli"] }

@@ -33,6 +33,10 @@ cargo test --locked
 cargo build --release --locked
 ```
 
+While editing, use `scripts/quick-test.sh [FILTER]`: the same unit tests with a
+much faster rebuild. It runs no integration tests, so the commands above still
+decide whether a change is done.
+
 CI is split: `.github/workflows/rust.yml` runs `cargo check --locked
 --all-targets` and `cargo test --locked` (plus the migration-immutability
 guards and a tmux TUI-isolation job) on every push, while
