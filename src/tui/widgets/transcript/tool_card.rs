@@ -414,7 +414,12 @@ pub(super) fn render_nested_tool_activity(
             width.saturating_sub(2),
             paths.read(index),
         ));
-        return tool_block(vec![Line::from(spans)], width, selected, focused);
+        // A compact call is one row. What still doesn't fit is its duration.
+        let mut row = Line::from(spans);
+        if row.width() > width {
+            row = wrap_card_line(&row, width).swap_remove(0);
+        }
+        return tool_block(vec![row], width, selected, focused);
     }
     let spans = tool_activity_summary_spans(
         activity,

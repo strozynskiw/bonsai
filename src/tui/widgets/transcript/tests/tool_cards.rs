@@ -2006,6 +2006,130 @@ fn live_console_reserves_elapsed_time_and_never_wraps_wide_text() {
     );
 }
 
+/// `transcript_lines` itself fails on a line that is too wide.
+#[test]
+fn every_card_fits_a_narrow_terminal() {
+    let now = std::time::Instant::now();
+    let mut tools = Vec::new();
+    for (name, arguments) in [
+        ("read", r#"{"path":"src/tui/widgets/main.rs"}"#),
+        (
+            "bash",
+            r#"{"command":"cargo test --locked -- --nocapture"}"#,
+        ),
+        ("glob", r#"{"pattern":"**/*"}"#),
+        ("grep", r#"{"pattern":"żółć|漢字"}"#),
+        (
+            "edit",
+            r#"{"path":"src/main.rs","old_string":"a","new_string":"b"}"#,
+        ),
+        ("write", r#"{"path":"new.md","content":"hi"}"#),
+        (
+            "todowrite",
+            r#"{"todos":[{"content":"step","status":"pending"}]}"#,
+        ),
+        (
+            "question",
+            r#"{"question":"Really?","options":["yes","no"]}"#,
+        ),
+        (
+            "task",
+            r#"{"agent":"explorer","prompt":"look around the project"}"#,
+        ),
+        ("webfetch", r#"{"url":"https://example.test/a/long/path"}"#),
+        ("nonsense", "{broken"),
+    ] {
+        for status in [
+            ToolStatus::Running,
+            ToolStatus::Succeeded,
+            ToolStatus::Failed,
+        ] {
+            tools.push(ToolActivity {
+                id: format!("{name}-{status:?}"),
+                name: name.into(),
+                arguments: arguments.into(),
+                status,
+                delegated_model: Some("provider/a-long-model-name".into()),
+                tool_result: None,
+                diff: None,
+                started_at: now,
+                finished_at: (status != ToolStatus::Running)
+                    .then(|| now + std::time::Duration::from_secs(4000)),
+                timing: Default::default(),
+                result: Some("error: 漢字漢字漢字漢字漢字 went wrong\nsecond line".into()),
+            });
+        }
+    }
+    let mut items: Vec<_> = tools
+        .iter()
+        .cloned()
+        .map(TranscriptItem::ToolActivity)
+        .collect();
+    for chunk in tools.chunks(3) {
+        items.push(TranscriptItem::ExecutionGroup(execution_group(
+            items.len() as u64,
+            now,
+            chunk.to_vec(),
+            Some(now + std::time::Duration::from_secs(4000)),
+        )));
+    }
+    for text in [
+        "| a | b |\n|---|---:|\n| żółć | 漢字漢字 |\n| x | yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy |",
+        "| a | b | c | d | e | f | g |\n|-|-|-|-|-|-|-|\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 |",
+        "```rust\nfn main() {\n\tprintln!(\"🌳\");\n}\n```",
+        "```a-very-long-language-name-here\nx\n```",
+        "- one\n  - two\n    1. three\n      - four\n        - five\n          - six deep",
+        "> quote\n> > deeper\n> > > deepest quote of all of them",
+        "A\u{301}👩\u{200d}👩\u{200d}👧\u{200d}👦👩\u{200d}👩\u{200d}👧\u{200d}👦👩\u{200d}👩\u{200d}👧\u{200d}👦 \t\ttabs",
+    ] {
+        items.push(TranscriptItem::AssistantMessage { text: text.into() });
+        items.push(TranscriptItem::UserMessage { text: text.into() });
+    }
+    items.extend([
+        TranscriptItem::Error {
+            error: crate::tui::event::UiError::new(
+                crate::tui::event::UiError::INVALID_REQUEST,
+                "status 400: 漢字漢字漢字漢字漢字",
+            ),
+        },
+        TranscriptItem::QueuedUserMessage {
+            id: 1,
+            text: "and then this one as well".into(),
+            delivery: crate::tui::app::FollowUpDelivery::Queue,
+        },
+        TranscriptItem::PeerMessage {
+            source_message_id: None,
+            session_id: 123_456_789,
+            outgoing: true,
+            text: "hello over there".into(),
+        },
+        TranscriptItem::ReasoningSummary {
+            text: "thinking about a rather long thing ".repeat(9),
+        },
+        TranscriptItem::TodoUpdate {
+            text: "- [ ] one\n- [x] two".into(),
+        },
+        TranscriptItem::WorkLog {
+            text: "Need edit.".into(),
+        },
+    ]);
+    for (serenity, screen_reader) in [(false, false), (true, false), (false, true)] {
+        for item in &items {
+            let mut app =
+                AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
+            app.modes.serenity_mode = serenity;
+            app.modes.screen_reader_mode = screen_reader;
+            if let TranscriptItem::ExecutionGroup(group) = item {
+                app.stream.expanded_execution_groups.insert(group.id);
+            }
+            app.transcript.push(item.clone());
+            for width in 20..=40 {
+                transcript_lines(&app, width);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_file_prompt_marks_only_the_edit_it_names() {
     let edit = |path: &str| ToolActivity {

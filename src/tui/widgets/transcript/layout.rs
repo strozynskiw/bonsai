@@ -692,10 +692,14 @@ fn group_tool_selection(app: &AppState, item: &TranscriptItem) -> Option<usize> 
 /// leaks an over-width line, degrade to an extra wrap so `rows == lines.len()`
 /// stays exact instead of silently desynchronizing scroll and hit-test math.
 fn enforce_line_width(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
-    if lines.iter().all(|line| rendered_line_width(line) <= width) {
+    let Some(wide) = lines.iter().find(|line| rendered_line_width(line) > width) else {
         return lines;
-    }
-    debug_assert!(false, "transcript emitted a line wider than {width} cells");
+    };
+    debug_assert!(
+        false,
+        "transcript emitted a line wider than {width} cells: {:?}",
+        wide.to_string()
+    );
     lines
         .into_iter()
         .flat_map(|line| {

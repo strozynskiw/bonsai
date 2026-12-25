@@ -915,7 +915,8 @@ pub(super) fn render_block_lines(
 
     if render_title {
         lines.push(card_line(
-            &Line::from(title.to_string()),
+            // One row, always: click and selection offsets count on it.
+            &Line::from(super::super::text::excerpt(title, 0, card_width)),
             card_width,
             title_style,
             body_bg,
