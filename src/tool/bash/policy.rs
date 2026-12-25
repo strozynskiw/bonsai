@@ -221,7 +221,12 @@ struct PromptContext<'a> {
     level: ApprovalLevel,
     confinement: Confinement,
     reach: Option<Reach>,
+    /// The setting that would let this command run unasked, if one would.
+    remedy: Option<&'static str>,
 }
+
+/// Added to the reason on an always-ask card when only the open network asks.
+const BLOCKED_NETWORK_REMEDY: &str = "would not ask with /sandbox net auto";
 
 impl BashTool {
     /// The permission/risk gate: refuse a denied command, run an approved or
@@ -258,23 +263,37 @@ impl BashTool {
         };
         let plan =
             ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
+        let mut remedy = None;
         let (permission, verdict) = match self.permissions.check_command_detailed(
             cwd,
             command,
             analysis.permission_commands(),
         ) {
-            Ok(check) => reach_gate(
-                confined_permission_gate(
-                    &check.permissions,
-                    analysis,
-                    check.exact_approval,
-                    level,
-                    confinement,
-                ),
-                reach,
-                check.exact_approval,
-                level,
-            ),
+            Ok(check) => {
+                let gate = |confinement| {
+                    reach_gate(
+                        confined_permission_gate(
+                            &check.permissions,
+                            analysis,
+                            check.exact_approval,
+                            level,
+                            confinement,
+                        ),
+                        reach,
+                        check.exact_approval,
+                        level,
+                    )
+                };
+                if confinement == Confinement::Networked
+                    && matches!(
+                        gate(Confinement::Offline).1,
+                        GateVerdict::AutoApproved { .. }
+                    )
+                {
+                    remedy = Some(BLOCKED_NETWORK_REMEDY);
+                }
+                gate(confinement)
+            }
             Err(denied) => (denied, GateVerdict::Deny),
         };
         let prompt = PromptContext {
@@ -286,6 +305,7 @@ impl BashTool {
             level,
             confinement,
             reach,
+            remedy,
         };
         self.apply_gate_verdict(analysis, request, prompt, verdict)
             .await
@@ -443,6 +463,7 @@ impl BashTool {
             level,
             confinement,
             reach,
+            remedy,
         } = prompt;
         let request_command = if plan.tier() == RiskTier::Destructive {
             let segments = super::command::split_command_segments(command);
@@ -466,7 +487,8 @@ impl BashTool {
                         )
                     },
                 );
-            format!("{command}\nAlways ask · {detail}")
+            let remedy = remedy.map(|r| format!(" · {r}")).unwrap_or_default();
+            format!("{command}\nAlways ask · {detail}{remedy}")
         } else if let Some(reach) = reach {
             format!("{command}\nNeeds approval · {}", reach.reason())
         } else {

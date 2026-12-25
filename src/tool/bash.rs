@@ -998,6 +998,11 @@ impl BashTool {
         // so it never counts as confined.
         let confinement = if !escape_needed && self.sandbox.process_network_denied() {
             crate::tool::risk::Confinement::Offline
+        } else if !escape_needed
+            && self.sandbox.is_active()
+            && self.sandbox.network_mode() == crate::sandbox::NetworkMode::Allow
+        {
+            crate::tool::risk::Confinement::Networked
         } else {
             crate::tool::risk::Confinement::Open
         };
@@ -3087,6 +3092,64 @@ mod tests {
                 verdict.is_err(),
                 asks,
                 "{level:?} sandbox={on} {network:?} escaped={escaped}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_prompt_says_when_only_the_open_network_makes_it_ask() {
+        use crate::interaction::{InteractionRequest, InteractionService};
+        use crate::sandbox::NetworkMode;
+        for (command, level, network, explained) in [
+            (
+                "python3 scripts/gen.py",
+                ApprovalLevel::AutoAccept,
+                NetworkMode::Allow,
+                true,
+            ),
+            // Blocking the network would not make this one run unasked.
+            (
+                "rm -rf build",
+                ApprovalLevel::AutoAccept,
+                NetworkMode::Allow,
+                false,
+            ),
+            (
+                "python3 scripts/gen.py",
+                ApprovalLevel::Balanced,
+                NetworkMode::Allow,
+                false,
+            ),
+        ] {
+            let f = TestFixture::new();
+            let sandbox = active_sandbox(&f.project_root);
+            sandbox.set_enabled(true);
+            sandbox.set_network_mode(network);
+            let (service, mut prompts) = InteractionService::new();
+            let tool = BashTool::with_background_tasks_and_yolo_mode(
+                f.project_root.clone(),
+                PermissionManager::memory_only(),
+                f.read_tracker.clone(),
+                Arc::new(service),
+                Arc::new(BackgroundTaskRegistry::new()),
+                YoloMode::with_level(level),
+                sandbox,
+            );
+            let args: super::BashArgs =
+                serde_json::from_value(json!({"command": command})).unwrap();
+            let prepared = tool.prepare_command(&args).await.unwrap();
+            let shown = tokio::select! {
+                _ = tool.authorize_prepared(&prepared, None) => panic!("{command} did not ask"),
+                request = prompts.recv() => match request {
+                    Some(InteractionRequest::Permission { command, .. }) => command,
+                    other => panic!("unexpected request {other:?}"),
+                },
+            };
+            assert!(shown.contains("Always ask · "), "{shown}");
+            assert_eq!(
+                shown.ends_with("would not ask with /sandbox net auto"),
+                explained,
+                "{level:?} {shown}"
             );
         }
     }

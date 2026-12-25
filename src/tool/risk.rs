@@ -221,8 +221,11 @@ impl ApprovalLevel {
 /// Where an approved command would run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Confinement {
-    /// Unconfined, networked, or not known yet.
+    /// Unconfined, or not known yet.
     Open,
+    /// Inside an enforced sandbox that leaves the network on. Judged like
+    /// [`Self::Open`]; the prompt can say that the network makes it ask.
+    Networked,
     /// Inside an enforced sandbox: writes stay in the workspace and the
     /// process has no network.
     Offline,

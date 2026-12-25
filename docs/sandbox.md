@@ -78,6 +78,10 @@ require a decision. A deny rule blocks the request. Automatic exceptions
 are unavailable for background, parallel, terminal, delegated or headless
 calls, restricted workspaces and backends without enforced network isolation.
 
+With `/sandbox net allow`, scripts and inline code ask every time at
+`auto-accept`, because they could reach the network. The approval card says so
+when blocking the network would be enough to run the command unasked.
+
 ### Public developer services
 
 With `/sandbox net auto` at `auto-accept` or `yolo`, a single, literal command
