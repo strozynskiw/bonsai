@@ -156,14 +156,6 @@ impl CommandAnalysis {
             .map(Vec::as_slice)
     }
 
-    /// Whether any argument of any command matches.
-    pub(crate) fn mentions(&self, matches: impl Fn(&str) -> bool) -> bool {
-        self.simple_commands
-            .iter()
-            .flatten()
-            .any(|word| matches(word))
-    }
-
     /// Whether a permission string covers commands that are listed on their
     /// own as well.
     pub(crate) fn joins_commands(&self, permission_command: &str) -> bool {
@@ -731,7 +723,12 @@ fn expansion_evaluates(expansion: &str) -> bool {
         return true;
     }
     let name = expansion.strip_prefix('#').unwrap_or(expansion);
-    let mut rest = name.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
+    // One of the special parameters, as in `${@:n}`, or a name.
+    let mut rest = name
+        .strip_prefix(['@', '*', '?', '-', '$', '!'])
+        .unwrap_or_else(|| {
+            name.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        });
     if let Some(subscript) = rest.strip_prefix('[') {
         let Some((index, after)) = subscript.split_once(']') else {
             return true;
@@ -1109,7 +1106,13 @@ pub(crate) fn is_inert_helper(value: &str) -> bool {
 }
 
 fn env_assignment_value_may_execute(value: &str) -> bool {
-    value.contains("$(") || value.contains('`') || value.contains("<(") || value.contains(">(")
+    value.contains("$(")
+        || value.contains('`')
+        || value.contains("<(")
+        || value.contains(">(")
+        // The output of a command can be anything, and the shell evaluates
+        // some variables, such as `RANDOM`, as they are set.
+        || value.contains(SUBSTITUTION_PLACEHOLDER)
 }
 
 /// A file a bash command read, tagged with whether the read covered the whole

@@ -30,8 +30,8 @@ pub(in crate::tool) fn arguments_tier(
         .max()
 }
 
-/// The tier of `name=value` without a command. It runs nothing, but a later
-/// command may expand it, so an option or a private path still asks.
+/// The tier of `name=value` without a command. A literal value runs nothing,
+/// but a later command may expand it, so an option or a private path still asks.
 pub(super) fn bare_assignment_tier(analysis: &CommandAnalysis, segment: &str) -> Option<RiskTier> {
     let mut highest = None;
     for words in analysis.arguments_of(segment) {
@@ -44,10 +44,6 @@ pub(super) fn bare_assignment_tier(analysis: &CommandAnalysis, segment: &str) ->
         }
         for word in assignments {
             highest = highest.max(Some(assignment_tier(word)?));
-            // `f=$(echo ~/.ssh/id_rsa)` holds the path without showing it.
-            if word.contains(SUBSTITUTION_PLACEHOLDER) && analysis.mentions(names_credentials) {
-                highest = highest.max(Some(RiskTier::High));
-            }
         }
     }
     highest
@@ -57,7 +53,9 @@ fn assignment_tier(word: &str) -> Option<RiskTier> {
     let (name, value) = word
         .split_once('=')
         .filter(|_| is_env_assignment_word(word))?;
-    if !is_safe_env_assignment(word) {
+    // Only a value written out here is known. One taken from a variable or a
+    // command may come from a file, and a later command could evaluate it.
+    if !is_safe_env_assignment(word) || value.contains('$') {
         return Some(RiskTier::Destructive);
     }
     // These change how later commands behave.
@@ -1144,27 +1142,29 @@ mod tests {
             &[
                 "for x in 'a[$(rm -rf y)]'; do echo $((x)); done",
                 "for ls in 'a[$(rm -rf y)]'; do echo $((ls)); done",
-                "x=$(cat in); echo $((x))",
-                "x=$(cat in); echo $((x+1))",
-                "x=$(cat in); echo \"$(($x))\"",
-                "x=$(cat in); y=$((x))",
-                "x=$(cat in); echo $[x]",
-                "x=$(cat in); echo ${a[x]}",
-                "x=$(cat in); echo ${#a[$x]}",
-                "x=$(cat in); echo ${y:x}",
-                "x=$(cat in); echo ${y:0:$x}",
-                "x=$(cat in); echo ${!x}",
-                "x=$(cat in); y=${x@P}",
-                "x=$(cat in); echo ${y:-${a[x]}}",
-                "x=$(cat in); cat <<EOF\n${a[x]}\nEOF",
-                "x=$(cat in); cat <<EOF\n$((x))\nEOF",
-                "x=$(cat in); [[ $x -eq 0 ]]",
-                "x=$(cat in); if [[ 0 -lt x ]]; then echo y; fi",
-                "x=$(cat in); [[ -v $x ]]",
-                "x=$(cat in); test -v \"$x\"",
-                "x=$(cat in); [ -v \"$x\" ]",
-                "x=$(cat in); printf -v \"$x\" y",
-                "x=$(cat in); read \"$x\" < in",
+                "read -r x < in; echo $((x))",
+                "read -r x < in; echo $((x+1))",
+                "read -r x < in; echo \"$(($x))\"",
+                "read -r x < in; y=$((x))",
+                "read -r x < in; echo $[x]",
+                "read -r x < in; echo ${a[x]}",
+                "read -r x < in; echo ${#a[$x]}",
+                "read -r x < in; echo ${y:x}",
+                "read -r x < in; echo ${y:0:$x}",
+                "read -r x < in; echo ${!x}",
+                "read -r x < in; echo ${@:x} ${*:x}",
+                "read -r x < in; echo ${?:x}",
+                "read -r x < in; y=${x@P}",
+                "read -r x < in; echo ${y:-${a[x]}}",
+                "read -r x < in; cat <<EOF\n${a[x]}\nEOF",
+                "read -r x < in; cat <<EOF\n$((x))\nEOF",
+                "read -r x < in; [[ $x -eq 0 ]]",
+                "read -r x < in; if [[ 0 -lt x ]]; then echo y; fi",
+                "read -r x < in; [[ -v $x ]]",
+                "read -r x < in; test -v \"$x\"",
+                "read -r x < in; [ -v \"$x\" ]",
+                "read -r x < in; printf -v \"$x\" y",
+                "read -r x < in; read \"$x\" < in",
                 "read -r x < in; echo $((x))",
                 "echo $(($(cat in)))",
                 "echo $(echo $((x)))",
@@ -1173,9 +1173,9 @@ mod tests {
         assert_all(
             RiskTier::ReadOnly,
             &[
-                "x=$(cat in); [ \"$x\" -eq 0 ]",
-                "x=$(cat in); [[ $x == abc* ]]",
-                "x=$(cat in); echo ${x:-none} ${x:0:7} ${x: -3} ${#x} ${x%.rs}",
+                "read -r x < in; [ \"$x\" -eq 0 ]",
+                "read -r x < in; [[ $x == abc* ]]",
+                "read -r x < in; echo ${x:-none} ${x:0:7} ${x: -3} ${#x} ${x%.rs}",
                 "[[ $? -eq 0 ]]",
                 "[[ $# -gt 1 ]] || [[ ${#a[@]} -gt 0 ]] || [[ -v name ]]",
                 "echo ${a[@]} ${a[0]}",
@@ -1186,19 +1186,16 @@ mod tests {
     }
 
     #[test]
-    fn assignments_run_nothing_but_keep_their_risk() {
+    fn literal_assignments_run_nothing_but_keep_their_risk() {
         assert_all(
             RiskTier::ReadOnly,
             &[
                 "x=5",
                 "x=5; echo $x",
                 "a=1 b='two words'",
-                "n=$(wc -l < in); echo $n",
-                "n=\"$(git status)\"",
-                "for i in 1 2; do n=$i; done",
+                "for i in 1 2; do n=5; done",
             ],
         );
-        assert_eq!(tier("n=$(cargo test)"), RiskTier::Low);
         assert_all(
             RiskTier::High,
             &[
@@ -1207,14 +1204,19 @@ mod tests {
                 "f=.env; cat $f",
                 "f=~/.ssh/config; cat $f",
                 "HOME=x; git status",
-                "f=$(echo ~/.ssh/id_rsa); cat $f",
-                "f=$(ls .env); cat $f",
             ],
         );
         assert_all(
             RiskTier::Destructive,
             &[
                 "n=$(rm -rf x)",
+                "n=$(cat in); echo $n",
+                "n=`cat in`",
+                "n=$x",
+                "RANDOM=$(cat in)",
+                "RANDOM=$(cat in) true",
+                "export RANDOM=$(cat in)",
+                "f=$(echo ~/.ssh/id_rsa); cat $f",
                 "PATH=./x; ls",
                 "PATH=$(pwd) ls",
                 "GIT_PAGER=$(cat x) git log",
