@@ -355,6 +355,9 @@ Two floors bound even an explicit allow:
   rules in priority order with ids, web-domain rules, and the recent
   **authorization ledger** (every decision with tier, effects, source, autonomy,
   and sandbox posture) — as a scriptable fallback.
+- The ledger keeps every high-risk and destructive decision until its session is
+  deleted. Lower-risk decisions are kept only while they are among the session's
+  newest 500 decisions.
 - `/permissions remove <id>` deletes a persisted rule by id.
 - Rules persist in SQLite per project (plus a global scope); when no database
   is available, "always for project" degrades to a session rule.

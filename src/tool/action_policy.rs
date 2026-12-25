@@ -1079,6 +1079,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn yolo_keeps_destructive_evidence_through_a_long_session() {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let session_id = fixture.start_session().await;
+        let yolo = YoloMode::with_level(ApprovalLevel::Yolo);
+        let ledger = AuthorizationLedger::new(
+            fixture.storage.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(session_id))),
+            CommandSandbox::disabled(),
+            yolo.clone(),
+        );
+        let policy = ActionPolicy::with_ledger(
+            PermissionManager::memory_only(),
+            Arc::new(InteractionService::noninteractive()),
+            yolo,
+            ledger,
+        );
+        let destructive_subjects = async || {
+            fixture
+                .storage
+                .recent_authorization_decisions(session_id, usize::MAX)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|record| record.risk_tier == RiskTier::Destructive.label())
+                .map(|record| record.subject)
+                .collect::<Vec<_>>()
+        };
+
+        let delete = ActionPlan::new("mutation.delete", "delete notes.md", [ActionEffect::Delete]);
+        policy.authorize(&delete).await.unwrap();
+        assert_eq!(destructive_subjects().await, ["delete notes.md"]);
+
+        // As many routine decisions as storage keeps for one session.
+        let read = ActionPlan::new("read", "read src/main.rs", [ActionEffect::Read]);
+        for _ in 0..500 {
+            policy.authorize(&read).await.unwrap();
+        }
+        assert_eq!(
+            destructive_subjects().await,
+            ["delete notes.md"],
+            "routine decisions pushed out audit evidence"
+        );
+    }
+
+    #[tokio::test]
     async fn auto_approved_plan_persists_a_redacted_decision() {
         let fixture = crate::storage::test_utils::TestStorage::new().await;
         let session_id = fixture.start_session().await;
