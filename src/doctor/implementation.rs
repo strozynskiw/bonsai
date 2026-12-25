@@ -197,8 +197,11 @@ impl DoctorReport {
 
     fn render_text(&self) -> String {
         let mut lines = vec![format!(
-            "Bonsai doctor: {} passed, {} warnings, {} failed",
-            self.summary.passed, self.summary.warnings, self.summary.failed
+            "Bonsai doctor: {} passed, {} warning{}, {} failed",
+            self.summary.passed,
+            self.summary.warnings,
+            if self.summary.warnings == 1 { "" } else { "s" },
+            self.summary.failed
         )];
         for check in &self.checks {
             lines.push(format!(

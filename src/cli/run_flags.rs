@@ -81,6 +81,41 @@ pub(super) fn parse(args: &[String]) -> anyhow::Result<CliMode> {
     flags.finish()
 }
 
+const COMMANDS: [&str; 15] = [
+    "acp",
+    "bug",
+    "completions",
+    "doctor",
+    "eval",
+    "export",
+    "model-catalog",
+    "recovery",
+    "review",
+    "serve",
+    "sessions",
+    "ui",
+    "update",
+    "web",
+    "help",
+];
+
+/// A bare word is either a misspelled command or a prompt without `-p`.
+fn unknown_command(word: &str) -> anyhow::Error {
+    let nearest = COMMANDS
+        .iter()
+        .map(|command| (strsim::levenshtein(word, command), command))
+        .min()
+        .filter(|(distance, command)| *distance <= 2 && *distance + 1 < command.len());
+    match nearest {
+        Some((_, command)) => {
+            anyhow::anyhow!("Unknown command: {word}. Did you mean `bonsai {command}`?")
+        }
+        None => anyhow::anyhow!(
+            "Unknown command: {word}. To send a prompt, use `bonsai -p \"<prompt>\"`. See --help for commands."
+        ),
+    }
+}
+
 fn set_once(slot: &mut bool, flag: &str) -> anyhow::Result<()> {
     anyhow::ensure!(!*slot, "{flag} can only be provided once.");
     *slot = true;
@@ -162,7 +197,13 @@ impl<'a> RunFlags<'a> {
             "--prompt-budget" if option.inline.is_none() => {
                 set_once(&mut self.prompt_budget, flag)?
             }
-            _ => anyhow::bail!("Unknown argument: {arg}. Use --help for supported arguments."),
+            _ if arg.starts_with('-') => {
+                anyhow::bail!("Unknown argument: {arg}. Use --help for supported arguments.")
+            }
+            _ if self.print_prompt.is_some() => {
+                anyhow::bail!("Unexpected argument: {arg}. Put the whole prompt in quotes.")
+            }
+            _ => return Err(unknown_command(arg)),
         }
         self.headless_only_seen.get_or_insert(flag);
         Ok(())
@@ -355,4 +396,25 @@ fn parse_output_format(value: &str) -> anyhow::Result<OutputFormat> {
             value
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_word_gets_a_useful_hint() {
+        let error = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            parse(&args).unwrap_err().to_string()
+        };
+        assert!(error(&["sesions"]).ends_with("Did you mean `bonsai sessions`?"));
+        assert!(error(&["server"]).ends_with("Did you mean `bonsai serve`?"));
+        for prompt in ["fix", "run", "add", "explain"] {
+            let hint = error(&[prompt, "the", "tests"]);
+            assert!(hint.contains("To send a prompt, use `bonsai -p"), "{hint}");
+        }
+        assert!(error(&["-p", "fix", "the", "tests"]).ends_with("Put the whole prompt in quotes."));
+        assert!(error(&["--nope"]).starts_with("Unknown argument: --nope."));
+    }
 }

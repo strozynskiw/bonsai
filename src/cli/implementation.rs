@@ -112,8 +112,8 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     }
     if args.len() == 2 {
         match args[1].as_str() {
-            "--help" | "-h" => return Ok(CliMode::Help),
-            "--version" | "-V" => return Ok(CliMode::Version),
+            "--help" | "-h" | "help" => return Ok(CliMode::Help),
+            "--version" | "-V" | "version" => return Ok(CliMode::Version),
             _ => {}
         }
     }
