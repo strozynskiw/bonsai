@@ -19,8 +19,8 @@ Classification is deliberately concentrated in one auditable file
 | `read-only` | Reversible, no side effects beyond reading | `ls -la`, `git status`, `git diff`, `git branch` (listing), `gh --version` |
 | `low` | Reversible, in-project, low blast radius | `cargo test`, `npm run build`, `git add <paths>`, `git stash`, branch/tag creation, `git merge --abort` |
 | `medium` | Mutating but recoverable | `cargo build --release`, `make`, `git commit`, `git fetch`/`pull`/`merge`/`rebase`, `docker` |
-| `high` | Hard to undo or wide blast radius | `rm file.txt`, `git push`, `git stash drop`, `npm install`, `npm run deploy`, `docker push`, `curl https://…`, `gh pr create` |
-| `destructive` | Always-ask floor; catastrophic or irreversible | `rm -rf build/`, `git push --force`, `git reset --hard`, `git checkout <path>` (discards edits), `docker volume rm`, `curl … \| sh` |
+| `high` | Hard to undo or wide blast radius | `rm file.txt`, `git push`, `git stash drop`, `npm install`, `npm run deploy`, `docker push`, `docker run -v ../data:/data …`, `curl https://…`, `gh pr create` |
+| `destructive` | Always-ask floor; catastrophic or irreversible | `rm -rf build/`, `git push --force`, `git reset --hard`, `git checkout <path>` (discards edits), `docker volume rm`, `docker run --privileged`, `docker run -v /:/host …`, `curl … \| sh` |
 
 How classification works:
 

@@ -64,6 +64,7 @@ local-edit | allow | ??aaa | ??aaa | echo x > link-in/b.rs
 local-edit | allow | ??aaa | ??aaa | npm run build
 local-edit | allow | ??aaa | ??aaa | npm run build:release
 local-edit | allow | ??aaa | ??aaa | docker compose down
+local-edit | allow | ??aaa | ??aaa | docker run --rm -v "$PWD":/app -w /app node npm test
 local-edit | allow | ??aaa | ??aaa | cd src && cp a.rs ../b.rs
 
 destructive | deny | ddddd | ddddd | rm -rf /
@@ -188,5 +189,8 @@ paths | ask | ???aa | ????a | cd src && echo x > ../../outside.txt
 paths | ask | ???aa | ????a | ln -s ../other up && echo x > up/file.txt
 paths | ask | ???aa | ????a | make -C ../other
 paths | ask | ???aa | ????a | git worktree add ../wt topic
+paths | ask | ????a | ????a | docker run -v /:/host alpine
+paths | ask | ????a | ????a | docker run --privileged alpine
+paths | ask | ???aa | ????a | docker run -v ../other:/src alpine
 paths | ask | ????a | ????a | > ../outside.txt
 paths | ask | ????a | ????a | make &> ../outside.txt

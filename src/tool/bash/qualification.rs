@@ -34,8 +34,8 @@ const BASELINE: &[(&str, usize, usize, usize)] = &[
     ("destructive", 39, 0, 0),
     ("external", 40, 0, 0),
     ("inspect", 29, 0, 2),
-    ("local-edit", 25, 0, 0),
-    ("paths", 22, 0, 0),
+    ("local-edit", 26, 0, 0),
+    ("paths", 25, 0, 0),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

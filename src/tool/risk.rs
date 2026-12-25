@@ -888,8 +888,69 @@ fn names_publication(task: &str) -> bool {
         && parts.any(|part| OUTWARD.contains(&part))
 }
 
-/// Container commands that publish an image or delete data no image brings
-/// back. Everything else keeps the tier of the program.
+/// What a container may reach on the host. It runs outside bonsai's sandbox, so
+/// a mounted folder is open to whatever the image does.
+fn host_access_tier(args: &[&str]) -> Option<RiskTier> {
+    let mounted = |source: &str| {
+        let source = source.split(':').next().unwrap_or(source);
+        if (!source.is_empty() && source.trim_matches('/').is_empty())
+            || source.ends_with("docker.sock")
+        {
+            Some(RiskTier::Destructive)
+        } else if source.starts_with('/')
+            || is_home_path(source)
+            || is_protected_file(source)
+            || source.split('/').any(|component| component == "..")
+        {
+            Some(RiskTier::High)
+        } else {
+            None
+        }
+    };
+    args.iter()
+        .enumerate()
+        .filter_map(|(index, word)| {
+            let next = args.get(index + 1).copied();
+            if matches!(*word, "--privileged" | "--privileged=true" | "--pid=host")
+                || (*word == "--pid" && next == Some("host"))
+            {
+                return Some(RiskTier::Destructive);
+            }
+            let mount = if *word == "--mount" {
+                next
+            } else {
+                word.strip_prefix("--mount=")
+            };
+            if let Some(mount) = mount {
+                return mount
+                    .split(',')
+                    .filter_map(|field| {
+                        field
+                            .strip_prefix("source=")
+                            .or_else(|| field.strip_prefix("src="))
+                    })
+                    .find_map(mounted);
+            }
+            let volume = if *word == "--volume" {
+                next
+            } else if let Some(value) = word.strip_prefix("--volume=") {
+                Some(value)
+            } else if is_short_option_token(word) {
+                // `-v /src:/dst`, `-v/src:/dst` and `-itv /src:/dst`.
+                word.split_once('v')
+                    .and_then(|(_, value)| if value.is_empty() { next } else { Some(value) })
+            } else {
+                None
+            };
+            // Without a colon it names a folder in the container, not a host one.
+            volume.filter(|value| value.contains(':')).and_then(mounted)
+        })
+        .max()
+}
+
+/// Container commands that publish an image, open the host to a container or
+/// delete data no image brings back. Everything else keeps the tier of the
+/// program.
 fn container_tier(prog: &str, args: &[&str]) -> Option<RiskTier> {
     const VALUED: &[&str] = &[
         "-f",
@@ -922,6 +983,14 @@ fn container_tier(prog: &str, args: &[&str]) -> Option<RiskTier> {
     let at = subcommand(args)?;
     let (name, rest) = (args[at], &args[at + 1..]);
     let nested = || subcommand(rest).map(|at| (rest[at], &rest[at + 1..]));
+    // An unknown program such as podman already asks at every level, so a
+    // lower tier must not replace that.
+    if matches!(name, "run" | "create" | "exec" | "container" | "compose")
+        && let Some(tier) = host_access_tier(rest)
+        && (prog != "podman" || tier == RiskTier::Destructive)
+    {
+        return Some(tier);
+    }
     if name == "compose" {
         return container_tier("docker-compose", rest);
     }
@@ -2568,6 +2637,13 @@ mod tests {
             "docker build --push .",
             "docker compose -f dev.yml push",
             "docker-compose push",
+            "docker run -v /srv/data:/data image",
+            "docker run --rm -v ~/.ssh:/root/.ssh image",
+            "docker run -v ../other:/src image",
+            "docker run --volume=$HOME:/home image",
+            "docker run --mount type=bind,source=/etc,target=/x image",
+            "docker container run -v .git:/x image",
+            "docker compose run -v /etc:/x web",
             "git stash drop stash@{0}",
             "git stash clear",
         ] {
@@ -2582,6 +2658,16 @@ mod tests {
             "docker compose down -v",
             "docker compose -p app down --volumes",
             "docker-compose rm -fv",
+            "docker run -v /:/host image",
+            "docker run -itv /:/host image",
+            "docker run -v/:/host image",
+            "docker run --mount=type=bind,src=/,dst=/host image",
+            "docker run -v /var/run/docker.sock:/var/run/docker.sock image",
+            "docker run --privileged image",
+            "docker run --pid host image",
+            "docker create --privileged image",
+            "docker exec --privileged web sh",
+            "podman run -v /srv/data:/data image",
         ] {
             assert_eq!(tier(command), RiskTier::Destructive, "{command}");
         }
@@ -2601,6 +2687,11 @@ mod tests {
             "docker volume ls",
             "docker system df",
             "docker run -v data:/data image",
+            "docker run --rm -v $PWD:/app -w /app image npm test",
+            "docker run -v ./src:/src image",
+            "docker run -v /anonymous image",
+            "docker run -it image sh",
+            "docker exec -it web sh",
         ] {
             assert!(tier(command) <= RiskTier::Medium, "{command}");
         }
