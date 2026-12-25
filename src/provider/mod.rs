@@ -198,7 +198,8 @@ impl fmt::Display for ProviderFailureSource {
 
 impl StdError for ProviderFailureSource {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        Some(self.0.as_ref())
+        // This wrapper already prints the error it holds.
+        self.0.source()
     }
 }
 

@@ -178,7 +178,7 @@ pub(crate) fn parse_frame(data: &str) -> ProviderResult<Option<Value>> {
         Ok(value) => Ok(Some(value)),
         Err(error) if data.trim_start().starts_with('{') => {
             Err(ProviderFailure::stream_decode_with_source(
-                format!("malformed stream frame: {error}"),
+                "malformed stream frame",
                 error,
             ))
         }
@@ -268,9 +268,9 @@ async fn send_cancellable_with_timeout(
 }
 
 fn request_start_failure(error: reqwest::Error) -> ProviderFailure {
-    let message = format!("failed to send streaming request: {error}");
+    let message = "failed to send streaming request";
     if error.is_builder() {
-        ProviderFailure::configuration(message)
+        ProviderFailure::configuration(format!("{message}: {error}"))
     } else if error.is_decode() {
         ProviderFailure::stream_decode_with_source(message, error)
     } else {
@@ -329,7 +329,7 @@ where
         // map it to a retryable transport error so `chat_stream_with_retry` backs
         // off instead of failing the turn on the first drop.
         let chunk = chunk.map_err(|error| {
-            ProviderFailure::transport_with_source(format!("Stream read error: {error}"), error)
+            ProviderFailure::transport_with_source("Stream read error", error)
         })?;
         buffer.extend_from_slice(&chunk);
         drain_frames(&mut buffer, &mut on_active_event)?;
@@ -605,6 +605,22 @@ mod tests {
         assert!(error.to_string().contains("timed out"), "{error}");
     }
 
+    #[tokio::test]
+    async fn an_unreachable_provider_names_the_cause_once() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let error = send_cancellable(
+            reqwest::Client::builder().no_proxy().build().unwrap().get(&url),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        let shown = format!("{:#}", anyhow::Error::new(error));
+        assert_eq!(shown.matches(&url).count(), 1, "{shown}");
+        assert!(shown.contains("tcp connect error"), "{shown}");
+    }
+
     /// A truncated or stalled error body must keep the HTTP classification and
     /// `retry-after` and carry the read error as the source. Classifying the
     /// already-read body keeps this deterministic: the two raw-socket versions of
@@ -613,8 +629,6 @@ mod tests {
     /// dependency updates.
     #[test]
     fn failed_error_body_read_keeps_http_classification_and_source() {
-        use std::error::Error as _;
-
         for (status, retry_after) in [(429_u16, Some(7_u64)), (503, None)] {
             let error = classify_error_response(
                 status,
@@ -636,8 +650,9 @@ mod tests {
             assert_eq!(*retry_after_secs, retry_after);
             assert!(source.is_some(), "{status}");
             assert!(error.is_retryable(), "{status}");
-            assert!(error.source().and_then(std::error::Error::source).is_some());
             assert!(!error.to_string().contains("stalled or truncated"));
+            let shown = format!("{:#}", anyhow::Error::new(error));
+            assert_eq!(shown.matches("stalled or truncated").count(), 1, "{shown}");
         }
     }
 
