@@ -459,6 +459,7 @@ impl AppState {
         self.modal_ui.picker_parent = None;
         self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
+        self.modal_ui.typed_at_question = false;
         self.modal_ui.tool_tab = Default::default();
         self.modal_ui.tool_find = None;
         self.modal_ui.paused_output = None;
@@ -498,6 +499,7 @@ impl AppState {
         self.modal_ui.picker_parent = None;
         self.modal_ui.help_filter = Default::default();
         self.modal_ui.help_cursor = None;
+        self.modal_ui.typed_at_question = false;
         self.modal = None;
         self.modal_ui.tool_find = None;
         self.modal_ui.paused_output = None;

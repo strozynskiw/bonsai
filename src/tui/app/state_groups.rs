@@ -131,6 +131,9 @@ pub(crate) struct ModalUiState {
     pub(crate) help_cursor: Option<usize>,
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) hidden_question: Option<u64>,
+    /// Text typed while a question is open went to the draft. Its Enter was
+    /// meant for the message, so the question waits for a deliberate choice.
+    pub(crate) typed_at_question: bool,
     pub(crate) modal_return_focus: Option<Focus>,
     /// Only the rendered split view navigates aligned rows. Narrow windows
     /// and screen readers show the unified patch even when split is preferred.

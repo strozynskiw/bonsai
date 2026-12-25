@@ -244,7 +244,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
                 };
                 KeyIntent::Action(AppAction::Modal(action))
             }
-            DetailModal::QuestionPrompt { .. } => map_question_prompt_key(key),
+            DetailModal::QuestionPrompt { .. } => map_question_prompt_key(key, app),
             DetailModal::ApiKeyPrompt { .. } => map_api_key_prompt_key(key, app),
             DetailModal::Refresh { .. } => map_refresh_key(key),
             DetailModal::UsageDashboard { .. } => map_usage_dashboard_key(key),
@@ -4145,6 +4145,52 @@ mod tests {
             ),
             "{right:?}"
         );
+    }
+
+    #[test]
+    fn typing_at_a_question_fills_the_draft_and_does_not_answer() {
+        let mut app = app();
+        let option = |label: &str| QuestionOption::new(label, "");
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
+                request_id: 1,
+                prompt: "Trust?".to_string(),
+                header: None,
+                origin: None,
+                options: vec![option("Trust"), option("Restrict")],
+                selected: vec![false; 2],
+                cursor: 0,
+                multiple: false,
+            }),
+            crate::tui::app::ModalReturn::Input,
+        );
+        let press = |app: &mut AppState, code: KeyCode| {
+            let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
+            match intent {
+                KeyIntent::Insert(ch) => app.reduce(AppAction::Input(InputAction::InputChar(ch))),
+                KeyIntent::Action(ref action @ AppAction::Input(_)) => app.reduce(action.clone()),
+                _ => {}
+            }
+            intent
+        };
+        for ch in "fix a quick bugs".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        press(&mut app, KeyCode::Backspace);
+        assert!(matches!(press(&mut app, KeyCode::Enter), KeyIntent::Noop));
+        assert!(app.modal.is_some());
+        assert_eq!(app.input(), "fix a quick bug");
+
+        // Choosing with the arrows is deliberate, so Enter answers again.
+        app.reduce(AppAction::Modal(ModalAction::QuestionMove(-1)));
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            KeyIntent::Action(AppAction::Modal(ModalAction::QuestionSubmit))
+        ));
+        app.dismiss_modal();
+        assert_eq!(app.input(), "fix a quick bug");
+        assert!(!app.modal_ui.typed_at_question);
     }
 
     #[test]

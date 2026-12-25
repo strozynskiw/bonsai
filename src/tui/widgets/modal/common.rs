@@ -1458,7 +1458,7 @@ pub(crate) fn question_prompt_metrics(
     cursor: usize,
 ) -> QuestionPromptMetrics {
     let header_lines = question_prompt_header_lines(prompt, origin, multiple);
-    let footer_lines = question_prompt_footer_lines(multiple);
+    let footer_lines = question_prompt_footer_lines(multiple, false);
     let body_area = split_scrollable_modal_lines(area, &header_lines, &footer_lines).body;
     let wrap_width = body_area.width.max(1) as usize;
     let body_height = body_area.height.max(1);

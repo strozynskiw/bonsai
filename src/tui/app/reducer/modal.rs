@@ -664,6 +664,7 @@ fn close_modal(app: &mut AppState) {
 }
 
 fn question_move(app: &mut AppState, delta: i16) {
+    app.modal_ui.typed_at_question = false;
     if let Some(ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
         cursor,
         reveal_cursor,

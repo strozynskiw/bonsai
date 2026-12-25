@@ -286,6 +286,7 @@ fn render_detail_prompt(item: &DetailModal, f: &mut Frame, modal: Rect, app: &Ap
                 multiple: *multiple,
                 cursor: *cursor,
                 selected,
+                typed: app.modal_ui.typed_at_question,
             },
             app.modal_ui.modal_scroll,
         ),

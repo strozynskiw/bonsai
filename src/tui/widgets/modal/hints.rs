@@ -216,9 +216,20 @@ const QUESTION_MULTI: &[(&str, &str)] = &[
     ("Esc", "cancel"),
 ];
 
+/// After typing at a question: the text is safe, and Enter does not answer.
+const QUESTION_TYPED: &[(&str, &str)] = &[
+    ("Up/Down", "choose first, your text is kept in the input"),
+    ("Esc", "cancel"),
+];
+
 /// The question prompt's keys; only a multi-select question can toggle.
-pub(super) fn question_hints(multiple: bool) -> &'static [(&'static str, &'static str)] {
-    if multiple {
+pub(super) fn question_hints(
+    multiple: bool,
+    typed: bool,
+) -> &'static [(&'static str, &'static str)] {
+    if typed {
+        QUESTION_TYPED
+    } else if multiple {
         QUESTION_MULTI
     } else {
         QUESTION_SINGLE
@@ -594,7 +605,9 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         | DetailModal::ExtensionToolPrompt { .. }
         | DetailModal::HookTrustPrompt { .. } => approval_hints(true),
         DetailModal::SandboxEscalationPrompt { kind, .. } => sandbox_hints(*kind),
-        DetailModal::QuestionPrompt { multiple, .. } => question_hints(*multiple),
+        DetailModal::QuestionPrompt { multiple, .. } => {
+            question_hints(*multiple, app.modal_ui.typed_at_question)
+        }
         DetailModal::ApiKeyPrompt { provider_id, .. } => api_key_hints(app, provider_id),
         DetailModal::Help => HELP_KEYS_HINTS,
         DetailModal::CommandHelp => COMMAND_HELP_HINTS,

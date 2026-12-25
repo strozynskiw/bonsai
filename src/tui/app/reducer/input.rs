@@ -245,12 +245,24 @@ fn restore_unsent(app: &mut AppState) {
 }
 
 fn input_char(app: &mut AppState, ch: char) {
-    if app.focus == Focus::Input {
+    if question_open(app) {
+        app.composer.insert_char(ch);
+        app.modal_ui.typed_at_question = true;
+    } else if app.focus == Focus::Input {
         app.composer.reset_navigation();
         app.composer.insert_char(ch);
         app.scroll.composer_follow = true;
         app.recompute_completion();
     }
+}
+
+fn question_open(app: &AppState) -> bool {
+    matches!(
+        app.modal,
+        Some(crate::tui::event::ModalKind::Detail(
+            crate::tui::event::DetailModal::QuestionPrompt { .. }
+        ))
+    )
 }
 
 fn insert_newline(app: &mut AppState) {
@@ -312,7 +324,7 @@ fn paste_image(app: &mut AppState, base64: String, byte_len: usize, width: u32, 
 }
 
 fn backspace(app: &mut AppState) {
-    if app.focus == Focus::Input {
+    if app.focus == Focus::Input || app.modal_ui.typed_at_question {
         app.composer.reset_navigation();
         app.composer.backspace();
         app.scroll.composer_follow = true;

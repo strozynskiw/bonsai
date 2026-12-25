@@ -101,9 +101,9 @@ impl WorkspaceTrustGate {
                     ),
                     options: vec![
                         QuestionOption {
-                            label: "Trust & restart".to_string(),
+                            label: "Trust this project".to_string(),
                             description:
-                                "Enable .bonsai config, MCP, hooks, skills, subagents, and steering."
+                                "Use its .bonsai config, MCP, hooks, skills and subagents from the next start."
                                     .to_string(),
                             preselected: false,
                         },

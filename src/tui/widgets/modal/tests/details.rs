@@ -1281,6 +1281,7 @@ fn question_prompt_last_option_visible_at_max_scroll() {
                     multiple: false,
                     cursor: last,
                     selected: &selected,
+                    typed: false,
                 },
                 metrics.max_scroll,
             );
@@ -1362,7 +1363,7 @@ fn question_prompt_metrics_uses_the_drawn_header_geometry() {
     for origin in [None, Some("subagent explore (sub-1)")] {
         let metrics = question_prompt_metrics(area, "Pick one", origin, &options, false, 0);
         let header = question_prompt_header_lines("Pick one", origin, false);
-        let footer = question_prompt_footer_lines(false);
+        let footer = question_prompt_footer_lines(false, false);
         let body = split_scrollable_modal_lines(area, &header, &footer).body;
         assert_eq!(metrics.body_height, body.height, "origin {origin:?}");
     }
@@ -1485,7 +1486,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
     let area = Rect::new(0, 0, 80, 10);
     let options = vec![
         crate::interaction::QuestionOption {
-            label: "Trust & restart".to_string(),
+            label: "Trust this project".to_string(),
             description: "Enable workspace resources next launch.".to_string(),
             preselected: false,
         },
@@ -1512,6 +1513,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
                     multiple: false,
                     cursor: 0,
                     selected: &selected,
+                    typed: false,
                 },
                 0,
             );
@@ -1521,7 +1523,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
     let buffer = terminal.backend().buffer().clone();
     let first_row = (0..area.height)
         .map(|row| row_text(&buffer, row))
-        .find(|row| row.contains("Trust & restart"))
+        .find(|row| row.contains("Trust this project"))
         .expect("first option should render");
     let second_row = (0..area.height)
         .map(|row| row_text(&buffer, row))

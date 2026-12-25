@@ -472,6 +472,8 @@ pub(super) struct QuestionPromptView<'a> {
     pub(super) multiple: bool,
     pub(super) cursor: usize,
     pub(super) selected: &'a [bool],
+    /// Text was typed at the question, so Enter does not answer it.
+    pub(super) typed: bool,
 }
 
 pub(super) fn render_question_prompt(
@@ -488,6 +490,7 @@ pub(super) fn render_question_prompt(
         multiple,
         cursor,
         selected,
+        typed,
     } = question;
     let header_lines = question_prompt_header_lines(prompt, origin, multiple);
 
@@ -500,7 +503,7 @@ pub(super) fn render_question_prompt(
     )
     .lines;
 
-    let footer_lines = question_prompt_footer_lines(multiple);
+    let footer_lines = question_prompt_footer_lines(multiple, typed);
 
     render_scrollable_modal(
         f,
@@ -522,8 +525,8 @@ pub(super) fn render_question_prompt(
     );
 }
 
-pub(super) fn question_prompt_footer_lines(multiple: bool) -> Vec<Line<'static>> {
-    vec![footer_hint_line(question_hints(multiple))]
+pub(super) fn question_prompt_footer_lines(multiple: bool, typed: bool) -> Vec<Line<'static>> {
+    vec![footer_hint_line(question_hints(multiple, typed))]
 }
 
 /// Builds the fixed header above a question's scrollable options: the one dim
@@ -538,7 +541,7 @@ pub(super) fn question_prompt_header_lines(
     let mut header_lines = if origin.is_some() {
         origin_subtitle(origin)
     } else {
-        vec![modal_subtitle("The turn waits for this answer.")]
+        vec![modal_subtitle("Waiting for your answer.")]
     };
     header_lines.extend(prompt.lines().map(modal_heading));
     if multiple {
@@ -579,7 +582,7 @@ pub(super) fn question_prompt_rows(
         wrap,
     ) as u16;
     let body = question_prompt_body_height(options, multiple, inner_width);
-    let footer = wrapped_lines_height(&question_prompt_footer_lines(multiple), wrap) as u16;
+    let footer = wrapped_lines_height(&question_prompt_footer_lines(multiple, false), wrap) as u16;
     shell_modal_rows(header, body, footer)
 }
 

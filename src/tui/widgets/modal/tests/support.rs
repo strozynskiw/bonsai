@@ -517,6 +517,7 @@ pub(super) fn render_question_to_buffer(area: Rect, scroll: u16) -> ratatui::buf
                     multiple: false,
                     cursor: 8,
                     selected: &vec![false; options.len()],
+                    typed: false,
                 },
                 scroll,
             );

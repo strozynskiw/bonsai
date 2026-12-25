@@ -154,7 +154,21 @@ pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> Ke
     }
 }
 
-pub(super) fn map_question_prompt_key(key: KeyEvent) -> KeyIntent {
+pub(super) fn map_question_prompt_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    // Someone who starts bonsai and types at once must not answer a question
+    // they have not read, least of all whether to trust the project.
+    if app.modal_ui.typed_at_question {
+        match key.code {
+            KeyCode::Enter => return KeyIntent::Noop,
+            KeyCode::Char(ch) if types_text(key) => return KeyIntent::Insert(ch),
+            KeyCode::Backspace => {
+                return KeyIntent::Action(AppAction::Input(
+                    crate::tui::event::InputAction::Backspace,
+                ));
+            }
+            _ => {}
+        }
+    }
     match key.code {
         KeyCode::Tab => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -175,8 +189,14 @@ pub(super) fn map_question_prompt_key(key: KeyEvent) -> KeyIntent {
         KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
         KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
         KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
+        KeyCode::Char(ch) if types_text(key) => KeyIntent::Insert(ch),
         _ => KeyIntent::Noop,
     }
+}
+
+fn types_text(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(ch) if !ch.is_control())
+        && (key.modifiers - KeyModifiers::SHIFT).is_empty()
 }
 
 pub(super) fn map_api_key_prompt_key(key: KeyEvent, app: &AppState) -> KeyIntent {
