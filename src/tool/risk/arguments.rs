@@ -90,6 +90,18 @@ pub(super) fn starts_program(analysis: &CommandAnalysis, segment: &str) -> bool 
     calls(analysis, segment).any(|call| call.started_program() == Some(RiskTier::Destructive))
 }
 
+/// Whether every command behind a permission string has a form that only
+/// lists or shows something, although its program can also change things.
+pub(super) fn only_lists(analysis: &CommandAnalysis, segment: &str) -> bool {
+    let mut calls = analysis
+        .arguments_of(segment)
+        .map(|command| {
+            Call::read(command, analysis.variables()).is_some_and(|call| call.only_lists())
+        })
+        .peekable();
+    calls.peek().is_some() && calls.all(|only_lists| only_lists)
+}
+
 fn calls<'a>(analysis: &'a CommandAnalysis, segment: &'a str) -> impl Iterator<Item = Call<'a>> {
     analysis
         .arguments_of(segment)
@@ -102,6 +114,8 @@ struct Call<'a> {
     /// Assignments and wrapper options in front of the program.
     prefix: Vec<&'a str>,
     program: &'a str,
+    /// Found through `PATH`, not selected by a path such as `./tar`.
+    by_name: bool,
     arguments: Vec<&'a str>,
     /// How each argument was written, in the same order.
     written: Vec<&'a Word>,
@@ -117,11 +131,12 @@ impl<'a> Call<'a> {
     fn read(command: &'a SimpleCommand, variables: &'a Variables) -> Option<Self> {
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         let index = effective_program_index(&words);
-        let program = executable_basename(words.get(index)?);
+        let selected = words.get(index)?;
         let (written, inputs) = without_redirects(&command.words[index + 1..]);
         Some(Self {
             prefix: words[..index].to_vec(),
-            program,
+            program: executable_basename(selected),
+            by_name: !selected.contains('/'),
             arguments: written.iter().map(|word| word.text.as_str()).collect(),
             written,
             written_prefix: &command.words[..index],
@@ -144,6 +159,53 @@ impl<'a> Call<'a> {
         self.arguments
             .iter()
             .any(|argument| is_long_option(argument, name, shortest))
+    }
+
+    /// Exact forms only: an unknown option, or an argument the shell puts
+    /// together, leaves the usual tier in place.
+    fn only_lists(&self) -> bool {
+        // `xargs` adds arguments nobody has seen.
+        let plain = self
+            .prefix
+            .iter()
+            .all(|word| introduces_command(word) || is_env_assignment_word(word));
+        let visible = self
+            .written
+            .iter()
+            .all(|word| !(word.splits || word.expands || word.braces || word.globs));
+        if !plain || !visible || !self.by_name {
+            return false;
+        }
+        let is_operand = |argument: &&str| !argument.starts_with('-');
+        match (self.program, self.arguments.as_slice()) {
+            // `host:file` would start a remote shell.
+            ("tar", [flags, archive]) => {
+                let flags = flags.strip_prefix('-').unwrap_or(flags);
+                flags.contains('t')
+                    && flags.ends_with('f')
+                    && flags.chars().all(|flag| "tvzjJf".contains(flag))
+                    && is_operand(archive)
+                    && !archive.contains(':')
+            }
+            ("unzip", ["-l" | "-v" | "-t", files @ ..]) | ("gzip", ["-l", files @ ..]) => {
+                !files.is_empty() && files.iter().all(is_operand)
+            }
+            // `jobs -x`, `getconf -v` and macOS's `arch` start a program.
+            ("jobs" | "arch", []) => true,
+            ("getconf", [name]) => is_operand(name),
+            // `-K` closes connections and `-D` writes a file.
+            ("ss", flags) => flags.iter().all(|argument| {
+                argument.strip_prefix('-').is_some_and(|cluster| {
+                    cluster
+                        .chars()
+                        .all(|flag| "tulnpaexosimrwH46".contains(flag))
+                })
+            }),
+            ("pip" | "pip3", ["list" | "freeze"]) => true,
+            ("pip" | "pip3", ["show", names @ ..]) => names.iter().all(is_operand),
+            ("git", arguments) => GitCall::read(arguments).is_some_and(|git| git.only_lists()),
+            _ => false,
+        }
     }
 
     /// Another program this command starts.
@@ -497,7 +559,8 @@ impl<'a> Call<'a> {
                 names_credentials(word)
                     && (word.contains('/') || word.starts_with(".env") || !word.starts_with('.'))
             }),
-            "diff" | "cmp" | "comm" | "paste" | "join" | "column" => {
+            "diff" | "cmp" | "comm" | "paste" | "join" | "column" | "tac" | "rev" | "fold"
+            | "fmt" | "expand" | "unexpand" | "zcat" => {
                 self.arguments.iter().any(|word| names_credentials(word))
             }
             program if stream_arguments(program).is_some() => {
@@ -657,6 +720,8 @@ fn is_plain_number(word: &str) -> bool {
 struct GitCall<'a> {
     /// What the options in front of the subcommand call for.
     tier: Option<RiskTier>,
+    /// No option chooses another repository or changes a setting.
+    unmodified: bool,
     subcommand: &'a str,
     rest: Vec<&'a str>,
 }
@@ -700,12 +765,100 @@ impl<'a> GitCall<'a> {
                 subcommand => {
                     return Some(Self {
                         tier,
+                        unmodified: matches!(arguments[..index - 1], [] | ["--no-pager"]),
                         subcommand,
                         rest: arguments[index..].to_vec(),
                     });
                 }
             };
             tier = tier.max(found);
+        }
+    }
+
+    fn only_lists(&self) -> bool {
+        let known = |flags: &[&str], prefixes: &[&str]| {
+            self.rest.iter().all(|argument| {
+                !argument.starts_with('-')
+                    || flags.contains(argument)
+                    || prefixes.iter().any(|prefix| argument.starts_with(prefix))
+            })
+        };
+        let has = |flags: &[&str]| self.rest.iter().any(|argument| flags.contains(argument));
+        let operands = self
+            .rest
+            .iter()
+            .filter(|argument| !argument.starts_with('-'))
+            .count();
+        const REF_FILTERS: &[&str] = &[
+            "--contains",
+            "--no-contains",
+            "--merged",
+            "--no-merged",
+            "--points-at",
+        ];
+        if !self.unmodified {
+            return false;
+        }
+        match self.subcommand {
+            "show-ref" | "for-each-ref" | "check-ignore" | "check-attr" | "version" => true,
+            "diff-tree" | "diff-index" | "diff-files" => !self.rest.iter().any(|argument| {
+                is_long_option(argument, "--output", 4) || is_long_option(argument, "--ext-diff", 4)
+            }),
+            // A second name would move the ref.
+            "symbolic-ref" => operands == 1 && known(&["--short", "-q", "--quiet"], &[]),
+            // A second word would be the new value.
+            "config" => {
+                operands == 1
+                    && self.rest.first() != Some(&"edit")
+                    && known(
+                        &[
+                            "--global",
+                            "--local",
+                            "--system",
+                            "--show-origin",
+                            "--show-scope",
+                        ],
+                        &[],
+                    )
+            }
+            "branch" => {
+                (has(&["--list", "-l", "--show-current"]) || has(REF_FILTERS))
+                    && known(
+                        &[
+                            REF_FILTERS,
+                            &["--list", "-l", "--show-current", "-r", "-a", "-v", "-vv"],
+                        ]
+                        .concat(),
+                        &["--sort=", "--format="],
+                    )
+            }
+            "tag" => {
+                (has(&["--list", "-l"]) || has(REF_FILTERS))
+                    && known(
+                        &[REF_FILTERS, &["--list", "-l", "-n"]].concat(),
+                        &["--sort=", "--format="],
+                    )
+            }
+            "rev-list" => known(
+                &[
+                    "--count",
+                    "--all",
+                    "--oneline",
+                    "--left-right",
+                    "--cherry-pick",
+                    "--no-merges",
+                    "--merges",
+                    "--first-parent",
+                    "--reverse",
+                    "--",
+                ],
+                &["--max-count=", "--skip=", "--since=", "--until="],
+            ),
+            "remote" => matches!(self.rest.as_slice(), ["get-url", name] if !name.starts_with('-')),
+            "notes" => matches!(self.rest.as_slice(), ["list", ..]),
+            "bisect" => self.rest == ["log"],
+            "submodule" => self.rest == ["status"],
+            _ => false,
         }
     }
 
@@ -1727,6 +1880,95 @@ mod tests {
                 "CC=clang cargo check",
                 "NODE_OPTIONS=--max-old-space-size=4096 node --version",
             ],
+        );
+    }
+
+    #[test]
+    fn listing_forms_do_not_ask() {
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "tac in | rev",
+                "nproc",
+                "arch",
+                "jobs",
+                "getconf PAGE_SIZE",
+                "pgrep -fl bonsai",
+                "ss -ltnp",
+                "netstat -an",
+                "tar -tf a.tar",
+                "tar tzvf a.tgz 2>/dev/null | head",
+                "unzip -l a.zip",
+                "gzip -l a.gz",
+                "pip list",
+                "pip3 show requests",
+                "git show-ref --tags",
+                "git for-each-ref --format='%(refname)' refs/heads",
+                "git check-ignore -v target",
+                "git diff-tree --name-only -r HEAD",
+                "git symbolic-ref --short HEAD",
+                "git --no-pager show-ref",
+                "git config user.name",
+                "git config --global core.pager",
+                "git remote get-url origin",
+                "git branch --list 'fix/*'",
+                "git branch -r --contains HEAD",
+                "git tag -l 'v*' --sort=-v:refname",
+                "git rev-list --left-right --count a...b",
+                "git bisect log",
+                "git submodule status",
+                "if git show-ref -q x; then echo y; fi",
+            ],
+        );
+    }
+
+    #[test]
+    fn changing_forms_of_listing_programs_keep_their_tier() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "./tar -tf a.tar",
+                "tar -xf a.tar",
+                "tar -tf a.tar -I ./x",
+                "tar --to-command=./x -tf a.tar",
+                "tar -tf host:a.tar",
+                "echo a | xargs tar -tf",
+                "unzip a.zip",
+                "unzip -L a.zip",
+                "gzip a",
+                "jobs -x ./x",
+                "arch -x86_64 ./x",
+                "getconf -v ../x PAGE_SIZE",
+                "tar -tf $archive",
+                "tar -tf \"$(cat name)\"",
+                "tar -tf {--to-command=./x,a.tar}",
+                "ss $flags",
+                "ss -K dst 1.2.3.4",
+                "ss -D out",
+                "git symbolic-ref HEAD refs/heads/x",
+                "git symbolic-ref -d HEAD",
+                "git diff-tree --output=x HEAD",
+                "git bisect run ./x",
+                "git submodule foreach 'rm x'",
+                "git notes remove",
+                "git -c core.pager=./x show-ref",
+                "GIT_PAGER=./x git show-ref",
+                "git -C other show-ref",
+                "git branch -D --list x",
+            ],
+        );
+        assert_all(
+            RiskTier::Medium,
+            &[
+                "git config user.name someone",
+                "git config --unset user.name",
+            ],
+        );
+        assert_eq!(tier("git branch x --contains"), RiskTier::ReadOnly);
+        assert_all(RiskTier::Low, &["git branch x", "git tag -a x --list-x"]);
+        assert_all(
+            RiskTier::High,
+            &["tac .env", "zcat < .env", "tar -tf a.tar > ~/out"],
         );
     }
 

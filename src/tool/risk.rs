@@ -271,7 +271,9 @@ impl Confinement {
             .here_documents()
             .iter()
             .any(|text| names_removal(&text.to_lowercase()));
-        let tier = if removes {
+        let tier = if arguments::only_lists(analysis, segment) {
+            segment_structural_tier(analysis, segment).unwrap_or(RiskTier::ReadOnly)
+        } else if removes {
             segment_tier(segment)
         } else {
             self.segment_tier(segment)
@@ -2055,7 +2057,8 @@ const READ_ONLY_PROGS: &[&str] = &[
     "ls", "pwd", "echo", "tr", "date", "whoami", "id", "uname", "hostname", "df", "du", "free",
     "uptime", "ps", "top", "which", "whereis", "find", "fd", "tree", "file", "stat", "diff", "sed",
     "shasum", "md5", "true", "false", "cmp", "comm", "column", "paste", "join", "basename",
-    "dirname", "realpath", "readlink", "seq", "expr",
+    "dirname", "realpath", "readlink", "seq", "expr", "tac", "rev", "fold", "fmt", "expand",
+    "unexpand", "zcat", "nproc", "groups", "tty", "readelf", "pgrep", "netstat",
 ];
 // Git is deliberately absent: `git_tier` classifies every recognized git
 // form (a prefix like "git branch" would silently bless creation forms).
