@@ -45,7 +45,7 @@ path is `/providers add` (or `/wizard`), which probes the server, prefills
 model metadata, writes the provider and model TOML, and authorizes the result
 in one flow — see [Local models](models.md#local-models). `BONSAI_PROVIDER`
 selects the provider for a new headless run; the default provider is
-`opencode`.
+`opencode`, or the only connected one when `opencode` is not connected.
 
 A connection entry also carries wire-quirk flags where a vendor's adapter
 needs them — for example `reasoning_content_echo` (DeepSeek/GLM/Kimi adapters

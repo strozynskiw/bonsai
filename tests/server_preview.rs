@@ -467,8 +467,16 @@ async fn desktop_provider_setup_reuses_global_authorization_across_folders() -> 
     );
     alternate.stop().await?;
 
+    // One connected provider is enough to open without asking.
+    let mut only = Server::launch(&mut desktop(first.path()), &[]).await?;
+    assert_eq!(
+        only.get("/models").await?["default"]["provider_id"],
+        "openai-compatible"
+    );
+    only.stop().await?;
+
     let mut connected = Server::launch(
-        &mut desktop(first.path()),
+        desktop(first.path()).env("BONSAI_PROVIDER", "deepseek"),
         &[
             json!({"id":"deepseek","key":"  "}),
             json!({"id":"deepseek","key":"synthetic-desktop-secret"}),

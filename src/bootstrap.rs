@@ -31,8 +31,9 @@ pub(crate) async fn run_tui(
     let model_catalog = start_tui_catalog(&storage, &project_root, &workspace_trust)?;
     let registry = Arc::new(ProviderRegistry::from_catalog(&model_catalog));
     startup.record("catalog");
-    let session_store =
+    let mut session_store =
         SessionStore::load_with_storage_and_catalog(&storage, Some(&model_catalog)).await?;
+    crate::model_resolution::leave_unconnected_default(&registry, &mut session_store);
     refresh_live_model_caches_at_startup(
         registry.clone(),
         session_store.clone(),

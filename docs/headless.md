@@ -64,7 +64,9 @@ Interactive-only flags: `--reduced-motion`, `--screen-reader`.
 ## Provider selection
 
 `BONSAI_PROVIDER` selects the provider for a new run; unset, bonsai uses the
-persisted current provider, then falls back to `opencode`. On `-c` resume
+persisted current provider, then falls back to `opencode`. When `opencode` is
+not connected and exactly one other provider is, bonsai uses that one, in the
+terminal too. On `-c` resume
 the session pins its stored provider/model/reasoning and ignores
 `BONSAI_PROVIDER` (`--model` still overrides). Per-provider env vars
 (keys/models/base URLs — full list in

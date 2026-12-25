@@ -332,6 +332,33 @@ pub(crate) enum ProviderSelectionError {
     NoDefault(&'static str),
 }
 
+/// Start on the one connected provider while the built-in default has no login.
+/// Someone who only exported a key for another provider never chose that
+/// default. With several connected the choice stays theirs.
+pub(crate) fn leave_unconnected_default(registry: &ProviderRegistry, store: &mut SessionStore) {
+    use crate::session::DEFAULT_PROVIDER_ID;
+    if store.current_kind_id() != DEFAULT_PROVIDER_ID
+        || store.current_session().unavailable_keyring_credential()
+    {
+        return;
+    }
+    let mut connected = registry
+        .all()
+        .iter()
+        .filter(|factory| {
+            store
+                .session_if_present(factory.metadata().id.as_ref())
+                .is_some_and(|session| factory.is_authorized(session))
+        })
+        .map(|factory| factory.metadata().id.to_string());
+    if let (Some(only), None) = (connected.next(), connected.next())
+        && only != DEFAULT_PROVIDER_ID
+    {
+        store.ensure_provider(&only);
+        store.set_current_kind_id(only);
+    }
+}
+
 impl ProviderSelection {
     fn current(store: &SessionStore) -> Self {
         Self {
@@ -348,7 +375,11 @@ impl ProviderSelection {
         requested: Option<&str>,
     ) -> Result<(Self, &'a dyn crate::provider::ProviderFactory), ProviderSelectionError> {
         use crate::session::DEFAULT_PROVIDER_ID;
-        let factory = match requested.map(str::trim).filter(|id| !id.is_empty()) {
+        let requested = requested.map(str::trim).filter(|id| !id.is_empty());
+        if requested.is_none() {
+            leave_unconnected_default(registry, store);
+        }
+        let factory = match requested {
             Some(id) => registry
                 .lookup(id)
                 .ok_or_else(|| ProviderSelectionError::Unknown(id.into()))?,
@@ -380,6 +411,33 @@ impl ProviderSelection {
 mod tests {
     use super::*;
     use crate::model_resolution::run_target_for_current_model_with_catalog;
+
+    #[test]
+    fn the_only_connected_provider_replaces_an_unconnected_default() {
+        use crate::session::DEFAULT_PROVIDER_ID;
+        let registry = ProviderRegistry::from_catalog(&ModelCatalog::load_builtin().unwrap());
+        let start = |keys: &[&str], current: &str| {
+            let mut store = SessionStore::default();
+            for id in keys.iter().chain([&current]) {
+                store.ensure_provider(id);
+            }
+            for id in keys {
+                store.session_mut(id).api_key = "test".into();
+            }
+            store.set_current_kind_id(current);
+            let (selection, _) = ProviderSelection::select(&registry, &mut store, None).unwrap();
+            selection.provider
+        };
+        assert_eq!(start(&["anthropic"], DEFAULT_PROVIDER_ID), "anthropic");
+        for (keys, current) in [
+            (&[][..], DEFAULT_PROVIDER_ID),
+            (&["anthropic", "deepseek"], DEFAULT_PROVIDER_ID),
+            (&["anthropic", DEFAULT_PROVIDER_ID], DEFAULT_PROVIDER_ID),
+            (&["anthropic"], "deepseek"),
+        ] {
+            assert_eq!(start(keys, current), current, "{keys:?}");
+        }
+    }
 
     #[test]
     fn restored_reasoning_is_canonical_and_isolated_between_sessions() {
