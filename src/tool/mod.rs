@@ -76,7 +76,8 @@ pub use bash::BashTool;
 pub(crate) use bash::command::analyze_command as analyze_bash_command;
 pub(crate) use bash::command::single_read_path;
 pub(crate) use bash::command::{
-    VerificationShellSegment, normalize_verification_command, verification_shell_segments,
+    ScriptCommand, ScriptLink, VerificationShellSegment, normalize_verification_command,
+    shell_script, verification_shell_segments,
 };
 pub(crate) use bash::direct_verification_is_cacheable;
 pub(crate) use bash::inspection::{is_shell_inspection, shell_inspection_target};

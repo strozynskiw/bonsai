@@ -142,7 +142,7 @@ impl Agent {
         if !self.finalization.is_green() {
             return;
         }
-        self.mark_latest_verification_stale(&[]);
+        self.mark_latest_verification_stale(&[], None);
         self.verification.after_edit_verification_pending = true;
         self.finalization.note_workspace_change();
     }

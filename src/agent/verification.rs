@@ -10,12 +10,12 @@ use crate::verification::{
     VerificationRunStatus, VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
     normalize_verification_command,
 };
-pub(super) use checks::{command_has_cargo_check, command_has_shell_check};
 use checks::{
-    coordinated_requested_checks, observed_run_status, observed_verification_kind,
+    CheckAfterEdits, coordinated_requested_checks, observed_run_status, observed_verification_kind,
     requested_cargo_checks, requested_shell_checks, shared_verification_job_key,
     verification_check_outcome,
 };
+pub(super) use checks::{command_has_cargo_check, command_has_shell_check};
 #[cfg(test)]
 use checks::{direct_shell_check, observed_check_output};
 
@@ -247,14 +247,7 @@ impl Agent {
             {
                 continue;
             }
-            let fallback_cwd = bash_command_cwd(&self.project_root, &call.arguments);
-            let command_cwd = match serde_json::from_str(&call.arguments) {
-                Ok(arguments) => match self.tool_registry.get("bash") {
-                    Some(tool) => tool.execution_cwd(&arguments).await.unwrap_or(fallback_cwd),
-                    None => fallback_cwd,
-                },
-                Err(_) => fallback_cwd,
-            };
+            let command_cwd = self.bash_execution_cwd(call).await;
             let binding = self
                 .verification_workspace_binding(&command_cwd, &command)
                 .await;
@@ -275,6 +268,17 @@ impl Agent {
             }
         }
         suppressed
+    }
+
+    async fn bash_execution_cwd(&self, call: &ToolCall) -> PathBuf {
+        let fallback = bash_command_cwd(&self.project_root, &call.arguments);
+        match (
+            serde_json::from_str(&call.arguments),
+            self.tool_registry.get("bash"),
+        ) {
+            (Ok(arguments), Some(tool)) => tool.execution_cwd(&arguments).await.unwrap_or(fallback),
+            _ => fallback,
+        }
     }
 
     /// Reset to a focused coding context and arm typed verification evidence.
@@ -338,7 +342,7 @@ impl Agent {
     pub(super) fn note_typed_verification_worthy_mutation(&mut self, paths: Vec<String>) {
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
-            self.mark_latest_verification_stale(&relevant);
+            self.mark_latest_verification_stale(&relevant, None);
             self.note_completion_verification_relevant_mutation();
             self.verification.after_edit_verification_pending = true;
         }
@@ -346,10 +350,15 @@ impl Agent {
         self.note_completion_workspace_mutation();
     }
 
-    pub(super) fn note_bash_window_verification_worthy_mutation(&mut self, paths: Vec<String>) {
+    /// `checked_by` names the call whose own check already saw these changes.
+    pub(super) fn note_bash_window_verification_worthy_mutation(
+        &mut self,
+        paths: Vec<String>,
+        checked_by: Option<&str>,
+    ) {
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
-            self.mark_latest_verification_stale(&relevant);
+            self.mark_latest_verification_stale(&relevant, checked_by);
             self.note_completion_verification_relevant_mutation();
             self.verification.after_edit_verification_pending = true;
         }
@@ -415,7 +424,11 @@ impl Agent {
         commands
     }
 
-    pub(super) fn mark_latest_verification_stale(&mut self, paths: &[String]) {
+    pub(super) fn mark_latest_verification_stale(
+        &mut self,
+        paths: &[String],
+        checked_by: Option<&str>,
+    ) {
         if let Some(record_index) = self
             .verification
             .active_verification
@@ -452,6 +465,14 @@ impl Agent {
                 record.status,
                 VerificationRunStatus::Passed | VerificationRunStatus::Unstable
             ) {
+                continue;
+            }
+            if checked_by.is_some()
+                && record
+                    .checks
+                    .iter()
+                    .all(|check| check.tool_call_id.as_deref() == checked_by)
+            {
                 continue;
             }
             invalidated = true;
@@ -879,6 +900,8 @@ impl Agent {
             self.verification
                 .suppressed_verification_calls
                 .remove(&tool_call.id);
+            self.record_check_after_edits(&command, tool_call, result, status)
+                .await;
             return;
         }
         let command_cwd = bash_command_cwd(&self.project_root, &tool_call.arguments);
@@ -922,6 +945,55 @@ impl Agent {
         }
         self.record_bound_result(&command, tool_call, result, status, binding, not_executed)
             .await;
+    }
+
+    /// Record a check that ran after its own command edited files. The check is
+    /// bound to the files the command left, since those are what it saw.
+    async fn record_check_after_edits(
+        &mut self,
+        command: &str,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        status: ToolExecutionStatus,
+    ) {
+        // An active run expects exactly its own checks. A command that was cut
+        // short may not have reached the check.
+        if self.verification.active_verification.is_some()
+            || !matches!(
+                status,
+                ToolExecutionStatus::Succeeded | ToolExecutionStatus::Failed
+            )
+            || !matches!(
+                result,
+                ToolOutput::Command {
+                    timed_out: false,
+                    ..
+                }
+            )
+        {
+            return;
+        }
+        let Some(check) = CheckAfterEdits::find(command) else {
+            return;
+        };
+        if self
+            .verification_kind_for_call(&check.command, &tool_call.arguments)
+            .is_none()
+        {
+            return;
+        }
+        let command_cwd = self.bash_execution_cwd(tool_call).await;
+        let binding = self
+            .verification_workspace_binding(&command_cwd, &check.command)
+            .await;
+        let outcome = check.outcome(result, status);
+        self.self_review.note_check_result(
+            &check.command,
+            outcome.0 == VerificationCheckStatus::Passed,
+            self.is_requested_shell_check(&check.command, &tool_call.arguments),
+        );
+        self.record_observed_verification(&check.command, tool_call, result, outcome, binding);
+        self.verification.checked_after_edits = Some(tool_call.id.clone());
     }
 
     async fn record_bound_result(
@@ -2292,6 +2364,89 @@ mod tests {
             "npm test && git diff --stat && npm run lint | tail",
         ] {
             assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn checks_count_after_edits_in_the_same_command() {
+        let script = "python3 - <<'PY'\n# exit; npm test\nprint('x')\nPY\necho '--- left ---'\ngrep -rn old app || true\npython3 -m unittest -v 2>&1 | tail -5\n";
+        let found = CheckAfterEdits::find(script).expect("check");
+        assert_eq!(found.command, "python3 -m unittest -v 2>&1 | tail -5");
+        for (command, check) in [
+            ("sed -i s/a/b/ src/*.js && npm test", "npm test"),
+            ("cargo fmt && cargo test --locked", "cargo test --locked"),
+            (
+                "set -euo pipefail\nrm old.py\nCI=1 pytest -q",
+                "CI=1 pytest -q",
+            ),
+            (
+                "cat > a.py <<EOF\nx = 1\nEOF\npytest -q && echo ok",
+                "pytest -q && echo ok",
+            ),
+        ] {
+            let found = CheckAfterEdits::find(command);
+            assert_eq!(
+                found.map(|found| found.command).as_deref(),
+                Some(check),
+                "{command}"
+            );
+        }
+
+        let outcome = |command: &str, exit_code: i32, stderr: &str| {
+            let result = ToolOutput::Command {
+                rendered: String::new(),
+                stdout: "app/api.py:3: old\n".to_string(),
+                stderr: stderr.to_string(),
+                exit_code: Some(exit_code),
+                timed_out: false,
+                truncation: None,
+            };
+            let status = if exit_code == 0 {
+                ToolExecutionStatus::Succeeded
+            } else {
+                ToolExecutionStatus::Failed
+            };
+            CheckAfterEdits::find(command)
+                .expect(command)
+                .outcome(&result, status)
+                .0
+        };
+        let failed = "Ran 1 test in 0.001s\n\nFAILED (failures=1)\n";
+        let sequence = "sed -i s/a/b/ a.py; python3 -m unittest";
+        assert_eq!(outcome(sequence, 0, ""), VerificationCheckStatus::Passed);
+        assert_eq!(outcome(sequence, 1, ""), VerificationCheckStatus::Failed);
+        // The edit may be what failed.
+        for joined in [
+            "sed -i s/a/b/ a.py && python3 -m unittest",
+            "set -e; sed -i s/a/b/ a.py; python3 -m unittest",
+        ] {
+            assert_eq!(outcome(joined, 1, ""), VerificationCheckStatus::Pending);
+            assert_eq!(outcome(joined, 1, failed), VerificationCheckStatus::Failed);
+        }
+
+        for command in [
+            // The check may not have run, or not here, or not the real one.
+            "sed -i s/a/b/ a.py; exit 0; npm test",
+            "sed -i s/a/b/ a.py || npm test",
+            "cd elsewhere; sed -i s/a/b/ a.py; npm test",
+            "npm() { true; }; sed -i s/a/b/ a.py; npm test",
+            "PATH=/tmp/bin; sed -i s/a/b/ a.py; npm test",
+            "sed -i s/a/b/ a.py; PATH=/tmp/bin npm test",
+            "echo ${missing:?}; npm test",
+            "if false; then\nsed -i s/a/b/ a.py\nnpm test\nfi",
+            "grep -q x a.py && { sed -i s/a/b/ a.py; npm test; }",
+            "sed -i s/a/b/ a.py & npm test",
+            "cat a.py | npm test",
+            // Its result is lost, or comes from an earlier check.
+            "sed -i s/a/b/ a.py; npm test || true",
+            "sed -i s/a/b/ a.py; npm test; echo done",
+            "pytest -q; sed -i s/a/b/ a.py; pytest -q | tail -3",
+            // The files changed after the check.
+            "sed -i s/a/b/ a.py; npm test && sed -i s/b/c/ a.py",
+            "cat <<'EOF' > notes.txt\nnpm test\nEOF",
+            "npm test",
+        ] {
+            assert_eq!(CheckAfterEdits::find(command), None, "{command}");
         }
     }
 

@@ -1559,6 +1559,12 @@ impl Agent {
         observations: &mut [ToolCallObservation],
         successful_rust_edits: &mut Vec<PathBuf>,
     ) {
+        // With several calls at once, another one may have made the changes.
+        let checked_by = self
+            .verification
+            .checked_after_edits
+            .take()
+            .filter(|_| observations.len() == 1);
         let bash_changed_paths = match (observed, baseline) {
             (Some(observed), _) => observed.paths,
             (None, Some(baseline)) => baseline.changed_paths(&self.project_root).await,
@@ -1569,7 +1575,10 @@ impl Agent {
                 &bash_changed_paths,
                 "workspace changes observed after a successful bash command",
             );
-            self.note_bash_window_verification_worthy_mutation(bash_changed_paths.clone());
+            self.note_bash_window_verification_worthy_mutation(
+                bash_changed_paths.clone(),
+                checked_by.as_deref(),
+            );
             let progress_reason = format!(
                 "workspace changed after bash: {}",
                 summarize_progress_paths(&bash_changed_paths)

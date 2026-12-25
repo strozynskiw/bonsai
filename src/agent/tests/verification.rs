@@ -89,6 +89,88 @@ async fn restricted_verification_binding_never_runs_repository_filters() {
     assert!(!fixture.project_root.join("clean-filter-ran").exists());
 }
 
+/// Models often rewrite files and test them in one command.
+#[tokio::test]
+async fn a_check_counts_for_the_edits_its_own_command_made() {
+    for (after, expected, fresh) in [
+        (None, VerificationRunStatus::Passed, true),
+        (
+            Some("sed -i s/one/two/ test_a.py"),
+            VerificationRunStatus::Stale,
+            false,
+        ),
+    ] {
+        let fixture = TestFixture::new();
+        std::fs::write(
+            fixture.project_root.join("test_a.py"),
+            "import unittest\nclass A(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue('old')\n",
+        )
+        .unwrap();
+        fixture
+            .permissions
+            .add_session_rule("*", crate::permissions::Permission::Allow);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tool::BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        )));
+        let commands = [
+            Some("sed -i s/old/one/ test_a.py\necho checking\npython3 -m unittest -v"),
+            after,
+        ];
+        let mut responses = commands
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, command)| {
+                Ok(StreamedResponse {
+                    tool_calls: vec![test_tool_call(
+                        &format!("call-{index}"),
+                        "bash",
+                        &serde_json::json!({ "command": command }).to_string(),
+                    )],
+                    ..StreamedResponse::default()
+                })
+            })
+            .collect::<Vec<_>>();
+        responses.extend((0..3).map(|_| {
+            Ok(StreamedResponse {
+                content: "done".to_string(),
+                ..StreamedResponse::default()
+            })
+        }));
+        let mut agent = Agent::builder(
+            Box::new(MockProvider::new(responses)),
+            Arc::new(registry),
+            empty_registry(),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .system_context(String::new())
+        .build()
+        .unwrap();
+        agent
+            .run(
+                "rename",
+                CancellationToken::new(),
+                Arc::new(CaptureSink::default()),
+            )
+            .await
+            .unwrap();
+
+        let run = agent
+            .verification_runs()
+            .iter()
+            .find(|run| run.checks.iter().any(|check| check.tool_call_id.is_some()))
+            .expect("the check was observed");
+        assert_eq!(run.checks[0].command, "python3 -m unittest -v");
+        assert_eq!(run.status, expected, "{run:?}");
+        assert_eq!(run.observed_final_workspace, Some(fresh));
+    }
+}
+
 /// A new project is untrusted, which is when its owner reviews most closely.
 #[tokio::test]
 async fn shell_edits_are_reported_before_the_project_is_trusted() {

@@ -257,7 +257,7 @@ impl Agent {
                     self.note_typed_verification_worthy_mutation(paths);
                 }
                 crate::tool::ToolWorkspaceEffect::WindowMutation(paths) => {
-                    self.note_bash_window_verification_worthy_mutation(paths);
+                    self.note_bash_window_verification_worthy_mutation(paths, None);
                 }
                 crate::tool::ToolWorkspaceEffect::Unscoped => {
                     self.note_typed_verification_worthy_mutation(Vec::new());

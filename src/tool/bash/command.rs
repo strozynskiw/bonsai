@@ -1244,6 +1244,70 @@ pub(crate) fn verification_shell_segments(command: &str) -> Option<Vec<Verificat
     Some(segments)
 }
 
+/// How a command in a script follows the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptLink {
+    /// It runs whatever happened before.
+    Statement,
+    And,
+    Or,
+    Pipe,
+}
+
+/// One simple command of a script. Its words may include redirections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScriptCommand {
+    /// Where it starts in [`ShellScript::text`].
+    pub(crate) offset: usize,
+    pub(crate) words: Vec<String>,
+    pub(crate) link: ScriptLink,
+}
+
+/// A script as one line, without comments and here-document bodies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShellScript {
+    pub(crate) text: String,
+    pub(crate) commands: Vec<ScriptCommand>,
+}
+
+/// Split a script to observe the checks in it, never to authorize it.
+/// `None` when it starts background jobs or cannot be read reliably.
+pub(crate) fn shell_script(command: &str) -> Option<ShellScript> {
+    let script = Script::read(command.trim());
+    if script.opaque {
+        return None;
+    }
+    let text = script.text;
+    let mut commands = Vec::new();
+    let mut offset = 0;
+    let mut link = ScriptLink::Statement;
+    loop {
+        let remaining = &text[offset..];
+        let separator = first_shell_separator(remaining);
+        let end = separator.map_or(remaining.len(), |(end, _)| end);
+        commands.push(ScriptCommand {
+            offset,
+            words: tokenize_shell(&remaining[..end])?,
+            link,
+        });
+        let Some((end, separator)) = separator else {
+            break;
+        };
+        let length;
+        (link, length) = match separator {
+            ShellSeparator::And => (ScriptLink::And, 2),
+            ShellSeparator::Sequence => (ScriptLink::Statement, 1),
+            ShellSeparator::Pipe => (ScriptLink::Pipe, 1),
+            ShellSeparator::Unsupported if remaining[end..].starts_with("||") => {
+                (ScriptLink::Or, 2)
+            }
+            ShellSeparator::Unsupported => return None,
+        };
+        offset += end + length;
+    }
+    Some(ShellScript { text, commands })
+}
+
 fn normalize_verification_segment(segment: &str) -> Option<Vec<String>> {
     let trimmed = segment.trim_end();
     let command = if let Some(prefix) = trimmed.strip_suffix("2>&1")

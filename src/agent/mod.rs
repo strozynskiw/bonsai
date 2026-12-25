@@ -434,6 +434,8 @@ pub(crate) struct VerificationState {
     pub(crate) requested_cargo_checks: HashSet<String>,
     pub(crate) requested_check_goal_id: Option<String>,
     pub(crate) background_verification_bindings: HashMap<String, BackgroundVerificationCapture>,
+    /// The latest shell call whose own check ran after its edits.
+    checked_after_edits: Option<String>,
     pub(crate) after_edit_verification_pending: bool,
     pub(crate) after_edit_verification_injected: bool,
     /// Project text kept to show what the next command changes.

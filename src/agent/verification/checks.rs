@@ -1,6 +1,7 @@
 //! Recognize requested checks and classify observed commands and their output.
 
 use super::*;
+use crate::tool::ScriptLink;
 
 /// Recognize only unambiguous imperative requests for conventionally named
 /// shell checks. Quoted prose, conditional, and negative language stays unclassified.
@@ -271,6 +272,12 @@ impl VerificationShell {
     }
 }
 
+/// Programs that cannot end the shell or change what a later word means.
+const INSPECTION: &[&str] = &[
+    "cat", "diff", "echo", "egrep", "file", "find", "git", "grep", "head", "ls", "pwd", "rg",
+    "sort", "stat", "tail", "tree", "uniq", "wc",
+];
+
 /// Drop the commands that only look around before the first check, such as
 /// `grep -rn old src; echo ---; npm test`. Tells whether `&&` joins the last of
 /// them to the check.
@@ -278,11 +285,6 @@ impl VerificationShell {
 /// Nothing is dropped unless the check ends the command: only then does the
 /// exit status say that it ran and passed.
 fn drop_leading_inspection(segments: &mut Vec<crate::tool::VerificationShellSegment>) -> FollowUp {
-    // Programs that cannot end the shell or change what a later word means.
-    const INSPECTION: &[&str] = &[
-        "cat", "diff", "echo", "egrep", "file", "find", "git", "grep", "head", "ls", "pwd", "rg",
-        "sort", "stat", "tail", "tree", "uniq", "wc",
-    ];
     let Some(first) = segments
         .iter()
         .position(|segment| verification_check_format(&segment.arguments).is_some())
@@ -312,6 +314,115 @@ fn drop_leading_inspection(segments: &mut Vec<crate::tool::VerificationShellSegm
     };
     segments.drain(..first);
     joined
+}
+
+/// A check that ends a command which may have edited files first, such as a
+/// rewriting script followed by the tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CheckAfterEdits {
+    /// The check alone. It can be run again without repeating the edits.
+    pub(super) command: String,
+    failure: FailureOwner,
+}
+
+/// Whose failure a non-zero exit status can report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureOwner {
+    Check,
+    /// An earlier command can also have ended the script.
+    Unclear,
+}
+
+impl CheckAfterEdits {
+    /// Find the check in `command`. `None` unless the exit status can only be
+    /// zero when the check ran and passed, and nothing follows it that could
+    /// change what it saw.
+    pub(super) fn find(command: &str) -> Option<Self> {
+        let script = crate::tool::shell_script(command)?;
+        let statement = script
+            .commands
+            .iter()
+            .rposition(|command| command.link == ScriptLink::Statement)?;
+        let first = statement
+            + script.commands[statement..].iter().position(|command| {
+                // Settings such as `CI=1` may come before the program.
+                let program = command.words.iter().position(|word| !word.contains('='));
+                program.is_some_and(|program| {
+                    verification_check_format(&command.words[program..]).is_some()
+                })
+            })?;
+        let leading = &script.commands[..first];
+        let (check, link) = (&script.commands[first], script.commands[first].link);
+        if leading.is_empty()
+            || !matches!(link, ScriptLink::Statement | ScriptLink::And)
+            || !leading.iter().all(leaves_the_shell_alone)
+        {
+            return None;
+        }
+        // `${name:?}` ends the shell when the variable is missing.
+        let before = &script.text[..check.offset];
+        if before.contains("${") && before.contains('?') {
+            return None;
+        }
+        let command = script.text[check.offset..].trim().to_string();
+        let shell = verification_segments(&command)?;
+        if shell.follow_up != FollowUp::None || shell.output_end.is_some() {
+            return None;
+        }
+        let stops_early = leading
+            .iter()
+            .any(|command| command.words.first().is_some_and(|word| word == "set"));
+        let failure = if link == ScriptLink::And || stops_early {
+            FailureOwner::Unclear
+        } else {
+            FailureOwner::Check
+        };
+        Some(Self { command, failure })
+    }
+
+    pub(super) fn outcome(
+        &self,
+        result: &ToolOutput,
+        status: ToolExecutionStatus,
+    ) -> (VerificationCheckStatus, Option<i32>) {
+        let (check, exit_code) = verification_check_outcome(&self.command, result, status);
+        if check == VerificationCheckStatus::Failed
+            && self.failure == FailureOwner::Unclear
+            && let ToolOutput::Command { stdout, stderr, .. } = result
+            && !check_reports_failure(&self.command, stdout, stderr)
+        {
+            return (VerificationCheckStatus::Pending, exit_code);
+        }
+        (check, exit_code)
+    }
+}
+
+/// Whether the shell goes on in the same way after this command: it neither
+/// ends it, nor moves it to another folder, nor redefines a later word.
+///
+/// Programs qualify because they run outside the shell. The list keeps out
+/// shell keywords, builtins, assignments and functions, whatever they do.
+fn leaves_the_shell_alone(command: &crate::tool::ScriptCommand) -> bool {
+    const EDITORS: &[&str] = &[
+        "awk", "black", "cargo", "chmod", "cp", "gofmt", "mkdir", "mv", "node", "patch", "perl",
+        "prettier", "printf", "python", "python3", "rm", "ruby", "ruff", "rustfmt", "sed", "tee",
+        "touch", "true",
+    ];
+    let Some((program, options)) = command.words.split_first() else {
+        return false;
+    };
+    if program == "set" {
+        return !options.is_empty()
+            && options.iter().all(|option| {
+                option == "pipefail"
+                    || option.strip_prefix('-').is_some_and(|flags| {
+                        !flags.is_empty() && flags.chars().all(|flag| "euxo".contains(flag))
+                    })
+            });
+    }
+    // The output of an earlier check could be mistaken for the last one's.
+    verification_check_format(&command.words).is_none()
+        && (INSPECTION.contains(&program.as_str()) || EDITORS.contains(&program.as_str()))
 }
 
 fn verification_segments(command: &str) -> Option<VerificationShell> {
@@ -619,15 +730,23 @@ fn failed_check_output(command: &str, stdout: &str, stderr: &str) -> Verificatio
     let Some(shell) = verification_segments(command) else {
         return Failed;
     };
-    if shell.follow_up == FollowUp::None {
-        return Failed;
+    if shell.follow_up == FollowUp::None || check_reports_failure(command, stdout, stderr) {
+        Failed
+    } else {
+        Pending
     }
-    let blamed = shell.segments.iter().any(|segment| {
-        verification_check_format(&segment.arguments).is_some_and(|format| {
-            verification_output_summary(format, stdout, stderr) == Some(Failed)
+}
+
+/// Whether a check in `command` said itself that it failed.
+fn check_reports_failure(command: &str, stdout: &str, stderr: &str) -> bool {
+    verification_segments(command).is_some_and(|shell| {
+        shell.segments.iter().any(|segment| {
+            verification_check_format(&segment.arguments).is_some_and(|format| {
+                verification_output_summary(format, stdout, stderr)
+                    == Some(VerificationCheckStatus::Failed)
+            })
         })
-    });
-    if blamed { Failed } else { Pending }
+    })
 }
 
 pub(super) fn observed_run_status(check: VerificationCheckStatus) -> VerificationRunStatus {
