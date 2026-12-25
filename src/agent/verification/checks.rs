@@ -235,6 +235,16 @@ fn has_optional_qualifier(words: &[&str]) -> bool {
 struct VerificationShell {
     segments: Vec<crate::tool::VerificationShellSegment>,
     output_end: Option<String>,
+    follow_up: FollowUp,
+}
+
+/// What `&&` runs once the checks have passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowUp {
+    None,
+    /// Something else. Overall success still proves that the checks passed, but
+    /// a failure alone does not say whose it was.
+    OtherCommand,
 }
 
 impl VerificationShell {
@@ -283,11 +293,29 @@ fn verification_segments(command: &str) -> Option<VerificationShell> {
         if !check && !harmless {
             // A literal separator allows a diagnostic after the check. Its
             // output cannot contribute evidence for the preceding test.
-            let output_end = last_output_marker?;
+            if let Some(output_end) = last_output_marker {
+                segments.truncate(index);
+                return Some(VerificationShell {
+                    segments,
+                    output_end: Some(output_end),
+                    follow_up: FollowUp::None,
+                });
+            }
+            let is_check = |segment: &crate::tool::VerificationShellSegment| {
+                verification_check_format(&segment.arguments).is_some()
+            };
+            if masked_check
+                || segment.piped_input
+                || !segments[..index].iter().any(is_check)
+                || segments[index..].iter().any(is_check)
+            {
+                return None;
+            }
             segments.truncate(index);
             return Some(VerificationShell {
                 segments,
-                output_end: Some(output_end),
+                output_end: None,
+                follow_up: FollowUp::OtherCommand,
             });
         }
         last_output_marker = marker.filter(|_| masked_check).map(str::to_string);
@@ -296,6 +324,7 @@ fn verification_segments(command: &str) -> Option<VerificationShell> {
     Some(VerificationShell {
         segments,
         output_end: None,
+        follow_up: FollowUp::None,
     })
 }
 
@@ -527,10 +556,34 @@ pub(super) fn verification_check_outcome(
         } if *exit_code == Some(0) && status.is_success() => {
             (observed_check_output(command, stdout, stderr), *exit_code)
         }
-        ToolOutput::Command { exit_code, .. } => (VerificationCheckStatus::Failed, *exit_code),
+        ToolOutput::Command {
+            stdout,
+            stderr,
+            exit_code,
+            ..
+        } => (failed_check_output(command, stdout, stderr), *exit_code),
         _ if status.is_success() => (VerificationCheckStatus::Passed, None),
         _ => (VerificationCheckStatus::Failed, None),
     }
+}
+
+/// Who failed when the command did. Only the check's own summary can blame it
+/// for a failure that a later command may have caused.
+fn failed_check_output(command: &str, stdout: &str, stderr: &str) -> VerificationCheckStatus {
+    use VerificationCheckStatus::{Failed, Pending};
+
+    let Some(shell) = verification_segments(command) else {
+        return Failed;
+    };
+    if shell.follow_up == FollowUp::None {
+        return Failed;
+    }
+    let blamed = shell.segments.iter().any(|segment| {
+        verification_check_format(&segment.arguments).is_some_and(|format| {
+            verification_output_summary(format, stdout, stderr) == Some(Failed)
+        })
+    });
+    if blamed { Failed } else { Pending }
 }
 
 pub(super) fn observed_run_status(check: VerificationCheckStatus) -> VerificationRunStatus {

@@ -2238,6 +2238,62 @@ mod tests {
         }
     }
 
+    /// Models look at their work right after testing it, in one command.
+    #[test]
+    fn checks_count_when_other_commands_follow_their_success() {
+        let combined = "python3 -m unittest discover -v && echo '--- grep ---' && grep -rn old app && git diff --stat";
+        assert_eq!(
+            observed_verification_kind(combined),
+            Some(VerificationKind::Test)
+        );
+        let outcome = |command: &str, exit_code: i32, stderr: &str| {
+            let result = ToolOutput::Command {
+                rendered: String::new(),
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+                exit_code: Some(exit_code),
+                timed_out: false,
+                truncation: None,
+            };
+            let status = if exit_code == 0 {
+                ToolExecutionStatus::Succeeded
+            } else {
+                ToolExecutionStatus::Failed
+            };
+            verification_check_outcome(command, &result, status).0
+        };
+        let passed = "Ran 5 tests in 0.004s\n\nOK\n";
+        let failed = "Ran 5 tests in 0.004s\n\nFAILED (failures=1)\n";
+        assert_eq!(
+            outcome(combined, 0, passed),
+            VerificationCheckStatus::Passed
+        );
+        assert_eq!(
+            outcome(combined, 1, failed),
+            VerificationCheckStatus::Failed
+        );
+        // `grep` found nothing. That is no news about the tests.
+        assert_eq!(
+            outcome(combined, 1, passed),
+            VerificationCheckStatus::Pending
+        );
+        assert_eq!(
+            outcome("npm test && git diff --exit-code", 1, ""),
+            VerificationCheckStatus::Pending
+        );
+        assert_eq!(outcome("npm test", 1, ""), VerificationCheckStatus::Failed);
+
+        for command in [
+            // Success would not prove that the tests ran or passed.
+            "cd elsewhere && npm test",
+            "npm test; git diff --stat",
+            "npm test | tail -3 && git diff --stat",
+            "npm test && git diff --stat && npm run lint | tail",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+    }
+
     #[test]
     fn node_verification_requires_a_test_runner_or_explicit_test_filename() {
         for command in [
