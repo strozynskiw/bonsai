@@ -723,6 +723,24 @@ impl BriefReport {
     }
 
     /// A report for a run that failed before producing a final output.
+    /// A slash command: it starts no session and changes no files.
+    pub(super) fn from_command(
+        report: &super::command::CommandReport,
+        max_chars: Option<usize>,
+    ) -> Self {
+        let mut brief = Self::fatal(
+            &report.text(),
+            report.exit_code,
+            max_chars,
+            BriefWorkspace::default(),
+        );
+        if report.exit_code == 0 {
+            brief.status = BriefStatus::Succeeded;
+        }
+        brief.session_id = report.session_id;
+        brief
+    }
+
     pub(crate) fn fatal(
         error: &str,
         exit_code: i32,

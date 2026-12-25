@@ -274,7 +274,7 @@ async fn activate_session(
     Ok(active_session_id)
 }
 
-fn budget_overrides(config: &HeadlessConfig) -> BudgetOverrides {
+pub(super) fn budget_overrides(config: &HeadlessConfig) -> BudgetOverrides {
     BudgetOverrides {
         turns: if config.unlimited_turns {
             LimitOverride::Unlimited
@@ -310,7 +310,7 @@ fn install_write_scope(
     }
 }
 
-async fn load_provider_runtime(
+pub(super) async fn load_provider_runtime(
     storage: &Storage,
     trusted_root: Option<&Path>,
 ) -> Result<HeadlessProviderRuntime, HeadlessError> {

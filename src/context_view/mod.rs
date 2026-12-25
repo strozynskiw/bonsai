@@ -142,6 +142,40 @@ impl ContextReport {
         }
     }
 
+    /// The window by category as plain text, for `bonsai -p /ctx`.
+    pub(crate) fn summary_text(&self) -> String {
+        use crate::util::format::format_tokens_k;
+        let budget = self.budget_tokens.max(1);
+        let used = self.used_tokens();
+        let mut lines = vec![format!(
+            "Context: {} of {} tokens ({}%)",
+            format_tokens_k(used),
+            format_tokens_k(budget),
+            used.saturating_mul(100) / budget,
+        )];
+        for role in [
+            ContextRole::System,
+            ContextRole::User,
+            ContextRole::Assistant,
+            ContextRole::Tool,
+            ContextRole::ToolSchema,
+        ] {
+            let tokens = self.tokens_for(role);
+            if tokens > 0 {
+                lines.push(format!(
+                    "  {:<13} {}",
+                    role.label(),
+                    format_tokens_k(tokens)
+                ));
+            }
+        }
+        lines.push(format!(
+            "Compacts by itself at {} tokens.",
+            format_tokens_k(self.auto_compaction_tokens)
+        ));
+        lines.join("\n")
+    }
+
     pub fn tokens_for(&self, role: ContextRole) -> usize {
         self.entries
             .iter()

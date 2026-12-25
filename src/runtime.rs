@@ -32,6 +32,9 @@ mod acceptance;
 pub(crate) enum SurfaceKind {
     Tui,
     Headless,
+    /// One slash command in `bonsai -p`: the engine a headless run would get,
+    /// without a session of its own or session-start hooks.
+    HeadlessCommand,
     Server,
 }
 
@@ -119,6 +122,10 @@ impl SurfaceKind {
                 sandbox_preferences: SandboxPreferenceMode::ConfigOnly,
                 session_binding: SessionBindingMode::Required,
             },
+            Self::HeadlessCommand => RuntimeCapabilities {
+                session_binding: SessionBindingMode::Deferred,
+                ..Self::Headless.capabilities()
+            },
         }
     }
 
@@ -126,6 +133,7 @@ impl SurfaceKind {
         match self {
             Self::Tui => "TUI",
             Self::Headless => "headless",
+            Self::HeadlessCommand => "headless command",
             Self::Server => "server",
         }
     }
@@ -564,7 +572,7 @@ impl RuntimeBuilder {
         startup.record("agent");
         agent.enable_session_checkpoints(storage.clone());
         agent.set_timing_ledger(timing.clone());
-        if matches!(surface, SurfaceKind::Headless | SurfaceKind::Server) {
+        if surface != SurfaceKind::Tui {
             agent.set_mode(AgentMode::Coding);
         }
         agent.set_prompt_estimator(prompt_estimator);
@@ -578,7 +586,9 @@ impl RuntimeBuilder {
                 && capabilities.volatile_context == VolatileContextMode::RefreshEachTurn,
         );
 
-        fire_session_start_hooks(&mut agent, &hooks).await;
+        if surface != SurfaceKind::HeadlessCommand {
+            fire_session_start_hooks(&mut agent, &hooks).await;
+        }
         startup.record("session_start_hooks");
 
         let run_session = run_session::RunSession::new(storage.clone(), subagents.clone());
@@ -726,6 +736,14 @@ mod tests {
                 volatile_context: VolatileContextMode::Frozen,
                 sandbox_preferences: SandboxPreferenceMode::ConfigOnly,
                 session_binding: SessionBindingMode::Required,
+            }
+        );
+        // A slash command sees what a run would, but starts no session.
+        assert_eq!(
+            SurfaceKind::HeadlessCommand.capabilities(),
+            RuntimeCapabilities {
+                session_binding: SessionBindingMode::Deferred,
+                ..SurfaceKind::Headless.capabilities()
             }
         );
     }

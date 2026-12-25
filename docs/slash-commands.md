@@ -1,10 +1,14 @@
 # Slash commands
 
-Complete reference for the `/command` surface. **Headless** marks whether
-the command also works in `bonsai -p "/command"`; TUI-only commands print an
-explanatory message there. Typing `/` in the composer opens the command
-completion popup; `Tab` completes names and arguments. A mistyped command
-is not sent to the model in the TUI; the error names the closest match.
+Complete reference for the `/command` surface. Typing `/` in the composer
+opens the command completion popup; `Tab` completes names and arguments. A
+mistyped command is never sent to the model; the error names the closest match.
+
+**Headless** marks whether the command also works in `bonsai -p "/command"`.
+There it prints its result and exits without a model call, and most commands
+need no connected provider. A command marked "no" changes or shows a running
+session, so it only explains what to use instead. See
+[Headless mode](headless.md#slash-commands).
 
 ## Help and reports
 
@@ -15,6 +19,8 @@ is not sent to the model in the TUI; the error names the closest match.
 | `/ctx` | — | context-window breakdown (see [Context](context.md#ctx)) | yes |
 | `/episodes` | — | inspect task history and outcomes, press **r** on an archive to draft a recall request | no |
 | `/perf`, `/cost` | — | session performance and usage report; `/cost` puts usage and cost first | yes |
+| `/work` | — | the session's tasks, file changes, checks and results (also `F9`) | no |
+| `/find` | — | find text in this session's messages, tool output and patches (also `F7`) | no |
 | `/usage` | — | cross-project usage dashboard (6 tabs + heatmap) | no |
 | `/doctor` | `[json] [online]` | runtime diagnostics ([Troubleshooting](troubleshooting.md)) | yes |
 | `/bug` | `<description>` | build a local, user-reviewed support bundle | yes |
@@ -25,7 +31,7 @@ is not sent to the model in the TUI; the error names the closest match.
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
-| `/new`, `/clear` | — | rotate to a fresh session (new cache key; episodes/plan cleared) | yes |
+| `/new`, `/clear` | — | rotate to a fresh session (new cache key; episodes/plan cleared) | no; each run is a new session |
 | `/resume` | `[id]` | resume a saved session (bare = latest prior) | no |
 | `/rewind` | — | restore code, conversation, or both to before a prompt on macOS and Linux | [yes](sessions.md#rewind-a-prompt) |
 | `/fork` | — | continue from before a prompt in a new session with its own worktree, on macOS and Linux ([details](sessions.md#fork-a-session)) | no |
@@ -35,10 +41,10 @@ is not sent to the model in the TUI; the error names the closest match.
 | `/retry` | `[shortcut]` | retry the latest user turn, optionally on a shortcut model | no |
 | `/goal` | `[status\|pause\|resume\|clear\|<objective>]` | manage a persistent session objective and foreground work | no |
 | `/questions` | — | reopen a pending question, preserving its deadline | no |
-| `/compact` | `[preview] [target=<tokens>] [fallback\|provider\|deterministic]` | compact context now / preview the plan | yes |
+| `/compact` | `[preview] [target=<tokens>] [fallback\|provider\|deterministic]` | compact context now / preview the plan | yes, with `-c` |
 | `/copy` | `[all]` | copy focused row / entire transcript | no |
 | `/select` | — | toggle copy mode: release the mouse for native terminal selection (also `Ctrl+G`) | no |
-| `/quit` | — | exit | yes |
+| `/quit` | — | exit | no |
 
 ### Persistent goals
 
@@ -97,11 +103,11 @@ their explicit approval requirements.
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
-| `/autonomy` | `ask\|conservative\|balanced\|auto-accept\|yolo\|status` | set the [autonomy level](autonomy-and-permissions.md#autonomy-levels) | yes |
-| `/yolo` | `[on\|off\|status]` | bare toggles yolo↔ask | yes |
+| `/autonomy` | `ask\|conservative\|balanced\|auto-accept\|yolo\|status` | set the [autonomy level](autonomy-and-permissions.md#autonomy-levels) | no; use `--autonomy <level>` |
+| `/yolo` | `[on\|off\|status]` | bare toggles yolo↔ask | no; use `--autonomy yolo` |
 | `/permissions` | `[list\|remove <id>]` | list rules + authorization ledger; remove a persisted rule | no |
-| `/sandbox` | `[on\|off\|net on\|net off\|status]` | [command confinement](sandbox.md) | yes |
-| `/self-review` | `auto\|on\|ask\|off\|status` | the [self-review pass](agents.md#self-review) | yes |
+| `/sandbox` | `[on\|off\|net on\|net off\|status]` | [command confinement](sandbox.md) | no; set `BONSAI_SANDBOX` |
+| `/self-review` | `auto\|on\|ask\|off\|status` | the [self-review pass](agents.md#self-review) | no; set `BONSAI_SELF_REVIEW` |
 | `/mode` | — | runtime-posture picker (autonomy + self-review + sandbox axes) | no |
 | `/settings` | — | the settings screen | no |
 
@@ -109,18 +115,19 @@ their explicit approval requirements.
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
-| `/start` | — | hand the current plan to the coding agent (also `Alt+I`) | expands to the plan workflow |
+| `/start` | — | hand the current plan to the coding agent (also `Alt+I`) | no |
 | `/continue` | — | resume phased plan implementation from the next pending phase | no |
 | `/save`, `/discard`, `/new-plan` | — | save / discard / reset the plan canvas | no |
 | `/plans` | — | saved-plans picker | no |
 | `/export` | `<path>` \| `session [path] [--json] [--reasoning]` | export the plan to a file; `session` writes the redacted transcript (default `bonsai-session-<id>.md`, `.json` path or `--json` for JSON, same output as `bonsai export`) | no |
+| `/changes` | — | walk through the recorded edits, code first ([TUI guide](tui.md)) | no |
 | `/review` | — | read-only review of pending changes (scope picker: uncommitted / last commit / branch) | no |
-| `/review external` | `[id] [--scope changes\|staged\|last] [--approve CODE] [--question TEXT]` | List ACP reviewers or preview a patch for [Goose](external-review.md#review-with-goose). Repeat with the preview code to launch. | `bonsai review external` |
+| `/review external` | `[id] [--scope changes\|staged\|last] [--approve CODE] [--question TEXT]` | List ACP reviewers or preview a patch for [Goose](external-review.md#review-with-goose). Repeat with the preview code to launch. | no; use `bonsai review external` |
 | `/security-review` | — | read-only security audit of uncommitted changes | no |
-| `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes (`bonsai -p /test`) |
+| `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes, as an agent run |
 | `/finish`, `/commit` | — | commit finished work: the session's files are ticked and your own edits are not; pick the message and branch, `Enter` commits, `p` also continues to a pull request. Runs Git itself with your name, hooks and signing, without a model call | no |
 | `/pr` | — | show where the session's branch would be pushed, then push it and open a draft pull request (or update the open one) only after `y`. Needs the [GitHub CLI](https://cli.github.com) signed in | no |
-| `/pure` | `[on\|off\|status]` | zero-tool conversational persona: the model gets no tools until you turn it off | yes |
+| `/pure` | `[on\|off\|status]` | zero-tool conversational persona: the model gets no tools until you turn it off | no |
 
 ## Agents, tasks, peers
 
@@ -128,7 +135,7 @@ their explicit approval requirements.
 | --- | --- | --- | --- |
 | `/agents` | `[new\|init]` | combined agent/subagent manager; `new` opens the composer wizard | yes (list/init) |
 | `/subagents` (alias `/subtasks`) | — | live subagent view (also `Alt+S`) | no |
-| `/tasks` | `[stop <id>]` | list/stop background tasks, PTYs, background subagents (also `Alt+T`) | yes |
+| `/tasks` | `[stop <id>]` | list/stop background tasks, PTYs, background subagents (also `Alt+T`) | no |
 | `/peers` | — | live view of other bonsai sessions in this project | no |
 
 ## Extensibility
@@ -136,14 +143,14 @@ their explicit approval requirements.
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
 | `/config` | `[validate \| edit [project\|global]]` | merged [config](configuration.md) view / re-validate / file paths | yes |
-| `/mcp` | `[tools\|enable\|disable [--session]\|reload\|revoke <s> \| auth <s> [store] \| callback <s> <url>]` | [MCP servers](mcp.md) | yes |
-| `/hooks` | `[enable\|disable\|test <name>]` | [hooks](hooks.md) | yes |
+| `/mcp` | `[tools\|enable\|disable [--session]\|reload\|revoke <s> \| auth <s> [store] \| callback <s> <url>]` | [MCP servers](mcp.md) | yes, except `auth`, `callback` and `reload` |
+| `/hooks` | `[enable\|disable\|test <name>]` | [hooks](hooks.md) | yes: list and `test` |
 | `/skills` | `[disable\|enable <name>]` | [skill](skills.md) manager | yes |
-| `/skill` | `<name>` | load one skill into context | yes |
+| `/skill` | `<name>` | load one skill into context | no; name the skill in the prompt |
 | `/memory` | `[<name> \| forget <name>]` | [memory](memory.md) manager | yes |
 | `/remember` | `[project] <fact>` | pin a memory | yes |
-| `/init` | — | generate a starter `AGENTS.md` (won't overwrite) | yes |
-| `/lsp` | `restart <path>` | restart the language server that owns `<path>` ([Language intelligence](language-intelligence.md)) | yes |
+| `/init` | — | generate a starter `AGENTS.md` (won't overwrite) | no |
+| `/lsp` | `restart <path>` | restart the language server that owns `<path>` ([Language intelligence](language-intelligence.md)) | no |
 
 ## Custom commands
 
@@ -189,7 +196,7 @@ Review pull request $ARGUMENTS. Check correctness first, then tests.
 | --- | --- | --- | --- |
 | `/theme` | `[<name> \| export <name>]` | theme picker / switch / export ([Theming](theming.md)) | no |
 | `/serenity` | `[on\|off\|status]` | calm transcript view ([TUI guide](tui.md#serenity-mode)) | no |
-| `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | yes |
+| `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | no; set `BONSAI_SMOL` |
 | `/bonsai` | — | regrow the decorative tree | no |
 
 ## Behavior while the agent is running

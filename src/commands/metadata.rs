@@ -45,6 +45,48 @@ pub(crate) fn is_builtin_command(name: &str) -> bool {
         || ModelShortcutKey::from_command(name).is_some()
 }
 
+/// What `bonsai -p` does with a prompt that is a built-in command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeadlessRoute {
+    /// Answered in this process, without an agent run.
+    Local,
+    /// Starts an agent run of its own.
+    AgentRun,
+    /// Only makes sense in a running session; the text says what to do instead.
+    Explain(&'static str),
+}
+
+/// Route `input` by the surface its command declares. `None` when it does not
+/// name a built-in command.
+pub(crate) fn headless_route(input: &str) -> Option<HeadlessRoute> {
+    if super::registry::namespace_handler(input).is_some() {
+        return Some(HeadlessRoute::Local);
+    }
+    let mut words = input.split_whitespace();
+    let name = words.next()?;
+    let Some(spec) = super::registry::dispatch_spec(name) else {
+        return super::model_switch::ModelCommand::parse(input).map(|_| HeadlessRoute::Local);
+    };
+    Some(match spec.surface {
+        CommandSurface::Both => HeadlessRoute::Local,
+        CommandSurface::AgentRun if words.next().is_some() => {
+            HeadlessRoute::Explain("/test and /build take no arguments.")
+        }
+        CommandSurface::AgentRun => HeadlessRoute::AgentRun,
+        CommandSurface::TuiOnly {
+            headless_message, ..
+        } => HeadlessRoute::Explain(headless_message),
+    })
+}
+
+/// The reply to a command nobody defines, naming the likeliest typo.
+pub(crate) fn unknown_command_message(name: &str) -> String {
+    let hint = closest_command(name)
+        .map(|name| format!(". Did you mean {name}?"))
+        .unwrap_or_default();
+    format!("Unknown command: {name}{hint}")
+}
+
 fn command_metadata(name: &str) -> Option<&'static CommandMetadata> {
     super::registry::metadata_spec(name)
 }

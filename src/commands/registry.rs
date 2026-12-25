@@ -96,15 +96,20 @@ pub(crate) enum BusyCommandBehavior {
     Block,
 }
 
-/// Legacy fallback/handoff policy for requests without an exact shared handler.
-/// A registered shared handler takes precedence, preserving existing dispatch.
+/// Where a command works. `bonsai -p` follows it through
+/// [`super::metadata::headless_route`]. In the TUI a registered shared handler
+/// takes precedence, and this only words the reply of the fallback handler.
 #[derive(Debug)]
 pub(crate) enum CommandSurface {
-    /// Runs in both the TUI and headless (`bonsai -p`).
+    /// Runs in both the TUI and headless (`bonsai -p`), where it is answered
+    /// without a model run. Only for commands whose result outlives the process
+    /// or is the printed text itself.
     Both,
-    /// TUI-only. Headless callers get `headless_message`; when `strict_args` is
-    /// set, a headless call with any argument is a usage error instead (these
-    /// commands take no arguments).
+    /// Starts an agent run on either surface; takes no arguments.
+    AgentRun,
+    /// TUI-only. Headless callers get `headless_message`. `strict_args` marks
+    /// commands that take no arguments: the fallback handler answers any with
+    /// a usage error.
     TuiOnly {
         headless_message: &'static str,
         strict_args: bool,
@@ -113,6 +118,10 @@ pub(crate) enum CommandSurface {
 
 const fn both() -> CommandSurface {
     CommandSurface::Both
+}
+
+const fn agent_run() -> CommandSurface {
+    CommandSurface::AgentRun
 }
 
 const fn tui_only(headless_message: &'static str) -> CommandSurface {
@@ -373,7 +382,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/autonomy",
         description: "Set how much runs without asking",
         usage_hint: Some("ask|conservative|balanced|auto-accept|yolo|status"),
-        surface: both(),
+        surface: tui_only(
+            "/autonomy changes a running session. For one `bonsai -p` run, pass --autonomy <level>.",
+        ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
@@ -393,7 +404,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/yolo",
         description: "Shortcut for /autonomy yolo (no guardrails)",
         usage_hint: Some("on|off|status"),
-        surface: both(),
+        surface: tui_only(
+            "/yolo changes a running session. For one `bonsai -p` run, pass --autonomy yolo.",
+        ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
@@ -413,7 +426,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/self-review",
         description: "Gate the self-review pass; `model` pins the reviewer model",
         usage_hint: Some("auto|on|ask|off|status|model"),
-        surface: both(),
+        surface: tui_only(
+            "/self-review changes a running session. For `bonsai -p`, set BONSAI_SELF_REVIEW.",
+        ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
@@ -433,7 +448,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/pure",
         description: "Switch to zero-tool conversational persona",
         usage_hint: Some("on|off|status"),
-        surface: both(),
+        surface: tui_only("/pure changes a running session. Use it inside the bonsai TUI."),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
@@ -453,7 +468,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/smol",
         description: "Configure the small-model compact profile",
         usage_hint: Some("on|off|status"),
-        surface: both(),
+        surface: tui_only(
+            "/smol changes a running session. For `bonsai -p`, set BONSAI_SMOL=on or BONSAI_SMOL=off.",
+        ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
@@ -514,7 +531,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/sandbox",
         description: "Toggle OS-level command confinement",
         usage_hint: Some("on|off|net auto|net deny|net allow|status [--temporary]"),
-        surface: both(),
+        surface: tui_only(
+            "/sandbox changes a running session. For `bonsai -p`, set BONSAI_SANDBOX=1 or BONSAI_SANDBOX=0; `bonsai doctor` shows the current state.",
+        ),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
@@ -622,7 +641,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/lsp",
         description: "Control language-server processes",
         usage_hint: Some("restart <path>"),
-        surface: both(),
+        surface: tui_only(
+            "Language servers belong to a running session. Use /lsp inside the bonsai TUI.",
+        ),
         submit: None,
         idle: &[],
         busy_read: None,
@@ -714,7 +735,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/tasks",
         description: "List or stop background tasks",
         usage_hint: Some("stop <id>"),
-        surface: both(),
+        surface: tui_only(
+            "Background tasks belong to a running session. Use /tasks inside the bonsai TUI.",
+        ),
         submit: Some(SubmitRoute {
             input: SubmitInput::Exact,
             action: SubmitAction::Tasks,
@@ -785,7 +808,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/skill",
         description: "Load a skill's instructions into context",
         usage_hint: Some("<name>"),
-        surface: both(),
+        surface: tui_only(
+            "/skill loads a skill into a running session. With `bonsai -p`, name the skill in your prompt.",
+        ),
         submit: None,
         idle: &[],
         busy_read: None,
@@ -949,9 +974,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/test",
         description: "Run the configured test verification profile",
         usage_hint: None,
-        surface: tui_only_no_args(
-            "/test currently runs as a focused TUI verification workflow; use it inside the bonsai TUI.",
-        ),
+        surface: agent_run(),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
@@ -971,9 +994,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/build",
         description: "Run the configured build verification profile",
         usage_hint: None,
-        surface: tui_only_no_args(
-            "/build currently runs as a focused TUI verification workflow; use it inside the bonsai TUI.",
-        ),
+        surface: agent_run(),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Exact,
@@ -1291,7 +1312,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/new",
         description: "Start a new session",
         usage_hint: None,
-        surface: both(),
+        surface: tui_only(
+            "Every `bonsai -p` run starts a new session. Add -c to continue the last one.",
+        ),
         submit: None,
         idle: &[],
         busy_read: None,
@@ -1327,7 +1350,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/clear",
         description: "Clear the conversation",
         usage_hint: None,
-        surface: both(),
+        surface: tui_only(
+            "Every `bonsai -p` run starts a new session. Add -c to continue the last one.",
+        ),
         submit: None,
         idle: &[],
         busy_read: None,
@@ -1579,7 +1604,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "/quit",
         description: "Exit bonsai",
         usage_hint: None,
-        surface: both(),
+        surface: tui_only("There is nothing to quit: `bonsai -p` exits by itself."),
         submit: None,
         idle: &[],
         busy_read: None,

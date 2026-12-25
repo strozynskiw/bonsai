@@ -358,6 +358,15 @@ fn key_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
     groups
 }
 
+/// The `/keys` reference as plain text, for `bonsai -p /keys`.
+pub(crate) fn shortcuts_text() -> String {
+    shortcut_lines()
+        .iter()
+        .map(|line| line.to_string().trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn shortcut_lines() -> Vec<Line<'static>> {
     let groups = key_groups();
     let key_width = groups

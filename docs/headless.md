@@ -55,7 +55,7 @@ Interactive-only flags: `--reduced-motion`, `--screen-reader`.
 | --- | --- |
 | `0` | completed successfully |
 | `1` | agent/provider/tool/runtime failure, or a `budget_exhausted` result |
-| `2` | CLI usage error |
+| `2` | CLI usage error, or a [slash command](#slash-commands) that cannot run here |
 | `3` | auth/config error |
 | `4` | blocked on a caller decision (`--blocker-exit`) |
 | `124` | `--timeout` |
@@ -220,6 +220,32 @@ pre-execution workspace binding with a new binding captured immediately before
 the completion report is built. Consumers must not treat a persisted `passed`
 status, or claims in assistant output, as fresh evidence when these bindings
 do not match.
+
+## Slash commands
+
+`bonsai -p "/doctor"` runs a built-in command, prints the result and exits. It
+starts no session and no agent run. The Headless column in
+[Slash commands](slash-commands.md) lists what works.
+
+```sh
+bonsai -p /ctx                     # what a new run would put in the context
+bonsai -c -p /cost                 # usage of the latest session
+bonsai -c 52 -p /compact           # shorten session 52 and save it
+bonsai -p "/remember use tabs" --output-format json
+```
+
+- `/ctx`, `/perf`, `/cost` and `/compact` accept `-c`; other commands refuse it.
+  `/compact` asks the model for a summary unless you add `deterministic`.
+- `/test` and `/build` are agent runs, and so are your
+  [custom commands](slash-commands.md#custom-commands).
+- With `json` and `stream-json`, stdout is one object, also after a failure:
+  `{"type": "command_completed", "schema_version": 1, "status": "completed | failed", "command": "/ctx", "output": "…"}`,
+  plus `session_id` with `-c`.
+- The exit code is `0` on success, `1` when the command failed, and `2` when it
+  did not run: a mistyped name, or a command that needs a running session.
+- Only the prompt argument is checked for built-in commands. Piped text is
+  sent as a prompt. So is an argument that starts with a path, such as
+  `/etc/hosts`.
 
 ## What headless does differently
 

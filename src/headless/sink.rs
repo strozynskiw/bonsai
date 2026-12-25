@@ -46,6 +46,37 @@ impl HeadlessSink {
         self.managed_capture.lock().ok()?.take()
     }
 
+    /// Print what a slash command returned. JSON formats get one object, also
+    /// when the command failed.
+    pub(super) fn finish_command(&self, report: &super::command::CommandReport) -> Result<()> {
+        use crate::commands::CommandMessageKind;
+        match self.format {
+            OutputFormat::Text => {
+                for message in &report.messages {
+                    let line = format!("{}\n", message.text);
+                    match message.kind {
+                        CommandMessageKind::Status => self.write_stdout(&line),
+                        CommandMessageKind::Error => self.write_stderr(&line),
+                    }
+                }
+            }
+            OutputFormat::Json | OutputFormat::StreamJson => {
+                let mut result = serde_json::json!({
+                    "type": "command_completed",
+                    "schema_version": HEADLESS_OUTPUT_SCHEMA_VERSION,
+                    "status": if report.exit_code == 0 { "completed" } else { "failed" },
+                    "command": report.command,
+                    "output": report.text(),
+                });
+                if let Some(session) = report.session_id {
+                    result["session_id"] = session.into();
+                }
+                self.write_stdout(&format!("{result}\n"));
+            }
+        }
+        self.finish_pending_writes()
+    }
+
     #[cfg(unix)]
     pub(crate) fn finish_rewind(&self, session: SessionId, output: &str) -> Result<()> {
         match self.format {

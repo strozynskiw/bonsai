@@ -21,6 +21,7 @@ use crate::todo::TodoStore;
 use crate::tool::ApprovalLevel;
 
 mod admission;
+mod command;
 mod execution;
 mod managed;
 mod report;
@@ -89,14 +90,15 @@ pub(crate) struct HeadlessConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeadlessRunOutcome {
     exit_code: i32,
-    session_id: SessionId,
+    /// `None` for a slash command, which starts no session.
+    session_id: Option<SessionId>,
 }
 
 impl HeadlessRunOutcome {
     fn from_status(status: HeadlessStatus, session_id: SessionId) -> Self {
         Self {
             exit_code: status.exit_code(),
-            session_id,
+            session_id: Some(session_id),
         }
     }
 
@@ -333,6 +335,20 @@ pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, He
         }
         return result;
     }
+    if let Some(report) = command::answer(&config).await {
+        if config.managed.report == ReportMode::Brief {
+            print_brief(&managed::BriefReport::from_command(
+                &report,
+                config.managed.summary_cap(),
+            ))?;
+        } else {
+            HeadlessSink::stdio(config.output_format).finish_command(&report)?;
+        }
+        return Ok(HeadlessRunOutcome {
+            exit_code: report.exit_code,
+            session_id: None,
+        });
+    }
     if config.managed.report == ReportMode::Brief {
         return run_brief(config).await;
     }
@@ -446,17 +462,19 @@ async fn run_brief(config: HeadlessConfig) -> Result<HeadlessRunOutcome, Headles
             )
         }
     };
-    let mut line = serde_json::to_string(&report).map_err(anyhow::Error::from)?;
-    line.push('\n');
-    {
-        use std::io::Write;
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(line.as_bytes())
-            .and_then(|()| stdout.flush())
-            .context("Failed to write brief report")?;
-    }
+    print_brief(&report)?;
     result
+}
+
+fn print_brief(report: &managed::BriefReport) -> Result<()> {
+    use std::io::Write;
+    let mut line = serde_json::to_string(report)?;
+    line.push('\n');
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(line.as_bytes())
+        .and_then(|()| stdout.flush())
+        .context("Failed to write brief report")
 }
 
 async fn run_with_recovery(
@@ -1256,7 +1274,7 @@ mod tests {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum ProviderScenario {
+    pub(super) enum ProviderScenario {
         ExpiredAuthorization,
         Offline,
         DisconnectAfterOutput,
@@ -1267,7 +1285,7 @@ mod tests {
         UnsupportedTestPass,
     }
 
-    struct ScenarioFactory {
+    pub(super) struct ScenarioFactory {
         scenario: Arc<StdMutex<ProviderScenario>>,
         attempts: Arc<AtomicUsize>,
     }
@@ -1446,7 +1464,7 @@ mod tests {
         })
     }
 
-    fn scenario_factory(
+    pub(super) fn scenario_factory(
         scenario: ProviderScenario,
     ) -> (
         Arc<ScenarioFactory>,
@@ -1465,7 +1483,7 @@ mod tests {
         )
     }
 
-    fn scenario_runtime(factory: Arc<ScenarioFactory>) -> HeadlessProviderRuntime {
+    pub(super) fn scenario_runtime(factory: Arc<ScenarioFactory>) -> HeadlessProviderRuntime {
         let model_catalog = Arc::new(
             crate::model_catalog::ModelCatalog::load_builtin()
                 .expect("built-in model catalog should load"),
@@ -1483,7 +1501,7 @@ mod tests {
         }
     }
 
-    fn headless_test_config(
+    pub(super) fn headless_test_config(
         prompt: &str,
         resume: Option<crate::cli::ResumeTarget>,
     ) -> HeadlessConfig {
@@ -1508,7 +1526,7 @@ mod tests {
         }
     }
 
-    async fn run_headless_scenario(
+    pub(super) async fn run_headless_scenario(
         fixture: &TestStorage,
         config: HeadlessConfig,
         runtime: HeadlessProviderRuntime,
@@ -1576,7 +1594,7 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         let snapshot = fixture
             .storage
-            .load_session_snapshot(outcome.session_id)
+            .load_session_snapshot(outcome.session_id.unwrap())
             .await
             .unwrap()
             .expect("saved session");
@@ -1854,7 +1872,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(outcome.session_id, summaries[0].id);
+        assert_eq!(outcome.session_id, Some(summaries[0].id));
         assert_eq!(outcome.exit_code(), 0);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
@@ -1926,7 +1944,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(outcome.exit_code(), 0);
-        assert_eq!(outcome.session_id, session_id);
+        assert_eq!(outcome.session_id, Some(session_id));
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         let resumed_snapshot = fixture
             .storage
@@ -2034,7 +2052,7 @@ mod tests {
             .await
             .unwrap();
 
-            assert_eq!(outcome.session_id, summaries[0].id);
+            assert_eq!(outcome.session_id, Some(summaries[0].id));
             assert_eq!(outcome.exit_code(), 0);
             assert_eq!(attempts.load(Ordering::SeqCst), 5);
         }

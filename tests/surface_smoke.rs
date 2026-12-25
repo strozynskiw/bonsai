@@ -783,8 +783,8 @@ async fn real_binary_headless_task_runs_tool_and_emits_completion_contract() -> 
 
 /// `bonsai -p "/<name> args"` runs a custom command: the provider receives the
 /// expanded body, never the slash line. A project command stays inert in a
-/// workspace no interactive session has trusted, so its text reaches the
-/// model verbatim.
+/// workspace no interactive session has trusted. Neither it nor a built-in or
+/// mistyped command reaches the model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_binary_headless_expands_custom_commands_within_trust() -> Result<()> {
     let server = MockServer::start().await;
@@ -811,7 +811,12 @@ async fn real_binary_headless_expands_custom_commands_within_trust() -> Result<(
         "PROJECT_COMMAND_BODY_SENTINEL",
     )?;
 
-    for prompt in ["/greet Ada", "/inject now"] {
+    for (prompt, exit_code) in [
+        ("/greet Ada", 0),
+        ("/inject now", 2),
+        ("/ctx", 0),
+        ("/modle", 2),
+    ] {
         let mut command = tokio::process::Command::new(surface_binary()?);
         command
             .current_dir(project.path())
@@ -843,14 +848,17 @@ async fn real_binary_headless_expands_custom_commands_within_trust() -> Result<(
         let output = tokio::time::timeout(Duration::from_secs(20), command.output())
             .await
             .context("headless custom-command run timed out")??;
-        if !output.status.success() {
+        if output.status.code() != Some(exit_code) {
             bail!(
-                "headless `{prompt}` failed with {}:\nstdout:\n{}\nstderr:\n{}",
+                "headless `{prompt}` ended with {}:\nstdout:\n{}\nstderr:\n{}",
                 output.status,
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        let result: Value = serde_json::from_slice(&output.stdout)
+            .with_context(|| format!("headless `{prompt}` printed no JSON object"))?;
+        assert_eq!(result["schema_version"], 1, "{prompt}: {result:#}");
     }
 
     let requests = server
@@ -876,8 +884,10 @@ async fn real_binary_headless_expands_custom_commands_within_trust() -> Result<(
         "global command was not expanded: {greet:#?}"
     );
     assert!(
-        greet.iter().any(|text| text.contains("/inject now")),
-        "untrusted project command should reach the model verbatim: {greet:#?}"
+        greet.iter().all(|text| !["/inject", "/ctx", "/modle"]
+            .iter()
+            .any(|name| text.contains(name))),
+        "a slash command reached the model: {greet:#?}"
     );
     assert!(
         greet

@@ -45,6 +45,7 @@ mod doctor;
 mod episodes;
 mod finish;
 mod help;
+pub(crate) use help::shortcuts_text;
 mod hints;
 mod list_detail;
 mod local_model;

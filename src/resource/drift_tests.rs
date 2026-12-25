@@ -478,6 +478,54 @@ fn slash_command_docs_mentions_resolve_to_registered_commands() {
     );
 }
 
+/// The Headless column starts with "yes" exactly for the commands `bonsai -p`
+/// runs.
+#[test]
+fn slash_command_docs_headless_column_matches_the_registry() {
+    use crate::commands::metadata::{CommandSurface, command_surface};
+    let mut documented = std::collections::BTreeSet::new();
+    let mut in_table = false;
+    for line in SLASH_COMMAND_DOCS.lines() {
+        if !line.starts_with('|') {
+            in_table = false;
+            continue;
+        }
+        if line.ends_with("| Headless |") {
+            in_table = true;
+            continue;
+        }
+        if !in_table || line.starts_with("| ---") {
+            continue;
+        }
+        let row = line.replace("\\|", "/");
+        let cells: Vec<&str> = row.trim_matches('|').split(" | ").map(str::trim).collect();
+        let (Some(names), Some(headless)) = (cells.first(), cells.last()) else {
+            continue;
+        };
+        let runs = headless.trim_start_matches('[').starts_with("yes");
+        assert!(runs || headless.starts_with("no"), "unclear cell: {line}");
+        for name in names.split('`').filter(|span| span.starts_with('/')) {
+            // `/<letter>` is a placeholder and `/review external` a subcommand.
+            let Some(surface) = command_surface(name) else {
+                continue;
+            };
+            assert_eq!(
+                runs,
+                !matches!(surface, CommandSurface::TuiOnly { .. }),
+                "docs/slash-commands.md and the registry disagree about `{name}`"
+            );
+            documented.insert(name.to_owned());
+        }
+    }
+    for command in crate::commands::COMMANDS {
+        assert!(
+            documented.contains(command.name),
+            "docs/slash-commands.md has no row for {}",
+            command.name
+        );
+    }
+}
+
 #[test]
 fn release_platform_claims_match_installer_and_workflow() {
     let installer_targets = target_triples(INSTALLER);

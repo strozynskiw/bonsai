@@ -12,7 +12,7 @@ impl HeadlessRun {
             println!("{json}");
             return Ok(HeadlessRunOutcome {
                 exit_code: 0,
-                session_id: self.prepared.current_session_id,
+                session_id: Some(self.prepared.current_session_id),
             });
         }
         let mut admission = self.admit().await?;

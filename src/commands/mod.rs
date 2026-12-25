@@ -48,7 +48,7 @@ pub(crate) use autonomy::{
     AutonomyCommandRequest, autonomy_status_message, parse_autonomy_command,
 };
 pub(crate) use handlers::common::handle_command_with_catalog;
-pub(crate) use mcp_cmd::{McpCommandRequest, McpSurface, apply_mcp_command};
+pub(crate) use mcp_cmd::{McpCommandRequest, McpSurface, apply_mcp_command, format_mcp_view};
 pub(crate) use memory::{
     MemoryCommandRequest, parse_memory_command, parse_remember_command,
     unknown_memory_entry_message,
@@ -131,7 +131,8 @@ pub struct CommandOutcome {
     pub modal: Option<CommandModalRequest>,
 }
 
-/// A modal surface a command asks the TUI to open. Headless callers ignore these.
+/// A modal surface a command asks the TUI to open. `bonsai -p` prints the same
+/// facts as text (`src/headless/command.rs`).
 #[derive(Debug)]
 pub enum CommandModalRequest {
     /// `/help` — the command-help popup.
