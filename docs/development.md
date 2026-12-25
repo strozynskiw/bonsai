@@ -16,6 +16,13 @@ cargo test --locked
 cargo build --release --locked
 ```
 
+While editing, run the unit tests with `scripts/quick-test.sh [FILTER]`. Its
+`quick` profile skips optimization and compiles incrementally, so a rebuild
+after a small edit takes seconds instead of minutes. The first build compiles
+every dependency once more, and the cache in `target/quick` takes several
+gigabytes; delete that folder at any time. It runs no integration tests, so
+`cargo test --locked` stays the check before a commit.
+
 CI is split. `.github/workflows/rust.yml` runs `cargo check --locked
 --all-targets` and `cargo test --locked` on every push, plus the
 migration-immutability guards and a tmux TUI-isolation job. Formatting,
