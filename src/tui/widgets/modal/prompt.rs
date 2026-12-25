@@ -83,7 +83,11 @@ fn decision_view<'a>(area: Rect, app: &AppState, prompt: &'a ConfirmPrompt) -> D
                 header_lines.truncate(1);
                 header_lines.extend(origin_subtitle(origin.as_deref()));
                 header_lines.push(modal_subtitle(
-                    if *scope == crate::interaction::ApprovalScope::Files {
+                    if matches!(
+                        scope,
+                        crate::interaction::ApprovalScope::Files
+                            | crate::interaction::ApprovalScope::FileRead
+                    ) {
                         "Only these targets and effects."
                     } else {
                         "Only this exact command in this directory."
@@ -233,6 +237,10 @@ pub(super) fn permission_prompt(
         ApprovalScope::Files => (
             "Allow this file change?",
             "S/P/N apply only to these targets and effects.",
+        ),
+        ApprovalScope::FileRead => (
+            "Show this credential file to the model?",
+            "S/P/N apply only to this file.",
         ),
         ApprovalScope::SuggestedHttpsRead => (
             "Allow an anonymous HTTPS read?",

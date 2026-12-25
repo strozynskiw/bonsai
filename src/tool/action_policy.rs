@@ -26,6 +26,8 @@ use crate::yolo::YoloMode;
 pub(crate) enum ActionEffect {
     /// Reads data without changing state.
     Read,
+    /// Shows the contents of a credential file to the model.
+    CredentialRead,
     /// Writes a single in-project file without an irreversible shape.
     WorkspaceWrite,
     /// Deletes a file or directory entry.
@@ -58,6 +60,7 @@ impl ActionEffect {
             Self::MultiFileWrite
             | Self::ExternalWrite
             | Self::CodeExecution
+            | Self::CredentialRead
             | Self::Network
             | Self::RemoteWrite => RiskTier::High,
             Self::Delete | Self::Truncate | Self::ProtectedPath | Self::Irreversible => {
@@ -70,6 +73,7 @@ impl ActionEffect {
     fn label(self) -> &'static str {
         match self {
             Self::Read => "read",
+            Self::CredentialRead => "credential-read",
             Self::WorkspaceWrite => "workspace-write",
             Self::Delete => "delete",
             Self::Truncate => "truncate",
@@ -191,14 +195,6 @@ impl ActionPlan {
             effects.push(ActionEffect::ProtectedPath);
         }
 
-        paths.sort_unstable();
-        let mut hash = blake3::Hasher::new();
-        hash.update(tool_name.as_bytes());
-        for path in &paths {
-            let bytes = path.as_os_str().as_encoded_bytes();
-            hash.update(&(bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        }
         effects.sort_unstable_by_key(|e| e.label());
         effects.dedup();
         let listed_paths = display.join("\n");
@@ -212,20 +208,22 @@ impl ActionPlan {
             format!("{tool_name}: {listed_paths} [{labels}]"),
             effects,
         );
-        hash.update(labels.as_bytes());
-        let canonical = paths
-            .iter()
-            .map(|path| format!("{path:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let description = format!("{tool_name} [{labels}] {canonical}");
-        plan.file_scope = Some(format!(
-            "bonsai-files-v1:{}:{}",
-            hash.finalize(),
-            crate::redact::redact(&description)
-        ));
+        plan.file_scope = Some(exact_files_scope(tool_name, paths, &labels));
         plan.resolved_aliases = aliases;
         plan.scope_violation = scope_violation;
+        plan
+    }
+
+    /// Plan showing credential files to the model. The approval covers these
+    /// files in every tool that reads them.
+    pub(in crate::tool) fn credential_read(requested: &str, targets: &[&Path]) -> Self {
+        let effect = ActionEffect::CredentialRead;
+        let mut plan = Self::new(
+            "read.credentials",
+            format!("read: {requested:?} [{}]", effect.label()),
+            [effect],
+        );
+        plan.file_scope = Some(exact_files_scope("read", targets.to_vec(), effect.label()));
         plan
     }
 
@@ -247,6 +245,8 @@ impl ActionPlan {
     fn approval_scope(&self) -> crate::interaction::ApprovalScope {
         if self.tier() == RiskTier::Destructive || self.file_scope.is_none() {
             crate::interaction::ApprovalScope::Once
+        } else if self.effects.contains(&ActionEffect::CredentialRead) {
+            crate::interaction::ApprovalScope::FileRead
         } else {
             crate::interaction::ApprovalScope::Files
         }
@@ -264,6 +264,30 @@ impl ActionPlan {
     fn effect_labels(&self) -> Vec<&'static str> {
         self.effects.iter().map(|effect| effect.label()).collect()
     }
+}
+
+/// Key for an approval of exactly these files and effects.
+fn exact_files_scope(tool_name: &str, mut paths: Vec<&Path>, labels: &str) -> String {
+    paths.sort_unstable();
+    let mut hash = blake3::Hasher::new();
+    hash.update(tool_name.as_bytes());
+    for path in &paths {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hash.update(&(bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    hash.update(labels.as_bytes());
+    let canonical = paths
+        .iter()
+        .map(|path| format!("{path:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let description = format!("{tool_name} [{labels}] {canonical}");
+    format!(
+        "bonsai-files-v1:{}:{}",
+        hash.finalize(),
+        crate::redact::redact(&description)
+    )
 }
 
 #[derive(Clone)]

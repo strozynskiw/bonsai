@@ -7,6 +7,7 @@ pub(crate) mod apply_patch;
 pub(crate) mod arg_repair;
 mod bash;
 pub(crate) mod cargo_output;
+mod credential_reads;
 mod edit;
 mod edit_recovery;
 mod file_mutation;

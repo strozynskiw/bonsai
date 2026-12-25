@@ -518,7 +518,8 @@ Both apply only in the same working directory and conversation. The
 approve an exact full escape. A combined prompt never offers `allow_similar`.
 
 For `files`, saved answers cover the
-displayed targets and effects. For `https_read`, `allow_matching` covers the
+displayed targets and effects. `file_read` shows a credential file to the
+model, and saved answers cover that file. For `https_read`, `allow_matching` covers the
 displayed resource within this session and no project option is available.
 For `once`, only `allow_once` and `deny` are valid. Clients must use the
 advertised `decisions` for each request. The controller rejects broader answers.

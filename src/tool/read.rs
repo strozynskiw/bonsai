@@ -9,6 +9,7 @@ use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
 use crate::tool::arg_repair::{RepairAction, RepairNote};
+use crate::tool::credential_reads::CredentialGate;
 use crate::tool::output::{LARGE_LINE_CHARS, truncate_line};
 use crate::tool::read_evidence::digest_content;
 use crate::tool::schema::{
@@ -120,6 +121,7 @@ pub struct ReadTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    credentials: CredentialGate,
 }
 
 impl ReadTool {
@@ -128,11 +130,17 @@ impl ReadTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(in crate::tool) fn with_credential_gate(mut self, gate: CredentialGate) -> Self {
+        self.credentials = gate;
         self
     }
 }
@@ -333,6 +341,9 @@ impl Tool for ReadTool {
         }
 
         anyhow::ensure!(metadata.is_file(), "Not a regular file: {}", args.path);
+        self.credentials
+            .check(canonical_root, &args.path, &[canonical_path])
+            .await?;
         if self.is_image_path(canonical_path) {
             return self.read_image(canonical_path).await;
         }

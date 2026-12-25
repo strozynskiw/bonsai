@@ -8,6 +8,7 @@ use grep_searcher::{Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use serde::Deserialize;
 
 use crate::tool::arg_repair::{RepairAction, RepairNote};
+use crate::tool::credential_reads::{CredentialGate, is_credential_path};
 use crate::tool::schema::{
     boolean_property, bounded_integer_property, closed_object, parse_args, path_property,
     string_enum_property, string_property,
@@ -148,6 +149,7 @@ pub struct GrepTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    credentials: CredentialGate,
 }
 
 /// A single root-relative filter, applied after path and ignore checks.
@@ -182,11 +184,17 @@ impl GrepTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(in crate::tool) fn with_credential_gate(mut self, gate: CredentialGate) -> Self {
+        self.credentials = gate;
         self
     }
 
@@ -373,6 +381,16 @@ impl Tool for GrepTool {
                 text: reused.render_reuse(),
             });
         }
+        if let (Some(requested), Some(root)) = (&args.path, resolved_roots.roots.first()) {
+            let targets: Vec<&Path> = resolved_roots
+                .roots
+                .iter()
+                .map(ExistingProjectPath::canonical_path)
+                .collect();
+            self.credentials
+                .check(root.canonical_root(), requested, &targets)
+                .await?;
+        }
         let skipped_missing_paths = resolved_roots.skipped_missing_paths;
         let reused_missing_paths = resolved_roots.reused_missing_paths;
 
@@ -464,6 +482,8 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
     let mut hits = GrepHits::default();
     let mut remaining = search.max_chars;
     'roots: for (walk_root, display_base, glob_base, gitignore) in &search.walk_roots {
+        // Naming a credential file or folder was already asked about.
+        let approved = is_credential_path(walk_root, display_base);
         for file in search::walk_project_files(
             walk_root,
             display_base,
@@ -508,6 +528,19 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
             if hits.matches.len() >= search.limit {
                 hits.truncated = true;
                 break 'roots;
+            }
+
+            if matches!(search.mode, GrepMode::Content)
+                && !approved
+                && is_credential_path(&file.absolute, display_base)
+            {
+                let note = format!(
+                    "{}: matches, not shown because this is a credential file. Search it by its own path to ask for them.",
+                    relative_path.display()
+                );
+                remaining = remaining.saturating_sub(separator + note.chars().count());
+                hits.matches.push(note);
+                continue;
             }
 
             match search.mode {

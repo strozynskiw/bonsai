@@ -2281,6 +2281,10 @@ pub(in crate::tool) fn names_credentials(path: &str) -> bool {
         return true;
     }
     path.split('/').any(|component| {
+        // Templates that list the names and leave the values out.
+        if matches!(component, ".env.example" | ".env.sample" | ".env.template") {
+            return false;
+        }
         // `.e*` and `.en?` reach the same files.
         let reached_by_pattern = component
             .find(['*', '?', '['])

@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::symbol::{
     SYMBOL_EXTENSIONS, SYMBOL_KINDS, Symbol, SymbolKind, extractor_for_path, parse_symbol_kind,
 };
+use crate::tool::credential_reads::CredentialGate;
 use crate::tool::digest_content;
 use crate::tool::output::{LARGE_LINE_CHARS, cap_text, truncate_line};
 use crate::tool::read::read_utf8_file;
@@ -55,6 +56,7 @@ pub struct ReadRegionTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    credentials: CredentialGate,
 }
 
 impl ReadRegionTool {
@@ -63,11 +65,17 @@ impl ReadRegionTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(in crate::tool) fn with_credential_gate(mut self, gate: CredentialGate) -> Self {
+        self.credentials = gate;
         self
     }
 }
@@ -129,6 +137,13 @@ impl Tool for ReadRegionTool {
             result => result?,
         };
         ensure_regular_file(resolved.canonical_path(), &args.path)?;
+        self.credentials
+            .check(
+                resolved.canonical_root(),
+                &args.path,
+                &[resolved.canonical_path()],
+            )
+            .await?;
         read_file_region(
             resolved.canonical_path(),
             &args.path,
@@ -147,6 +162,7 @@ pub struct ReadSymbolTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    credentials: CredentialGate,
 }
 
 impl ReadSymbolTool {
@@ -155,11 +171,17 @@ impl ReadSymbolTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(in crate::tool) fn with_credential_gate(mut self, gate: CredentialGate) -> Self {
+        self.credentials = gate;
         self
     }
 }
@@ -223,6 +245,13 @@ impl Tool for ReadSymbolTool {
             result => result?,
         };
         ensure_regular_file(resolved.canonical_path(), &args.path)?;
+        self.credentials
+            .check(
+                resolved.canonical_root(),
+                &args.path,
+                &[resolved.canonical_path()],
+            )
+            .await?;
         let kind_filter = parse_symbol_kind(args.kind.as_deref())?;
         let content = read_utf8_file(resolved.canonical_path(), &args.path).await?;
         let extractor = extractor_for_path(resolved.canonical_path()).with_context(|| {

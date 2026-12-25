@@ -10,6 +10,7 @@ use crate::background::BackgroundTaskRegistry;
 use crate::permissions::PermissionManager;
 use crate::storage::Storage;
 use crate::tool::apply_patch::ApplyPatchTool;
+use crate::tool::credential_reads::CredentialGate;
 use crate::tool::git::GitTool;
 use crate::tool::glob::GlobTool;
 use crate::tool::grep::GrepTool;
@@ -157,23 +158,33 @@ struct TrackedReads {
 }
 
 impl TrackedReads {
-    fn new(root: &Path, tracker: &ReadTracker, evidence: &super::PathEvidence) -> Self {
+    fn new(
+        root: &Path,
+        tracker: &ReadTracker,
+        evidence: &super::PathEvidence,
+        policy: &ActionPolicy,
+    ) -> Self {
+        let gate = CredentialGate::new(policy.clone());
         Self {
             read: Arc::new(
                 ReadTool::new(root.to_owned(), tracker.clone())
-                    .with_path_evidence(evidence.clone()),
+                    .with_path_evidence(evidence.clone())
+                    .with_credential_gate(gate.clone()),
             ),
             region: Arc::new(
                 ReadRegionTool::new(root.to_owned(), tracker.clone())
-                    .with_path_evidence(evidence.clone()),
+                    .with_path_evidence(evidence.clone())
+                    .with_credential_gate(gate.clone()),
             ),
             symbol: Arc::new(
                 ReadSymbolTool::new(root.to_owned(), tracker.clone())
-                    .with_path_evidence(evidence.clone()),
+                    .with_path_evidence(evidence.clone())
+                    .with_credential_gate(gate.clone()),
             ),
             grep: Arc::new(
                 GrepTool::new(root.to_owned(), tracker.clone())
-                    .with_path_evidence(evidence.clone()),
+                    .with_path_evidence(evidence.clone())
+                    .with_credential_gate(gate.clone()),
             ),
         }
     }
@@ -335,7 +346,13 @@ pub(crate) fn build_tool_registries(
         episode_store,
     } = deps;
 
-    let reads = TrackedReads::new(&project_root, &read_tracker, &path_evidence);
+    let action_policy = ActionPolicy::with_ledger(
+        permissions.clone(),
+        interaction.clone(),
+        yolo_mode.clone(),
+        authorization_ledger.clone(),
+    );
+    let reads = TrackedReads::new(&project_root, &read_tracker, &path_evidence, &action_policy);
     let skill_tool = Arc::new(SkillTool::new(skills.clone()));
     let project_info_tool = Arc::new(ProjectInfoTool::new(
         project_root.clone(),
@@ -348,19 +365,16 @@ pub(crate) fn build_tool_registries(
         symbol: Arc::new(
             SymbolSearchTool::new(project_root.clone()).with_path_evidence(path_evidence.clone()),
         ),
-        git: Arc::new(if path_evidence.allows_git_inspection() {
-            GitTool::new(project_root.clone())
-        } else {
-            GitTool::restricted(project_root.clone())
-        }),
+        git: Arc::new(
+            if path_evidence.allows_git_inspection() {
+                GitTool::new(project_root.clone())
+            } else {
+                GitTool::restricted(project_root.clone())
+            }
+            .with_credential_gate(CredentialGate::new(action_policy.clone())),
+        ),
     };
     let question_tool = Arc::new(QuestionTool::new(interaction.clone()));
-    let action_policy = ActionPolicy::with_ledger(
-        permissions.clone(),
-        interaction.clone(),
-        yolo_mode.clone(),
-        authorization_ledger.clone(),
-    );
     let terminal_tool = Arc::new(TerminalTool::new(
         terminals.clone(),
         action_policy.clone(),
@@ -400,7 +414,12 @@ pub(crate) fn build_tool_registries(
             project_root.clone(),
             subagent_info_runtime.clone(),
         ));
-        let sub_reads = TrackedReads::new(&project_root, &subagent_read_tracker, &path_evidence);
+        let sub_reads = TrackedReads::new(
+            &project_root,
+            &subagent_read_tracker,
+            &path_evidence,
+            &action_policy,
+        );
         // The read-only set built-in subagents run with (and a custom agent's
         // default when it declares no `tools:`).
         let mut subagent_instances = ToolInstances::default();
@@ -718,7 +737,12 @@ impl SubagentToolRunDeps {
         read_tracker: ReadTracker,
     ) -> anyhow::Result<Arc<ToolRegistry>> {
         let evidence = self.path_evidence.fork_for_root(&self.project_root)?;
-        let reads = TrackedReads::new(&self.project_root, &read_tracker, &evidence);
+        let reads = TrackedReads::new(
+            &self.project_root,
+            &read_tracker,
+            &evidence,
+            &self.action_policy(),
+        );
         let mut isolated = ToolRegistry::new();
         isolated.set_authorization_ledger(self.authorization_ledger.clone());
         for name in source.names() {
@@ -934,6 +958,148 @@ pub(super) mod tests {
                 descriptor.parallel,
                 "parallel policy for {name}"
             );
+        }
+    }
+
+    /// Every toolset that can show file contents asks before a credential file,
+    /// and a plain file never asks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_toolset_asks_before_showing_a_credential_file() {
+        use crate::interaction::{
+            ApprovalScope, InteractionOutcome, InteractionRequest, PermissionDecision,
+        };
+        use serde_json::json;
+
+        const SECRET: &str = "SECRET_VALUE";
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let root = db.project_path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("certs")).unwrap();
+        for file in [".env", "certs/server.key", "plain.txt", ".env.example"] {
+            std::fs::write(root.join(file), format!("{SECRET}\n")).unwrap();
+        }
+        std::os::unix::fs::symlink(".env", root.join("notes.txt")).unwrap();
+        std::fs::write(
+            root.join("id_rsa.py"),
+            format!("def key():\n    {SECRET}\n"),
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .status;
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A", "-f"]);
+        git(&["commit", "-qm", "all"]);
+
+        let asks = [
+            ("read", json!({"path": ".env"})),
+            ("read", json!({"path": "notes.txt"})),
+            ("read", json!({"path": "certs/server.key"})),
+            (
+                "read_region",
+                json!({"path": ".env", "start_line": 1, "end_line": 1}),
+            ),
+            ("read_symbol", json!({"path": "id_rsa.py", "query": "key"})),
+            (
+                "grep",
+                json!({"pattern": "SECRET", "path": "certs/server.key", "mode": "content"}),
+            ),
+            ("git", json!({"op": "show", "target": "HEAD:.env"})),
+            ("git", json!({"op": "show", "path": ".env"})),
+            ("git", json!({"op": "blame", "path": ".env"})),
+        ];
+        let runs = [
+            ("read", json!({"path": "plain.txt"})),
+            ("read", json!({"path": ".env.example"})),
+            (
+                "grep",
+                json!({"pattern": "SECRET", "path": "plain.txt", "mode": "content"}),
+            ),
+            ("git", json!({"op": "blame", "path": "plain.txt"})),
+        ];
+
+        let (interaction, mut prompts) = crate::interaction::InteractionService::new();
+        let interaction = Arc::new(interaction);
+        let deps = ToolRegistryDeps {
+            project_root: root.clone(),
+            path_evidence: crate::tool::PathEvidence::new(&root).unwrap(),
+            interaction: interaction.clone(),
+            yolo_mode: crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Balanced),
+            subagent_provider_factory: Some(Arc::new(|_, _| {
+                Box::pin(async { unreachable!("no subagent runs here") })
+            })),
+            ..fixture(&db)
+        };
+        let (coding, planning, smol, runner) = build_tool_registries(deps);
+        let runner = runner.unwrap();
+        for (toolset, registry) in [
+            ("coding", coding.as_ref()),
+            ("planning", planning.as_ref()),
+            ("smol", smol.as_ref()),
+            ("read-only subagent", runner.read_only_registry()),
+            ("custom subagent", runner.full_registry()),
+        ] {
+            for (name, args) in &asks {
+                let Some(tool) = registry.get(name) else {
+                    continue;
+                };
+                for (decision, shown) in [
+                    (PermissionDecision::Deny, false),
+                    (PermissionDecision::AllowOnce, true),
+                ] {
+                    let answer = async {
+                        let Some(InteractionRequest::Permission {
+                            request_id, scope, ..
+                        }) = prompts.recv().await
+                        else {
+                            panic!("{toolset} {name} {args}: expected a permission prompt");
+                        };
+                        assert_eq!(scope, ApprovalScope::FileRead);
+                        let _ = interaction
+                            .respond(request_id, InteractionOutcome::Permission(decision))
+                            .await;
+                    };
+                    let call = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                        tokio::join!(tool.execute(args.clone()), answer)
+                    });
+                    let (result, ()) = call
+                        .await
+                        .unwrap_or_else(|_| panic!("{toolset} {name} {args} did not ask"));
+                    assert_eq!(
+                        format!("{result:?}").contains(SECRET),
+                        shown,
+                        "{toolset} {name} {args}: {result:?}"
+                    );
+                }
+            }
+            for (name, args) in &runs {
+                let Some(tool) = registry.get(name) else {
+                    continue;
+                };
+                let result = tool.execute(args.clone()).await;
+                assert!(
+                    format!("{result:?}").contains(SECRET),
+                    "{toolset} {name} {args}: {result:?}"
+                );
+            }
+            if let Some(grep) = registry.get("grep") {
+                let all = json!({"pattern": "SECRET", "mode": "content"});
+                let result = format!("{:?}", grep.execute(all).await);
+                assert!(result.contains("plain.txt:1:SECRET_VALUE"), "{result}");
+                assert!(!result.contains("server.key:1:"), "{result}");
+                assert!(
+                    result.contains("certs/server.key: matches, not shown"),
+                    "{result}"
+                );
+            }
+            assert!(prompts.try_recv().is_err(), "{toolset} asked needlessly");
         }
     }
 

@@ -37,6 +37,8 @@ pub enum ApprovalScope {
     /// The prompt explicitly recommends reusing this family on Enter.
     SuggestedFamily(&'static str),
     Files,
+    /// Showing exact credential files to the model.
+    FileRead,
     Once,
     HttpsRead,
     /// The recommended answer covers this resource for the conversation.
@@ -427,6 +429,7 @@ impl InteractionService {
                 let label = match scope {
                     ApprovalScope::HttpsRead | ApprovalScope::SuggestedHttpsRead => "HTTPS read",
                     ApprovalScope::Files => "file change",
+                    ApprovalScope::FileRead => "credential file",
                     ApprovalScope::Once => "one-time approval",
                     ApprovalScope::ExactCommand => "permission",
                     ApprovalScope::CommandFamily(_) | ApprovalScope::SuggestedFamily(_) => {

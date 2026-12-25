@@ -121,7 +121,8 @@ pub(crate) fn describe(request: &InteractionRequest) -> ToolCallUpdateFields {
         InteractionRequest::Permission { command, scope, .. } => {
             let kind = match scope {
                 ApprovalScope::HttpsRead | ApprovalScope::SuggestedHttpsRead => ToolKind::Fetch,
-                crate::interaction::ApprovalScope::Files => ToolKind::Edit,
+                ApprovalScope::Files => ToolKind::Edit,
+                ApprovalScope::FileRead => ToolKind::Read,
                 _ => ToolKind::Execute,
             };
             (command.clone(), kind)

@@ -97,7 +97,10 @@ How classification works:
 - **Sensitive reads escalate**: `cat`/`grep`/`find` targeting `.env`, `.ssh`,
   `.aws`, key material, or absolute/home paths is high. Other readers, such as
   `base64`, `diff`, `sed`, `git show HEAD:.env` and `wc < .env`, are high for
-  credential files. Bare `env`/`printenv` is high (it dumps secrets) and
+  credential files. The `read`, `read_region`, `read_symbol`, `grep` and `git`
+  tools ask about the same files, also through a link. A wider `grep` says that
+  such a file matches and leaves its lines out. `.env.example`, `.env.sample`
+  and `.env.template` hold no values and don't ask. Bare `env`/`printenv` is high (it dumps secrets) and
   deliberately not allowlisted; so are Git settings that hold a token
   (`git config http.extraheader`) and printing a variable such as
   `$OPENAI_API_KEY`. `${OPENAI_API_KEY:+set}` only tells whether it is set.

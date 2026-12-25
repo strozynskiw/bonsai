@@ -1469,6 +1469,7 @@ mod tests {
             ApprovalScope::ExactCommand,
             ApprovalScope::HttpsRead,
             ApprovalScope::Files,
+            ApprovalScope::FileRead,
             ApprovalScope::Once,
         ] {
             state.modal = show(scope);

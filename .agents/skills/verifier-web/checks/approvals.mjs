@@ -146,6 +146,8 @@ assert.equal(document.activeElement, message, 'then back to the message box');
   const { promptBrief } = await import(`${dir}/view.js`);
   const edit = { ...ask(9, 'write: "src/my file.py" [workspace-write]\n\n[Diff preview] +2 -0\n+a'), scope: 'files' };
   assert.deepEqual(promptBrief(edit), { kind: 'Edit', text: 'src/my file.py' });
+  const read = { ...ask(9, 'read: ".env" [credential-read]'), scope: 'file_read' };
+  assert.deepEqual(promptBrief(read), { kind: 'Read', text: '.env' });
   assert.deepEqual(promptBrief(ask(9, 'npm test\nnpm run lint')), { kind: 'Command', text: 'npm test' });
 }
 

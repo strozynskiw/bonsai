@@ -53,6 +53,7 @@ pub(crate) fn interaction(request: &R) -> Value {
                     request["scope"] = json!("https_read")
                 }
                 ApprovalScope::Files => request["scope"] = json!("files"),
+                ApprovalScope::FileRead => request["scope"] = json!("file_read"),
                 ApprovalScope::Once => request["scope"] = json!("once"),
                 ApprovalScope::CommandFamily(detail) | ApprovalScope::SuggestedFamily(detail) => {
                     request["scope"] = json!("command_family");
@@ -590,6 +591,7 @@ pub(crate) mod tests {
         for scope in [
             ApprovalScope::ExactCommand,
             ApprovalScope::Files,
+            ApprovalScope::FileRead,
             ApprovalScope::Once,
             ApprovalScope::HttpsRead,
         ] {

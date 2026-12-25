@@ -6,6 +6,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 
+use crate::tool::credential_reads::CredentialGate;
 use crate::tool::output::cap_text;
 use crate::tool::schema::{
     boolean_property, bounded_integer_property, closed_object, parse_args, path_property,
@@ -21,6 +22,7 @@ const OPS: &[&str] = &["status", "diff", "log", "blame", "show"];
 pub struct GitTool {
     project_root: PathBuf,
     access: GitAccess,
+    credentials: CredentialGate,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +36,7 @@ impl GitTool {
         Self {
             project_root,
             access: GitAccess::Enabled,
+            credentials: CredentialGate::default(),
         }
     }
 
@@ -41,7 +44,13 @@ impl GitTool {
         Self {
             project_root,
             access: GitAccess::Restricted,
+            credentials: CredentialGate::default(),
         }
+    }
+
+    pub(in crate::tool) fn with_credential_gate(mut self, gate: CredentialGate) -> Self {
+        self.credentials = gate;
+        self
     }
 }
 
@@ -331,6 +340,27 @@ impl GitTool {
         };
 
         let root = &self.project_root;
+        let shows_contents = match args.op {
+            GitOp::Show | GitOp::Blame => true,
+            GitOp::Diff => !args.stat_only,
+            GitOp::Status | GitOp::Log => false,
+        };
+        if shows_contents {
+            // `HEAD:.env` names a file inside a commit.
+            let in_commit = args
+                .target
+                .as_deref()
+                .and_then(|target| target.split_once(':'));
+            for path in scoped_path
+                .as_deref()
+                .into_iter()
+                .chain(in_commit.map(|(_, path)| path))
+            {
+                self.credentials
+                    .check(root, path, &[&root.join(path)])
+                    .await?;
+            }
+        }
         let argv = git_command_args(&args, scoped_path.as_deref())?;
         let argv = argv.iter().map(String::as_str).collect::<Vec<_>>();
         let raw = run_git(&argv, root, context).await?;

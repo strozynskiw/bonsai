@@ -1531,9 +1531,9 @@ export function promptBrief(request) {
   const file = FILE_TOOLS.has(action?.tool);
   const kind = request.kind === 'question' ? 'Question' : request.kind === 'web_domain' || request.scope === 'https_read' ? 'Web'
     : request.kind === 'extension' ? 'Tool' : request.kind === 'hook_trust' ? 'Hook'
-    : file || request.scope === 'files' ? 'Edit' : 'Command';
+    : request.scope === 'file_read' ? 'Read' : file || request.scope === 'files' ? 'Edit' : 'Command';
   const text = request.kind === 'question' ? request.header || request.prompt
-    : file ? action.target.replace(/^"([^"]*)"$/, '$1') : promptTarget(request);
+    : file || request.scope === 'file_read' && action ? action.target.replace(/^"([^"]*)"$/, '$1') : promptTarget(request);
   return { kind, text: String(text || promptTitle(request)).split('\n')[0] };
 }
 
@@ -1546,6 +1546,7 @@ export function toolAction(command) {
 function promptTitle(request) {
   if (request.scope === 'https_read') return 'Allow an anonymous HTTPS read?';
   if (request.scope === 'files') return 'Allow these file changes?';
+  if (request.scope === 'file_read') return 'Show this credential file to the model?';
   if (request.scope === 'once') return 'Allow this action once?';
   const action = request.kind === 'permission' ? toolAction(request.command) : null;
   if (action) {
@@ -1598,6 +1599,7 @@ function promptDetail(request) {
       if (request.scope === 'command_family') { parts.push('Similar in this directory', request.family); break; }
       if (request.scope === 'https_read') { parts.push('Session covers this resource only'); break; }
       if (request.scope === 'files') { parts.push('Only the listed targets and effects'); break; }
+      if (request.scope === 'file_read') { parts.push('Only this file'); break; }
       if (request.scope === 'once') { parts.push('Confirmation required every time'); break; }
       const action = toolAction(request.command);
       if (action) parts.push(action.tool, action.scope?.replace('-', ' '));
