@@ -17,7 +17,9 @@ use crate::interaction::{
     SandboxEscalationKind,
 };
 use crate::permissions::{Permission, PermissionMatch, PermissionMatchSource};
-use crate::tool::risk::{ApprovalLevel, Confinement, RiskTier, segment_structural_tier};
+use crate::tool::risk::{
+    ApprovalLevel, Confinement, RiskTier, arguments_tier, segment_structural_tier,
+};
 use crate::tool::{
     ActionEffect, ActionPlan, AuthorizationLedger, AuthorizationVerdict, ToolExecutionContext,
     authorization_verdict,
@@ -141,7 +143,8 @@ fn combine_permissions(
         let verdict = authorization_verdict(permission, command_tier, level);
         if matches!(verdict, GateVerdict::AutoApproved { .. })
             && request_allow.is_none()
-            && segment_structural_tier(command).is_some_and(|tier| !level.auto_approves(tier))
+            && segment_structural_tier(analysis, command)
+                .is_some_and(|tier| !level.auto_approves(tier))
         {
             prompt.get_or_insert(permission);
             continue;
@@ -405,14 +408,20 @@ impl BashTool {
             let detail = segments
                 .iter()
                 .enumerate()
-                .find(|(_, part)| confinement.segment_tier(part) == RiskTier::Destructive)
+                .find(|(_, part)| {
+                    confinement.segment_tier(part) == RiskTier::Destructive
+                        || arguments_tier(analysis, part) == Some(RiskTier::Destructive)
+                })
                 .map_or_else(
-                    || crate::tool::risk::floor_reason(analysis.permission_command()).to_owned(),
+                    || {
+                        crate::tool::risk::floor_reason(analysis, analysis.permission_command())
+                            .to_owned()
+                    },
                     |(idx, part)| {
                         format!(
                             "segment {} · {}",
                             idx + 1,
-                            crate::tool::risk::floor_reason(part)
+                            crate::tool::risk::floor_reason(analysis, part)
                         )
                     },
                 );

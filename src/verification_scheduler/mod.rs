@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use identity::{StoredVerificationIdentity, VerificationExecutionPolicy};
+pub(crate) use identity::{
+    StoredVerificationIdentity, VerificationExecutionPolicy, is_secret_environment_name,
+};
 use identity::{VerificationLane, current_secret_environment};
 
 use crate::output::SharedSink;

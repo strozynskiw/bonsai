@@ -278,7 +278,7 @@ pub(crate) fn current_secret_environment() -> BTreeMap<String, String> {
     inputs
 }
 
-fn is_secret_environment_name(name: &str) -> bool {
+pub(crate) fn is_secret_environment_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if upper.contains("TOKEN")
         || upper.contains("SECRET")

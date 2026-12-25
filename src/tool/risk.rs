@@ -5,7 +5,12 @@
 //! `classify_bash` tiers a command (where the approval prompts actually live);
 //! `ApprovalLevel` decides, per level, whether a tiered action runs without a
 //! prompt and which guardrails stay on. The shared holder lives in
-//! [`crate::yolo`].
+//! [`crate::yolo`]. Options and scripts that change what a program does are
+//! judged in `risk/arguments.rs`.
+
+mod arguments;
+
+pub(super) use arguments::arguments_tier;
 
 use super::bash::command::{CommandAnalysis, is_safe_env_assignment};
 
@@ -258,11 +263,12 @@ impl Confinement {
             .here_documents()
             .iter()
             .any(|text| names_removal(&text.to_lowercase()));
-        if removes {
+        let tier = if removes {
             segment_tier(segment)
         } else {
             self.segment_tier(segment)
-        }
+        };
+        arguments_tier(analysis, segment).map_or(tier, |raised| tier.max(raised))
     }
 }
 
@@ -414,20 +420,23 @@ pub(crate) fn structural_floor(analysis: &CommandAnalysis) -> Option<RiskTier> {
     analysis
         .permission_commands()
         .iter()
-        .filter_map(|segment| segment_structural_tier(segment))
+        .filter_map(|segment| segment_structural_tier(analysis, segment))
         .max()
 }
 
 /// The structural-only tier of a single segment: pipe-into-shell, a
-/// write-redirect target, or a known file-writing helper, with the base
-/// program's own risk deliberately ignored.
-pub(super) fn segment_structural_tier(command: &str) -> Option<RiskTier> {
+/// write-redirect target, or a known file-writing helper or option, with the
+/// base program's own risk deliberately ignored.
+pub(super) fn segment_structural_tier(
+    analysis: &CommandAnalysis,
+    command: &str,
+) -> Option<RiskTier> {
     let lower = command.trim().to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
     if pipes_into_shell(&words) {
         return Some(RiskTier::Destructive);
     }
-    file_write_tier(&words)
+    file_write_tier(&words).max(arguments::written_file_tier(analysis, command))
 }
 
 /// Report recognized file writes separately from unknown command effects.
@@ -436,6 +445,7 @@ pub(crate) fn bash_writes_files(analysis: &CommandAnalysis) -> bool {
     analysis.permission_commands().iter().any(|segment| {
         let lower = segment.to_lowercase();
         file_write_tier(&lower.split_whitespace().collect::<Vec<_>>()).is_some()
+            || arguments::written_file_tier(analysis, segment).is_some()
     })
 }
 
@@ -450,7 +460,10 @@ fn file_write_tier(words: &[&str]) -> Option<RiskTier> {
 
 /// Explain a segment already classified at the always-ask floor. This is
 /// descriptive only and never changes the verdict.
-pub(super) fn floor_reason(segment: &str) -> &'static str {
+pub(super) fn floor_reason(analysis: &CommandAnalysis, segment: &str) -> &'static str {
+    if arguments::starts_program(analysis, segment) {
+        return "an option or variable starts another program";
+    }
     let lower = segment.to_ascii_lowercase();
     let words: Vec<_> = lower.split_whitespace().collect();
     let idx = effective_program_index(&words);
@@ -1009,9 +1022,20 @@ fn program_obscured(prog: &str) -> bool {
 /// `find` arguments that modify the filesystem or spawn commands, as opposed to
 /// a read-only query (`find . -name …`).
 fn find_is_mutating(words: &[&str]) -> bool {
-    words
-        .iter()
-        .any(|word| matches!(*word, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"))
+    words.iter().any(|word| {
+        matches!(
+            *word,
+            "-delete"
+                | "-exec"
+                | "-execdir"
+                | "-ok"
+                | "-okdir"
+                | "-fprint"
+                | "-fprint0"
+                | "-fprintf"
+                | "-fls"
+        )
+    })
 }
 
 /// Shell interpreters whose presence right after a pipe means "execute the
@@ -1051,8 +1075,12 @@ fn dangerous_redirect_target(target: &str) -> Option<RiskTier> {
         return Some(RiskTier::Destructive);
     }
     // Writes that escape the project tree (absolute or home-relative) mutate
-    // state the confinement guard otherwise protects.
-    if target.starts_with('/') || target.starts_with('~') {
+    // state the confinement guard otherwise protects. Files in `.git` include
+    // hooks and settings that later Git commands run.
+    if target.starts_with('/')
+        || target.starts_with('~')
+        || target.split('/').any(|component| component == ".git")
+    {
         return Some(RiskTier::High);
     }
     Some(RiskTier::Medium)
@@ -1435,7 +1463,7 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
     {
         return Some(RiskTier::Destructive);
     }
-    if matches!(sub, "fetch" | "ls-remote")
+    if matches!(sub, "fetch" | "pull" | "ls-remote")
         && (words[1..position]
             .iter()
             .any(|arg| arg.starts_with("-c") || arg.starts_with("--config-env"))
@@ -2054,8 +2082,36 @@ pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
     {
         return !matches!(normalized.as_str(), "/dev/null" | "/dev/zero");
     }
-    normalized.split('/').any(|component| {
-        matches!(component, ".env" | ".ssh" | ".aws" | ".gnupg" | ".netrc")
+    names_credentials(&normalized)
+}
+
+/// Whether a path, wherever it is, names a well-known place for credentials.
+fn names_credentials(path: &str) -> bool {
+    const PLACES: &[&str] = &[
+        ".env",
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".netrc",
+        ".pgpass",
+        ".git-credentials",
+    ];
+    if path.ends_with(".docker/config.json")
+        || path.starts_with("/etc/shadow")
+        || (path.starts_with("/proc/") && path.ends_with("/environ"))
+    {
+        return true;
+    }
+    path.split('/').any(|component| {
+        // `.e*` and `.en?` reach the same files.
+        let reached_by_pattern = component
+            .find(['*', '?', '['])
+            .map(|at| &component[..at])
+            .is_some_and(|start| {
+                start.len() > 1 && PLACES.iter().any(|place| place.starts_with(start))
+            });
+        PLACES.contains(&component)
+            || reached_by_pattern
             || component.starts_with(".env.")
             || component.starts_with("id_rsa")
             || component.ends_with(".pem")

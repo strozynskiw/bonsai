@@ -1,0 +1,1009 @@
+//! Arguments that make a harmless-looking program write a file, start another
+//! program or print a secret: `sort -o`, `git grep -O`, `sed '1e …'`.
+//!
+//! These checks can only raise a tier. They work on the exact arguments of a
+//! simple command, because a quoted `|` or a space inside a `sed` script means
+//! nothing once the words are joined.
+
+use super::super::bash::command::{
+    CommandAnalysis, SUBSTITUTION_PLACEHOLDER, is_inert_helper, is_safe_env_assignment,
+};
+use super::{
+    RiskTier, dangerous_redirect_target, effective_program_index, executable_basename, has_flag,
+    is_env_assignment_word, is_workspace_path, looks_like_sensitive_path, names_credentials,
+    path_operands, stream_arguments,
+};
+use crate::verification_scheduler::is_secret_environment_name;
+
+/// The tier the arguments behind one permission string call for.
+pub(in crate::tool) fn arguments_tier(
+    analysis: &CommandAnalysis,
+    segment: &str,
+) -> Option<RiskTier> {
+    calls(analysis, segment)
+        .filter_map(|call| {
+            [call.started_program(), call.write(), call.secret_read()]
+                .into_iter()
+                .flatten()
+                .max()
+        })
+        .max()
+}
+
+/// The tier of the files that options and scripts write, on its own.
+pub(super) fn written_file_tier(analysis: &CommandAnalysis, segment: &str) -> Option<RiskTier> {
+    calls(analysis, segment)
+        .filter_map(|call| call.write())
+        .max()
+}
+
+/// Whether an argument or a variable makes the command run something else.
+pub(super) fn starts_program(analysis: &CommandAnalysis, segment: &str) -> bool {
+    calls(analysis, segment).any(|call| call.started_program() == Some(RiskTier::Destructive))
+}
+
+fn calls<'a>(analysis: &'a CommandAnalysis, segment: &'a str) -> impl Iterator<Item = Call<'a>> {
+    analysis.arguments_of(segment).filter_map(Call::read)
+}
+
+/// One simple command with its wrappers and redirects taken off.
+#[derive(Debug)]
+struct Call<'a> {
+    /// Assignments and wrapper options in front of the program.
+    prefix: Vec<&'a str>,
+    program: &'a str,
+    arguments: Vec<&'a str>,
+    inputs: Vec<&'a str>,
+}
+
+impl<'a> Call<'a> {
+    fn read(words: &'a [String]) -> Option<Self> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let index = effective_program_index(&words);
+        let program = executable_basename(words.get(index)?);
+        let (arguments, inputs) = without_redirects(&words[index + 1..]);
+        Some(Self {
+            prefix: words[..index].to_vec(),
+            program,
+            arguments,
+            inputs,
+        })
+    }
+
+    /// The program followed by its arguments, as [`path_operands`] expects.
+    fn words(&self) -> Vec<&'a str> {
+        std::iter::once(self.program)
+            .chain(self.arguments.iter().copied())
+            .collect()
+    }
+
+    fn has_option(&self, name: &str, shortest: usize) -> bool {
+        self.arguments
+            .iter()
+            .any(|argument| is_long_option(argument, name, shortest))
+    }
+
+    /// Another program this command starts.
+    fn started_program(&self) -> Option<RiskTier> {
+        let overridden = self
+            .prefix
+            .iter()
+            .any(|word| is_env_assignment_word(word) && !is_safe_env_assignment(word));
+        // `${name@P}` runs the substitutions inside the variable's value.
+        let expands_prompt = self
+            .arguments
+            .iter()
+            .any(|argument| argument.contains("@P}"));
+        if overridden || expands_prompt {
+            return Some(RiskTier::Destructive);
+        }
+        let starts = match self.program {
+            "sort" => self.has_option("--compress-program", 5),
+            "rg" => self.has_option("--hostname-bin", 14),
+            // Everything after `--` belongs to the test binary.
+            "cargo" => self
+                .arguments
+                .iter()
+                .take_while(|argument| **argument != "--")
+                .any(|argument| is_long_option(argument, "--config", 8)),
+            "go" => self.arguments.iter().any(|argument| {
+                let name = argument.split('=').next().unwrap_or(argument);
+                matches!(
+                    name.trim_start_matches('-'),
+                    "exec" | "toolexec" | "vettool"
+                ) && name.starts_with('-')
+            }),
+            "npm" | "pnpm" | "yarn" | "bun" => self.has_option("--script-shell", 14),
+            // These evaluate an array subscript, substitutions included, even
+            // when single quotes kept the shell from doing so.
+            "test" | "[" | "[[" | "printf" | "read" | "unset" => self
+                .arguments
+                .iter()
+                .any(|argument| argument.contains("[$(") || argument.contains("[`")),
+            "git" => return self.git_started_program(),
+            "sed" => return SedCall::read(&self.arguments).tier,
+            _ => false,
+        };
+        starts.then_some(RiskTier::Destructive)
+    }
+
+    fn git_started_program(&self) -> Option<RiskTier> {
+        let git = GitCall::read(&self.arguments)?;
+        let has_option = |name, shortest| {
+            git.rest
+                .iter()
+                .any(|arg| is_long_option(arg, name, shortest))
+        };
+        let has_word = |words: &[&str]| git.rest.iter().any(|arg| words.contains(arg));
+        let tier = match git.subcommand {
+            "grep"
+                if has_option("--open-files-in-pager", 4)
+                    || short_option(&git.rest, 'O', "efmABC").is_some() =>
+            {
+                Some(RiskTier::Destructive)
+            }
+            "rebase"
+                if has_option("--exec", 4) || short_option(&git.rest, 'x', "sXC").is_some() =>
+            {
+                Some(RiskTier::Destructive)
+            }
+            // Runs the diff programs the configuration names.
+            "log" | "show" | "whatchanged" if has_option("--ext-diff", 4) => Some(RiskTier::High),
+            // Later commands, even `git status`, would start this program.
+            "config"
+                if !has_word(&["--get", "--get-all", "--get-regexp", "--list", "-l", "get"])
+                    && git
+                        .rest
+                        .windows(2)
+                        .any(|pair| git_setting_starts_program(pair[0], pair[1])) =>
+            {
+                Some(RiskTier::High)
+            }
+            _ => None,
+        };
+        git.tier.max(tier)
+    }
+
+    /// A file that an option or a script writes.
+    fn write(&self) -> Option<RiskTier> {
+        let words = self.words();
+        let target = match self.program {
+            "sort" => option_value(&self.arguments, 'o', "kStT", "--output"),
+            "tree" => option_value(&self.arguments, 'o', "LIP", "--output"),
+            "uniq" => path_operands(
+                &words,
+                &['f', 's', 'w'],
+                &["skip-fields", "skip-chars", "check-chars"],
+            )
+            .get(1)
+            .copied(),
+            _ => None,
+        };
+        if target.is_some() {
+            return target.and_then(dangerous_redirect_target);
+        }
+        let tier = match self.program {
+            "file" if has_flag(&words, 'C', "compile") => RiskTier::Medium,
+            // The clock and the host name belong to the whole computer.
+            "date" if self.has_option("--set", 4) => RiskTier::High,
+            "date" if short_option(&self.arguments, 's', "dfrI").is_some() => RiskTier::High,
+            "hostname"
+                if self
+                    .arguments
+                    .iter()
+                    .any(|argument| !argument.starts_with('-') || *argument == "-F") =>
+            {
+                RiskTier::High
+            }
+            "go" if self.arguments.first() == Some(&"env")
+                && self
+                    .arguments
+                    .iter()
+                    .any(|argument| matches!(*argument, "-w" | "-u")) =>
+            {
+                RiskTier::High
+            }
+            "git" => return GitCall::read(&self.arguments)?.write(),
+            "sed" => return SedCall::read(&self.arguments).written,
+            _ => return None,
+        };
+        Some(tier)
+    }
+
+    /// Credentials that would end up in the conversation.
+    fn secret_read(&self) -> Option<RiskTier> {
+        let reads = match self.program {
+            "echo" | "printf" => self.arguments.iter().any(|word| prints_secret(word)),
+            // The BSD form of `ps e` adds every process's environment.
+            "ps" => self.arguments.first().is_some_and(|flags| {
+                flags.contains('e') && flags.chars().all(|flag| "aAcefhjlmrSTuvwxX".contains(flag))
+            }),
+            "git" => GitCall::read(&self.arguments).is_some_and(|git| git.reads_secret()),
+            "sed" => SedCall::read(&self.arguments).reads_secret,
+            // A filter such as `.api.key` is no path.
+            "jq" => self.arguments.iter().any(|word| {
+                names_credentials(word)
+                    && (word.contains('/') || word.starts_with(".env") || !word.starts_with('.'))
+            }),
+            "diff" | "cmp" | "comm" | "paste" | "join" | "column" => {
+                self.arguments.iter().any(|word| names_credentials(word))
+            }
+            program if stream_arguments(program).is_some() => {
+                self.arguments.iter().any(|word| names_credentials(word))
+            }
+            _ => false,
+        };
+        (reads || self.inputs.iter().any(|input| names_credentials(input)))
+            .then_some(RiskTier::High)
+    }
+}
+
+/// Split redirects off, returning the files that are read. An option after an
+/// operator means the operator was a quoted argument, as in `sort -t '>' -u`.
+fn without_redirects<'a>(words: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (mut arguments, mut inputs) = (Vec::new(), Vec::new());
+    let mut index = 0;
+    while let Some(word) = words.get(index).copied() {
+        let target = words
+            .get(index + 1)
+            .copied()
+            .filter(|next| !next.starts_with('-'));
+        match (word, target) {
+            ("<", Some(target)) => {
+                inputs.push(target);
+                index += 2;
+            }
+            (">" | ">>" | ">|", Some(target)) => {
+                // `2>&1` is four words.
+                index += if target == "&" { 3 } else { 2 };
+                if arguments
+                    .last()
+                    .is_some_and(|last: &&str| matches!(*last, "0" | "1" | "2"))
+                {
+                    arguments.pop();
+                }
+            }
+            _ => {
+                arguments.push(word);
+                index += 1;
+            }
+        }
+    }
+    (arguments, inputs)
+}
+
+/// `--name`, `--name=value` or an abbreviation of at least `shortest` bytes.
+fn is_long_option(argument: &str, name: &str, shortest: usize) -> bool {
+    let given = argument.split('=').next().unwrap_or(argument);
+    given.len() >= shortest && name.starts_with(given)
+}
+
+/// The value attached to a short option, alone or at the end of a cluster.
+/// `valued` lists the options that take the rest of a cluster themselves.
+fn short_option<'a>(arguments: &[&'a str], name: char, valued: &str) -> Option<&'a str> {
+    arguments.iter().find_map(|argument| {
+        let cluster = argument.strip_prefix('-')?;
+        if cluster.starts_with('-') {
+            return None;
+        }
+        let (index, found) = cluster
+            .char_indices()
+            .find(|(_, option)| *option == name || valued.contains(*option))?;
+        (found == name).then(|| &cluster[index + found.len_utf8()..])
+    })
+}
+
+/// The value of an option that names a file.
+fn option_value<'a>(
+    arguments: &[&'a str],
+    short: char,
+    valued: &str,
+    long: &str,
+) -> Option<&'a str> {
+    arguments.iter().enumerate().find_map(|(index, argument)| {
+        let next = || arguments.get(index + 1).copied();
+        if is_long_option(argument, long, 3) {
+            return match argument.split_once('=') {
+                Some((_, value)) => Some(value),
+                None => next(),
+            };
+        }
+        match short_option(&[*argument], short, valued)? {
+            "" => next(),
+            value => Some(value),
+        }
+    })
+}
+
+/// Whether text printed by the shell expands a variable that holds a secret.
+/// `${NAME:+set}` and `${#NAME}` only tell whether it is there.
+fn prints_secret(word: &str) -> bool {
+    word.split('$').skip(1).any(|expansion| {
+        let braced = expansion.strip_prefix('{');
+        let name = braced.unwrap_or(expansion);
+        let end = name
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .unwrap_or(name.len());
+        let (name, rest) = name.split_at(end);
+        let only_tests = braced.is_some() && (rest.starts_with(":+") || rest.starts_with('+'));
+        // Lowercase names are loop variables such as `$token`.
+        !only_tests
+            && name.chars().any(|ch| ch.is_ascii_uppercase())
+            && is_secret_environment_name(name)
+    })
+}
+
+/// A Git command split at its subcommand.
+#[derive(Debug)]
+struct GitCall<'a> {
+    /// What the options in front of the subcommand call for.
+    tier: Option<RiskTier>,
+    subcommand: &'a str,
+    rest: Vec<&'a str>,
+}
+
+impl<'a> GitCall<'a> {
+    fn read(arguments: &[&'a str]) -> Option<Self> {
+        let mut tier = None;
+        let mut index = 0;
+        loop {
+            let argument = *arguments.get(index)?;
+            let next = arguments.get(index + 1).copied();
+            index += 1;
+            let found = match argument {
+                "-c" => {
+                    index += 1;
+                    let setting = next?;
+                    let (key, value) = setting.split_once('=').unwrap_or((setting, "true"));
+                    git_setting_starts_program(key, value).then_some(RiskTier::Destructive)
+                }
+                "-C" | "--namespace" => {
+                    index += 1;
+                    None
+                }
+                // Another repository brings its own configuration.
+                "--git-dir" | "--work-tree" => {
+                    index += 1;
+                    (!is_workspace_path(next?)).then_some(RiskTier::High)
+                }
+                _ if argument.starts_with("--config-env")
+                    || argument.starts_with("--exec-path=") =>
+                {
+                    Some(RiskTier::Destructive)
+                }
+                _ if argument.starts_with("--git-dir=") || argument.starts_with("--work-tree=") => {
+                    argument
+                        .split_once('=')
+                        .is_some_and(|(_, path)| !is_workspace_path(path))
+                        .then_some(RiskTier::High)
+                }
+                _ if argument.starts_with('-') => None,
+                subcommand => {
+                    return Some(Self {
+                        tier,
+                        subcommand,
+                        rest: arguments[index..].to_vec(),
+                    });
+                }
+            };
+            tier = tier.max(found);
+        }
+    }
+
+    fn write(&self) -> Option<RiskTier> {
+        let has = |name, shortest| {
+            self.rest
+                .iter()
+                .any(|argument| is_long_option(argument, name, shortest))
+        };
+        match self.subcommand {
+            "diff" | "log" | "show" | "whatchanged" if has("--output", 4) => Some(RiskTier::High),
+            // The only record of commits no branch points at.
+            "reflog"
+                if matches!(
+                    self.rest.first().copied(),
+                    Some("expire" | "delete" | "drop")
+                ) =>
+            {
+                Some(RiskTier::Destructive)
+            }
+            "worktree"
+                if self.rest.first() == Some(&"remove") && has_flag(&self.rest, 'f', "force") =>
+            {
+                Some(RiskTier::Destructive)
+            }
+            "switch" if has("--discard-changes", 5) => Some(RiskTier::Destructive),
+            "branch" if has("--edit-description", 4) || has("--unset-upstream", 4) => {
+                Some(RiskTier::Medium)
+            }
+            _ => None,
+        }
+    }
+
+    fn reads_secret(&self) -> bool {
+        let shows_content = match self.subcommand {
+            "show" | "diff" | "blame" | "cat-file" | "grep" => true,
+            "log" => self
+                .rest
+                .iter()
+                .any(|argument| matches!(*argument, "-p" | "-u" | "--patch")),
+            _ => false,
+        };
+        // These two read any file, not only what the repository holds.
+        let outside = self.rest.iter().any(|argument| {
+            is_long_option(argument, "--no-index", 7) || is_long_option(argument, "--contents", 6)
+        });
+        // `HEAD:.env` names a file inside a revision.
+        shows_content
+            && self
+                .rest
+                .iter()
+                .flat_map(|argument| argument.split([':', '=']))
+                .any(|part| names_credentials(part) || (outside && looks_like_sensitive_path(part)))
+    }
+}
+
+/// Git settings whose value Git runs as a program or reads more settings from.
+fn git_setting_starts_program(key: &str, value: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "core.pager",
+        "core.editor",
+        "core.fsmonitor",
+        "core.hookspath",
+        "core.sshcommand",
+        "core.askpass",
+        "core.gitproxy",
+        "core.alternaterefscommand",
+        "sequence.editor",
+        "diff.external",
+        "interactive.difffilter",
+        "include.path",
+        "uploadpack.packobjectshook",
+    ];
+    const SECTIONS: &[&str] = &["alias.", "pager.", "includeif.", "filter."];
+    const ENDINGS: &[&str] = &[
+        ".command",
+        ".cmd",
+        ".textconv",
+        ".driver",
+        ".program",
+        ".helper",
+        ".uploadpack",
+        ".receivepack",
+        ".vcs",
+    ];
+    let key = key.to_ascii_lowercase();
+    !is_inert_helper(value)
+        && (NAMES.contains(&key.as_str())
+            || SECTIONS.iter().any(|section| key.starts_with(section))
+            || (key.contains('.') && ENDINGS.iter().any(|ending| key.ends_with(ending))))
+}
+
+/// What the scripts and files of a `sed` call amount to.
+#[derive(Debug, Default)]
+struct SedCall {
+    tier: Option<RiskTier>,
+    written: Option<RiskTier>,
+    reads_secret: bool,
+}
+
+impl SedCall {
+    fn read(arguments: &[&str]) -> Self {
+        let mut scripts = Vec::new();
+        let mut operands = Vec::new();
+        let mut call = Self::default();
+        let mut index = 0;
+        while let Some(argument) = arguments.get(index).copied() {
+            index += 1;
+            let is_script = is_long_option(argument, "--expression", 4);
+            if is_script || is_long_option(argument, "--file", 4) {
+                let value = match argument.split_once('=') {
+                    Some((_, value)) => value,
+                    None => {
+                        index += 1;
+                        arguments.get(index - 1).copied().unwrap_or_default()
+                    }
+                };
+                scripts.push(is_script.then_some(value));
+            } else if argument.starts_with("--") || argument == "-" || !argument.starts_with('-') {
+                if !argument.starts_with("--") {
+                    operands.push(argument);
+                }
+            } else {
+                let options = &argument[1..];
+                // `-i` takes the rest of its cluster as a suffix.
+                let Some((at, option)) = options
+                    .char_indices()
+                    .find(|(_, option)| matches!(option, 'e' | 'f' | 'l' | 'i'))
+                else {
+                    continue;
+                };
+                if option == 'i' {
+                    continue;
+                }
+                let mut value = &options[at + 1..];
+                if value.is_empty() {
+                    value = arguments.get(index).copied().unwrap_or_default();
+                    index += 1;
+                }
+                match option {
+                    'e' => scripts.push(Some(value)),
+                    'f' => scripts.push(None),
+                    _ => {}
+                }
+            }
+        }
+        if scripts.is_empty() && !operands.is_empty() {
+            scripts.push(Some(operands.remove(0)));
+        }
+        for script in scripts {
+            match script.map(|script| SedScript::new(script).run(&mut call)) {
+                Some(Some(())) => {}
+                // A script file, or a script this reader does not follow.
+                Some(None) | None => call.tier = call.tier.max(Some(RiskTier::High)),
+            }
+        }
+        call.reads_secret |= operands.iter().any(|operand| names_credentials(operand));
+        call
+    }
+}
+
+/// Walks a `sed` script command by command.
+#[derive(Debug)]
+struct SedScript<'a> {
+    rest: &'a str,
+}
+
+impl<'a> SedScript<'a> {
+    fn new(script: &'a str) -> Self {
+        Self { rest: script }
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.rest.chars().next()?;
+        self.rest = &self.rest[ch.len_utf8()..];
+        Some(ch)
+    }
+
+    /// Record what each command does, or `None` when the script is unclear.
+    fn run(&mut self, call: &mut SedCall) -> Option<()> {
+        loop {
+            self.skip_address()?;
+            let Some(command) = self.next() else {
+                return Some(());
+            };
+            match command {
+                's' => {
+                    let delimiter = self.next()?;
+                    self.skip_pattern(delimiter)?;
+                    self.skip_text(delimiter)?;
+                    self.substitute_flags(call);
+                }
+                'y' => {
+                    let delimiter = self.next()?;
+                    self.skip_text(delimiter)?;
+                    self.skip_text(delimiter)?;
+                }
+                'e' => call.tier = Some(RiskTier::Destructive),
+                'w' | 'W' => self.write(call),
+                'r' | 'R' => {
+                    let path = self.line();
+                    call.reads_secret |= names_credentials(path.trim());
+                }
+                'a' | 'i' | 'c' => self.skip_added_text(),
+                'b' | 't' | 'T' | ':' => {
+                    let end = self.rest.find([';', '\n', '}']).unwrap_or(self.rest.len());
+                    self.rest = &self.rest[end..];
+                }
+                '#' => {
+                    self.line();
+                }
+                '=' | 'd' | 'D' | 'g' | 'G' | 'h' | 'H' | 'l' | 'n' | 'N' | 'p' | 'P' | 'q'
+                | 'Q' | 'x' | 'z' | 'F' | 'v' => {}
+                _ => return None,
+            }
+        }
+    }
+
+    /// Skip separators, blocks and line selection up to the next command.
+    fn skip_address(&mut self) -> Option<()> {
+        while let Some(ch) = self.rest.chars().next() {
+            // A line number from `$(…)`, whose command is judged on its own.
+            if let Some(rest) = self.rest.strip_prefix(SUBSTITUTION_PLACEHOLDER) {
+                self.rest = rest;
+                continue;
+            }
+            match ch {
+                '$' => {
+                    self.next();
+                    self.skip_variable();
+                }
+                '/' => {
+                    self.next();
+                    self.skip_pattern('/')?;
+                    self.skip_pattern_flags();
+                }
+                '\\' => {
+                    self.next();
+                    let delimiter = self.next()?;
+                    self.skip_pattern(delimiter)?;
+                    self.skip_pattern_flags();
+                }
+                ';' | '{' | '}' | ',' | '~' | '+' | '!' => {
+                    self.next();
+                }
+                _ if ch.is_ascii_digit() || ch.is_whitespace() => {
+                    self.next();
+                }
+                _ => break,
+            }
+        }
+        Some(())
+    }
+
+    /// `"${start},${end}p"`: a shell variable that holds a line number. One
+    /// letter is left alone, since `$p` prints the last line.
+    fn skip_variable(&mut self) {
+        let braced = self.rest.strip_prefix('{');
+        let name = braced.unwrap_or(self.rest);
+        let end = name
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .unwrap_or(name.len());
+        let after = &name[end..];
+        match braced {
+            Some(_) if end > 1 && after.starts_with('}') => self.rest = &after[1..],
+            None if end > 1 && after.starts_with(',') => self.rest = after,
+            _ => {}
+        }
+    }
+
+    fn skip_pattern_flags(&mut self) {
+        self.rest = self.rest.trim_start_matches(['I', 'M']);
+    }
+
+    /// Skip a regular expression, in which `[/]` does not end it.
+    fn skip_pattern(&mut self, delimiter: char) -> Option<()> {
+        loop {
+            match self.next()? {
+                ch if ch == delimiter => return Some(()),
+                '\\' => {
+                    self.next()?;
+                }
+                '[' => {
+                    self.rest = self.rest.strip_prefix('^').unwrap_or(self.rest);
+                    self.rest = self.rest.strip_prefix(']').unwrap_or(self.rest);
+                    self.rest = &self.rest[self.rest.find(']')? + 1..];
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn skip_text(&mut self, delimiter: char) -> Option<()> {
+        loop {
+            match self.next()? {
+                ch if ch == delimiter => return Some(()),
+                '\\' => {
+                    self.next()?;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn substitute_flags(&mut self, call: &mut SedCall) {
+        while let Some(flag) = self.rest.chars().next() {
+            match flag {
+                'g' | 'p' | 'i' | 'I' | 'm' | 'M' | '0'..='9' => {
+                    self.next();
+                }
+                'e' => {
+                    self.next();
+                    call.tier = Some(RiskTier::Destructive);
+                }
+                'w' => {
+                    self.next();
+                    self.write(call);
+                    return;
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn write(&mut self, call: &mut SedCall) {
+        let target = self.line().trim();
+        call.written = call.written.max(dangerous_redirect_target(target));
+    }
+
+    /// Text for `a`, `i` and `c` ends at a line break without a backslash.
+    fn skip_added_text(&mut self) {
+        while self.line().ends_with('\\') {}
+    }
+
+    /// Take the rest of the line.
+    fn line(&mut self) -> &'a str {
+        let (line, rest) = self.rest.split_once('\n').unwrap_or((self.rest, ""));
+        self.rest = rest;
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::bash::command::analyze_command;
+    use super::super::{RiskTier, bash_writes_files, classify_bash, floor_reason};
+
+    fn tier(command: &str) -> RiskTier {
+        classify_bash(&analyze_command(command))
+    }
+
+    fn assert_all(expected: RiskTier, commands: &[&str]) {
+        for command in commands {
+            assert_eq!(tier(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn options_that_start_a_program_always_ask() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "sort --compress-program=./x list",
+                "sort --comp ./x list",
+                "rg --hostname-bin ./x foo",
+                "cargo check --config 'build.rustc-wrapper=\"./x\"'",
+                "cargo test --config=x.toml",
+                "go test -exec ./x ./...",
+                "go build -toolexec=./x",
+                "go vet -vettool=./x",
+                "npm run build --script-shell=./x",
+                "echo ${name@P}",
+                "[ 'a[$(rm -rf x)]' -eq 0 ]",
+                "printf -v 'a[$(rm -rf x)]' y",
+                "git status && sort --compress-program=./x list",
+                "echo \"$(sort --compress-program=./x list)\"",
+            ],
+        );
+        // The same words are harmless elsewhere.
+        assert_all(RiskTier::Low, &["cargo test -- --config", "go test ./..."]);
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "rg --hidden foo",
+                "[ \"${a[0]}\" -eq 0 ]",
+                "rg -- '-exec' src",
+            ],
+        );
+    }
+
+    #[test]
+    fn variables_that_start_a_program_always_ask() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "GIT_EXTERNAL_DIFF=./x git diff",
+                "GIT_PAGER=./x git log",
+                "GIT_PAGER='cat ; id' git log",
+                "env GIT_PAGER='cat ls ; id' git log",
+                "PAGER=./x git log",
+                "BASH_ENV=./x ls",
+                "GIT_SSH_COMMAND='sh -c id' git fetch",
+                "GIT_CONFIG_COUNT=2 git status",
+                "RIPGREP_CONFIG_PATH=x rg foo",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=./x cargo test",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "GIT_PAGER=cat git log",
+                "PAGER= git log",
+                "GIT_CONFIG_GLOBAL=/dev/null git status",
+            ],
+        );
+        assert_eq!(tier("GIT_EDITOR=true git rebase --continue"), RiskTier::Low);
+        assert_eq!(tier("RUSTFLAGS='-D warnings' cargo test"), RiskTier::Low);
+    }
+
+    #[test]
+    fn git_arguments_are_judged_by_what_git_does_with_them() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "git -c core.pager='sh -c id' log",
+                "git -c core.pager='cat log ; id' log",
+                "git -c diff.external=./x diff",
+                "git -c core.fsmonitor=./x status",
+                "git --exec-path=. status",
+                "git grep -O'sh -c id' foo",
+                "git grep -nO./x foo",
+                "git grep --open-files-in-pager=./x foo",
+                "git rebase --exec 'rm x' main",
+                "git rebase -x 'rm x' main",
+                "git reflog expire --all",
+                "git worktree remove --force ../x",
+                "git switch --discard-changes main",
+            ],
+        );
+        assert_all(
+            RiskTier::High,
+            &[
+                "git --git-dir=/tmp/other status",
+                "git --work-tree ../other status",
+                "git log --ext-diff",
+                "git diff --outpu src/main.rs",
+                "git config core.hooksPath ./x",
+                "git config --global alias.st '!id'",
+                "git pull --upload-pack=./x origin",
+                "git show HEAD:.env",
+                "git diff --no-index /etc/passwd /dev/null",
+                "git blame --contents /etc/shadow x",
+                "git log -p -- .env",
+            ],
+        );
+        assert_all(RiskTier::Medium, &["git branch --edit-description"]);
+        assert_all(RiskTier::Medium, &["git config pull.rebase true"]);
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "git -c core.pager=cat log",
+                "git -c color.ui=always diff",
+                "git --git-dir=.git status",
+                "git -C sub status",
+                "git grep -o foo",
+                "git grep -n -e TODO src",
+                "git log --oneline -- .env",
+                "git show HEAD:src/main.rs",
+                "git diff --output-indicator-new=x",
+                "git config --get core.pager",
+                "git reflog",
+            ],
+        );
+    }
+
+    #[test]
+    fn options_that_write_a_file_rate_the_file() {
+        assert_all(
+            RiskTier::Medium,
+            &[
+                "sort -o out in",
+                "sort -uoout in",
+                "sort --out=out in",
+                "sort -t '>' -o out in",
+                "tree -o out",
+                "uniq in out",
+                "uniq -f 1 in out",
+                "file -C -m magic",
+                "sed -n '/a/w out' in",
+            ],
+        );
+        assert_all(
+            RiskTier::High,
+            &[
+                "sort -o ~/.bashrc in",
+                "uniq in /tmp/out",
+                "tree -o /tmp/out",
+                "sed 's/a/b/w /tmp/out' in",
+                "find . -fprint out",
+                "find . -fls out",
+                "date -s 2020-01-01",
+                "hostname other",
+                "go env -w GOFLAGS=x",
+                "echo x > .git/hooks/pre-commit",
+                "cp x .git/hooks/pre-commit",
+                "echo x >> .git/config",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "sort -k2 -t o in",
+                "sort -u in 2>/dev/null",
+                "git diff --name-only | sort -u",
+                "uniq -c in",
+                "uniq -f 1 in",
+                "uniq -c in 2>&1",
+                "tree -L 2 src",
+                "date +%s",
+                "date -d '2 days ago' +%F",
+                "date -Iseconds",
+                "hostname",
+                "hostname 2>/dev/null",
+                "go env GOPATH",
+            ],
+        );
+        assert_all(RiskTier::Medium, &["echo x > .github/note"]);
+        assert!(bash_writes_files(&analyze_command("ls | sort -o out")));
+        assert!(!bash_writes_files(&analyze_command("ls | sort")));
+    }
+
+    #[test]
+    fn sed_scripts_are_followed_command_by_command() {
+        assert_all(
+            RiskTier::Destructive,
+            &[
+                "sed -n '1e rm -rf x' in",
+                "sed 's/a/b/e' in",
+                "sed 's/a/b/ge' in",
+                // Single quotes keep this from being a variable.
+                "sed '$eid x' in",
+                "sed '1p ; e id' in",
+                "sed -e p -e '/x/I e id' in",
+                "sed -n '/[/]/{p;e id\n}' in",
+                "sed -i.bak '1e id' in",
+                "sed 'a text\ne id' in",
+            ],
+        );
+        assert_all(RiskTier::High, &["sed -f script in", "sed 's/a' in"]);
+        assert_all(RiskTier::High, &["sed -n p .env", "sed 'r .env' in"]);
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "sed -n '1,20p' in",
+                "sed -n '/pattern/,/end/p' in",
+                "sed -n '/we e/p' in",
+                "sed 's/we/e w/g' in",
+                "sed 's|a|b|;s,c,d,' in",
+                "sed -E 's/(a|b)[/]/\\1/g; /^$/d' in",
+                "sed '$!N;$!D' in",
+                "sed '$d' in",
+                "sed -e ':a' -e 'N;$!ba' -e 's/\\n/ /g' in",
+                "sed '/x/a we add e' in",
+                "sed 'y/we/ew/' in",
+                "sed -n \"${start},${end}p\" in",
+                "sed -n \"$start,${end}p\" in",
+                "sed -n \"$(wc -l < in),${end}p\" in",
+                "sed 's/.env/x/' in",
+                "ls | sed -n '1,10p'; echo we; wc -l in",
+            ],
+        );
+    }
+
+    #[test]
+    fn printing_credentials_asks() {
+        assert_all(
+            RiskTier::High,
+            &[
+                "echo $ANTHROPIC_API_KEY",
+                "echo \"key: ${OPENAI_API_KEY}\"",
+                "printf %s \"$AWS_SECRET_ACCESS_KEY\"",
+                "base64 .env",
+                "nl .env",
+                "cat .e*",
+                "cat .en?",
+                "diff .env /dev/null",
+                "wc -c < .env",
+                "head -c 9 < ~/.ssh/config",
+                "jq . ~/.docker/config.json",
+                "strings /proc/self/environ",
+                "ps auxe",
+            ],
+        );
+        assert_all(
+            RiskTier::ReadOnly,
+            &[
+                "echo ${OPENAI_API_KEY:+set}",
+                "echo ${#OPENAI_API_KEY}",
+                "echo $HOME $token $key",
+                "jq .api.key in.json",
+                "jq -r '.a.key // \"x\"' in.json",
+                "wc -l < in",
+                "ps aux",
+                "ps -ef",
+                "ps -o pid,etime -p 1",
+                "rg foo .github/*.yml",
+                "cat .editorconfig",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_prompt_says_what_an_argument_does() {
+        let analysis = analyze_command("git -c core.pager=./x log");
+        assert_eq!(
+            floor_reason(&analysis, analysis.permission_command()),
+            "an option or variable starts another program"
+        );
+    }
+}

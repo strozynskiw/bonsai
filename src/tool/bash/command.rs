@@ -116,6 +116,9 @@ pub(crate) struct CommandAnalysis {
     /// substitution body. Evaluated with `PermissionService::check_all` so a
     /// dangerous segment can't hide behind an allowed leading program.
     permission_commands: Vec<String>,
+    /// The exact arguments of every simple command. A permission string joins
+    /// them with spaces, which loses where a quoted argument starts and ends.
+    simple_commands: Vec<Vec<String>>,
     tokens: Option<Vec<String>>,
     /// Text a here-document feeds to a program. It runs nothing by itself.
     here_documents: Vec<String>,
@@ -139,6 +142,18 @@ impl CommandAnalysis {
 
     pub(crate) fn permission_commands(&self) -> &[String] {
         &self.permission_commands
+    }
+
+    /// The exact arguments behind one permission string. A string that covers
+    /// several commands has none; each of them has its own.
+    pub(crate) fn arguments_of<'a>(
+        &'a self,
+        permission_command: &'a str,
+    ) -> impl Iterator<Item = &'a [String]> {
+        self.simple_commands
+            .iter()
+            .filter(move |arguments| arguments.join(" ") == permission_command)
+            .map(Vec::as_slice)
     }
 
     /// The program token (first word after any env-assignment prefix), or `None`
@@ -180,11 +195,13 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
         .unwrap_or_else(|| command.trim().to_string());
 
     let mut permission_commands = Vec::new();
+    let mut simple_commands = Vec::new();
     push_unique(&mut permission_commands, permission_command.clone());
     collect_permission_commands(
         command,
         0,
         &mut permission_commands,
+        &mut simple_commands,
         &mut here_documents,
         &mut opaque,
     );
@@ -192,6 +209,7 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
     CommandAnalysis {
         permission_command,
         permission_commands,
+        simple_commands,
         tokens: stripped_tokens,
         here_documents,
         opaque,
@@ -397,6 +415,9 @@ impl HereDocument {
 /// this only stops runaway recursion on pathological input.
 const MAX_SUBSTITUTION_DEPTH: usize = 8;
 
+/// Stands in for a substitution whose body is judged as its own command.
+pub(crate) const SUBSTITUTION_PLACEHOLDER: &str = "__subst__";
+
 /// Collect the permission-check strings for `command`: the env-stripped whole,
 /// each operator-delimited segment, and — recursively — the body of every
 /// command substitution it contains.
@@ -404,6 +425,7 @@ fn collect_permission_commands(
     command: &str,
     depth: usize,
     out: &mut Vec<String>,
+    simple_commands: &mut Vec<Vec<String>>,
     here_documents: &mut Vec<String>,
     opaque: &mut bool,
 ) {
@@ -419,13 +441,21 @@ fn collect_permission_commands(
     if let Some(whole) = permission_string(&outer) {
         push_unique(out, whole);
     }
-    for segment in split_command_segments(&outer) {
-        push_unique(out, segment);
+    for arguments in split_simple_commands(&outer) {
+        push_unique(out, arguments.join(" "));
+        simple_commands.push(arguments);
     }
 
     if depth < MAX_SUBSTITUTION_DEPTH {
         for body in bodies {
-            collect_permission_commands(&body, depth + 1, out, here_documents, opaque);
+            collect_permission_commands(
+                &body,
+                depth + 1,
+                out,
+                simple_commands,
+                here_documents,
+                opaque,
+            );
         }
     }
 }
@@ -456,6 +486,14 @@ fn permission_string(command: &str) -> Option<String> {
 /// each. Returns an empty vec when the command can't be tokenized (e.g.
 /// unbalanced quotes) — the caller still holds the whole-command string.
 pub(super) fn split_command_segments(command: &str) -> Vec<String> {
+    split_simple_commands(command)
+        .iter()
+        .map(|arguments| arguments.join(" "))
+        .collect()
+}
+
+/// [`split_command_segments`] with the arguments of each segment kept apart.
+fn split_simple_commands(command: &str) -> Vec<Vec<String>> {
     let Some(tokens) = tokenize_shell(&Script::read(command).text) else {
         return Vec::new();
     };
@@ -488,17 +526,16 @@ fn is_command_separator(token: &str) -> bool {
     matches!(token, ";" | "&&" | "||" | "|" | "&")
 }
 
-fn finish_segment(current: &mut Vec<String>, segments: &mut Vec<String>) {
+fn finish_segment(current: &mut Vec<String>, segments: &mut Vec<Vec<String>>) {
     if current.is_empty() {
         return;
     }
     let tokens = std::mem::take(current);
-    let joined = strip_env_prefix(&tokens)
+    let arguments = strip_env_prefix(&tokens)
         .filter(|tokens| !tokens.is_empty())
-        .unwrap_or(tokens)
-        .join(" ");
-    if !joined.is_empty() {
-        segments.push(joined);
+        .unwrap_or(tokens);
+    if !arguments.join(" ").is_empty() {
+        segments.push(arguments);
     }
 }
 
@@ -560,7 +597,7 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
                     j += 1;
                 }
                 bodies.push(chars[body_start..j.min(chars.len())].iter().collect());
-                outer.push_str(" __subst__ ");
+                outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
                 i = j + 1;
                 continue;
             }
@@ -569,7 +606,7 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
             {
                 let close = i + 1 + rel;
                 bodies.push(chars[i + 1..close].iter().collect());
-                outer.push_str(" __subst__ ");
+                outer.push_str(&format!(" {SUBSTITUTION_PLACEHOLDER} "));
                 i = close + 1;
                 continue;
             }
@@ -862,9 +899,52 @@ pub(crate) fn is_safe_env_assignment(token: &str) -> bool {
             | "CARGO_BUILD_RUSTC"
             | "CARGO_BUILD_RUSTC_WRAPPER"
             | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+            // Startup files a shell runs before its command.
+            | "BASH_ENV"
+            | "ENV"
+            // Holds options such as `--pre`.
+            | "RIPGREP_CONFIG_PATH"
+            | "GIT_EXEC_PATH"
+            | "GIT_DIR"
+            | "GIT_CONFIG_PARAMETERS"
     ) || name.starts_with("LD_")
-        || name.starts_with("DYLD_");
+        || name.starts_with("DYLD_")
+        || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
+        || (names_helper_program(&name) && !is_inert_helper(value));
     !changes_execution && !env_assignment_value_may_execute(value)
+}
+
+/// Variables that name a program, or a configuration naming one, for Git and
+/// other tools to start.
+fn names_helper_program(name: &str) -> bool {
+    matches!(
+        name,
+        "PAGER"
+            | "MANPAGER"
+            | "EDITOR"
+            | "VISUAL"
+            | "BROWSER"
+            | "LESSOPEN"
+            | "LESSCLOSE"
+            | "SSH_ASKPASS"
+            | "GIT_PAGER"
+            | "GIT_EDITOR"
+            | "GIT_SEQUENCE_EDITOR"
+            | "GIT_EXTERNAL_DIFF"
+            | "GIT_SSH"
+            | "GIT_SSH_COMMAND"
+            | "GIT_ASKPASS"
+            | "GIT_PROXY_COMMAND"
+    ) || name.starts_with("GIT_CONFIG_")
+}
+
+/// Helper values that start nothing of the project's choosing, such as the
+/// common `GIT_PAGER=cat` and `GIT_EDITOR=true`.
+pub(crate) fn is_inert_helper(value: &str) -> bool {
+    matches!(
+        value,
+        "" | "cat" | "less" | "more" | "true" | "false" | ":" | "/dev/null" | "0" | "1"
+    )
 }
 
 fn env_assignment_value_may_execute(value: &str) -> bool {

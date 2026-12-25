@@ -10,7 +10,8 @@ classification, the autonomy ladder, and the permission-rule system.
 
 Every shell command is classified into an ordered risk tier before it runs.
 Classification is deliberately concentrated in one auditable file
-(`src/tool/risk.rs`):
+(`src/tool/risk.rs`, with the checks on arguments in
+`src/tool/risk/arguments.rs`):
 
 | Tier | Meaning | Examples |
 | --- | --- | --- |
@@ -46,11 +47,21 @@ How classification works:
   substring — `… | sh` is destructive, `… | sha256sum` is not, and the
   spaceless `curl x|sh` is still caught.
 - **Write redirects escalate, never de-escalate**: a relative target is at
-  least medium, an absolute or `~` target at least high, a raw `/dev/*`
-  device destructive. `rm -rf build > /tmp/log` stays destructive.
+  least medium, an absolute or `~` target or a file in `.git` at least high,
+  a raw `/dev/*` device destructive. `rm -rf build > /tmp/log` stays destructive.
+- **Arguments count, not only the program.** An option, variable, setting or
+  script that starts another program is destructive: `sort --compress-program`,
+  `git grep -O`, `git -c core.pager=…`, `GIT_EXTERNAL_DIFF=…`,
+  `cargo --config`, the `e` command of `sed`. Harmless values such as
+  `GIT_PAGER=cat` keep the command's own tier. Options that write a file
+  (`sort -o`, `tree -o`, `uniq in out`, the `w` command of `sed`) are rated
+  like a redirect to that file.
 - **Sensitive reads escalate**: `cat`/`grep`/`find` targeting `.env`, `.ssh`,
-  `.aws`, key material, or absolute/home paths is high. Bare `env`/
-  `printenv` is high (it dumps secrets) and deliberately not allowlisted.
+  `.aws`, key material, or absolute/home paths is high. Other readers, such as
+  `base64`, `diff`, `sed`, `git show HEAD:.env` and `wc < .env`, are high for
+  credential files. Bare `env`/`printenv` is high (it dumps secrets) and
+  deliberately not allowlisted; so is printing a variable such as
+  `$OPENAI_API_KEY`. `${OPENAI_API_KEY:+set}` only tells whether it is set.
 - Destructive **shapes** are order- and spelling-independent: `rm` with any
   recursive *and* force flags, force pushes in all spellings
   (`--force`, `--force-with-lease` variants, `+refspec`, bundled `-f`),
@@ -357,7 +368,7 @@ unrecognized is a denial. See [Agent Client Protocol](acp.md#permissions).
 
 | Concern | Location |
 | --- | --- |
-| Risk tiers & classifier | `src/tool/risk.rs` |
+| Risk tiers & classifier | `src/tool/risk.rs`, `src/tool/risk/arguments.rs` |
 | Command tokenizing/segmentation | `src/tool/bash/command.rs` |
 | Bash gate | `src/tool/bash/policy.rs` |
 | Typed action plans & verdicts | `src/tool/action_policy.rs` |
