@@ -78,6 +78,34 @@ fn work_counts_accepted_operations_only_and_lists_each_file_once() {
 }
 
 #[test]
+fn change_keys_walk_through_every_edit_of_a_file() {
+    let mut app = session();
+    app.transcript
+        .push(TranscriptItem::ToolActivity(edit("other", "src/lexer.rs")));
+    app.transcript.push(TranscriptItem::ToolActivity(edit(
+        "edit-2",
+        "src/parser.rs",
+    )));
+    let mut state = Inspection::new(&app, Start::Changes, None);
+    let shown = |state: &Inspection| state.current().unwrap().summary.clone();
+    assert_eq!(shown(&state), "Edit 2 of 2 · modified +1 -1");
+
+    // From inside a change, `[` first returns to its start.
+    state.update(Action::Move(isize::MAX));
+    state.update(Action::Hunk(-1));
+    assert_eq!(shown(&state), "Edit 2 of 2 · modified +1 -1");
+    state.update(Action::Hunk(-1));
+    assert_eq!(shown(&state), "Edit 1 of 2 · modified +1 -1");
+    state.update(Action::Hunk(-1));
+    assert_eq!(shown(&state), "Edit 1 of 2 · modified +1 -1", "no wrap");
+    state.update(Action::Hunk(1));
+    state.update(Action::Hunk(1));
+    assert_eq!(shown(&state), "Edit 2 of 2 · modified +1 -1");
+    assert_eq!(state.current().unwrap().title, "src/parser.rs");
+    assert!(state.parents.is_empty());
+}
+
+#[test]
 fn failures_stay_in_work_without_creating_a_sidebar() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
     for (id, command, status) in [

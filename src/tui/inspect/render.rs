@@ -1027,7 +1027,7 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
                 "a Ask  r Fix  w why  f files  Esc back"
             }
             View::Read(_) if state.patch() => {
-                "a Ask  r Fix  w why  [] hunk  f files  c copy  Esc back"
+                "a Ask  r Fix  w why  [] change  f files  c copy  Esc back"
             }
             View::Read(_) => "Esc back  ↑↓ line  ←→ pan  c copy",
         };
@@ -1044,13 +1044,13 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
         View::Why(_) => "Esc patch   q prepare question   s request   ↑↓ scroll",
         View::Read(_) if state.patch() && width >= 104 && !app.modes.screen_reader_mode => {
             if state.split {
-                "a Ask  r Fix  Enter comment  v unified  Tab side  w why  [] hunk  f files  ←→ pan  c copy  Esc back"
+                "a Ask  r Fix  Enter comment  v unified  Tab side  w why  [] change  f files  ←→ pan  c copy  Esc back"
             } else {
-                "a Ask  r Fix  Enter comment  v split  w why  [] hunk  f files  ↑↓ line  ←→ pan  c copy  Esc back"
+                "a Ask  r Fix  Enter comment  v split  w why  [] change  f files  ↑↓ line  ←→ pan  c copy  Esc back"
             }
         }
         View::Read(_) if state.patch() => {
-            "a Ask  r Fix  w why  [] hunk  f files  ←→ pan  c copy  Esc back"
+            "a Ask  r Fix  w why  [] change  f files  ←→ pan  c copy  Esc back"
         }
         View::Read(_) => "Esc back   ↑↓ line   ←→ pan   c copy",
     }

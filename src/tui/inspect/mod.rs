@@ -569,9 +569,45 @@ impl Inspection {
         else {
             return;
         };
+        self.open_edit(next, line);
+    }
+
+    /// Step to the previous or next recorded edit of the same file, so its
+    /// whole change can be read without going back to the list.
+    fn step_edit(&mut self, backwards: bool) {
+        let View::Read(doc) = self.page.view else {
+            return;
+        };
+        let Some((edits, at)) = self
+            .data
+            .files
+            .values()
+            .find_map(|edits| Some((edits, edits.iter().position(|&id| id == doc)?)))
+        else {
+            return;
+        };
+        let next = if backwards {
+            at.checked_sub(1)
+        } else {
+            Some(at + 1)
+        };
+        let Some(&next) = next.and_then(|at| edits.get(at)) else {
+            return;
+        };
+        let hunks = &self.data.docs[next].hunks;
+        let line = if backwards {
+            hunks.last()
+        } else {
+            hunks.first()
+        };
+        let line = line.copied().unwrap_or_default();
+        self.open_edit(next, line);
+    }
+
+    fn open_edit(&mut self, next: usize, line: usize) {
         self.remember();
         // Keep the original Find hit reachable via Esc, but don't build a
-        // new history entry for every press of d.
+        // new history entry for every step.
         if self.search_parent().is_some() {
             self.push(View::Read(next), line);
         } else {
@@ -851,10 +887,18 @@ impl Inspection {
                         .hunks
                         .partition_point(|start| *start <= self.page.cursor)
                         .saturating_sub(1);
-                    if let Some(&next) = doc.hunks.get(i.saturating_add_signed(n)) {
-                        self.page.cursor = next;
-                        self.page.auto_pan = None;
-                        self.page.column = 0;
+                    let on_first = doc
+                        .hunks
+                        .first()
+                        .is_none_or(|&first| self.page.cursor <= first);
+                    let next = doc.hunks.get(i.saturating_add_signed(n)).copied();
+                    match next {
+                        Some(next) if n > 0 || !on_first => {
+                            self.page.cursor = next;
+                            self.page.auto_pan = None;
+                            self.page.column = 0;
+                        }
+                        _ => self.step_edit(n < 0),
                     }
                 }
             }

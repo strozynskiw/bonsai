@@ -106,7 +106,8 @@ show up to two changed lines in the transcript.
   session, or the latest recorded edit on the first visit. Switching files
   preserves each position during the visit. With no patch it opens Work.
   Click `/changes · Code first` in the sidebar or press `d` on a selected
-  transcript edit to open a patch. Use `[` and `]` to move between hunks,
+  transcript edit to open a patch. Use `[` and `]` to move between changes,
+  on into the file's earlier and later edits,
   `←` and `→` to pan, and `c` to copy the selected source line.
 - At 104 columns or more, `v` switches between unified and split views.
   In split view, `↑`, `↓`, `Page Up` and `Page Down` follow the aligned rows.

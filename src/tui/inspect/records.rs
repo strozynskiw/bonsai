@@ -526,6 +526,14 @@ impl Catalog {
                 .map(|doc| doc.title.as_str()),
         );
         for (path, edits) in &catalog.files {
+            if edits.len() > 1 {
+                for (at, &doc) in edits.iter().enumerate() {
+                    let summary = &mut catalog.docs[doc].summary;
+                    if let Some((_, rest)) = summary.split_once(" · ") {
+                        *summary = format!("Edit {} of {} · {rest}", at + 1, edits.len());
+                    }
+                }
+            }
             if let Some(&doc) = edits.last() {
                 catalog.work.push(doc);
                 if let Some((added, removed)) = app.transcript.changed_files().get(path) {
