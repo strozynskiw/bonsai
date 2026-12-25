@@ -34,8 +34,13 @@ How classification works:
   inside them. `if`, `for`, `while` and `[ … ]` take the tier of the
   commands inside them.
 - **Quoted text and values run nothing.** A quoted `|` or `;` is an argument.
-  `name=value` and `$((…))` are read-only, apart from the substitutions inside
-  them. An assignment is high when its value is an option or a private path.
+  `name=value` is read-only, apart from the substitutions inside it. It is
+  high when the value is an option or a private path.
+- **Evaluated values always ask.** Bash runs the command in a value such as
+  `a[$(command)]` wherever it evaluates that value, and the value may come from
+  a file. So `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`, `[[ $x -eq 0 ]]` and
+  `test -v "$x"` are destructive. `$((60 * 60))`, `${text:0:7}` and
+  `[ "$x" -eq 0 ]` evaluate nothing but numbers.
 - **Fail closed.** A command that can't be tokenized (unbalanced quotes), an
   unknown executable, a project-local script, or a program obscured behind
   `${…}`/backticks classifies as `destructive`.

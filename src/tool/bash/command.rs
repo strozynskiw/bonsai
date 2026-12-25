@@ -449,7 +449,13 @@ fn collect_permission_commands(
         // Quotes are ordinary characters inside a here-document.
         bodies.extend(extract_substitutions(&text.replace(['\'', '"'], " ")).1);
     }
-    *opaque |= script.opaque || tokenize_shell(&outer).is_none();
+    *opaque |= script.opaque
+        || tokenize_shell(&outer).is_none()
+        || evaluates_a_value(&outer)
+        || script
+            .expanding
+            .iter()
+            .any(|text| evaluates_a_value(&text.replace(['\'', '"'], " ")));
     here_documents.extend(script.here_documents);
 
     if let Some(whole) = permission_string(&outer) {
@@ -603,10 +609,15 @@ fn extract_substitutions(command: &str) -> (String, Vec<String>) {
         }
 
         if !in_single {
-            if let Some((end, nested)) = arithmetic_expansion(&chars, i) {
-                bodies.extend(nested);
-                outer.push('0');
-                i = end;
+            if chars[i..].starts_with(&['$', '(', '(']) {
+                if let Some(end) = literal_arithmetic(&chars, i) {
+                    outer.push('0');
+                    i = end;
+                } else {
+                    // Left in place for `evaluates_a_value` to find.
+                    outer.push_str("$((");
+                    i += 3;
+                }
                 continue;
             }
             let opens_paren_subst = matches!(c, '$' | '<' | '>') && chars.get(i + 1) == Some(&'(');
@@ -664,47 +675,86 @@ fn push_placeholder(outer: &mut String) {
     }
 }
 
-/// Read `$((…))` at `start`, returning the position after it and the commands
-/// substituted inside. Anything but plain arithmetic is left to be judged as a
-/// command, since `$((cmd); cmd)` is one.
-fn arithmetic_expansion(chars: &[char], start: usize) -> Option<(usize, Vec<String>)> {
-    if chars.get(start..start + 3)? != ['$', '(', '('] {
-        return None;
-    }
+/// The position after `$((…))` at `start` when it holds only numbers.
+fn literal_arithmetic(chars: &[char], start: usize) -> Option<usize> {
+    let expression = chars.get(start + 3..)?;
     let mut depth = 0usize;
-    let mut end = start + 1;
-    loop {
-        match chars.get(end)? {
+    for (index, ch) in expression.iter().enumerate() {
+        match ch {
             '(' => depth += 1,
+            ')' if depth == 0 => {
+                return (index > 0 && expression.get(index + 1) == Some(&')'))
+                    .then_some(start + 3 + index + 2);
+            }
             ')' => depth -= 1,
-            _ => {}
+            _ if ch.is_ascii_digit() || " +-*/%<>=!&|^~?:".contains(*ch) => {}
+            _ => return None,
         }
-        end += 1;
-        match depth {
-            0 => break,
-            // The inner bracket has to close right before the outer one.
-            1 if chars.get(end) != Some(&')') && end > start + 2 => return None,
+    }
+    None
+}
+
+/// Whether the shell would evaluate the value of a variable as an expression.
+/// Such a value can hold `a[$(command)]`, and the shell runs that command even
+/// when the value came from a file: `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`
+/// and `${x@P}`.
+fn evaluates_a_value(text: &str) -> bool {
+    let mut rest = text;
+    let (mut single, mut double) = (false, false);
+    while let Some(ch) = rest.chars().next() {
+        let after = &rest[ch.len_utf8()..];
+        rest = after;
+        match ch {
+            '\\' if !single => {
+                let mut skipped = after.chars();
+                skipped.next();
+                rest = skipped.as_str();
+            }
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '$' if !single
+                && (after.starts_with("((")
+                    || after.starts_with('[')
+                    || after.strip_prefix('{').is_some_and(expansion_evaluates)) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
-    let expression: String = chars[start + 3..end - 2].iter().collect();
-    let (expression, nested) = extract_substitutions(&expression);
-    let is_operand = |ch: char| ch.is_ascii_alphanumeric() || "_$#{}".contains(ch);
-    let mut previous = None;
-    for word in expression.split_whitespace() {
-        if !word
-            .chars()
-            .all(|ch| is_operand(ch) || "+-*/%()<>=!&|^~?:,".contains(ch))
-        {
-            return None;
-        }
-        // Two operands in a row are a command and its argument.
-        if previous.is_some_and(is_operand) && word.starts_with(is_operand) {
-            return None;
-        }
-        previous = word.chars().last();
+    false
+}
+
+/// [`evaluates_a_value`] for the text after `${`.
+fn expansion_evaluates(expansion: &str) -> bool {
+    if expansion.starts_with('!') {
+        return true;
     }
-    Some((end, nested))
+    let name = expansion.strip_prefix('#').unwrap_or(expansion);
+    let mut rest = name.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
+    if let Some(subscript) = rest.strip_prefix('[') {
+        let Some((index, after)) = subscript.split_once(']') else {
+            return true;
+        };
+        if !matches!(index, "@" | "*") && !index.chars().all(|ch| ch.is_ascii_digit()) {
+            return true;
+        }
+        rest = after;
+    }
+    if rest.starts_with("@P") {
+        return true;
+    }
+    // `${x:-text}` and its relatives substitute text. Anything else after the
+    // colon is an offset.
+    rest.strip_prefix(':').is_some_and(|offset| {
+        !offset.starts_with(['-', '=', '+', '?'])
+            && !offset
+                .split('}')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || " :-".contains(ch))
+    })
 }
 
 pub(super) fn tokenize_shell(command: &str) -> Option<Vec<String>> {
