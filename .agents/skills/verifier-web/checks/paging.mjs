@@ -103,6 +103,21 @@ for (const [growth, button] of [[44, 52], [180, 44]]) {
   conversation.clientHeight += button;
 }
 conversation.clientHeight = 600;
+resized();
+
+// Resizing the window reports a scroll before the observer runs.
+scroll(conversation.scrollHeight - 600);
+assert.equal(state.followTail, true);
+const lines = conversation.scrollHeight;
+conversation.clientHeight = 500;
+conversation.scrollHeight += 300;
+trackReadingPosition({ type: 'scroll' });
+assert.equal(state.followTail, true, 'a smaller window is not the reader scrolling up');
+resized();
+assert.equal(conversation.scrollTop, conversation.scrollHeight, 'the end stays in view');
+conversation.clientHeight = 600;
+conversation.scrollHeight = lines;
+resized();
 
 // Only scrolling up near the top starts a request. Double clicks and
 // additional scroll events during a request must not duplicate it.

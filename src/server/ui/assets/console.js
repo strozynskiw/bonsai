@@ -1281,8 +1281,10 @@ export function createConsole({
 /** Own pending requests on each snapshot so switching chats never blocks history. */
 export function conversationHistory(state, dom, schedule, renderWorkspace) {
   const box = dom.conversation;
+  const boxSize = () => `${box.clientWidth}x${box.clientHeight}`;
   let previousTop = Infinity;
   let pinned = null;
+  let size = boxSize();
 
   function pin(anchor, align, y = anchor?.getBoundingClientRect().top) {
     pinned = anchor?.isConnected ? {
@@ -1299,6 +1301,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   // Browsers replace estimated row heights as off-screen messages come into
   // view. Follow those changes only until the reader scrolls elsewhere.
   const layout = new ResizeObserver(() => {
+    size = boxSize();
     releaseOnScroll();
     if (pinned && (state.session !== pinned.session || state.followTail || !box.clientHeight ||
         !pinned.anchor.isConnected)) pinned = null;
@@ -1315,6 +1318,9 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
   function trackReadingPosition(event, margin) {
     if (!box.clientHeight) return;
+    // Resizing the window moves the text and reports a scroll before the
+    // observer runs. The reader has not left the end; let it follow.
+    if (event && state.followTail && size !== boxSize()) return;
     releaseOnScroll();
     // Finding a match at either edge must not silently page or follow a stream.
     if (state.finding && !state.followTail) {
