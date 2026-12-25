@@ -58,6 +58,7 @@ jobs:
           --revision '${{ github.sha }}'
           --archive 'dist/bonsai-candidate-${{ matrix.target }}.tar.gz'
           --evidence 'qualification/${{ matrix.target }}'
+          --timeout 5400
       - name: Retain qualification summary
         if: always()
         uses: actions/upload-artifact@v7.0.2
