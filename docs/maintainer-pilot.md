@@ -142,12 +142,12 @@ Missing/withheld follow-up __/5   Reasons ___   Blockers ___
 Decision ___   Limits ___   Next action and owner ___
 ```
 
-Proceed only with **at least 4/5 unaided verified changes and 3/5 returns**.
-If first use falls short, address the blocking step before expanding.
-If initial success is strong but maintainers prefer their existing tool,
-revisit direction before further investment in #29, #47 or #49. If missing
-responses or lack of opportunity prevent a decision, report insufficient
-evidence and hold expansion. Keep synthetic runs out of every count.
+The pilot succeeds with **at least 4/5 unaided verified changes and 3/5 returns**.
+It informs priorities and does not block other work. If first use falls
+short, fix the blocking step first. If initial success is strong but
+maintainers prefer their existing tool, revisit direction and report what it
+means for #29 and #49. If missing responses or lack of opportunity prevent a
+decision, report insufficient evidence. Keep synthetic runs out of every count.
 
 ## Synthetic rehearsal only
 

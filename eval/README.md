@@ -606,7 +606,7 @@ Use `--json` to also print the report JSON to stdout for CI ingestion.
 The offline benchmark sets the 30% release gate. The release workflow runs
 it once against the Linux x86-64 shipping binary and saves the JSON as the
 `parallel-delegation` workflow artifact. `scripts/ci-check.sh` runs the same
-gate locally. [#276](https://github.com/strozynskiw/bonsai/issues/276)
+gate locally. [#303](https://github.com/strozynskiw/bonsai/issues/303)
 tracks live-model timings separately. They do not block a release.
 
 Run the headless CLI against a local scripted provider with Python 3.10+.

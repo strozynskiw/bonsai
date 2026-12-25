@@ -84,8 +84,8 @@ nonzero. A blocked or exhausted task stays unsuccessful even when its
 negative control passes. This tests the recovery mechanism with scripted
 decisions. It cannot measure whether a live model will notice a conflict.
 Use the [#248 context measurements](../eval/evidence/context-usage.md) for
-provider cache and cost evidence. The external comparison belongs to
-[#274](https://github.com/strozynskiw/bonsai/issues/274).
+provider cache and cost evidence. No external comparison is planned;
+[#274](https://github.com/strozynskiw/bonsai/issues/274) records the design.
 
 ### Headless crash recovery after a file edit
 

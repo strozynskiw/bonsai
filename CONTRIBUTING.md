@@ -8,9 +8,10 @@ process is deliberately lightweight, but a few conventions keep it healthy.
 - **Bugs and features** go through [GitHub issues](https://github.com/strozynskiw/bonsai/issues).
   Check for an existing issue first; the templates ask for what we actually need.
 - **Direction** lives in the [milestones](https://github.com/strozynskiw/bonsai/milestones):
-  `0.x` milestones lead to the 1.0 stability release, `1.x`/`2.0` are the future
-  phases, and issues labeled `research` are experiments, not commitments. If you
-  want to pick something up, a short comment on the issue avoids duplicate work.
+  numbered `0.x` milestones come next, in order, and **Later** has no date. There
+  is no date for 1.0 either. Issues labeled `research` are experiments, not
+  commitments. If you want to pick something up, a short comment on the issue
+  avoids duplicate work.
   Issues labeled `good first issue` are self-contained starters.
 - **Security vulnerabilities**: never open a public issue. Use
   [private vulnerability reporting](https://github.com/strozynskiw/bonsai/security/advisories/new)
