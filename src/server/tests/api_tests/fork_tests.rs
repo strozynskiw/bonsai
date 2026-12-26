@@ -98,6 +98,18 @@ async fn fork_preserves_only_the_prefix_and_resumes_in_a_separate_worktree() {
     assert_eq!(row["autonomy"], "ask");
     assert_eq!(row["loaded"], false);
     assert_eq!(row["worktree"]["state"], "ready");
+    let forked =
+        h.f.db
+            .storage
+            .session_summary(child)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        forked.status,
+        crate::storage::SessionStatus::Completed,
+        "nothing was interrupted in a new fork"
+    );
     assert_eq!(
         db.conversation_cache_key(child).await.unwrap(),
         db.conversation_cache_key(parent).await.unwrap()

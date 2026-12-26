@@ -311,7 +311,7 @@ impl Storage {
             "INSERT INTO sessions (project_id, name, provider_id, model, reasoning_json,
                 summary, conversation_cache_key, status, started_at_ms, updated_at_ms, kind, server_approval_level)
              SELECT project_id, name, provider_id, model, reasoning_json,
-                '', ?, 'interrupted', ?, ?, 'task', 'ask'
+                '', ?, 'completed', ?, ?, 'task', 'ask'
              FROM sessions WHERE id = ? RETURNING id")
             .bind(crate::provider::new_conversation_cache_key())
             .bind(now).bind(now).bind(parent.as_i64()).fetch_one(&mut *tx).await?);
