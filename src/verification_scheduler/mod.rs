@@ -1101,6 +1101,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_a_pass_is_handed_out_again() {
+        let fixture = TestStorage::new().await;
+        let root = fixture.project_path().to_path_buf();
+        let session = fixture.start_session().await;
+        let scheduler = scheduler_for(&fixture.storage, &root);
+        let mut executed = Vec::new();
+        for (call, exit_code) in [("a", 101), ("b", 101), ("c", 0), ("d", 0)] {
+            let request = request(&root, session, COMMAND, call, confined_policy(), None);
+            let execution = async move {
+                Ok(FakeOutcome {
+                    exit_code: Some(exit_code),
+                    body: "test result".to_string(),
+                })
+            };
+            let outcome = scheduler.run(&request, None, execution).await.unwrap();
+            executed.push(matches!(outcome, SharedVerification::Produced { .. }));
+        }
+        assert_eq!(executed, [true, true, true, false]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn identical_requests_run_one_process_and_share_the_result() {
         let fixture = TestStorage::new().await;
         let root = fixture.project_path().to_path_buf();

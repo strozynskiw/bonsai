@@ -332,11 +332,14 @@ impl Storage {
         }
 
         // 1b. An identical attempt that just completed is still exact: reuse it
-        // rather than paying for a second execution of the same check.
+        // rather than paying for a second execution of the same check. Only a
+        // pass: whoever asks again after a failure wants to know whether it
+        // fails every time.
         let reuse_cutoff = now.saturating_sub(request.reuse_window_ms);
         if let Some(existing) = sqlx::query(
             "SELECT id FROM verification_jobs \
              WHERE job_key = ? AND state = 'completed' AND finished_at_ms >= ? \
+               AND exit_code = 0 AND timed_out = 0 \
              ORDER BY id DESC LIMIT 1",
         )
         .bind(&request.job_key)
