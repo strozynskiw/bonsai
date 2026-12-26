@@ -6,6 +6,8 @@ discovers their tools in the background, and exposes each as a namespaced tool t
 model calls like a built-in — behind the same permission engine, with every
 result framed as untrusted data.
 
+Try [checking a local UI with Playwright](browser-check.md) for a complete example.
+
 ## Configuration
 
 `[mcp.servers.<name>]` entries in [`.bonsai/config.toml`](configuration.md)

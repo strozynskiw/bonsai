@@ -50,6 +50,7 @@ good workflow and ways to save time and tokens.
 | --- | --- |
 | [Skills](skills.md) | On-demand instruction sets: format, discovery, built-ins |
 | [Hooks](hooks.md) | Lifecycle hooks: events, actions, the wire protocol, trust |
+| [Check a local UI](browser-check.md) | Playwright MCP, isolated browser profiles and test evidence |
 | [MCP servers](mcp.md) | Model Context Protocol: stdio/HTTP transports, OAuth, namespacing, gating |
 | [Language intelligence](language-intelligence.md) | Tree-sitter symbols, the repository map, managed language servers |
 

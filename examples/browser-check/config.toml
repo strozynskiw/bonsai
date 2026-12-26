@@ -1,0 +1,13 @@
+schema_version = 1
+
+[mcp.servers.browser]
+transport = "stdio"
+command = "node"
+args = ["browser.cjs"]
+allow_tools = ["browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_take_screenshot", "browser_console_messages", "browser_network_requests"]
+capabilities = ["network", "write", "untrusted_output"]
+batching = "serialized"
+timeout_secs = 30
+
+[verification]
+test = ["node --test orchard.test.cjs"]

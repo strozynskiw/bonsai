@@ -14,6 +14,13 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Check a UI with Playwright
+
+Try the [local example](../docs/browser-check.md) with an installed Playwright
+MCP server. Load `/skill browser-check`, ask Bonsai to plant a pear and inspect
+the screenshot. Run `/test`, change “Planted” in the page and check that
+the same browser test now fails.
+
 ## Chat on a narrow screen
 
 Open **⋯** for search, commands and settings. Try **Find in chat** and press
