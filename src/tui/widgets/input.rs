@@ -222,7 +222,12 @@ fn composer_cursor_position(area: Rect, app: &AppState) -> Option<Position> {
 fn placeholder_line(width: usize, app: &AppState) -> Line<'static> {
     let hint = match app.view {
         crate::tui::event::View::Agent => "Ask the agent to inspect, edit, test, or explain...",
-        crate::tui::event::View::Plan if app.plan_run.split_goal && !app.plan.is_empty() => {
+        // Only a finished draft can be started, and only then `go` does it.
+        crate::tui::event::View::Plan
+            if app.plan_run.split_goal
+                && app.plan_run.pending_safe_plan_start_confirmation
+                && !app.plan.is_empty() =>
+        {
             "Type go to start the tasks in parallel, or say what to change..."
         }
         crate::tui::event::View::Plan => {
@@ -1484,6 +1489,24 @@ mod tests {
         assert!(line_text(&meta_line(&app, 130)).contains("Loading MCP resources"));
         app.task_state = crate::tui::event::TaskState::Idle;
         assert!(!line_text(&meta_line(&app, 130)).contains("Loading MCP resources"));
+    }
+
+    #[test]
+    fn go_is_offered_only_while_it_starts_the_tasks() {
+        let mut app = AppState::new(
+            "codex",
+            "test-model".to_string(),
+            "workspace".to_string(),
+            None,
+        );
+        app.view = crate::tui::event::View::Plan;
+        app.plan_run.split_goal = true;
+        app.plan.title = "Split".into();
+        let offers_go = |app: &AppState| line_text(&placeholder_line(100, app)).contains("Type go");
+        // The draft is still being written, or its run did not finish.
+        assert!(!offers_go(&app));
+        app.plan_run.pending_safe_plan_start_confirmation = true;
+        assert!(offers_go(&app));
     }
 
     #[test]

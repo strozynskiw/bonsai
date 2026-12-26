@@ -749,6 +749,33 @@ async fn implicit_post_edit_check_does_not_change_delivery_status() {
 }
 
 #[tokio::test]
+async fn a_plan_for_work_with_tests_is_complete_without_them() {
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    let goal = "Add a JSON output. Test each command and run cargo test.";
+    for (mode, complete) in [(AgentMode::Planning, true), (AgentMode::Coding, false)] {
+        agent.set_mode(mode);
+        agent.begin_inferred_completion_task(goal);
+        let verdict = agent
+            .completion_guard_verdict("The plan is on the canvas.")
+            .await;
+        assert_eq!(
+            matches!(
+                verdict,
+                crate::agent::completion::CompletionGuardVerdict::Accept
+            ),
+            complete,
+            "{mode:?}"
+        );
+        assert_eq!(
+            agent.unconfirmed_requested_verification().is_none(),
+            complete,
+            "{mode:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn missing_requested_checks_complete_but_stay_recorded_in_the_report() {
     let fixture = TestFixture::new();
     let mut agent = verification_agent(&fixture);

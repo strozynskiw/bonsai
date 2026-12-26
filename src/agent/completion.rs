@@ -93,6 +93,18 @@ impl TaskCompletionContract {
         }
     }
 
+    /// What a turn in `mode` can deliver of this request. A plan changes no
+    /// files and has nothing to check yet, whatever its goal asks for.
+    fn in_mode(mut self, mode: AgentMode) -> Self {
+        if mode == AgentMode::Planning {
+            self.verification_required = false;
+            if self.effect == CompletionEffectRequirement::WorkspaceMutation {
+                self.effect = CompletionEffectRequirement::None;
+            }
+        }
+        self
+    }
+
     pub(crate) const fn informational() -> Self {
         Self {
             intent: TaskIntent::Informational,
@@ -1105,7 +1117,7 @@ impl Agent {
                 .is_some_and(|runner| runner.subagents().has_running()),
         );
         CompletionDecisionEvidence {
-            contract: self.completion.contract,
+            contract: self.completion.contract.in_mode(self.mode),
             todos,
             action_observed: self.completion.action_observed,
             workspace_mutated: self.completion.workspace_mutated,
@@ -1166,6 +1178,9 @@ impl Agent {
             return Some(CompletionGuardFailure::from_gaps(vec![
                 CompletionGap::TestPassUnconfirmed,
             ]));
+        }
+        if self.mode == AgentMode::Planning {
+            return None;
         }
         if !self.task_requires_explicit_verification()
             && self.verification.requested_shell_checks.is_empty()
