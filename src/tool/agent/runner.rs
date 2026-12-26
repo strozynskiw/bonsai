@@ -436,6 +436,10 @@ impl SubagentRunner {
         self
     }
 
+    pub(super) fn opened_folders(&self) -> &crate::tool::ReadFolders {
+        &self.read_folders
+    }
+
     #[must_use]
     pub(crate) fn with_background_wake(mut self) -> Self {
         self.background_wake_enabled = true;

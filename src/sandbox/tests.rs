@@ -191,6 +191,49 @@ fn a_checkout_has_its_own_roots_but_shares_the_switches() {
 }
 
 #[test]
+fn another_project_brings_its_own_folders_and_network_limit() {
+    let base = tempfile::tempdir().unwrap();
+    let at = |name: &str| {
+        let folder = base.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.canonicalize().unwrap()
+    };
+    let (project, api, checkout) = (at("project"), at("api"), at("checkout"));
+    let config = |roots: Vec<std::path::PathBuf>, deny_network| crate::config::SandboxConfig {
+        writable_roots: roots,
+        deny_network,
+        ..Default::default()
+    };
+    let session = CommandSandbox::from_config(
+        SandboxBackend::test_bubblewrap(true),
+        &project,
+        &config(vec![at("app-cache")], None),
+    );
+    let own = |deny_network| {
+        let config = config(vec![at("api-cache"), project.join("src")], deny_network);
+        session
+            .for_project(&api, &config)
+            .for_checkout(&checkout, None, Default::default())
+    };
+
+    let roots = own(None).policy().writable_roots;
+    assert!(roots.contains(&checkout) && roots.contains(&at("api-cache")));
+    assert!(!roots.contains(&at("app-cache")));
+    assert!(
+        !roots
+            .iter()
+            .any(|root| root.starts_with(&project) || root.starts_with(&api))
+    );
+
+    session.set_network_mode(NetworkMode::Allow);
+    assert_eq!(own(None).network_mode(), NetworkMode::Allow);
+    assert_eq!(own(Some(true)).network_mode(), NetworkMode::Deny);
+    // The session's limit holds there too.
+    session.set_network_mode(NetworkMode::Deny);
+    assert_eq!(own(Some(false)).network_mode(), NetworkMode::Deny);
+}
+
+#[test]
 fn policy_includes_project_root() {
     let proj = tempfile::tempdir().unwrap();
     let sb = CommandSandbox::new(SandboxBackend::Unavailable, proj.path());

@@ -812,6 +812,198 @@ async fn a_task_stays_inside_its_paths() {
     discard(&project.db.storage, &id).await.unwrap();
 }
 
+/// The project with a second repository `api` next to it, which the user opened.
+async fn project_and_api(settings: &str) -> (Project, PathBuf) {
+    let mut api = PathBuf::new();
+    let project = Project::with(settings, |deps| {
+        let base = deps.project_root.parent().unwrap().to_owned();
+        api = base.join("api");
+        std::fs::create_dir_all(api.join(".bonsai/skills/release")).unwrap();
+        for (file, text) in [
+            ("price.txt", "2\n"),
+            (
+                ".bonsai/config.toml",
+                "[worktree]\nsetup = [\"echo api > installed.txt\"]\n",
+            ),
+            (
+                ".bonsai/skills/release/SKILL.md",
+                "---\nname: release\ndescription: Release the api\n---\nTag it.\n",
+            ),
+        ] {
+            std::fs::write(api.join(file), text).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&api)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "start"]);
+        let read_folders = crate::tool::ReadFolders::new(
+            crate::tool::SessionPlaces {
+                workspace: deps.project_root.clone(),
+                project: deps.project_root.clone(),
+                state: base.join("bonsai"),
+            },
+            &["../api".to_owned()],
+        )
+        .unwrap();
+        ToolRegistryDeps {
+            read_folders,
+            ..deps
+        }
+    })
+    .await;
+    (project, api.canonicalize().unwrap())
+}
+
+async fn trust(project: &Project, folder: &std::path::Path) {
+    let storage = &project.db.storage;
+    let id = storage.ensure_project(folder).await.unwrap();
+    crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), id)
+        .await
+        .unwrap()
+        .set_state(crate::workspace_trust::WorkspaceTrust::Trusted)
+        .await
+        .unwrap();
+}
+
+fn within(folder: &str, mut task: Value) -> Value {
+    task["folder"] = json!(folder);
+    task
+}
+
+#[tokio::test]
+async fn a_task_can_change_another_repository_that_the_user_opened_and_trusts() {
+    let (project, api) =
+        project_and_api("[worktree]\nsetup = [\"echo app > installed.txt\"]\n").await;
+    trust(&project, &api).await;
+    // An approval in one project says nothing about the other.
+    let id = project.db.storage.ensure_project(&api).await.unwrap();
+    crate::permissions::PermissionManager::load(project.db.storage.clone(), id)
+        .await
+        .unwrap()
+        .deny_for_project("touch *")
+        .await
+        .unwrap();
+    let before = project.state();
+    let tracked = project.root.join("tracked.txt");
+    let steps = |own: &str| {
+        vec![
+            bash("cat installed.txt"),
+            bash("touch new.txt"),
+            write(own, "3\n"),
+        ]
+    };
+    let mut server = steps("price.txt");
+    server.extend([
+        read(tracked.to_str().unwrap()),
+        step("skill", json!({"name": "release"})),
+    ]);
+    let mut server = within(api.to_str().unwrap(), task("server", "batch", &[], server));
+    server["paths"] = json!(["price.txt"]);
+    let report = project
+        .run(vec![
+            server,
+            task("page", "writer", &["server"], steps("page.txt")),
+        ])
+        .await;
+
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    let server = project.script.results("server");
+    assert!(server[0].contains("api"), "{server:#?}");
+    assert!(server[1].contains("permission rules"), "{server:#?}");
+    // The project can be read from there.
+    assert!(server[3].contains("working"), "{server:#?}");
+    assert!(server[4].contains("Loaded skill 'release'"), "{server:#?}");
+    let page = project.script.results("page");
+    assert!(page[0].contains("app"), "{page:#?}");
+    assert!(!page[1].contains("permission rules"), "{page:#?}");
+
+    // Both wait, each for its own repository.
+    assert_eq!(project.state(), before);
+    assert_eq!(
+        std::fs::read_to_string(api.join("price.txt")).unwrap(),
+        "2\n"
+    );
+    assert!(!api.join("installed.txt").exists());
+    let applied = |name: &str| format!("Nothing is applied to {name} yet.");
+    for name in ["the project".to_owned(), api.display().to_string()] {
+        assert!(report.text.contains(&applied(&name)), "{}", report.text);
+    }
+    merge(&project.db.storage, &report.id("server"))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(api.join("price.txt")).unwrap(),
+        "3\n"
+    );
+    assert_eq!(project.state(), before);
+    merge(&project.db.storage, &report.id("page"))
+        .await
+        .unwrap();
+    assert_eq!(project.file("page.txt"), "3\n");
+    assert!(!api.join("page.txt").exists());
+}
+
+#[tokio::test]
+async fn a_task_works_only_in_a_folder_that_is_open_and_trusted() {
+    let (project, api) = project_and_api("").await;
+    let refused = |folder: String| {
+        let project = &project;
+        async move {
+            let steps = vec![write("price.txt", "3\n")];
+            let tasks = vec![within(&folder, task("one", "writer", &[], steps))];
+            let error = project
+                .try_run(tasks, CancellationToken::new())
+                .await
+                .err()
+                .expect("nothing may start");
+            format!("{error:#}")
+        }
+    };
+    let other = api.parent().unwrap().join("bonsai");
+    let reason = refused(other.display().to_string()).await;
+    assert!(reason.contains("is not open"), "{reason}");
+    let reason = refused("../api".to_owned()).await;
+    assert!(reason.contains("has not trusted"), "{reason}");
+    assert!(project.script.results("one").is_empty());
+
+    // Naming the project itself is the same as naming nothing.
+    let page = task("page", "writer", &[], vec![write("page.txt", "x\n")]);
+    let other = task("other", "writer", &[], vec![write("other.txt", "x\n")]);
+    let report = project
+        .run(vec![within(".", page), within("", other)])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .contains("Nothing is applied to the project yet.")
+    );
+    assert!(report.text.contains("These results fit together."));
+}
+
 #[tokio::test]
 async fn nothing_starts_when_worktrees_are_not_possible() {
     let two = || {

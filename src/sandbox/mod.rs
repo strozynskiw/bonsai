@@ -251,6 +251,8 @@ struct Place {
     configured_roots: Vec<PathBuf>,
     /// Set for every command, on top of the inherited environment.
     environment: BTreeMap<String, String>,
+    /// The project denies network use, whatever the session allows.
+    deny_network: bool,
 }
 
 fn private_temp() -> Option<tempfile::TempDir> {
@@ -262,6 +264,14 @@ fn private_temp() -> Option<tempfile::TempDir> {
             err
         })
         .ok()
+}
+
+fn canonical_roots(config: &crate::config::SandboxConfig) -> Vec<PathBuf> {
+    config
+        .writable_roots
+        .iter()
+        .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
+        .collect()
 }
 
 impl Place {
@@ -284,6 +294,7 @@ impl Place {
             writable_roots,
             configured_roots,
             environment: BTreeMap::new(),
+            deny_network: false,
         }
     }
 
@@ -295,6 +306,7 @@ impl Place {
             writable_roots: Vec::new(),
             configured_roots: Vec::new(),
             environment: BTreeMap::new(),
+            deny_network: false,
         }
     }
 }
@@ -335,11 +347,7 @@ impl CommandSandbox {
             Some(false) => NetworkMode::Allow,
             None => NetworkMode::Auto,
         };
-        let configured_roots = config
-            .writable_roots
-            .iter()
-            .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
-            .collect();
+        let configured_roots = canonical_roots(config);
         Self {
             live: Arc::new(Live {
                 backend,
@@ -363,11 +371,7 @@ impl CommandSandbox {
         environment: BTreeMap<String, String>,
     ) -> Self {
         let mut place = if self.live.backend.is_available() {
-            // An extra root that overlaps the project would open it again.
-            let configured = self.place.configured_roots.iter().filter(|root| {
-                !root.starts_with(&self.place.root) && !self.place.root.starts_with(root)
-            });
-            let mut place = Place::new(root, configured.cloned().collect());
+            let mut place = Place::new(root, self.apart(&self.place.configured_roots));
             if let Some(extra) = extra {
                 let extra = extra.canonicalize().unwrap_or_else(|_| extra.to_owned());
                 place.writable_roots.push(extra);
@@ -377,10 +381,37 @@ impl CommandSandbox {
             Place::unconfined()
         };
         place.environment = environment;
+        place.deny_network = self.place.deny_network;
         Self {
             live: self.live.clone(),
             place: Arc::new(place),
         }
+    }
+
+    /// The same sandbox for another project at `root`, with the writable
+    /// folders and the network limit of that project's own `config`. It follows
+    /// every change to the session's switches.
+    pub(crate) fn for_project(&self, root: &Path, config: &crate::config::SandboxConfig) -> Self {
+        let mut place = if self.live.backend.is_available() {
+            Place::new(root, self.apart(&canonical_roots(config)))
+        } else {
+            Place::unconfined()
+        };
+        place.deny_network = config.deny_network == Some(true);
+        Self {
+            live: self.live.clone(),
+            place: Arc::new(place),
+        }
+    }
+
+    /// The `roots` that do not overlap this project, which would open it again.
+    fn apart(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
+        let project = &self.place.root;
+        roots
+            .iter()
+            .filter(|root| !root.starts_with(project) && !project.starts_with(root))
+            .cloned()
+            .collect()
     }
 
     /// A disabled, no-op sandbox — the default for tests and any path with no real
@@ -418,6 +449,9 @@ impl CommandSandbox {
     }
 
     pub(crate) fn network_mode(&self) -> NetworkMode {
+        if self.place.deny_network {
+            return NetworkMode::Deny;
+        }
         match self.live.network.load(Ordering::Acquire) {
             n if n == NetworkMode::Allow as u8 => NetworkMode::Allow,
             n if n == NetworkMode::Auto as u8 => NetworkMode::Auto,

@@ -6,7 +6,8 @@
 //!
 //! A task that writes works in a worktree of its own, and so does every task
 //! that builds on it. Nothing here changes the project: the results wait to
-//! be applied.
+//! be applied. A task may also belong to another folder that the user opened.
+//! It gets a worktree of that repository, and its result is applied there.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -22,7 +23,9 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::catalog::{SubagentRunLimits, grantable_agent_tool, registry_is_read_only};
+use super::catalog::{
+    SubagentRunLimits, builtin_agent, grantable_agent_tool, registry_is_read_only,
+};
 use super::checkouts::{
     CheckoutHost, Leftover, PassedCheck, Placement, Workspace, relocated, task_paths,
 };
@@ -36,7 +39,7 @@ use crate::run_budget::{ChildBudget, MAX_CONCURRENT_SUBAGENTS};
 use crate::storage::{CheckoutCheck, CheckoutOutcome, CheckoutUsage, RecoveryId};
 use crate::tool::read_evidence::DelegatedReadEvidence;
 use crate::tool::schema::{array_property, object};
-use crate::tool::{ToolOutput, ToolRegistry, ToolWorkspaceEffect};
+use crate::tool::{StartedBy, ToolOutput, ToolRegistry, ToolWorkspaceEffect};
 
 pub(super) const MAX_TASKS: usize = 16;
 /// As long as the id of a plan's task.
@@ -49,6 +52,9 @@ const MAX_FINDINGS_CHARS: usize = 40_000;
 const MAX_REASON_CHARS: usize = 300;
 /// Changed files the report names for one task.
 const MAX_REPORTED_FILES: usize = 20;
+
+const NEEDS_WORKTREES: &str = "Nothing was started. Tasks that write need worktrees of their own. \
+Without them, delegate one writing task at a time in calls of their own";
 
 /// Whether an `agent` call declares a batch rather than one delegation.
 pub(crate) fn declares_batch(args: &serde_json::Value) -> bool {
@@ -86,6 +92,9 @@ pub(super) struct TaskArgs {
     /// The only files a writing task may change, as project-relative globs.
     #[serde(default)]
     paths: Option<Vec<String>>,
+    /// The opened folder it works in instead of the project.
+    #[serde(default)]
+    folder: Option<String>,
     #[serde(default)]
     limits: Option<TaskLimits>,
 }
@@ -149,15 +158,34 @@ struct PlannedTask {
     after: Vec<usize>,
     limits: TaskLimits,
     paths: Option<Vec<String>>,
-    /// It writes, or builds on a task that does.
+    /// `None` for the project.
+    folder: Option<PathBuf>,
+    /// It writes, works in another folder, or builds on a task that does.
     in_checkout: bool,
+}
+
+/// Refuse agents that only a plan of the user starts in the project.
+pub(super) fn ensure_model_may_start(name: &str) -> Result<()> {
+    ensure!(
+        builtin_agent(name).is_none_or(|spec| spec.started_by == StartedBy::Model),
+        "Only the user starts '{name}' agents here, with a plan and `/batch`. Pick another agent."
+    );
+    Ok(())
+}
+
+/// The folder a task asks for. Some models fill in every field, so blank means
+/// absent.
+fn names_folder(task: &TaskArgs) -> Option<&str> {
+    task.folder
+        .as_deref()
+        .filter(|folder| !folder.trim().is_empty())
 }
 
 /// Check ids and dependencies, and return each task's prerequisites by
 /// position.
 fn check_graph(tasks: &[TaskArgs]) -> Result<Vec<Vec<usize>>> {
     ensure!(
-        tasks.len() >= 2,
+        tasks.len() >= 2 || tasks.iter().any(|task| names_folder(task).is_some()),
         "`tasks` needs at least two tasks. Use `agent` and `prompt` for a single one."
     );
     ensure!(
@@ -374,14 +402,30 @@ struct BatchReport {
     workspace_effect: ToolWorkspaceEffect,
 }
 
-/// What the worktrees of one batch come from.
+/// What the worktrees of one batch come from, in one repository.
 #[derive(Clone)]
 pub(super) struct Grounds {
     pub(super) host: Arc<CheckoutHost>,
     pub(super) base: Arc<BatchBaseline>,
+    /// The project or the opened folder, where results are applied.
+    root: PathBuf,
     /// Whether the user has been told that worktrees are being set up.
     announced: Arc<AtomicBool>,
 }
+
+impl Grounds {
+    /// What to call the repository in a text for a model or the user.
+    fn name(&self, runner: &SubagentRunner) -> String {
+        if self.root == runner.project_root {
+            "the project".to_owned()
+        } else {
+            self.root.display().to_string()
+        }
+    }
+}
+
+/// The grounds of a batch by the folder its tasks name, `None` for the project.
+type Sites = BTreeMap<Option<PathBuf>, Grounds>;
 
 /// How one task ended.
 struct TaskEnd {
@@ -435,24 +479,30 @@ impl AgentTool {
         budget: ChildBudget,
         observer: Option<SharedSink>,
     ) -> Result<ToolOutput> {
+        if results == Results::Separate {
+            for task in tasks.iter().filter(|task| names_folder(task).is_none()) {
+                ensure_model_may_start(&task.agent)?;
+            }
+        }
         let prerequisites = check_graph(&tasks)?;
         let mut tasks = tasks
             .into_iter()
             .zip(prerequisites)
             .map(|(task, after)| {
                 let id = task.id.clone();
-                self.plan(task, after)
+                self.plan(task, after, results)
                     .with_context(|| format!("Nothing was started. Task '{id}'"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let grounds = self.prepare_checkouts(&mut tasks).await.context(
-            "Nothing was started. Tasks that write need worktrees of their own. \
-Without them, delegate one writing task at a time in calls of their own",
-        )?;
+        ensure!(
+            results == Results::Separate || tasks.iter().all(|task| task.folder.is_none()),
+            "Results from several repositories cannot be combined."
+        );
+        let sites = self.prepare_checkouts(&mut tasks).await?;
         let count = tasks.len();
         let run = Box::pin(run_tasks(
             &self.runner,
-            grounds,
+            sites,
             tasks,
             results,
             cancellation,
@@ -477,7 +527,7 @@ Without them, delegate one writing task at a time in calls of their own",
         })
     }
 
-    fn plan(&self, task: TaskArgs, after: Vec<usize>) -> Result<PlannedTask> {
+    fn plan(&self, task: TaskArgs, after: Vec<usize>, results: Results) -> Result<PlannedTask> {
         let limits = task.limits.unwrap_or_default();
         limits.check()?;
         let mut agent = self.resolve_for(&task.agent, &task.prompt)?;
@@ -490,6 +540,14 @@ Without them, delegate one writing task at a time in calls of their own",
                 task.agent
             )
         })?;
+        let folder = names_folder(&task)
+            .map(|named| self.opened_folder(named))
+            .transpose()?
+            .flatten();
+        // Opening and trusting another folder was the user's own decision.
+        if results == Results::Separate && folder.is_none() {
+            ensure_model_may_start(&task.agent)?;
+        }
         if let Some(paths) = &task.paths {
             ensure!(
                 !read_only,
@@ -499,7 +557,10 @@ Without them, delegate one writing task at a time in calls of their own",
                 !paths.is_empty(),
                 "`paths` is empty. Leave it out to allow every file."
             );
-            task_paths(&self.runner.project_root, paths)?;
+            task_paths(
+                folder.as_deref().unwrap_or(&self.runner.project_root),
+                paths,
+            )?;
         }
         limits.narrow(&mut agent.limits);
         let mut prompt = task.prompt;
@@ -515,19 +576,43 @@ Without them, delegate one writing task at a time in calls of their own",
             after,
             limits,
             paths: task.paths,
-            in_checkout: !read_only,
+            in_checkout: !read_only || folder.is_some(),
+            folder,
         })
     }
 
+    /// The folder a task names, or `None` when that is the project itself.
+    fn opened_folder(&self, named: &str) -> Result<Option<PathBuf>> {
+        let project = &self.runner.project_root;
+        let is_project = |folder: PathBuf| {
+            folder
+                .canonicalize()
+                .is_ok_and(|folder| project.canonicalize().is_ok_and(|root| root == folder))
+        };
+        if is_project(project.join(named)) {
+            return Ok(None);
+        }
+        self.runner
+            .opened_folders()
+            .opened(named)
+            .map(Some)
+            .with_context(|| {
+                format!("`folder` {named:?} is not open. The user can open it with /add-dir")
+            })
+    }
+
     /// Find the tasks that need a worktree and make sure they can get one.
-    /// `None` when every task only reads the project.
-    async fn prepare_checkouts(&self, tasks: &mut [PlannedTask]) -> Result<Option<Grounds>> {
+    /// Empty when every task only reads the project.
+    async fn prepare_checkouts(&self, tasks: &mut [PlannedTask]) -> Result<Sites> {
         // What builds on a changed project must see those changes.
         loop {
             let follows: Vec<usize> = (0..tasks.len())
                 .filter(|&index| {
                     let task = &tasks[index];
-                    !task.in_checkout && task.after.iter().any(|&after| tasks[after].in_checkout)
+                    !task.in_checkout
+                        && task.after.iter().any(|&after| {
+                            tasks[after].in_checkout && tasks[after].folder == task.folder
+                        })
                 })
                 .collect();
             if follows.is_empty() {
@@ -537,9 +622,6 @@ Without them, delegate one writing task at a time in calls of their own",
                 tasks[index].in_checkout = true;
             }
         }
-        if !tasks.iter().any(|task| task.in_checkout) {
-            return Ok(None);
-        }
         for task in tasks.iter().filter(|task| task.in_checkout) {
             if let Some(tool) = task
                 .spec
@@ -548,24 +630,48 @@ Without them, delegate one writing task at a time in calls of their own",
                 .find(|name| !crate::tool::registry_assembly::works_in_checkout(name))
             {
                 bail!(
-                    "task '{}' has the tool '{tool}', which cannot work in a worktree. Leave it out with `tools`",
+                    "{NEEDS_WORKTREES}: task '{}' has the tool '{tool}', which cannot work in a worktree. Leave it out with `tools`",
                     task.id
                 );
             }
         }
-        let host = self
+        let mut sites = Sites::new();
+        for task in tasks.iter().filter(|task| task.in_checkout) {
+            if sites.contains_key(&task.folder) {
+                continue;
+            }
+            let grounds = self.grounds(task.folder.as_deref()).await;
+            let grounds = grounds.with_context(|| match &task.folder {
+                Some(folder) => format!(
+                    "Nothing was started. Task '{}' cannot work in {}",
+                    task.id,
+                    folder.display()
+                ),
+                None => NEEDS_WORKTREES.to_owned(),
+            })?;
+            sites.insert(task.folder.clone(), grounds);
+        }
+        Ok(sites)
+    }
+
+    /// Record what tasks start from in `folder`, or in the project.
+    async fn grounds(&self, folder: Option<&Path>) -> Result<Grounds> {
+        let mut host = self
             .runner
             .checkouts()
             .context("this session cannot create them")?
             .clone();
-        let base = host
-            .baseline(&self.runner.project_root, self.runner.workspace_trust())
-            .await?;
-        Ok(Some(Grounds {
+        if let Some(folder) = folder {
+            host = Arc::new(host.for_folder(folder).await?);
+        }
+        let root = folder.unwrap_or(&self.runner.project_root);
+        let base = host.baseline(root, self.runner.workspace_trust()).await?;
+        Ok(Grounds {
             host,
             base: Arc::new(base),
+            root: root.to_owned(),
             announced: Arc::default(),
-        }))
+        })
     }
 }
 
@@ -624,14 +730,17 @@ async fn run_in_checkout(
         Err(outcome) => return (TaskEnd::not_started(outcome), None),
     };
     let (root, id) = (workspace.root().to_owned(), workspace.id().clone());
-    let from: Vec<&Path> = std::iter::once(runner.project_root.as_path())
+    let from: Vec<&Path> = std::iter::once(grounds.root.as_path())
         .chain(folders.iter().map(PathBuf::as_path))
         .collect();
+    let of = grounds.name(runner);
     let place = if registry_is_read_only(&spec.registry) {
-        "a worktree of the project that holds the changes of the tasks you build on"
+        format!("a worktree of {of} that holds the changes of the tasks you build on")
     } else {
-        "your own worktree of the project. Change files only there and leave them uncommitted: \
+        format!(
+            "your own worktree of {of}. Change files only there and leave them uncommitted: \
 your changes are reviewed and applied later"
+        )
     };
     spec.task = format!(
         "{}\n\nYou work in {}, {place}.",
@@ -758,7 +867,7 @@ async fn prepare(
 
 async fn run_tasks(
     runner: &SubagentRunner,
-    grounds: Option<Grounds>,
+    sites: Sites,
     tasks: Vec<PlannedTask>,
     results: Results,
     cancellation: CancellationToken,
@@ -780,14 +889,15 @@ async fn run_tasks(
     // What it takes to send a result back to the agent that wrote it.
     let mut again: Vec<Option<(SubagentRunSpec, Option<Vec<String>>)>> = vec![None; count];
     let limits: Vec<TaskLimits> = tasks.iter().map(|task| task.limits).collect();
+    let homes: Vec<Option<PathBuf>> = tasks.iter().map(|task| task.folder.clone()).collect();
     let mut waiting: Vec<Option<PlannedTask>> = tasks.into_iter().map(Some).collect();
     let mut outcomes: Vec<Option<Outcome>> = vec![None; count];
     let mut spent: Vec<UsageTotals> = Vec::with_capacity(count);
     let mut usage_turns = Vec::new();
     let mut evidence = Vec::new();
     let mut allowance = Allowance(budget);
-    let mut combiner = grounds
-        .as_ref()
+    let mut combiner = sites
+        .get(&None)
         .filter(|_| results == Results::Combined)
         .map(|grounds| Combiner::new(runner, grounds, &cancellation, observer.as_ref()));
     let mut unfit = None;
@@ -802,12 +912,16 @@ async fn run_tasks(
             while running.len() < allowance.width()
                 && let Some((index, task)) = next_ready(&mut waiting, &held, &outcomes)
             {
-                let grounds = grounds.clone().filter(|_| task.in_checkout);
+                let grounds = sites
+                    .get(&task.folder)
+                    .filter(|_| task.in_checkout)
+                    .cloned();
                 let start = match (&grounds, begins[index].take()) {
                     (Some(grounds), None) => {
                         let results: Vec<&StartingPoint> = task
                             .after
                             .iter()
+                            .filter(|&&after| homes[after] == task.folder)
                             .filter_map(|&after| Some(&work[after].as_ref()?.settled.result))
                             .collect();
                         match grounds.base.start_from(&results).await {
@@ -848,8 +962,18 @@ async fn run_tasks(
                 let unclaimed = waiting.iter().flatten().count() + 1;
                 let share = allowance.claim(unclaimed, &task.limits);
                 let mut spec = task.spec;
-                spec.task
-                    .push_str(&findings(&task.after, &labels, &outcomes));
+                let mut findings = findings(&task.after, &labels, &outcomes);
+                for &after in &task.after {
+                    // The worktree of a task in another repository is gone, and
+                    // this one does not hold its files.
+                    if homes[after] != task.folder
+                        && let (Some(site), Some(worktree)) =
+                            (sites.get(&homes[after]), &folders[after])
+                    {
+                        findings = relocated(&findings, &[worktree], &site.root);
+                    }
+                }
+                spec.task.push_str(&findings);
                 if results == Results::Combined {
                     again[index] = Some((spec.clone(), task.paths.clone()));
                 }
@@ -867,6 +991,7 @@ async fn run_tasks(
                         folders: task
                             .after
                             .iter()
+                            .filter(|&&after| homes[after] == homes[index])
                             .filter_map(|&after| folders[after].clone())
                             .collect(),
                     };
@@ -996,8 +1121,13 @@ async fn run_tasks(
             status = ToolExecutionStatus::Failed;
         }
         text.push_str(&tasks);
-        if let Some(grounds) = grounds.as_ref().filter(|_| !cancellation.is_cancelled()) {
-            text.push_str(&outlook(&grounds.base, &labels, &after, &outcomes, &work).await);
+        for (home, grounds) in sites.iter().filter(|_| !cancellation.is_cancelled()) {
+            let here = in_order(&after)
+                .into_iter()
+                .filter(|&index| homes[index] == *home)
+                .collect();
+            let name = grounds.name(runner);
+            text.push_str(&outlook(&grounds.base, &name, here, &labels, &outcomes, &work).await);
         }
     }
     let finished = |(outcome, work): (&Option<Outcome>, &Option<TaskWork>)| {
@@ -1240,16 +1370,17 @@ pub(super) fn counted(count: usize, thing: &str) -> String {
     format!("{count} {thing}{}", if count == 1 { "" } else { "s" })
 }
 
-/// Whether the succeeded results fit together, found without applying them,
-/// and how to apply them.
+/// Whether the succeeded results `here`, all from the repository `name`, fit
+/// together, found without applying them, and how to apply them.
 async fn outlook(
     base: &BatchBaseline,
+    name: &str,
+    here: Vec<usize>,
     labels: &[(String, String)],
-    after: &[Vec<usize>],
     outcomes: &[Option<Outcome>],
     work: &[Option<TaskWork>],
 ) -> String {
-    let results: Vec<(usize, &StartingPoint, &RecoveryId)> = in_order(after)
+    let results: Vec<(usize, &StartingPoint, &RecoveryId)> = here
         .into_iter()
         .filter(|&index| matches!(outcomes[index], Some(Outcome::Succeeded(_))))
         .filter_map(|index| {
@@ -1260,7 +1391,7 @@ async fn outlook(
     if results.is_empty() {
         return String::new();
     }
-    let mut text = "\n\nNothing is applied to the project yet.".to_owned();
+    let mut text = format!("\n\nNothing is applied to {name} yet.");
     let starts: Vec<&StartingPoint> = results.iter().map(|(_, start, _)| *start).collect();
     match base.conflicts(&starts).await {
         Ok(conflicts) => {
@@ -1280,7 +1411,10 @@ async fn outlook(
             let _ = write!(text, " Could not compare the results: {error:#}.");
         }
     }
-    text.push_str(" The user can apply them in this order:");
+    text.push_str(match results.len() {
+        1 => " The user can apply it with:",
+        _ => " The user can apply them in this order:",
+    });
     for (_, _, id) in &results {
         let _ = write!(text, "\n`bonsai recovery merge {id}`");
     }

@@ -71,7 +71,7 @@ Mechanics:
   read-only delegation (`sub-N` in `/tasks`). The parent parks and wakes on
   completion in the TUI and server. Headless runs the delegation synchronously
   when background mode is requested and reports that fallback.
-- **Batches** — one `agent` call can declare 2–16 related tasks when some
+- **Batches** — one `agent` call can declare up to 16 related tasks when some
   need another's answer or write at the same time: two inspections run
   together, then a third task compares them. Every task has an id, an agent
   and a prompt. It can also list the tasks it waits for (`after`), what the
@@ -168,6 +168,26 @@ stays as it is.
 This needs a trusted Git repository without unresolved conflicts and a saved
 session. If a worktree can't be created, no task of the batch starts. A single
 writing task outside a batch works in your project as before.
+
+### Tasks in another repository
+
+When a change needs a second repository too, such as an API and the page that
+calls it, [open its folder](tools.md#folders-outside-the-project) with
+`/add-dir ../api` and ask for both. The agent gives that part to a subagent with
+the task field `folder`. The subagent works in a worktree of that repository, and
+`bonsai recovery merge <id>` applies its result there. You can run the command
+from anywhere.
+
+- **You trust each repository by itself.** Start `bonsai` there once and choose to
+  trust it. Until then no task can work in it.
+- **Its own rules apply there.** The task follows that repository's `AGENTS.md`,
+  `.bonsai` settings, skills, hooks, saved approvals, writable folders and
+  network limit. Your autonomy level and the sandbox switch are the session's.
+- **It can read your project, not change it.** Tasks in your project that wait
+  for it get its answer, not its files.
+
+Results from two repositories are never combined, and `/batch` plans stay in one
+project.
 
 ### Split a goal with `/batch`
 

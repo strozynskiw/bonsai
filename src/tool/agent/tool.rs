@@ -97,17 +97,10 @@ impl AgentTool {
         let given = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
         let tasks = tasks.filter(|tasks| !tasks.is_empty());
         let agent = given(agent);
-        let mut names = agent
-            .iter()
-            .chain(tasks.iter().flatten().map(|task| &task.agent));
         if started_by == StartedBy::Model
-            && let Some(name) = names.find(|name| {
-                builtin_agent(name).is_some_and(|spec| spec.started_by == StartedBy::Bonsai)
-            })
+            && let Some(name) = &agent
         {
-            anyhow::bail!(
-                "Only the user starts '{name}' agents, with a plan and `/batch`. Pick another agent."
-            );
+            super::batch::ensure_model_may_start(name)?;
         }
         let (agent, prompt) = match (agent, given(prompt), tasks) {
             (Some(agent), Some(prompt), None) => (agent, prompt),

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::background::BackgroundTaskRegistry;
 use crate::permissions::PermissionManager;
 use crate::storage::Storage;
-use crate::tool::agent::{CheckoutAccess, CheckoutHost, CheckoutTools};
+use crate::tool::agent::{CheckoutAccess, CheckoutHost, CheckoutTools, Elsewhere, FolderContext};
 use crate::tool::apply_patch::ApplyPatchTool;
 use crate::tool::credential_reads::CredentialGate;
 use crate::tool::exclusive::ExclusiveResources;
@@ -515,6 +515,7 @@ pub(crate) fn build_tool_registries(
             exclusive: exclusive.clone(),
             path_evidence: path_evidence.clone(),
             read_folders: read_folders.clone(),
+            skills: None,
             project_root: project_root.clone(),
             permissions: permissions.clone(),
             interaction: interaction.clone(),
@@ -544,7 +545,17 @@ pub(crate) fn build_tool_registries(
                 session_title.storage.clone(),
                 session_title.active_session_id.clone(),
                 config,
-                Arc::new(move |access| run_deps.for_checkout(access)),
+                {
+                    let run_deps = run_deps.clone();
+                    Arc::new(move |access| run_deps.for_checkout(access))
+                },
+                {
+                    let storage = session_title.storage.clone();
+                    Arc::new(move |folder| {
+                        let (run_deps, storage) = (run_deps.clone(), storage.clone());
+                        Box::pin(async move { run_deps.for_folder(&storage, folder).await })
+                    })
+                },
             )),
             None => runner,
         };
@@ -785,6 +796,8 @@ struct SubagentToolRunDeps {
     exclusive: ExclusiveResources,
     path_evidence: super::PathEvidence,
     read_folders: super::ReadFolders,
+    /// The skills of another folder. The project's are in the parent's tool.
+    skills: Option<crate::resource::skill::SharedSkillRegistry>,
     project_root: PathBuf,
     permissions: PermissionManager,
     interaction: Arc<crate::interaction::InteractionService>,
@@ -832,6 +845,44 @@ impl SubagentToolRunDeps {
             terminals,
             sandbox,
         }
+    }
+
+    /// The same tools for tasks in another folder that the user opened and
+    /// trusts. Settings, approvals, hooks and skills are that folder's own.
+    async fn for_folder(&self, storage: &Storage, root: PathBuf) -> anyhow::Result<Elsewhere> {
+        let project = storage.ensure_project(&root).await?;
+        let config = Arc::new(crate::config::load(&root, storage.home_dir()));
+        let sandbox = self.sandbox.for_project(&root, &config.sandbox);
+        let hooks = self
+            .hooks
+            .for_project(
+                root.clone(),
+                &config,
+                PermissionManager::load_hooks(storage.clone(), project).await?,
+                self.interaction.clone(),
+                sandbox.clone(),
+            )
+            .await;
+        let context = FolderContext {
+            skills: crate::resource::skill::shared_registry(
+                crate::resource::skill::SkillRegistry::load(&root),
+            ),
+            read_folders: self.read_folders.seen_from(&root),
+        };
+        let deps = Self {
+            read_folders: context.read_folders.clone(),
+            skills: Some(context.skills.clone()),
+            permissions: PermissionManager::load(storage.clone(), project).await?,
+            project_root: root,
+            sandbox,
+            hooks: Arc::new(hooks),
+            ..self.clone()
+        };
+        Ok(Elsewhere {
+            config,
+            tools: Arc::new(move |access| deps.for_checkout(access)),
+            context,
+        })
     }
 
     fn registry_for_run(
@@ -904,6 +955,12 @@ impl SubagentToolRunDeps {
                 super::waits::WaitCapability::Inline,
             )),
         );
+        if let Some(skills) = &self.skills {
+            tools.insert(
+                ToolFactoryKey::Skill,
+                Arc::new(SkillTool::new(skills.clone())),
+            );
+        }
         tools
     }
 

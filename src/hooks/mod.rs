@@ -251,6 +251,34 @@ impl HookEngine {
         }
     }
 
+    /// The hooks of another project at `root`, which has its own `config` and
+    /// decisions about them. They follow this session's switches.
+    pub(crate) async fn for_project(
+        &self,
+        root: PathBuf,
+        config: &Config,
+        permissions: PermissionManager,
+        interaction: Arc<InteractionService>,
+        sandbox: CommandSandbox,
+    ) -> Self {
+        let policy = HookExecutionPolicy::new(
+            sandbox,
+            self.authorization_ledger.clone(),
+            self.yolo_mode.clone(),
+        );
+        // The session lists its own hooks, so these get a list apart.
+        let extensions = Arc::new(ExtensionRegistry::new());
+        let deps = HookRuntimeDeps::new(root, permissions, interaction, extensions, policy);
+        let deps = match &self.llm {
+            Some(llm) => deps.with_llm(llm.clone()),
+            None => deps,
+        };
+        Self {
+            session_id: self.session_id.clone(),
+            ..Self::build_with_runtime(config, deps).await
+        }
+    }
+
     /// No-op engine: evals and any surface that never loads config. `fire`
     /// always returns `Continue` with no warnings and no hook ever runs.
     pub(crate) fn disabled() -> Self {

@@ -161,6 +161,9 @@ folders and `/add-dir remove ../api` closes one. The option works with
 - Nothing else changes. Edits stay in the project, shell commands that reach the
   folder follow the usual [approvals](autonomy-and-permissions.md), and its
   `AGENTS.md`, `.bonsai` configuration and memories are not loaded.
+- To have something changed there, trust that repository too. A subagent then
+  [works in a copy of it](agents.md#tasks-in-another-repository), and you apply
+  the result.
 - A folder has to be separate from the project. Folders that contain the project
   or your home folder, credential stores such as `~/.ssh` and Bonsai's own data
   are refused.

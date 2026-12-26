@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
+use futures::future::BoxFuture;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +22,7 @@ use crate::output::SharedSink;
 use crate::recovery::{
     BatchBaseline, Checkout, CheckoutTask, Combination, SettledCheckout, StartingPoint,
 };
+use crate::resource::skill::SharedSkillRegistry;
 use crate::sandbox::CommandSandbox;
 use crate::storage::{
     CheckoutCheck, CheckoutOutcome, CheckoutUsage, RecoveryId, SetupState, Storage,
@@ -28,13 +30,13 @@ use crate::storage::{
 use crate::terminal::TerminalRegistry;
 use crate::tool::write_scope::WriteScope;
 use crate::tool::{
-    ProjectInfoRuntime, ReadTracker, SharedActiveSessionId, Tool, ToolExecutionContext, ToolOutput,
-    ToolRegistry,
+    ProjectInfoRuntime, ReadFolders, ReadTracker, SharedActiveSessionId, Tool,
+    ToolExecutionContext, ToolOutput, ToolRegistry,
 };
 use crate::verification::{
     VerificationRunRecord, VerifyAfterEdit, final_results, passed_on_final_files,
 };
-use crate::workspace_trust::WorkspaceTrust;
+use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
 
 /// Longest a setup command or check may take, the most the shell tool allows.
 const COMMAND_TIMEOUT_SECS: u64 = 900;
@@ -64,6 +66,24 @@ pub(crate) struct CheckoutTools {
 
 pub(crate) type CheckoutToolsFactory = Arc<dyn Fn(CheckoutAccess) -> CheckoutTools + Send + Sync>;
 
+/// What tasks get that work in another folder than the project. All of it
+/// belongs to that folder.
+pub(crate) struct Elsewhere {
+    pub(crate) config: Arc<Config>,
+    pub(crate) tools: CheckoutToolsFactory,
+    pub(crate) context: FolderContext,
+}
+
+/// What a subagent knows in another folder.
+#[derive(Clone)]
+pub(crate) struct FolderContext {
+    pub(crate) skills: SharedSkillRegistry,
+    pub(crate) read_folders: ReadFolders,
+}
+
+pub(crate) type ElsewhereLoader =
+    Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<Elsewhere>> + Send + Sync>;
+
 /// Gives tasks their worktrees in one session.
 pub(crate) struct CheckoutHost {
     storage: Storage,
@@ -73,6 +93,9 @@ pub(crate) struct CheckoutHost {
     /// ones after an edit.
     child_config: Arc<Config>,
     tools: CheckoutToolsFactory,
+    elsewhere: ElsewhereLoader,
+    /// `None` for the project, whose runner knows its own.
+    context: Option<FolderContext>,
 }
 
 impl std::fmt::Debug for CheckoutHost {
@@ -137,19 +160,46 @@ impl CheckoutHost {
         session: SharedActiveSessionId,
         config: Arc<Config>,
         tools: CheckoutToolsFactory,
+        elsewhere: ElsewhereLoader,
     ) -> Self {
-        let mut child_config = Config {
-            verification: config.verification.clone(),
-            ..Config::default()
-        };
-        child_config.verification.after_edit = VerifyAfterEdit::Off;
         Self {
             storage,
             session,
+            child_config: Arc::new(child_config(&config)),
             config,
-            child_config: Arc::new(child_config),
             tools,
+            elsewhere,
+            context: None,
         }
+    }
+
+    /// The same for tasks that work in `folder`, which the user opened.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the user has not trusted that folder by itself.
+    pub(super) async fn for_folder(&self, folder: &Path) -> Result<Self> {
+        let project = self.storage.ensure_project(folder).await?;
+        let gate = WorkspaceTrustGate::load(self.storage.clone(), project).await?;
+        ensure!(
+            gate.state() == WorkspaceTrust::Trusted,
+            "the user has not trusted {} yet. They can start `bonsai` there once and trust it",
+            folder.display()
+        );
+        let Elsewhere {
+            config,
+            tools,
+            context,
+        } = (self.elsewhere)(folder.to_owned()).await?;
+        Ok(Self {
+            storage: self.storage.clone(),
+            session: self.session.clone(),
+            child_config: Arc::new(child_config(&config)),
+            config,
+            tools,
+            elsewhere: self.elsewhere.clone(),
+            context: Some(context),
+        })
     }
 
     /// Record what every task of a batch starts from.
@@ -203,6 +253,16 @@ impl CheckoutHost {
     }
 }
 
+/// `config` as a subagent sees it.
+fn child_config(config: &Config) -> Config {
+    let mut child = Config {
+        verification: config.verification.clone(),
+        ..Config::default()
+    };
+    child.verification.after_edit = VerifyAfterEdit::Off;
+    child
+}
+
 /// One subagent's worktree, with its tools. Whatever ends the run, the files
 /// are captured: also when this is dropped.
 pub(super) struct Workspace {
@@ -210,6 +270,7 @@ pub(super) struct Workspace {
     id: RecoveryId,
     registry_factory: SubagentToolRegistryFactory,
     config: Arc<Config>,
+    context: Option<FolderContext>,
     sandbox: CommandSandbox,
     checks: ChildChecks,
     work: Option<Work>,
@@ -359,6 +420,7 @@ impl Workspace {
                 id: checkout.id().clone(),
                 registry_factory: tools.registry_factory,
                 config: host.child_config.clone(),
+                context: host.context.clone(),
                 sandbox: tools.sandbox,
                 checks: ChildChecks::default(),
                 work: Some(Work {
@@ -404,12 +466,18 @@ impl Workspace {
 
     /// The runner for the subagent that works here.
     pub(super) fn runner(&self, project: &super::SubagentRunner) -> super::SubagentRunner {
-        project.in_checkout(
+        let runner = project.in_checkout(
             self.root.clone(),
             self.registry_factory.clone(),
             self.config.clone(),
             self.checks.clone(),
-        )
+        );
+        match self.context.clone() {
+            Some(context) => runner
+                .skills(context.skills)
+                .read_folders(context.read_folders),
+            None => runner,
+        }
     }
 
     /// The worktree itself, until it is settled.

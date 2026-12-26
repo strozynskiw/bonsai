@@ -17,7 +17,7 @@ pub(crate) use catalog::{
     GRANTABLE_AGENT_TOOLS, agents_index_section_with_settings, builtin_agents,
     builtin_settings_model_chain, canonical_agent_tool, grantable_agent_tool, is_builtin_agent,
 };
-pub(crate) use checkouts::{CheckoutAccess, CheckoutHost, CheckoutTools};
+pub(crate) use checkouts::{CheckoutAccess, CheckoutHost, CheckoutTools, Elsewhere, FolderContext};
 pub(crate) use runner::{
     ReviewerRun, SelfReviewRunOptions, SubagentProviderConfig, SubagentProviderFactory,
     SubagentRunner, SubagentToolRegistryFactory,

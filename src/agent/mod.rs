@@ -1379,7 +1379,16 @@ impl Agent {
             &self.sandbox,
             self.workspace_trust,
             self.interaction.as_deref(),
-            &self.read_folders.list(),
+            policy_snapshot::OpenFolders {
+                folders: &self.read_folders.list(),
+                changes: if self.mode == AgentMode::Coding
+                    && self.tool_registry.get("agent").is_some()
+                {
+                    policy_snapshot::FolderChanges::ByTasks
+                } else {
+                    policy_snapshot::FolderChanges::None
+                },
+            },
         );
         if self.advisories.last_execution_policy_snapshot.as_deref() == Some(snapshot.content()) {
             return false;

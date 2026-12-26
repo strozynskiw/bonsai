@@ -153,6 +153,31 @@ impl ReadFolders {
             .cloned()
     }
 
+    /// The folder `raw` names, when it is open or part of an open one.
+    pub(crate) fn opened(&self, raw: &str) -> Option<PathBuf> {
+        let folder = self.path_of(raw).canonicalize().ok()?;
+        (folder.is_dir() && self.containing(&folder).is_some()).then_some(folder)
+    }
+
+    /// What a task may read besides its own files when it works in `folder`:
+    /// the project, and the other open folders.
+    pub(crate) fn seen_from(&self, folder: &Path) -> Self {
+        let mut open = vec![self.places.workspace.clone()];
+        open.extend(self.list());
+        open.retain(|other| !other.starts_with(folder) && !folder.starts_with(other));
+        Self {
+            places: Arc::new(SessionPlaces {
+                workspace: folder.to_owned(),
+                project: folder.to_owned(),
+                state: self.places.state.clone(),
+            }),
+            lists: Arc::new(RwLock::new(Lists {
+                launched: open,
+                added: Vec::new(),
+            })),
+        }
+    }
+
     /// Folders that continue what was typed. A bare name means the folders next
     /// to the project.
     pub(crate) fn suggestions(&self, typed: &str) -> Vec<String> {

@@ -1078,7 +1078,7 @@ pub(super) fn tool_activity_display_name(activity: &ToolActivity) -> String {
         && let Ok(args) = serde_json::from_str::<serde_json::Value>(&activity.arguments)
     {
         if let Some(count) = crate::tool::delegation_batch_len(&args) {
-            return format!("agent:{count} tasks");
+            return format!("agent:{count} task{}", if count == 1 { "" } else { "s" });
         }
         if let Some(subagent) = args.get("agent").and_then(serde_json::Value::as_str) {
             return format!("agent:{subagent}");
