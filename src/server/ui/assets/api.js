@@ -306,10 +306,25 @@ export class Api {
   /**
    * A worktree's change against its baseline and how a merge would go now.
    * @param {number} id
-   * @returns {Promise<{session_id: number, merge: {status: 'clean'|'three_way'|'applied'|'conflicts', conflicts: string[]}, files: any[], omitted: {path: string, added: number, removed: number, kind: string}[]}>}
+   * @returns {Promise<{session_id: number, merge: {status: 'clean'|'three_way'|'applied'|'conflicts'|'open', conflicts: string[]}, files: any[], omitted: {path: string, added: number, removed: number, kind: string}[]}>}
    */
   worktree(id) {
     return this.#call('GET', `/sessions/${id}/worktree`);
+  }
+
+  /** Both versions of everything that conflicts. @param {number} id */
+  conflicts(id) {
+    return this.#call('GET', `/sessions/${id}/worktree/conflicts`);
+  }
+
+  /**
+   * Settles conflicts in the worktree; the checkout is not changed.
+   * @param {number} id
+   * @param {{revision: string, choices: Record<string, any[]>}} request
+   * @returns {Promise<{open: string[], request: string|null}>}
+   */
+  settleConflicts(id, request) {
+    return this.#planMutation(`conflicts:${id}:${JSON.stringify(request)}`, `/sessions/${id}/worktree/conflicts`, request, true);
   }
 
   /**

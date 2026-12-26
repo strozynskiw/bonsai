@@ -9,7 +9,7 @@ import { PlanLibraryView } from './plans.js';
 import { isRunning } from './store.js';
 import { completionLinks, el, previewComment, sessionTitle } from './view.js';
 
-export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, commitWorktree, openWaiting }) {
+export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, commitWorktree, settleConflicts, openWaiting }) {
   const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
 
   function render(s, summary, locked) {
@@ -119,6 +119,31 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     checks: result => chat.checkActions(result),
     preview: (id) => state.api.worktree(id),
     land: (id, action) => landWorktree(id, action),
+    conflicts: {
+      load: (id) => state.api.conflicts(id),
+      settle: async (id, request) => {
+        let settled = null;
+        try {
+          settled = await settleConflicts(id, request);
+        } finally {
+          if (state.session?.id === id && !state.reviewing && !settled?.request) openFinish();
+        }
+        if (!settled.request || state.session?.id !== id) return;
+        try {
+          if (!(await ensureLive())) throw new Error('resume_required');
+          await state.api.message(id, settled.request);
+        } catch {
+          // The files are settled already, so only the request is left to send.
+          if (!dom.message.value.trim()) {
+            dom.message.value = settled.request;
+            dom.message.dispatchEvent(new Event('input'));
+          }
+          flashHint('Not sent. Ask the agent to settle the conflict markers.');
+        }
+        state.followTail = true;
+        chat.focusConsole(() => dom.message.focus({ preventScroll: true }));
+      },
+    },
     finish: { load: (id) => state.api.finish(id), commit: commitWork, pullRequests,
       destination: (id) => state.api.destination(id), publish: (id, request) => state.api.publish(id, request) },
     close: () => closeReview(),

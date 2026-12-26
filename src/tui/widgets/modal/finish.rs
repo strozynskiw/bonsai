@@ -2,7 +2,11 @@
 
 use super::picker_common::*;
 use super::*;
-use crate::tui::finish::{CommitDraft, FinishField, FinishForm, FinishStep, PublishDraft, SaveTo};
+use crate::recovery::{Choice, ConflictBody, Part, Version};
+use crate::tui::finish::{
+    CommitDraft, ConflictDraft, ConflictRow, FinishField, FinishForm, FinishStep, PublishDraft,
+    SaveTo,
+};
 use crate::tui::widgets::text::{filter_field, path_suffix};
 
 /// Files shown at once; the list follows the cursor.
@@ -10,6 +14,9 @@ const MAX_FILE_ROWS: usize = 10;
 const LABEL_WIDTH: usize = 10;
 const MAX_DESCRIPTION_ROWS: usize = 6;
 const MIN_PATH_WIDTH: usize = 12;
+/// Conflicts listed at once, and lines shown of each side.
+const MAX_CONFLICT_ROWS: usize = 5;
+const MAX_SIDE_ROWS: usize = 8;
 
 const COMMIT_HINTS: &[(&str, &str)] = &[
     ("Enter", "commit"),
@@ -26,6 +33,30 @@ const WORKTREE_HINTS: &[(&str, &str)] = &[
     ("e", "message"),
     ("b", "branch"),
     ("n", "name branch"),
+    ("Esc", "cancel"),
+];
+const CONFLICTED_HINTS: &[(&str, &str)] = &[
+    ("c", "resolve conflicts"),
+    ("b", "branch"),
+    ("Esc", "cancel"),
+];
+const LINES_HINTS: &[(&str, &str)] = &[
+    ("p", "project"),
+    ("a", "agent"),
+    ("b", "both"),
+    ("e", "edit in file"),
+    ("g", "ask agent"),
+    ("Esc", "cancel"),
+];
+const VERSIONS_HINTS: &[(&str, &str)] = &[
+    ("p", "project"),
+    ("a", "agent"),
+    ("g", "ask agent"),
+    ("Esc", "cancel"),
+];
+const SETTLED_HINTS: &[(&str, &str)] = &[
+    ("Enter", "apply to this session's files"),
+    ("↑↓", "change"),
     ("Esc", "cancel"),
 ];
 const PUBLISH_HINTS: &[(&str, &str)] = &[
@@ -51,8 +82,14 @@ pub(super) fn finish_hints(form: &FinishForm) -> &'static [(&'static str, &'stat
     }
     match &form.step {
         FinishStep::Commit(draft) if draft.preview.files.is_empty() => CLOSE_HINTS,
+        FinishStep::Commit(draft) if draft.resolvable() => CONFLICTED_HINTS,
         FinishStep::Commit(draft) if draft.picks_files() => COMMIT_HINTS,
         FinishStep::Commit(_) => WORKTREE_HINTS,
+        FinishStep::Conflicts(draft) if draft.decided() == draft.total() => SETTLED_HINTS,
+        FinishStep::Conflicts(draft) => match draft.rows().get(draft.cursor) {
+            Some(row) if row.lines.is_none() => VERSIONS_HINTS,
+            _ => LINES_HINTS,
+        },
         FinishStep::Publish(draft) if draft.problem().is_some() && !draft.title.text.is_empty() => {
             CLOSE_HINTS
         }
@@ -76,6 +113,14 @@ pub(super) fn finish_layout(form: &FinishForm, inner_width: u16) -> Layout {
                 form.checks
             ))],
             commit_body(draft, width),
+        ),
+        FinishStep::Conflicts(draft) => (
+            vec![modal_subtitle(format!(
+                "{} of {} decided · the project itself is not changed",
+                draft.decided(),
+                draft.total()
+            ))],
+            conflicts_body(draft, width),
         ),
         FinishStep::Publish(draft) => (
             vec![modal_subtitle("Nothing is sent until you press Y.")],
@@ -237,6 +282,142 @@ fn commit_body(draft: &CommitDraft, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
+fn conflicts_body(draft: &ConflictDraft, width: usize) -> Vec<Line<'static>> {
+    let rows = draft.rows();
+    let start = draft
+        .cursor
+        .saturating_sub(MAX_CONFLICT_ROWS / 2)
+        .min(rows.len().saturating_sub(MAX_CONFLICT_ROWS));
+    let end = (start + MAX_CONFLICT_ROWS).min(rows.len());
+    let name = |row: &ConflictRow<'_>| match row.file.choices() {
+        1 => String::new(),
+        count => format!(" ({} of {count})", row.index + 1),
+    };
+    let choice = |row: &ConflictRow<'_>| match row.choice {
+        None => "not decided",
+        Some(Choice::Project) => "project",
+        Some(Choice::Agent) => "agent",
+        Some(Choice::Both) => "both",
+        Some(Choice::Open | Choice::Text(_)) => "edit in file",
+    };
+    let shown = &rows[start..end];
+    let choice_width = shown.iter().map(|row| choice(row).len()).max().unwrap_or(0);
+    let room = width.saturating_sub(4 + choice_width).max(MIN_PATH_WIDTH);
+    let labels: Vec<String> = shown
+        .iter()
+        .map(|row| {
+            let count = name(row);
+            let path = path_suffix(&row.file.path, room.saturating_sub(count.len()));
+            format!("{path}{count}")
+        })
+        .collect();
+    let label_width = labels
+        .iter()
+        .map(|label| unicode_width::UnicodeWidthStr::width(label.as_str()))
+        .max()
+        .unwrap_or(0);
+
+    let mut lines = Vec::new();
+    if start > 0 {
+        lines.push(dim_line(&format!("  … {start} above")));
+    }
+    for (offset, (row, label)) in shown.iter().zip(&labels).enumerate() {
+        let marker = if start + offset == draft.cursor {
+            "> "
+        } else {
+            "  "
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker, theme::muted()),
+            Span::styled(
+                pad_ascii(label, label_width),
+                theme::body(theme::palette().text),
+            ),
+            Span::styled(format!("  {}", choice(row)), theme::dim()),
+        ]));
+    }
+    if end < rows.len() {
+        lines.push(dim_line(&format!("  … {} more", rows.len() - end)));
+    }
+    let Some(row) = rows.get(draft.cursor) else {
+        return lines;
+    };
+    let mut side = |label: &str, text: Vec<Line<'static>>| {
+        lines.push(Line::from(""));
+        lines.push(modal_heading(label));
+        lines.extend(text);
+    };
+    match (row.lines, &row.file.body) {
+        (
+            Some(Part::Both {
+                project,
+                base,
+                agent,
+            }),
+            _,
+        ) => {
+            side("Project", side_lines(project, "Lines removed", width));
+            side("Agent", side_lines(agent, "Lines removed", width));
+            if !base.is_empty() {
+                side("Before", side_lines(base, "", width));
+            }
+        }
+        (_, ConflictBody::Versions { project, agent }) => {
+            side("Project", version_lines(project, width));
+            side("Agent", version_lines(agent, width));
+        }
+        _ => {}
+    }
+    lines
+}
+
+/// The start of one side's text, as it can be shown in a terminal.
+fn side_lines(text: &str, empty: &str, width: usize) -> Vec<Line<'static>> {
+    if text.is_empty() {
+        return vec![dim_line(&format!("  {empty}"))];
+    }
+    let clean = crate::util::ansi::strip_terminal_controls(text).replace('\t', "    ");
+    let count = clean.lines().count();
+    // One line too many is shown instead of counted.
+    let shown = if count > MAX_SIDE_ROWS + 1 {
+        MAX_SIDE_ROWS
+    } else {
+        count
+    };
+    let mut lines: Vec<_> = clean
+        .lines()
+        .take(shown)
+        .map(|line| {
+            Line::from(Span::styled(
+                format!("  {}", truncate_ascii(line, width.saturating_sub(2))),
+                theme::body(theme::palette().text),
+            ))
+        })
+        .collect();
+    if shown < count {
+        lines.push(dim_line(&format!("  … {} more lines", count - shown)));
+    }
+    lines
+}
+
+fn version_lines(versions: &[Version], width: usize) -> Vec<Line<'static>> {
+    if versions.is_empty() {
+        return vec![dim_line("  Deleted")];
+    }
+    versions
+        .iter()
+        .flat_map(|version| {
+            let path = path_suffix(&version.path, width.saturating_sub(2));
+            let mut lines = vec![dim_line(&format!("  {path}"))];
+            match &version.text {
+                Some(text) => lines.extend(side_lines(text, "Empty file", width)),
+                None => lines.push(dim_line(&format!("  No preview, {} bytes", version.bytes))),
+            }
+            lines
+        })
+        .collect()
+}
+
 fn warning_line(text: String) -> Line<'static> {
     Line::from(Span::styled(text, theme::body(theme::palette().todo)))
 }
@@ -342,6 +523,7 @@ fn checks_text(checks: &crate::finish::Checks) -> String {
 pub(super) fn render_finish(f: &mut Frame, area: Rect, app: &AppState, form: &FinishForm) {
     let title = match form.step {
         FinishStep::Publish(_) => "Push",
+        FinishStep::Conflicts(_) => "Resolve conflicts",
         _ => "Finish",
     };
     let layout = finish_layout(form, decision_inner_width(area));
@@ -350,8 +532,9 @@ pub(super) fn render_finish(f: &mut Frame, area: Rect, app: &AppState, form: &Fi
 
 #[cfg(test)]
 mod tests {
-    use super::{checks_text, description_lines};
+    use super::{checks_text, description_lines, finish_layout};
     use crate::finish::Checks;
+    use crate::tui::finish::{FinishInput, Side, tests::conflicted_form};
 
     #[test]
     fn a_description_is_shown_before_it_is_sent() {
@@ -373,6 +556,57 @@ mod tests {
         let long = shown(&"line\n".repeat(9));
         assert_eq!(long.len(), 7);
         assert_eq!(long[6], "          … 3 more lines");
+    }
+
+    #[test]
+    fn a_conflict_shows_both_sides_and_only_choices_that_fit() {
+        let mut form = conflicted_form();
+        let shown = |form: &_| {
+            let (header, body, footer) = finish_layout(form, 60);
+            let text = |lines: Vec<ratatui::text::Line<'_>>| -> Vec<String> {
+                lines
+                    .iter()
+                    .map(|line| line.to_string().trim_end().to_string())
+                    .collect()
+            };
+            (text(header), text(body), text(footer).concat())
+        };
+        let (header, body, footer) = shown(&form);
+        assert!(header[0].starts_with("0 of 3 decided"), "{header:?}");
+        assert_eq!(
+            body,
+            [
+                "> src/parser.rs (1 of 2)  not decided",
+                "  src/parser.rs (2 of 2)  not decided",
+                "  logo.png                not decided",
+                "",
+                "Project",
+                "      ours();",
+                "",
+                "Agent",
+                "      theirs();",
+                "",
+                "Before",
+                "  before",
+            ]
+        );
+        assert!(footer.contains("both"), "{footer}");
+
+        form.input(FinishInput::Keep(Side::Both));
+        let (_, body, _) = shown(&form);
+        assert_eq!(body[0], "  src/parser.rs (1 of 2)  both");
+        assert!(body.contains(&"  Lines removed".to_string()), "{body:?}");
+        assert!(body.contains(&"  … 4 more lines".to_string()), "{body:?}");
+
+        form.input(FinishInput::Keep(Side::Agent));
+        let (_, body, footer) = shown(&form);
+        assert!(body.contains(&"  Deleted".to_string()), "{body:?}");
+        assert!(body.contains(&"  No preview, 2048 bytes".to_string()));
+        assert!(!footer.contains("both"), "{footer}");
+
+        form.input(FinishInput::Keep(Side::Project));
+        let (_, _, footer) = shown(&form);
+        assert!(footer.contains("apply"), "{footer}");
     }
 
     #[test]

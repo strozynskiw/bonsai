@@ -5,6 +5,7 @@ import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButto
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 import { FinishPanel } from './finish.js';
+import { openConflicts } from './conflicts.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
 /** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, accepted?: boolean, replyTo?: string}} Comment */
@@ -296,18 +297,19 @@ const MERGE_STATUS = {
   three_way: ['Clean three-way merge', 'ok'],
   applied: ['Already in the checkout', 'ok'],
   conflicts: ['Conflicts with the checkout', 'warn'],
+  open: ['Conflict markers left', 'warn'],
 };
 
 /**
  * What the landing buttons say and allow, from the latest preview. Merge is
- * off while the preview is missing or names conflicts (it would apply
+ * off while the preview is missing or names conflicted files (it would apply
  * nothing); every button is off while the agent works or a landing runs.
  * @param {{preview: any, error: string, checking?: boolean}|null} worktree
  * @param {{idle: boolean, busy: boolean}} state
  */
 export function landingState(worktree, { idle, busy }) {
   const merge = !worktree?.checking && worktree?.preview?.merge;
-  const conflicts = merge?.status === 'conflicts' ? (merge.conflicts ?? []) : [];
+  const conflicts = merge?.conflicts ?? [];
   let status;
   if (merge) {
     const [text, tone] = MERGE_STATUS[merge.status] ?? [`Merge status: ${merge.status}`, 'warn'];
@@ -320,13 +322,14 @@ export function landingState(worktree, { idle, busy }) {
   const blocked = worktree?.checking ? status.text : busy ? 'Landing…' : idle ? '' : 'Wait for the agent to finish';
   const mergeWhy = !merge
     ? 'Wait for the merge check'
-    : merge.status === 'conflicts'
-      ? 'Conflicts block merging. Keep the branch to merge manually.'
+    : merge.status === 'open' ? 'Ask the agent to finish these files first'
+    : merge.status === 'conflicts' ? 'Resolve the conflicts first'
       : 'Merge into the checkout';
   return {
     status,
     conflicts,
-    merge: { disabled: !!blocked || !merge || !Object.hasOwn(MERGE_STATUS, merge.status) || merge.status === 'conflicts', title: blocked || mergeWhy },
+    merge: { disabled: !!blocked || !merge || !Object.hasOwn(MERGE_STATUS, merge.status) || ['conflicts', 'open'].includes(merge.status), title: blocked || mergeWhy },
+    resolve: merge?.status === 'conflicts' && { disabled: !!blocked, title: blocked || 'Choose what to keep from each side' },
     keep: { disabled: !!blocked, title: blocked || 'Save as a Git branch' },
     discard: { disabled: !!blocked, title: blocked || 'Delete its worktree and changes' },
   };
@@ -359,7 +362,7 @@ export class ReviewView {
 
   /**
    * @param {HTMLElement} root
-   * @param {{flashHint?: (text:string) => void, send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, finish?: {load: (id: number) => Promise<any>, commit: (id: number, request: object) => Promise<any>, destination?: (id: number) => Promise<any>, publish?: (id: number, request: object) => Promise<any>, pullRequests?: import('./finish.js').PullRequests}, close: () => void, rerender: () => void}} actions
+   * @param {{flashHint?: (text:string) => void, send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, conflicts?: {load: (id: number) => Promise<any>, settle: (id: number, request: object) => Promise<void>}, finish?: {load: (id: number) => Promise<any>, commit: (id: number, request: object) => Promise<any>, destination?: (id: number) => Promise<any>, publish?: (id: number, request: object) => Promise<any>, pullRequests?: import('./finish.js').PullRequests}, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -640,7 +643,30 @@ export class ReviewView {
     const merge = this.worktree?.preview?.merge;
     return this.worktree && (this.worktree.checking || this.landing || !this.idle ||
       !merge || !Object.hasOwn(MERGE_STATUS, merge.status) ||
-      (merge.status === 'conflicts' && (!merge.conflicts?.length || this.#conflict(path))));
+      (['conflicts', 'open'].includes(merge.status) && (!merge.conflicts?.length || this.#conflict(path))));
+  }
+
+  async #resolve() {
+    const id = this.sessionId;
+    if (this.locked || this.landing || id == null) return;
+    this.landing = true;
+    this.#refresh();
+    const { load, settle } = this.actions.conflicts;
+    const closed = () => {
+      this.landing = false;
+      if (this.worktree) this.worktree.sig = '';
+      this.#refresh('conflicts');
+    };
+    try {
+      const set = await load(id);
+      if (this.sessionId !== id || this.root.hidden) return closed();
+      // The merge check is older than this look at both sides.
+      if (!set.conflicts.length) return closed();
+      openConflicts(set, { load: () => load(id), settle: request => settle(id, request), closed });
+    } catch (e) {
+      this.actions.flashHint?.(`Could not read the conflicts: ${e.detail ?? e.code ?? e.message}`);
+      closed();
+    }
   }
 
   /** @param {'merge'|'keep'|'discard'} action */
@@ -1629,11 +1655,27 @@ export class ReviewView {
     return section;
   }
 
+  #resolveButton(state, main) {
+    const resolve = actionButton('Resolve conflicts…', () => this.#resolve(), `button resolve-conflicts${main ? ' primary' : ''}`);
+    resolve.dataset.reviewFocus = 'conflicts';
+    resolve.setAttribute('aria-haspopup', 'dialog');
+    resolve.disabled = this.locked || state.disabled;
+    resolve.title = state.title;
+    return resolve;
+  }
+
   #side(landing) {
     const aside = el('aside', 'review-side');
     const worktree = landing && this.#landingPanel(landing);
     const landingPanel = this.finishing ? this.finish.render(this.sessionId, { idle: this.idle && !this.locked }) : worktree;
     if (landingPanel) aside.append(landingPanel);
+    if (landing?.resolve && this.actions.conflicts) {
+      // Your uncommitted edits can block applying the change, but not a commit.
+      const main = !this.finishing || this.finish.stuck(this.sessionId);
+      const resolve = this.#resolveButton(landing.resolve, main);
+      if (main) aside.append(resolve);
+      else worktree.insertBefore(resolve, worktree.querySelector('.land-actions'));
+    }
     if (worktree && this.finishing) {
       const more = el('details', 'finish-more');
       more.open = this.showMore ?? this.finish.stuck(this.sessionId);

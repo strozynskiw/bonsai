@@ -60,8 +60,8 @@ recovery was merged, you edited files, or you committed — bonsai three-way
 merges the result onto the current source, with the run's starting snapshot as
 the merge base. Edits on both sides to different files or different parts of
 a file combine; a real conflict refuses the merge, names the files, and leaves
-the source untouched. Use `keep` to land a conflicting result on a branch and
-resolve it there.
+the source untouched. [Resolve it](#resolve-conflicts), or use `keep` to put
+the result on a branch as it is.
 
 This is what lets several parallel runs land one after another:
 
@@ -70,6 +70,27 @@ bonsai recovery merge <first-id>
 git commit -am "land first"      # optional; merge never touches the index
 bonsai recovery merge <second-id>
 ```
+
+### Resolve conflicts
+
+When you and the agent changed the same lines, decide each conflict where you
+finish the work:
+
+- **In the terminal,** press `c` in `/finish`. You see your project's version,
+  the agent's and what both started from. `p` keeps the project's, `a` the
+  agent's, `b` both, and `e` leaves both in the file for your own editor.
+- **In the browser,** choose **Resolve conflicts** in Review. There you can also
+  edit the lines directly.
+
+A deleted, renamed or binary file has two answers: the project's version or the
+agent's. You can also hand over whatever you haven't decided: `g` or **Ask agent
+for the rest** sends the open conflicts to the agent as a normal message.
+
+The result goes into the agent's worktree, together with everything else that
+changed in your project meanwhile. Your project itself changes only when you
+commit or merge afterwards, so you can run the checks in between. Lines left for
+an editor or the agent are marked like Git's conflicts, and Bonsai won't commit
+or merge a file until its markers are gone.
 
 ## Relationship to other safety layers
 

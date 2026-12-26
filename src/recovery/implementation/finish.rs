@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use super::conflicts::{open_conflicts, open_reason};
 use super::*;
 use crate::finish::{
     Checkout, CommitReceipt, CommitRequest, Continuation, Destination, FinishError, FinishFile,
@@ -36,6 +37,8 @@ struct Replay {
     files: Vec<ChangedFile>,
     /// Paths that held the user's uncommitted edits when the run started.
     dirty: BTreeSet<String>,
+    /// Files with conflict markers left from an earlier merge.
+    open: Vec<String>,
     /// The commit's tree, or the files that keep it from being made.
     merged: MergeTree,
 }
@@ -74,6 +77,7 @@ impl Replay {
             }
             None => Vec::new(),
         };
+        let open = open_conflicts(repository, &baseline_tree, &result_tree).await?;
         let merged = merge_tree(point, &head_tree, &result_tree).await?;
         Ok(Self {
             checkout,
@@ -83,6 +87,7 @@ impl Replay {
             result_tree,
             files,
             dirty: dirty.into_iter().map(|file| file.path).collect(),
+            open,
             merged,
         })
     }
@@ -103,7 +108,21 @@ impl Replay {
         self.onto.as_deref().or(self.checkout.branch.as_deref())
     }
 
+    /// Files both sides changed, unless committing the user's own edits is
+    /// what settles them.
+    fn conflicts(&self) -> &[String] {
+        match &self.merged {
+            MergeTree::Conflicts(paths) if !paths.iter().any(|path| self.dirty.contains(path)) => {
+                paths
+            }
+            _ => &[],
+        }
+    }
+
     fn blocked(&self) -> Option<String> {
+        if !self.open.is_empty() {
+            return Some(open_reason(&self.open));
+        }
         let MergeTree::Conflicts(paths) = &self.merged else {
             return None;
         };
@@ -119,7 +138,7 @@ impl Replay {
                     paths.join(", ")
                 ),
                 None => format!(
-                    "{} changed on your branch since the agent started. Keep the branch and resolve it there.",
+                    "{} changed on your branch since the agent started. Resolve the conflict first.",
                     paths.join(", ")
                 ),
             }
@@ -153,7 +172,7 @@ async fn checked_out_at(repository: &Path, branch: &str) -> Result<Option<String
     Ok((!path.is_empty()).then_some(path))
 }
 
-async fn tree_of(repository: &Path, commit: &str) -> Result<String> {
+pub(super) async fn tree_of(repository: &Path, commit: &str) -> Result<String> {
     run_git_stdout(repository, &["rev-parse", &format!("{commit}^{{tree}}")]).await
 }
 
@@ -203,6 +222,10 @@ pub(crate) async fn preview_worktree(
             ),
             _ => reason,
         }),
+        conflicts: match &continues {
+            Some(session) if session.blocked.is_none() => Vec::new(),
+            _ => replay.conflicts().to_vec(),
+        },
         continues,
         builds_on: files
             .iter()
@@ -295,11 +318,9 @@ pub(crate) async fn commit_worktree(
             "A worktree is committed as a whole. Include every file.".into(),
         ));
     }
-    let merged = match &replay.merged {
-        MergeTree::Merged(tree) => tree.clone(),
-        MergeTree::Conflicts(_) => {
-            return Err(FinishError::Invalid(replay.blocked().unwrap_or_default()));
-        }
+    let merged = match (&replay.merged, replay.blocked()) {
+        (MergeTree::Merged(tree), None) => tree.clone(),
+        (_, reason) => return Err(FinishError::Invalid(reason.unwrap_or_default())),
     };
     let branch = destination_branch(&replay.checkout, &request.destination).await?;
     if onto.is_some()
@@ -449,7 +470,7 @@ async fn rebase_live(
 
 /// The run's files as a tree: live from the worktree while it may still
 /// change, else its saved result.
-async fn result_tree(point: &RecoveryPoint, index: &Path) -> Result<String> {
+pub(super) async fn result_tree(point: &RecoveryPoint, index: &Path) -> Result<String> {
     let live = point.worktree_path.as_deref().filter(|path| {
         path.is_dir() && matches!(point.state, RecoveryState::Active | RecoveryState::Failed)
     });
@@ -472,7 +493,11 @@ async fn switch_worktree(worktree: &Path, on_disk: &str, head: &str, tree: &str)
 
 /// Undoes [`switch_worktree`]: the baseline checked out, the agent's work on
 /// top of it as uncommitted files.
-async fn restore_worktree(worktree: &Path, baseline: &str, result_tree: &str) -> Result<()> {
+pub(super) async fn restore_worktree(
+    worktree: &Path,
+    baseline: &str,
+    result_tree: &str,
+) -> Result<()> {
     run_git_stdout(worktree, &["read-tree", "--reset", "-u", result_tree]).await?;
     let baseline =
         run_git_stdout(worktree, &["rev-parse", &format!("{baseline}^{{commit}}")]).await?;

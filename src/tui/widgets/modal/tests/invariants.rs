@@ -97,6 +97,9 @@ pub(super) fn fixture_kinds() -> Vec<ModalKind> {
         ModalKind::Picker(PickerModal::Finish(Box::new(
             crate::tui::finish::tests::form(crate::tui::finish::tests::preview()),
         ))),
+        ModalKind::Picker(PickerModal::Finish(Box::new(
+            crate::tui::finish::tests::conflicted_form(),
+        ))),
         ModalKind::Picker(PickerModal::ModePicker {
             rows: vec![ModeRow::Header("agent"), ModeRow::Header("sandbox")],
             cursor: 0,

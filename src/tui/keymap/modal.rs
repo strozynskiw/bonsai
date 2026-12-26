@@ -1410,7 +1410,7 @@ pub(super) fn map_busy_command_key(key: KeyEvent) -> KeyIntent {
 /// `/finish`. Fields take every printable key while they are edited, and only
 /// `y` on the destination screen sends anything.
 pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishForm) -> KeyIntent {
-    use crate::tui::finish::{FinishField, FinishInput, FinishStep, TextInput};
+    use crate::tui::finish::{FinishField, FinishInput, FinishStep, Side, TextInput};
     let input = if form.busy.is_some() {
         // A commit or push cannot be taken back halfway.
         return KeyIntent::Noop;
@@ -1426,6 +1426,7 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
         }
     } else {
         let publishing = matches!(form.step, FinishStep::Publish(_));
+        let settling = matches!(form.step, FinishStep::Conflicts(_));
         match key.code {
             KeyCode::Esc => {
                 return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal));
@@ -1433,6 +1434,13 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
             KeyCode::Up => FinishInput::Move(-1),
             KeyCode::Down => FinishInput::Move(1),
             _ if !action_press(key) => return KeyIntent::Noop,
+            KeyCode::Char('p') if settling => FinishInput::Keep(Side::Project),
+            KeyCode::Char('a') if settling => FinishInput::Keep(Side::Agent),
+            KeyCode::Char('b') if settling => FinishInput::Keep(Side::Both),
+            KeyCode::Char('e') if settling => FinishInput::Keep(Side::Markers),
+            KeyCode::Char('g') if settling => FinishInput::AskAgent,
+            KeyCode::Enter if settling => FinishInput::Apply,
+            _ if settling => return KeyIntent::Noop,
             KeyCode::Char('y' | 'Y') if publishing => FinishInput::Publish,
             KeyCode::Char('f') if publishing => FinishInput::Repair,
             KeyCode::Char('e') => FinishInput::Edit(FinishField::Message),
@@ -1442,6 +1450,7 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
             KeyCode::Char(' ') => FinishInput::Toggle,
             KeyCode::Char('b') => FinishInput::SwitchBranch,
             KeyCode::Char('n') => FinishInput::Edit(FinishField::Branch),
+            KeyCode::Char('c') => FinishInput::Resolve,
             _ => return KeyIntent::Noop,
         }
     };

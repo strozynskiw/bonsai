@@ -683,7 +683,7 @@ Headless print mode:
     by default. The source checkout is never changed automatically. After the
     run, use `bonsai recovery inspect <id>`, then merge, keep, or discard it.
     If the source moved on since start, merge applies the result three-way and
-    refuses only on a real conflict (then use keep).
+    refuses only on a real conflict (settle it with /finish or in Review).
     Use --isolation off to explicitly opt out (including outside Git).
 
   Environment:

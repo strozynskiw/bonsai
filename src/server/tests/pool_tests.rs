@@ -492,6 +492,52 @@ async fn the_limit_holds_while_agents_work_and_idle_ones_make_room() {
 }
 
 #[tokio::test]
+async fn conflicts_are_settled_in_an_idle_worktree_and_then_merge() {
+    use crate::recovery::{Choice, Choices, MergeOutlook};
+    let f = PoolFixture::new(2).await;
+    let (main, side) = (f.session().await, f.session().await);
+    f.resume(main).await.unwrap();
+    f.start(main).await;
+    f.resume(side).await.unwrap();
+    let side_tree = f.pool.worktree(side).unwrap();
+    std::fs::write(side_tree.join("tracked.txt"), "from the worktree\n").unwrap();
+    std::fs::write(f.repo.join("tracked.txt"), "from the checkout\n").unwrap();
+    let shown = f.pool.conflicts(side).await.unwrap();
+    assert_eq!(shown.conflicts.len(), 1);
+    let choices = Choices::from([("tracked.txt".to_string(), vec![Choice::Both])]);
+
+    f.start(side).await;
+    assert!(matches!(
+        f.pool
+            .settle_conflicts(side, &shown.revision, &choices)
+            .await,
+        Err(PoolError::SessionBusy)
+    ));
+    f.finish_all(&[side, main]).await;
+    let settled = f
+        .pool
+        .settle_conflicts(side, &shown.revision, &choices)
+        .await
+        .unwrap();
+    assert_eq!(settled.request, None, "nothing is left for the agent");
+
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    let merged = "from the checkout\nfrom the worktree\n";
+    assert_eq!(read(side_tree.join("tracked.txt")), merged);
+    assert_eq!(read(f.repo.join("tracked.txt")), "from the checkout\n");
+    assert_eq!(
+        f.pool.preview(side).await.unwrap().merge,
+        MergeOutlook::Clean
+    );
+    // The session goes on in the same worktree, on top of what was settled.
+    f.resume(side).await.unwrap();
+    assert_eq!(f.pool.worktree(side).unwrap(), side_tree);
+    f.pool.land(side, Landing::Merge).await.unwrap();
+    assert_eq!(read(f.repo.join("tracked.txt")), merged);
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn worktree_work_survives_reloads_and_lands_only_when_safe() {
     let f = PoolFixture::new(3).await;
     let (main, side, scrap) = (f.session().await, f.session().await, f.session().await);

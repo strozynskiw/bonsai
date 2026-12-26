@@ -279,7 +279,8 @@ Open **Mission control** for a project overview. Answer prompts in **Needs you**
 Completed worktrees appear under **Review next**. Open **Review changes** to
 inspect the patch and checks, then **Finish** it: one commit under your name, on a new
 or the current branch. **Commit and open PR** shows the exact destination and pushes
-only when you confirm. Applying without a commit and discarding are under **More**.
+only when you confirm. If your project changed the same lines meanwhile, choose
+**Resolve conflicts** first. Applying without a commit and discarding are under **More**.
 
 Use **Filter agents** to find sessions by name, task or model, including
 older sessions. Press **Esc** to clear the filter. The inbox always shows
@@ -619,7 +620,8 @@ For an isolated worktree, choose **Check in Review** from the chat
 comparison. Bonsai checks the file against the main checkout again when
 you choose **Accept fix**. A conflict keeps that request open. After
 resolving it, choose **Recheck**, then inspect the comparison again.
-**Merge** is a separate action and requires all conflicts to be clear.
+**Merge** is a separate action and requires all conflicts to be clear;
+**Resolve conflicts** settles them [side by side](docs/recovery.md#resolve-conflicts).
 
 To ask about the **original lines**, choose **Reply** beside the open
 comment. The editor starts in **Ask** mode.

@@ -12,8 +12,12 @@ use crate::finish::{
     FinishSource, PublishPreview, PublishReceipt, PublishRequest,
 };
 use crate::forge::checks::FailedCheck;
+use crate::recovery::{Choice, Choices, ConflictSet, Settled};
 use crate::storage::SessionId;
 use crate::tui::filter::{Edit, Filter};
+
+mod conflicts;
+pub(crate) use conflicts::{ConflictDraft, ConflictRow};
 
 /// Which branch gets the commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,7 @@ pub(crate) enum FinishStep {
     /// Reading Git or GitHub before there is anything to show.
     Loading(&'static str),
     Commit(Box<CommitDraft>),
+    Conflicts(Box<ConflictDraft>),
     Publish(Box<PublishDraft>),
 }
 
@@ -81,12 +86,30 @@ pub enum FinishInput {
     Commit(bool),
     Edit(FinishField),
     SwitchBranch,
+    /// Look at what conflicts with the project.
+    Resolve,
+    /// Decide the selected conflict.
+    Keep(Side),
+    /// Apply the choices made about conflicts.
+    Apply,
+    /// Apply them and leave the rest to the agent.
+    AskAgent,
     /// Yes to pushing exactly what is on screen.
     Publish,
     /// Ask the agent to repair the check that failed on the pull request.
     Repair,
     Text(TextInput),
     EndEdit,
+}
+
+/// What to keep of a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Project,
+    Agent,
+    Both,
+    /// Both stay in the file, for the user's own editor.
+    Markers,
 }
 
 /// Wraps the crate-private filter edit for the public action enum.
@@ -101,6 +124,13 @@ pub(crate) enum FinishEffect {
         then_publish: bool,
     },
     Publish(PublishRequest),
+    ReadConflicts,
+    SettleConflicts {
+        revision: String,
+        choices: Choices,
+        /// Send the agent whatever is still open.
+        ask: bool,
+    },
     /// Read what failed on the pull request at `url`, opened from `branch`.
     ReadFailedCheck {
         url: String,
@@ -119,6 +149,8 @@ pub enum FinishUpdate {
     Destination(Box<Result<PublishTarget, String>>),
     Published(Result<PublishDone, String>),
     FailedCheck(Box<Result<CheckToRepair, String>>),
+    Conflicts(Box<Result<ConflictsFound, String>>),
+    Settled(Result<ConflictsSettled, String>),
 }
 
 /// Wrappers keep the crate-private Git types out of the public event enum.
@@ -129,6 +161,14 @@ pub struct FinishFiles {
     pub(crate) checks: String,
     /// The branch this session committed to before, or was asked to repair.
     pub(crate) session_branch: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct ConflictsFound(pub(crate) ConflictSet);
+#[derive(Debug, Clone)]
+pub struct ConflictsSettled {
+    pub(crate) settled: Settled,
+    /// The request goes to the agent now.
+    pub(crate) ask: bool,
 }
 #[derive(Debug, Clone)]
 pub struct CommitDone(pub(crate) CommitReceipt);
@@ -222,6 +262,11 @@ impl CommitDraft {
             Some(branch) => branch.blocked.as_deref(),
             None => self.preview.blocked.as_deref(),
         }
+    }
+
+    /// The chosen branch can take the change once conflicts are settled.
+    pub(crate) fn resolvable(&self) -> bool {
+        self.blocked().is_some() && !self.preview.conflicts.is_empty()
     }
 
     /// A worktree is committed whole, so its files cannot be left out.
@@ -323,7 +368,7 @@ impl FinishForm {
     pub(crate) fn editing(&self) -> bool {
         self.busy.is_none()
             && match &self.step {
-                FinishStep::Loading(_) => false,
+                FinishStep::Loading(_) | FinishStep::Conflicts(_) => false,
                 FinishStep::Commit(draft) => draft.editing.is_some(),
                 FinishStep::Publish(draft) => draft.editing,
             }
@@ -337,6 +382,20 @@ impl FinishForm {
         }
         match &mut self.step {
             FinishStep::Loading(_) => None,
+            FinishStep::Commit(draft) if matches!(input, FinishInput::Resolve) => {
+                if !draft.resolvable() {
+                    return None;
+                }
+                self.busy = Some("Reading both versions…");
+                self.error = None;
+                Some(FinishEffect::ReadConflicts)
+            }
+            FinishStep::Conflicts(draft) => {
+                let effect = conflict_input(draft, input)?;
+                self.busy = Some("Bringing the project's changes into this session's files…");
+                self.error = None;
+                Some(effect)
+            }
             FinishStep::Commit(draft) => {
                 let effect = commit_input(draft, input)?;
                 self.busy = Some("Committing… Commit hooks may take a while.");
@@ -362,6 +421,13 @@ impl FinishForm {
         }
     }
 
+    /// Goes back from the conflicts to the commit form behind them.
+    fn leave_conflicts(&mut self) {
+        if let FinishStep::Conflicts(draft) = &self.step {
+            self.step = FinishStep::Commit(draft.commit.clone());
+        }
+    }
+
     /// Shows a result. Returns false when the form has nothing left to do.
     pub(crate) fn update(&mut self, update: FinishUpdate) -> bool {
         match update {
@@ -374,6 +440,7 @@ impl FinishForm {
                         session_branch,
                     }) => {
                         self.checks = checks;
+                        self.leave_conflicts();
                         match &mut self.step {
                             FinishStep::Commit(draft) => draft.refresh(preview),
                             _ => {
@@ -403,6 +470,29 @@ impl FinishForm {
                     }
                     Err(error) => self.error = Some(error),
                 }
+            }
+            FinishUpdate::Conflicts(result) => {
+                self.busy = None;
+                match *result {
+                    Ok(ConflictsFound(set)) => {
+                        self.leave_conflicts();
+                        if let FinishStep::Commit(draft) = &self.step {
+                            let draft = ConflictDraft::new(draft.clone(), set);
+                            self.step = FinishStep::Conflicts(Box::new(draft));
+                        }
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            FinishUpdate::Settled(Ok(done)) => {
+                // Until the files come, what the form shows is out of date.
+                self.busy = Some("Checking the files…");
+                self.leave_conflicts();
+                return !done.ask;
+            }
+            FinishUpdate::Settled(Err(error)) => {
+                self.busy = None;
+                self.error = Some(error);
             }
             FinishUpdate::FailedCheck(result) => match *result {
                 Ok(_) => return false,
@@ -463,9 +553,40 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
         FinishInput::Commit(_)
         | FinishInput::Publish
         | FinishInput::Repair
+        | FinishInput::Resolve
+        | FinishInput::Keep(_)
+        | FinishInput::Apply
+        | FinishInput::AskAgent
         | FinishInput::Toggle => {}
     }
     None
+}
+
+fn conflict_input(draft: &mut ConflictDraft, input: FinishInput) -> Option<FinishEffect> {
+    let ask = match input {
+        FinishInput::Move(delta) => {
+            draft.move_by(delta);
+            return None;
+        }
+        FinishInput::Keep(side) => {
+            draft.choose(match side {
+                Side::Project => Choice::Project,
+                Side::Agent => Choice::Agent,
+                Side::Both => Choice::Both,
+                Side::Markers => Choice::Open,
+            });
+            return None;
+        }
+        FinishInput::Apply if draft.decided() == draft.total() => false,
+        FinishInput::AskAgent if draft.decided() < draft.total() => true,
+        _ => return None,
+    };
+    let (revision, choices) = draft.request();
+    Some(FinishEffect::SettleConflicts {
+        revision,
+        choices,
+        ask,
+    })
 }
 
 fn publish_input(draft: &mut PublishDraft, input: FinishInput) -> Option<FinishEffect> {
@@ -492,6 +613,22 @@ pub(crate) fn commit_text(receipt: &CommitReceipt) -> String {
         receipt.branch,
         &receipt.commit[..receipt.commit.len().min(8)]
     )
+}
+
+/// The transcript line for settled conflicts, except when the agent goes on.
+pub(crate) fn settled_text(done: &ConflictsSettled) -> Option<String> {
+    let open = &done.settled.open;
+    if done.ask && !open.is_empty() {
+        return None;
+    }
+    Some(if open.is_empty() {
+        "The project's changes are in this session's files, without conflicts.".into()
+    } else {
+        format!(
+            "The project's changes are in this session's files. Still open: {}. Edit there, then use /finish again.",
+            open.join(", ")
+        )
+    })
 }
 
 /// The transcript line for a push.

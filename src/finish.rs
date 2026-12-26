@@ -84,6 +84,10 @@ pub(crate) struct FinishPreview {
     pub suggested_branch: String,
     /// Why nothing can be committed yet, such as an unfinished merge.
     pub blocked: Option<String>,
+    /// Files that keep a worktree's change from being committed until their
+    /// conflicts are settled in the worktree.
+    #[serde(skip)]
+    pub conflicts: Vec<String>,
     /// Files the worktree changed that already held the user's uncommitted
     /// edits when it started. Those edits stay out of the commit.
     pub builds_on: Vec<String>,
@@ -402,6 +406,7 @@ pub(crate) async fn preview(
         source: FinishSource::Checkout,
         blocked: checkout.blocked().await?,
         builds_on: Vec::new(),
+        conflicts: Vec::new(),
         continues: None,
         revision: checkout.revision,
         branch: checkout.branch,

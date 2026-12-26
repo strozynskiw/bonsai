@@ -7,8 +7,8 @@ use crate::recovery::{RecoveryWorkspace, WorktreeAfter};
 use crate::storage::{RecoveryPoint, SessionId};
 use crate::tui::event::{EffectAction, ModalAction, ModalEvent, PickerModal};
 use crate::tui::finish::{
-    CheckToRepair, CommitDone, FinishEffect, FinishFiles, FinishForm, FinishInput, FinishUpdate,
-    PublishDone, PublishTarget, Repair,
+    CheckToRepair, CommitDone, ConflictsFound, ConflictsSettled, FinishEffect, FinishFiles,
+    FinishForm, FinishInput, FinishUpdate, PublishDone, PublishTarget, Repair,
 };
 use crate::tui::transcript::TranscriptItem;
 
@@ -142,6 +142,30 @@ impl Work {
         Ok(check)
     }
 
+    /// What conflicts with the project, or None when nothing does and the
+    /// project's changes simply came in.
+    async fn conflicts(&self) -> anyhow::Result<Option<crate::recovery::ConflictSet>> {
+        let point = self.point().await?;
+        let point = point.ok_or_else(|| anyhow::anyhow!("This session works in the project."))?;
+        let set = crate::recovery::conflicts(&self.storage, &point.id).await?;
+        if !set.conflicts.is_empty() {
+            return Ok(Some(set));
+        }
+        self.settle(&set.revision, &Default::default()).await?;
+        Ok(None)
+    }
+
+    async fn settle(
+        &self,
+        revision: &str,
+        choices: &crate::recovery::Choices,
+    ) -> Result<crate::recovery::Settled, FinishError> {
+        let point = self.point().await?;
+        let point = point
+            .ok_or_else(|| FinishError::Invalid("This session works in the project.".into()))?;
+        crate::recovery::settle_conflicts(&self.storage, &point.id, revision, choices).await
+    }
+
     async fn destination(&self) {
         let result = async {
             let branch = self.branch().await?;
@@ -256,7 +280,7 @@ async fn apply(
     let Some(ModalKind::Picker(PickerModal::Finish(form))) = &mut app.modal else {
         return;
     };
-    if has_draft && matches!(input, FinishInput::Repair) {
+    if has_draft && matches!(input, FinishInput::Repair | FinishInput::AskAgent) {
         return refuse(form, "Send or clear the message you started first.");
     }
     let Some(effect) = form.input(input) else {
@@ -291,6 +315,39 @@ async fn apply(
                         .map(|check| CheckToRepair { check, branch })
                         .map_err(|error| reason(&error)),
                 )));
+            }
+            FinishEffect::ReadConflicts => match work.conflicts().await {
+                Ok(None) => {
+                    let files = work.files(owned).await.map_err(|error| reason(&error));
+                    work.send(FinishUpdate::Files(Box::new(files)));
+                }
+                Ok(Some(set)) => {
+                    work.send(FinishUpdate::Conflicts(Box::new(Ok(ConflictsFound(set)))));
+                }
+                Err(error) => {
+                    work.send(FinishUpdate::Conflicts(Box::new(Err(reason(&error)))));
+                }
+            },
+            FinishEffect::SettleConflicts {
+                revision,
+                choices,
+                ask,
+            } => {
+                let result = work.settle(&revision, &choices).await;
+                let moved = matches!(result, Err(FinishError::Changed));
+                let done = result.is_ok();
+                work.send(FinishUpdate::Settled(
+                    result
+                        .map(|settled| ConflictsSettled { settled, ask })
+                        .map_err(|error| reason(&error.into())),
+                ));
+                if moved && let Ok(Some(set)) = work.conflicts().await {
+                    // Show what is there now, under the reason.
+                    work.send(FinishUpdate::Conflicts(Box::new(Ok(ConflictsFound(set)))));
+                } else if (done && !ask) || moved {
+                    let files = work.files(owned).await.map_err(|error| reason(&error));
+                    work.send(FinishUpdate::Files(Box::new(files)));
+                }
             }
             FinishEffect::Commit {
                 request,

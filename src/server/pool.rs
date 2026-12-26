@@ -583,6 +583,40 @@ impl AgentPool {
         Ok(message)
     }
 
+    /// What conflicts between the session's worktree and the checkout. Reads
+    /// only, so the session may keep working.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::preview`].
+    pub(crate) async fn conflicts(
+        &self,
+        id: SessionId,
+    ) -> Result<crate::recovery::ConflictSet, PoolError> {
+        let point = self.point_of(id).await?.ok_or(PoolError::NoWorktree)?;
+        Ok(crate::recovery::conflicts(&self.storage, &point.id).await?)
+    }
+
+    /// Settles those conflicts in the worktree of an idle session, which is
+    /// unloaded first. The checkout is only read.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::SessionBusy`], [`PoolError::NoWorktree`], or
+    /// [`PoolError::Finish`] with the reason nothing was settled.
+    pub(crate) async fn settle_conflicts(
+        &self,
+        id: SessionId,
+        revision: &str,
+        choices: &crate::recovery::Choices,
+    ) -> Result<crate::recovery::Settled, PoolError> {
+        let _admission = self.admission.lock().await;
+        self.ensure_not_landing(id)?;
+        self.release_locked(id).await?;
+        let point = self.point_of(id).await?.ok_or(PoolError::NoWorktree)?;
+        Ok(crate::recovery::settle_conflicts(&self.storage, &point.id, revision, choices).await?)
+    }
+
     /// Refuses while an agent works in the checkout itself.
     async fn ensure_checkout_idle(&self) -> Result<(), PoolError> {
         let checkout: Vec<_> = self

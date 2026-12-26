@@ -21,6 +21,7 @@ pub(crate) fn preview() -> FinishPreview {
         suggested_branch: "feat/add-x".into(),
         blocked: None,
         builds_on: Vec::new(),
+        conflicts: Vec::new(),
         continues: None,
     }
 }
@@ -299,4 +300,169 @@ fn a_failed_check_can_be_repaired_from_the_push_form() {
         check: crate::forge::checks::test_failed_check(),
         branch: "feat/add-x".into(),
     }))));
+}
+
+fn conflicts() -> crate::recovery::ConflictSet {
+    use crate::recovery::{Conflict, ConflictBody, ConflictSet, Part, Version};
+    let both = |project: &str, agent: &str| Part::Both {
+        project: project.into(),
+        base: "before\n".into(),
+        agent: agent.into(),
+    };
+    ConflictSet {
+        revision: "c1".into(),
+        conflicts: vec![
+            Conflict {
+                path: "src/parser.rs".into(),
+                body: ConflictBody::Lines(vec![
+                    Part::Same("fn parse() {\n".into()),
+                    both("\tours();\n", "    theirs();\n"),
+                    Part::Same("}\n".into()),
+                    both("", &"line\n".repeat(12)),
+                ]),
+            },
+            Conflict {
+                path: "logo.png".into(),
+                body: ConflictBody::Versions {
+                    project: vec![],
+                    agent: vec![Version {
+                        path: "logo.png".into(),
+                        bytes: 2048,
+                        text: None,
+                    }],
+                },
+            },
+        ],
+    }
+}
+
+fn blocked_preview() -> FinishPreview {
+    FinishPreview {
+        source: FinishSource::Worktree,
+        blocked: Some("Conflicts with the project in src/parser.rs, logo.png.".into()),
+        conflicts: vec!["src/parser.rs".into(), "logo.png".into()],
+        ..preview()
+    }
+}
+
+/// The form with the conflicts open, after a message was typed.
+pub(crate) fn conflicted_form() -> FinishForm {
+    let mut form = form(blocked_preview());
+    type_message(&mut form, "fix: my words");
+    assert_eq!(
+        form.input(FinishInput::Resolve),
+        Some(FinishEffect::ReadConflicts)
+    );
+    assert!(
+        form.update(FinishUpdate::Conflicts(Box::new(Ok(ConflictsFound(
+            conflicts()
+        )))))
+    );
+    form
+}
+
+fn type_message(form: &mut FinishForm, text: &str) {
+    form.input(FinishInput::Edit(FinishField::Message));
+    type_text(form, text);
+    form.input(FinishInput::EndEdit);
+}
+
+fn settled(open: &[&str], ask: bool) -> FinishUpdate {
+    FinishUpdate::Settled(Ok(ConflictsSettled {
+        settled: Settled {
+            open: open.iter().map(ToString::to_string).collect(),
+            request: (!open.is_empty()).then(|| "Settle these".into()),
+        },
+        ask,
+    }))
+}
+
+#[test]
+fn conflicts_are_decided_one_by_one_and_applied_together() {
+    let mut form = conflicted_form();
+    assert_eq!(form.input(FinishInput::Apply), None, "nothing is decided");
+    form.input(FinishInput::Keep(Side::Both));
+    form.input(FinishInput::Keep(Side::Markers));
+    form.input(FinishInput::Keep(Side::Both));
+    assert_eq!(
+        form.input(FinishInput::Apply),
+        None,
+        "a whole file cannot be both versions"
+    );
+    form.input(FinishInput::Keep(Side::Agent));
+    assert_eq!(form.input(FinishInput::AskAgent), None, "nothing is left");
+    assert_eq!(
+        form.input(FinishInput::Apply),
+        Some(FinishEffect::SettleConflicts {
+            revision: "c1".into(),
+            choices: Choices::from([
+                ("src/parser.rs".into(), vec![Choice::Both, Choice::Open]),
+                ("logo.png".into(), vec![Choice::Agent]),
+            ]),
+            ask: false,
+        })
+    );
+    assert!(form.busy.is_some());
+
+    // The commit form comes back with what was typed there.
+    assert!(form.update(settled(&["src/parser.rs"], false)));
+    assert!(form.busy.is_some(), "its files are read again first");
+    assert!(form.update(files(FinishPreview {
+        source: FinishSource::Worktree,
+        ..preview()
+    })));
+    let Some(FinishEffect::Commit { request, .. }) = form.input(FinishInput::Commit(false)) else {
+        panic!("the form should commit");
+    };
+    assert_eq!(request.message, "fix: my words");
+}
+
+#[test]
+fn the_agent_gets_what_is_not_decided() {
+    let mut form = conflicted_form();
+    form.input(FinishInput::Move(2));
+    form.input(FinishInput::Keep(Side::Project));
+    let Some(FinishEffect::SettleConflicts { choices, ask, .. }) =
+        form.input(FinishInput::AskAgent)
+    else {
+        panic!("the rest should go to the agent");
+    };
+    assert!(ask);
+    assert_eq!(choices["src/parser.rs"], [Choice::Open, Choice::Open]);
+    assert_eq!(choices["logo.png"], [Choice::Project]);
+    assert!(!form.update(settled(&["src/parser.rs"], true)), "it closes");
+}
+
+#[test]
+fn moved_files_show_the_new_conflicts_under_the_reason() {
+    let mut form = conflicted_form();
+    form.input(FinishInput::Keep(Side::Project));
+    form.input(FinishInput::AskAgent);
+    form.update(FinishUpdate::Settled(Err("The files changed.".into())));
+    form.update(FinishUpdate::Conflicts(Box::new(Ok(ConflictsFound(
+        conflicts(),
+    )))));
+    assert_eq!(form.error.as_deref(), Some("The files changed."));
+    let FinishStep::Conflicts(draft) = &form.step else {
+        panic!("the conflicts should stay open");
+    };
+    assert_eq!((draft.decided(), draft.total()), (0, 3));
+}
+
+#[test]
+fn only_a_conflicted_change_has_conflicts_to_resolve() {
+    let mut clean = form(preview());
+    assert_eq!(clean.input(FinishInput::Resolve), None);
+    assert!(clean.busy.is_none());
+}
+
+#[test]
+fn settled_conflicts_say_what_is_still_open() {
+    let text = |open: &[&str], ask| match settled(open, ask) {
+        FinishUpdate::Settled(Ok(done)) => settled_text(&done),
+        _ => None,
+    };
+    assert!(text(&[], false).unwrap().contains("without conflicts"));
+    assert!(text(&["a.rs"], false).unwrap().contains("Still open: a.rs"));
+    assert_eq!(text(&["a.rs"], true), None, "the request says it");
 }

@@ -77,5 +77,10 @@ export function createLanding({ state, confirmInPage, refreshSessions, setConn, 
     return reattaching(id, () => state.api.commit(id, request), true);
   }
 
-  return { landWorktree, commitWorktree };
+  /** Settles conflicts in the worktree. Resolves with what is still open. */
+  function settleConflicts(id, request) {
+    return reattaching(id, () => state.api.settleConflicts(id, request), true);
+  }
+
+  return { landWorktree, commitWorktree, settleConflicts };
 }

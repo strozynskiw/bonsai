@@ -95,6 +95,12 @@ pub(super) fn router() -> Router<Api> {
                 .post(session_mutations::land_worktree),
         )
         .route(
+            "/sessions/{session}/worktree/conflicts",
+            get(conflicts::read)
+                .head(method_not_allowed)
+                .post(conflicts::settle),
+        )
+        .route(
             "/sessions/{session}/checks",
             post(session_mutations::run_checks),
         )

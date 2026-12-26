@@ -1217,6 +1217,57 @@ console.log('Run-specific reports, edit links, and session-wide navigation passe
 }
 console.log('Worktree conflict checks and recovery passed');
 
+// Conflicts are decided in a dialog that outlives a reload of the session.
+{
+  const page = document.body = new Element();
+  const inPage = text => page.all().find(node => node.textContent === text);
+  const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  const part = (project, agent) => ({ project, base: 'before\n', agent, masked: false });
+  const lines = { path: 'a', kind: 'lines', parts: [part('ours\n', 'theirs\n')] };
+  const image = agent => ({ path: 'logo.png', kind: 'versions', project: [], agent: [{ path: 'logo.png', bytes: agent, text: null, masked: false }] });
+  const sets = [{ revision: 'r1', conflicts: [lines, image(9)] }, { revision: 'r2', conflicts: [lines, image(10)] }];
+  const sent = [];
+  let merge = { status: 'conflicts', conflicts: ['a', 'logo.png'] };
+  const rerender = () => settling.render({ id: 90, items: [] }, 'Settling', { id: 90, worktree: { id: 'w' } });
+  const settling = new ReviewView(root, {
+    rerender,
+    preview: async () => ({ files: [file('a', 'new')], merge }),
+    flashHint: assert.fail,
+    conflicts: {
+      load: async () => sets.shift(),
+      settle: async (id, request) => {
+        sent.push([id, request]);
+        if (sent.length === 1) throw { code: 'changes_moved' };
+        merge = { status: 'clean', conflicts: [] };
+      },
+    },
+  });
+  settling.open(90);
+  rerender();
+  await settle();
+  click('Resolve conflicts…');
+  await settle();
+  assert.ok(inPage('Apply to worktree').disabled, 'every conflict needs a choice first');
+  assert.ok(inPage('Ask agent to resolve'));
+  const pick = (n, choice) => page.all().filter(node => node.dataset.choice === choice)[n].click();
+  pick(0, 'both');
+  assert.ok(inPage('Ask agent for the rest'));
+  pick(1, 'agent');
+  inPage('Apply to worktree').click();
+  await settle();
+  assert.deepEqual(sent[0], [90, { revision: 'r1', choices: { a: ['both'], 'logo.png': ['agent'] } }]);
+  assert.ok(inPage('The files changed. Look again.'));
+  assert.ok(inPage('Apply to worktree').disabled, 'the changed conflict is open again');
+  pick(1, 'project');
+  inPage('Apply to worktree').click();
+  await settle();
+  assert.deepEqual(sent[1][1], { revision: 'r2', choices: { a: ['both'], 'logo.png': ['project'] } });
+  assert.ok(!inPage('Apply to worktree'), 'it closes when everything is applied');
+  assert.ok(!find('Resolve conflicts…'), 'and the merge is checked again');
+  delete document.body;
+}
+console.log('Conflict choices passed');
+
 // The last run's checks stay on screen through committing and the push step.
 {
   const settle = () => new Promise(resolve => setTimeout(resolve));

@@ -14,7 +14,12 @@ use crate::util::git::{
 };
 use crate::util::time::now_ms;
 
+mod conflicts;
 mod finish;
+pub(crate) use conflicts::{
+    Choice, Choices, Conflict, ConflictBody, ConflictSet, Part, Settled, Version, conflicts,
+    settle_conflicts,
+};
 pub(crate) use finish::{WorktreeAfter, commit_worktree, preview_worktree};
 
 const RECOVERY_REF_ROOT: &str = "refs/bonsai/recovery";
@@ -915,6 +920,9 @@ pub(crate) async fn merge(storage: &Storage, id: &RecoveryId) -> Result<String> 
         .result_ref
         .as_deref()
         .context("Recovery point has no captured result")?;
+    let open =
+        conflicts::open_conflicts(&point.repository_path, &point.baseline_ref, result_ref).await?;
+    anyhow::ensure!(open.is_empty(), conflicts::open_reason(&open));
     let source_match = verify_source_state(storage.home_dir(), &point, result_ref).await?;
 
     // Apply the change from what the source holds now: the run's baseline
@@ -985,7 +993,7 @@ async fn three_way_result(
     match merge_tree(point, current_tree, &result_tree).await? {
         MergeTree::Merged(tree) => Ok(tree),
         MergeTree::Conflicts(conflicts) => anyhow::bail!(
-            "Recovery {} conflicts with changes made to the source since it started ({}). Nothing was applied; use `bonsai recovery keep {}` and resolve the branch manually.",
+            "Recovery {} conflicts with changes made to the source since it started ({}). Nothing was applied. Resolve it in the session with /finish or in Review, or use `bonsai recovery keep {}` to resolve it on a branch.",
             point.id,
             if conflicts.is_empty() {
                 "conflicting changes".to_string()
@@ -1012,16 +1020,27 @@ async fn merge_tree(
     current_tree: &str,
     result_tree: &str,
 ) -> Result<MergeTree> {
+    let output = merge_tree_output(point, current_tree, result_tree, "--name-only").await?;
+    read_merge_tree(point, &output)
+}
+
+/// [`merge_tree`] as Git prints it in `format`.
+async fn merge_tree_output(
+    point: &RecoveryPoint,
+    current_tree: &str,
+    result_tree: &str,
+    format: &str,
+) -> Result<std::process::Output> {
     let repository = &point.repository_path;
     // Git before 2.45 merges commits only, so the trees get unreferenced ones.
     let current = commit_of_tree(repository, current_tree).await?;
     let result = commit_of_tree(repository, result_tree).await?;
-    let output = git_output(
+    git_output(
         repository,
         [
             "merge-tree",
             "--write-tree",
-            "--name-only",
+            format,
             &format!("--merge-base={}", point.baseline_ref),
             &current,
             &result,
@@ -1031,8 +1050,7 @@ async fn merge_tree(
         &[],
         None,
     )
-    .await?;
-    read_merge_tree(point, &output)
+    .await
 }
 
 /// Reads what `git merge-tree` printed and how it exited.
@@ -1078,6 +1096,9 @@ pub(crate) enum MergeOutlook {
     Applied,
     /// Merging would conflict in these files; a merge applies nothing.
     Conflicts(Vec<String>),
+    /// The project's changes are in the worktree, and these files still hold
+    /// conflict markers; a merge applies nothing.
+    Open(Vec<String>),
 }
 
 impl MergeOutlook {
@@ -1088,6 +1109,7 @@ impl MergeOutlook {
             Self::ThreeWay => "three_way",
             Self::Applied => "applied",
             Self::Conflicts(_) => "conflicts",
+            Self::Open(_) => "open",
         }
     }
 }
@@ -1196,7 +1218,11 @@ async fn merge_outlook(
     baseline_tree: &str,
     result_tree: &str,
 ) -> Result<MergeOutlook> {
-    let merge = if current_tree == baseline_tree {
+    let open =
+        conflicts::open_conflicts(&point.repository_path, baseline_tree, result_tree).await?;
+    let merge = if !open.is_empty() {
+        MergeOutlook::Open(open)
+    } else if current_tree == baseline_tree {
         MergeOutlook::Clean
     } else if current_tree == result_tree {
         MergeOutlook::Applied
@@ -1211,19 +1237,24 @@ async fn merge_outlook(
 
 /// A file's text in `tree`, or None when it is binary or too large to show.
 async fn blob_text(repository: &Path, tree: &str, path: &str) -> Result<Option<String>> {
-    let object = format!("{tree}:{path}");
-    let size: usize = run_git_stdout(repository, &["cat-file", "-s", &object])
+    object_text(repository, &format!("{tree}:{path}")).await
+}
+
+async fn object_size(repository: &Path, object: &str) -> Result<usize> {
+    run_git_stdout(repository, &["cat-file", "-s", object])
         .await?
         .parse()
-        .context("git cat-file -s returned no size")?;
-    if size > PREVIEW_MAX_BLOB_BYTES {
+        .context("git cat-file -s returned no size")
+}
+
+/// A blob's text, or None when it is binary or too large to show.
+async fn object_text(repository: &Path, object: &str) -> Result<Option<String>> {
+    if object_size(repository, object).await? > PREVIEW_MAX_BLOB_BYTES {
         return Ok(None);
     }
     let bytes = run_git_bytes(
         repository,
-        ["cat-file", "blob", &object]
-            .into_iter()
-            .map(OsString::from),
+        ["cat-file", "blob", object].into_iter().map(OsString::from),
         &[],
     )
     .await?;

@@ -113,12 +113,13 @@ impl AppState {
     /// Reports a commit or push even when its form is gone.
     fn apply_finish_update(&mut self, request_id: u64, update: crate::tui::finish::FinishUpdate) {
         use crate::tui::event::PickerModal;
-        use crate::tui::finish::{FinishUpdate, commit_text, publish_text};
+        use crate::tui::finish::{FinishUpdate, commit_text, publish_text, settled_text};
         let message = match &update {
             FinishUpdate::Committed {
                 result: Ok(done), ..
             } => Some(commit_text(&done.0)),
             FinishUpdate::Published(Ok(done)) => Some(publish_text(&done.0)),
+            FinishUpdate::Settled(Ok(done)) => settled_text(done),
             _ => None,
         };
         if matches!(&update, FinishUpdate::Committed { result: Ok(_), .. }) {
@@ -126,6 +127,10 @@ impl AppState {
         }
         let repair = match &update {
             FinishUpdate::FailedCheck(result) => result.as_ref().clone().ok(),
+            _ => None,
+        };
+        let request = match &update {
+            FinishUpdate::Settled(Ok(done)) if done.ask => done.settled.request.clone(),
             _ => None,
         };
         let open = match &mut self.modal {
@@ -138,6 +143,10 @@ impl AppState {
             self.reduce(AppAction::Modal(ModalAction::CloseModal));
             if let Some(found) = repair {
                 self.ask_for_repair(found);
+            }
+            if let Some(text) = request {
+                self.composer.insert_text(&text);
+                self.onboarding.send_when_connected = true;
             }
         }
         if let Some(text) = message {

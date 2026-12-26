@@ -155,6 +155,13 @@ console.log('review checks passed');
   assert.equal(conflicted.keep.disabled, false);
   assert.equal(conflicted.discard.disabled, false);
 
+  assert.equal(conflicted.resolve.disabled, false);
+  assert.ok(!clean.resolve, 'nothing to resolve');
+  assert.equal(landingState({ preview: preview('conflicts', ['tracked.txt']), error: '' }, { idle: false, busy: false }).resolve.disabled, true);
+  // Markers left in a file: the agent finishes it before anything merges.
+  const open = landingState({ preview: preview('open', ['tracked.txt']), error: '' }, idle);
+  assert.deepEqual([open.merge.disabled, open.resolve, open.conflicts], [true, false, ['tracked.txt']]);
+
   // No preview yet, or it failed: Merge waits; the others do not.
   const loading = landingState({ preview: null, error: '' }, idle);
   assert.equal(loading.merge.disabled, true);

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Semaphore};
 
+mod conflicts;
 mod context;
 mod extract;
 mod library;
@@ -1320,7 +1321,8 @@ async fn worktree_preview(api: &Api, sid: SessionId) -> Result<axum::response::R
         })
         .collect();
     let conflicts = match &preview.merge {
-        crate::recovery::MergeOutlook::Conflicts(files) => files.clone(),
+        crate::recovery::MergeOutlook::Conflicts(files)
+        | crate::recovery::MergeOutlook::Open(files) => files.clone(),
         _ => Vec::new(),
     };
     Ok(response(json!({
@@ -1779,6 +1781,7 @@ mod contract_tests {
             source: crate::finish::FinishSource::Checkout,
             blocked: None,
             builds_on: Vec::new(),
+            conflicts: Vec::new(),
             continues: None,
         };
         let mut preview = serde_json::to_value(preview).unwrap();

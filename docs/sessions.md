@@ -180,8 +180,9 @@ fork has its first turn, as after a rewind.
   the fork's own folder, so expect the provider to read the shared history
   again once instead of taking it from its cache.
 - Changes in the fork's worktree reach your project only when you apply them;
-  see [Recovery](recovery.md). Changes in another session's worktree are not
-  copied into a fork.
+  see [Recovery](recovery.md), also for
+  [changes that conflict](recovery.md#resolve-conflicts). Changes in another
+  session's worktree are not copied into a fork.
 
 Forking needs macOS or Linux, a trusted Git project and an idle session. The
 [web UI](server.md#recovery) has the same feature.

@@ -243,12 +243,12 @@ export function createWorkspace({ state, dom, $ }) {
     refreshSessions, confirmInPage, reconnect, pickModel: () => pickModel(false), openReview: (...args) => views.openReview(...args), commands,
   });
   const { select, refreshModels, refreshAutonomy } = chat;
-  const { landWorktree, commitWorktree } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
+  const { landWorktree, commitWorktree, settleConflicts } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
   const { spawn, queueAction } = createSpawn({
     state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn,
   });
   const views = createSessionViews({
-    state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, commitWorktree, openWaiting,
+    state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, commitWorktree, settleConflicts, openWaiting,
   });
 
   // ---------------------------------------------------------------- render loop
