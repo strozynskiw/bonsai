@@ -125,10 +125,11 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         app.reduce(AppAction::Input(InputAction::InputChar('/')));
+        app.reduce(AppAction::Input(InputAction::InputChar('e')));
         let total = app.completion.candidates.len();
         assert_eq!(
             total, 30,
-            "top-level completion should keep a deep scrollable list, capped at 30"
+            "a broad search should keep a deep scrollable list, capped at 30"
         );
 
         app.reduce(AppAction::Input(InputAction::CompletionMove(5)));

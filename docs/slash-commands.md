@@ -4,6 +4,14 @@ Complete reference for the `/command` surface. Typing `/` in the composer
 opens the command completion popup; `Tab` completes names and arguments. A
 mistyped command is never sent to the model; the error names the closest match.
 
+With only `/` typed, the popup shows the everyday commands and your
+[custom ones](#custom-commands). Keep typing to search all of them by name or
+description. `/help` lists everything, in the order of this page.
+
+Everyday commands: `/help`, `/ctx`, `/work`, `/new`, `/resume`, `/rewind`,
+`/compact`, `/quit`, `/model`, `/mode`, `/settings`, `/changes`, `/review`,
+`/finish`.
+
 **Headless** marks whether the command also works in `bonsai -p "/command"`.
 There it prints its result and exits without a model call, and most commands
 need no connected provider. A command marked "no" changes or shows a running
@@ -96,20 +104,22 @@ their explicit approval requirements.
 | `/authorize` | `[provider]` | authorize a provider (bare = picker; `Ctrl+P` cycles credential store) | yes |
 | `/unauthorize` | `[provider]` | remove an authorization | yes |
 | `/providers` | `[list\|add\|edit <id>\|remove <id>\|enable\|disable <id>]` | manage connections | yes |
-| `/wizard` | `<provider-id>` | alias for `/providers add` | no |
+| `/wizard` | `<provider-id>` | same as `/providers add` | no |
 | `/refresh` | — | refresh model catalogs and provider lists | yes |
 
-## Autonomy, safety, posture
+## Autonomy, safety, settings
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
+| `/mode` | — | runtime-posture picker (autonomy + self-review + sandbox axes) | no |
 | `/autonomy` | `ask\|conservative\|balanced\|auto-accept\|yolo\|status` | set the [autonomy level](autonomy-and-permissions.md#autonomy-levels) | no; use `--autonomy <level>` |
 | `/yolo` | `[on\|off\|status]` | bare toggles yolo↔ask | no; use `--autonomy yolo` |
-| `/permissions` | `[list\|remove <id>]` | list rules + authorization ledger; remove a persisted rule | no |
 | `/sandbox` | `[on\|off\|net on\|net off\|status]` | [command confinement](sandbox.md) | no; set `BONSAI_SANDBOX` |
 | `/self-review` | `auto\|on\|ask\|off\|status` | the [self-review pass](agents.md#self-review) | no; set `BONSAI_SELF_REVIEW` |
-| `/mode` | — | runtime-posture picker (autonomy + self-review + sandbox axes) | no |
 | `/settings` | — | the settings screen | no |
+| `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | no; set `BONSAI_SMOL` |
+| `/serenity` | `[on\|off\|status]` | calm transcript view ([TUI guide](tui.md#serenity-mode)) | no |
+| `/permissions` | `[list\|remove <id>]` | list rules + authorization ledger; remove a persisted rule | no |
 
 ## Modes, plans, review
 
@@ -185,18 +195,17 @@ Review pull request $ARGUMENTS. Check correctness first, then tests.
 - **Trust.** Project commands are inert until the workspace is trusted, like
   project skills and hooks; global commands always load.
 - **Surfaces.** In the TUI they lead the `/help` board (marked `(custom)`, followed
-  by any skipped files and the reason) and in the `/` popup; files are re-read on
-  every slash submit, so edits apply without a restart. A custom command runs
-  only while the agent is idle. `bonsai -p "/review-pr 42"` runs one headless,
-  and [ACP](acp.md) editors receive them as `available_commands_update`.
+  by any skipped files and the reason) and follow the everyday commands in the `/`
+  popup; files are re-read on every slash submit, so edits apply without a restart.
+  A custom command runs only while the agent is idle. `bonsai -p "/review-pr 42"`
+  runs one headless, and [ACP](acp.md) editors receive them as
+  `available_commands_update`.
 
 ## Appearance
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
 | `/theme` | `[<name> \| export <name>]` | theme picker / switch / export ([Theming](theming.md)) | no |
-| `/serenity` | `[on\|off\|status]` | calm transcript view ([TUI guide](tui.md#serenity-mode)) | no |
-| `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | no; set `BONSAI_SMOL` |
 | `/bonsai` | — | regrow the decorative tree | no |
 
 ## Behavior while the agent is running

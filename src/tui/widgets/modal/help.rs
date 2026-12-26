@@ -1,6 +1,7 @@
 use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::picker_common::*;
 use super::*;
+use crate::commands::CommandMenu;
 use crate::tui::keymap::bindings::{KeyAction, KeyBindings};
 
 /// One row of the `/help` board: the label column and its description.
@@ -37,14 +38,29 @@ pub(super) fn command_help_rows(
         ),
         description: format!("skipped: {}", diagnostic.message),
     }));
-    rows.extend(crate::commands::COMMANDS.iter().map(|command| HelpRow {
-        label: command_help_label(command),
-        description: if command.aliases.is_empty() {
-            command.description.to_string()
-        } else {
-            format!("{} · {}", command.description, command.aliases.join(", "))
-        },
-    }));
+    let second_names = |name: &'static str| {
+        crate::commands::COMMANDS
+            .iter()
+            .filter(|other| other.menu == CommandMenu::SameAs(name))
+            .map(|other| other.name)
+            .collect::<Vec<_>>()
+    };
+    rows.extend(
+        crate::commands::COMMANDS
+            .iter()
+            .filter(|command| !matches!(command.menu, CommandMenu::SameAs(_)))
+            .map(|command| {
+                let names = [command.aliases, &second_names(command.name)].concat();
+                HelpRow {
+                    label: command_help_label(command),
+                    description: if names.is_empty() {
+                        command.description.to_string()
+                    } else {
+                        format!("{} · {}", command.description, names.join(", "))
+                    },
+                }
+            }),
+    );
     rows
 }
 

@@ -1,6 +1,7 @@
 //! Inline completion for the composer. Typing `/` opens the command popover;
 //! typing `@path` opens workspace path completion backed by fff.
 
+use crate::commands::CommandMenu;
 use crate::tui::app::{AppState, CompletionCandidate};
 use crate::tui::path_search::PathKind;
 
@@ -67,8 +68,10 @@ pub fn compute_completion(app: &AppState) -> Option<Completion> {
         None => (buffer.trim_end(), ""),
     };
 
+    if is_command_menu(buffer) {
+        return command_menu(app);
+    }
     if !buffer.chars().any(char::is_whitespace) {
-        // A bare "/" lists every command so the picker doubles as a menu.
         return command_completion(app, cmd);
     }
     arg_completion(app, cmd, arg)
@@ -80,13 +83,26 @@ pub(crate) struct CommandMatchRank {
     position: usize,
 }
 
+impl CommandMatchRank {
+    /// Whether the name matched, not only the description.
+    fn by_name(self) -> bool {
+        self.tier <= 2
+    }
+}
+
 /// Command floated to the top of the picker whenever a filtered search surfaces
 /// it, ahead of match quality and name order.
 const PINNED_COMMAND: &str = "/model";
 
+/// Whether the draft is a lone `/`, which opens the short menu.
+pub(crate) fn is_command_menu(buffer: &str) -> bool {
+    buffer == "/"
+}
+
 /// One `/` picker entry: a built-in from `COMMANDS` or a custom command.
 struct CommandEntry {
     name: String,
+    menu: CommandMenu,
     description: String,
     preview: String,
 }
@@ -96,6 +112,7 @@ fn command_entries(app: &AppState) -> Vec<CommandEntry> {
         .iter()
         .map(|command| CommandEntry {
             name: command.name.to_string(),
+            menu: command.menu,
             description: command.description.to_string(),
             preview: crate::commands::command_completion_preview(command.name)
                 .unwrap_or_else(|| command.description.to_string()),
@@ -107,6 +124,7 @@ fn command_entries(app: &AppState) -> Vec<CommandEntry> {
         let description = format!("{} (custom)", def.description);
         CommandEntry {
             name: def.slash_name(),
+            menu: CommandMenu::Everyday,
             preview: match &def.argument_hint {
                 Some(hint) => format!("{description} [{hint}]"),
                 None => description.clone(),
@@ -120,12 +138,23 @@ fn command_entries(app: &AppState) -> Vec<CommandEntry> {
                 .into_iter()
                 .map(|(name, description)| CommandEntry {
                     name,
+                    menu: CommandMenu::Search,
                     preview: description.clone(),
                     description,
                 }),
         );
     }
     entries
+}
+
+/// The everyday commands and the person's own, in the order of `/help`.
+fn command_menu(app: &AppState) -> Option<Completion> {
+    let entries = command_entries(app);
+    let everyday: Vec<&CommandEntry> = entries
+        .iter()
+        .filter(|entry| entry.menu == CommandMenu::Everyday)
+        .collect();
+    completion_of(&everyday)
 }
 
 fn command_completion(app: &AppState, prefix: &str) -> Option<Completion> {
@@ -135,18 +164,16 @@ fn command_completion(app: &AppState, prefix: &str) -> Option<Completion> {
         .filter_map(|entry| {
             command_match_rank(&entry.name, &entry.description, prefix).map(|rank| (entry, rank))
         })
+        // A second name for a command is only worth a row when it is typed.
+        .filter(|(entry, rank)| !matches!(entry.menu, CommandMenu::SameAs(_)) || rank.by_name())
         .collect();
-    // Pin only when the user is actually filtering: the bare `/` menu browses
-    // every command and keeps its natural order.
-    let pinning = prefix.len() > 1;
     matches.sort_by(|(left, left_rank), (right, right_rank)| {
         // `/model` floats to the top while filtering, but only when it matches
         // by name (tiers 0–2) — i.e. the user is plausibly typing toward it. A
         // description-only match (tier 3) must not make `/model` dominate the
         // command list for unrelated filters.
-        let floated = |name: &str, rank: &CommandMatchRank| {
-            pinning && name == PINNED_COMMAND && rank.tier <= 2
-        };
+        let floated =
+            |name: &str, rank: &CommandMatchRank| name == PINNED_COMMAND && rank.by_name();
         // `false` (a floated command) sorts before `true`; everything else keeps
         // match-quality, then name, order.
         (!floated(&left.name, left_rank))
@@ -155,10 +182,15 @@ fn command_completion(app: &AppState, prefix: &str) -> Option<Completion> {
             .then_with(|| left.name.cmp(&right.name))
     });
 
+    let matches: Vec<&CommandEntry> = matches.into_iter().map(|(entry, _rank)| entry).collect();
+    completion_of(&matches)
+}
+
+fn completion_of(matches: &[&CommandEntry]) -> Option<Completion> {
     let candidates: Vec<CompletionCandidate> = matches
         .iter()
         .take(MAX_COMPLETION_CANDIDATES)
-        .map(|(entry, _rank)| CompletionCandidate::Command {
+        .map(|entry| CompletionCandidate::Command {
             label: entry.name.clone(),
             description: entry.preview.clone(),
         })
@@ -1218,6 +1250,62 @@ mod tests {
                     && detail == "Codex · gpt-5.5 · high"
                     && replacement == "/retry f"
         ));
+    }
+
+    fn command_labels(input: &str) -> Vec<String> {
+        compute_completion(&app_with_provider_choices(input))
+            .map(|completion| completion.candidates)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|candidate| match candidate {
+                CompletionCandidate::Command { label, .. } => Some(label),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_lone_slash_lists_everyday_commands_in_help_order() {
+        let everyday: Vec<_> = crate::commands::COMMANDS
+            .iter()
+            .filter(|command| command.menu == CommandMenu::Everyday)
+            .map(|command| command.name)
+            .collect();
+        assert_eq!(command_labels("/"), everyday);
+    }
+
+    #[test]
+    fn typing_finds_every_command_by_name() {
+        for command in crate::commands::COMMANDS {
+            assert!(
+                command_labels(command.name)
+                    .iter()
+                    .any(|label| label == command.name),
+                "{} is not found",
+                command.name
+            );
+            if let CommandMenu::PartOf(owner) | CommandMenu::SameAs(owner) = command.menu {
+                let owner = crate::commands::COMMANDS
+                    .iter()
+                    .find(|other| other.name == owner)
+                    .unwrap_or_else(|| panic!("{} names no command", command.name));
+                assert!(
+                    matches!(owner.menu, CommandMenu::Everyday | CommandMenu::Search),
+                    "{} is grouped under a command that is grouped itself",
+                    command.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_name_shows_only_when_it_is_typed() {
+        let commit = command_labels("/commit");
+        assert!(commit.iter().any(|label| label == "/commit"));
+        // Both descriptions mention a chat or a session.
+        let by_description = command_labels("/conversation");
+        assert!(by_description.iter().any(|label| label == "/rewind"));
+        assert!(!by_description.iter().any(|label| label == "/clear"));
     }
 
     #[test]

@@ -3350,7 +3350,7 @@ mod tests {
 
     #[test]
     fn tab_accepts_authorize_command_with_space_and_keeps_provider_completion() {
-        let mut app = input_app_with_provider_choices("/");
+        let mut app = input_app_with_provider_choices("/au");
         select_command_completion(&mut app, "/authorize");
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
@@ -3446,7 +3446,7 @@ mod tests {
 
     #[test]
     fn enter_submits_selected_command_completion() {
-        let mut app = input_app_with_text("/");
+        let mut app = input_app_with_text("/au");
         select_command_completion(&mut app, "/autonomy");
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
@@ -3485,7 +3485,7 @@ mod tests {
 
     #[test]
     fn enter_submits_selected_authorize_command_without_trailing_space() {
-        let mut app = input_app_with_provider_choices("/");
+        let mut app = input_app_with_provider_choices("/au");
         select_command_completion(&mut app, "/authorize");
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);

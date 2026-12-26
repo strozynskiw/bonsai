@@ -742,6 +742,29 @@ mod tests {
     }
 
     #[test]
+    fn every_everyday_command_fits_a_small_terminal() {
+        let mut app = crate::tui::test_utils::input_app_with_text("");
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::view::draw(frame, &app))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        for command in crate::commands::COMMANDS
+            .iter()
+            .filter(|command| command.menu == crate::commands::CommandMenu::Everyday)
+        {
+            assert!(
+                screen.contains(&format!("{} ", command.name)),
+                "{} is cut off:\n{screen}",
+                command.name
+            );
+        }
+        assert!(screen.contains("Type to search all commands"), "{screen}");
+    }
+
+    #[test]
     fn completion_overlay_shields_transcript_from_mouse_events() {
         let mut app = app_with_focus();
         app.reduce(AppAction::Input(InputAction::InputChar('/')));

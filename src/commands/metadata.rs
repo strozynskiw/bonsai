@@ -1,5 +1,5 @@
 pub(crate) use super::registry::{
-    BusyCommandBehavior, COMMANDS, CommandSpec as CommandMetadata, CommandSurface,
+    BusyCommandBehavior, COMMANDS, CommandMenu, CommandSpec as CommandMetadata, CommandSurface,
 };
 use crate::model_role::ModelShortcutKey;
 

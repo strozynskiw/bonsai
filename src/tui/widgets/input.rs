@@ -18,6 +18,10 @@ const PROMPT: &str = " > ";
 const SHELL_PROMPT: &str = " $ ";
 const CONTINUATION_PROMPT: &str = "   ";
 const COMPLETION_VISIBLE_ROWS: u16 = 5;
+/// The menu behind a lone `/` shows more, since people read it to choose. All
+/// everyday commands fit, and a terminal of 24 rows has room for them.
+const MENU_VISIBLE_ROWS: u16 = 16;
+#[cfg(test)]
 pub(crate) const COMPLETION_HEIGHT: u16 = COMPLETION_VISIBLE_ROWS + 2;
 
 pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
@@ -106,7 +110,14 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
         let widget = Paragraph::new(popover)
             .block(
                 theme::frame(completion_popover_title(app, popover_area), false).title_bottom(
-                    Line::from(Span::styled(" ↑↓ choose  Esc dismiss ", theme::dim())),
+                    Line::from(Span::styled(
+                        if crate::tui::completion::is_command_menu(app.input()) {
+                            " Type to search all commands  ↑↓ choose  Esc dismiss "
+                        } else {
+                            " ↑↓ choose  Esc dismiss "
+                        },
+                        theme::dim(),
+                    )),
                 ),
             )
             .style(theme::panel())
@@ -115,8 +126,18 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
     }
 }
 
-fn completion_overlay_area(area: Rect) -> Rect {
-    let height = COMPLETION_HEIGHT.min(area.y);
+/// How many completions show at once.
+fn completion_rows(app: &AppState) -> u16 {
+    if crate::tui::completion::is_command_menu(app.input()) {
+        let total = u16::try_from(app.completion.candidates.len()).unwrap_or(u16::MAX);
+        total.min(MENU_VISIBLE_ROWS)
+    } else {
+        COMPLETION_VISIBLE_ROWS
+    }
+}
+
+fn completion_overlay_area(area: Rect, rows: u16) -> Rect {
+    let height = (rows + 2).min(area.y);
     if height < 3 {
         return Rect {
             x: area.x,
@@ -138,7 +159,7 @@ pub(crate) fn active_completion_area(area: Rect, app: &AppState) -> Option<Rect>
     if !app.completion.active || app.completion.candidates.is_empty() {
         return None;
     }
-    let area = completion_overlay_area(area);
+    let area = completion_overlay_area(area, completion_rows(app));
     (!area.is_empty()).then_some(area)
 }
 
@@ -936,7 +957,7 @@ fn fill(text: &str, width: usize) -> String {
 /// match set.
 fn completion_popover_title(app: &AppState, area: Rect) -> String {
     let total = app.completion.candidates.len();
-    let visible = area.height.saturating_sub(2).min(COMPLETION_VISIBLE_ROWS) as usize;
+    let visible = area.height.saturating_sub(2).min(completion_rows(app)) as usize;
     if total > visible {
         let more = if app.completion.hidden > 0 { "+" } else { "" };
         format!(
@@ -950,7 +971,7 @@ fn completion_popover_title(app: &AppState, area: Rect) -> String {
 
 fn render_completion_popover(app: &AppState, width: usize, height: u16) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let max_lines = height.saturating_sub(2).min(COMPLETION_VISIBLE_ROWS) as usize;
+    let max_lines = height.saturating_sub(2).min(completion_rows(app)) as usize;
     let candidates = &app.completion.candidates;
     let cursor = app.completion.cursor;
     let total = candidates.len();

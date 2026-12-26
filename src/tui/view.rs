@@ -1462,18 +1462,18 @@ mod tests {
             rendered.contains("Tab to accept"),
             "completion popover frame should be visible, got {rendered:?}"
         );
-        assert!(
-            rendered.contains("/authorize") && rendered.contains("/bonsai"),
-            "bare slash should show possible commands, got {rendered:?}"
-        );
-        let visible_commands = ["/agents", "/authorize", "/autonomy", "/bonsai", "/bug"]
-            .into_iter()
-            .filter(|command| rendered.contains(command))
-            .count();
-        assert_eq!(
-            visible_commands, 5,
-            "completion popover should show five dense command rows without dynamic shortcuts, got {rendered:?}"
-        );
+        for command in ["/help", "/new", "/model", "/settings", "/finish"] {
+            assert!(
+                rendered.contains(command),
+                "a lone slash should show {command}, got {rendered:?}"
+            );
+        }
+        for command in ["/authorize", "/bonsai", "/yolo", "/wizard"] {
+            assert!(
+                !rendered.contains(command),
+                "{command} should wait until something is typed, got {rendered:?}"
+            );
+        }
     }
 
     #[test]

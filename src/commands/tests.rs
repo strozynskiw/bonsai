@@ -1854,7 +1854,7 @@ fn command_metadata_builds_completion_preview() {
     );
     assert_eq!(
         command_completion_preview("/wizard").as_deref(),
-        Some("Alias for /providers add (create or edit a custom provider) [<provider-id>]")
+        Some("Same as /providers add [<provider-id>]")
     );
     assert_eq!(
         command_usage_hint("/export"),

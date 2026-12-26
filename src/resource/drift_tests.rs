@@ -527,6 +527,44 @@ fn slash_command_docs_headless_column_matches_the_registry() {
     }
 }
 
+/// `/help` and the `/` menu follow the registry, so the page has its order.
+#[test]
+fn slash_command_docs_have_the_order_of_help() {
+    let everyday = |command: &&crate::commands::CommandMetadata| {
+        command.menu == crate::commands::CommandMenu::Everyday
+    };
+    let named: Vec<&str> = SLASH_COMMAND_DOCS
+        .split("Everyday commands: ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or_default()
+        .split('`')
+        .filter(|span| span.starts_with('/'))
+        .collect();
+    let actual: Vec<&str> = crate::commands::COMMANDS
+        .iter()
+        .filter(everyday)
+        .map(|command| command.name)
+        .collect();
+    assert_eq!(named, actual);
+
+    let positions: Vec<_> = crate::commands::COMMANDS
+        .iter()
+        .map(|command| {
+            let row = SLASH_COMMAND_DOCS.lines().position(|line| {
+                line.split(" | ").next().is_some_and(|cell| {
+                    cell.starts_with("| ") && cell.contains(&format!("`{}`", command.name))
+                })
+            });
+            (row, command.name)
+        })
+        .collect();
+    assert!(
+        positions.is_sorted_by_key(|(row, _)| *row),
+        "docs/slash-commands.md and the registry differ in order: {positions:?}"
+    );
+}
+
 #[test]
 fn documented_shortcuts_match_the_keymap() {
     let documented: Vec<(String, Vec<String>)> = CONFIGURATION_DOCS

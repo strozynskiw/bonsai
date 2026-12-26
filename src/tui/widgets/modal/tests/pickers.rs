@@ -343,7 +343,7 @@ fn compact_search_keeps_the_caret_in_one_row() {
 #[test]
 fn command_help_renders_command_board_with_provider_manager() {
     // Keep the entire command board visible in the test viewport.
-    let area = Rect::new(0, 0, 160, 48);
+    let area = Rect::new(0, 0, 160, 60);
     let buffer = render_command_help_to_buffer(area);
     let text = buffer_text(&buffer);
 
