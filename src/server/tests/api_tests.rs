@@ -3019,6 +3019,69 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
 }
 
 #[tokio::test]
+async fn a_goal_is_split_by_the_planner_and_its_tasks_start_together() {
+    let h = HttpFixture::new().await;
+    let split = format!("/sessions/{}/plan/split", h.f.id);
+    let start = format!("/sessions/{}/start", h.f.id);
+    h.resume().await;
+    let code = |response: reqwest::Response| async move {
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+        (status, body["error"]["code"].clone())
+    };
+    let blank = h.post(&split, json!({"request_id":"b-0","goal":"  "}));
+    assert_eq!(
+        code(blank.send().await.unwrap()).await,
+        (StatusCode::BAD_REQUEST, json!("invalid_goal"))
+    );
+    // Tasks without an ID cannot depend on each other or be told apart.
+    let task = |text: &str| crate::plan::PlanTask::new(text);
+    h.ctl()
+        .replace_plan_for_test(crate::plan::PlanDoc {
+            title: "Faster search".into(),
+            tasks: vec![task("Index"), task("Query")],
+            revision: 1,
+            ..Default::default()
+        })
+        .await;
+    for (body, refusal) in [
+        (
+            json!({"request_id":"p-1","parallel":true}),
+            (StatusCode::CONFLICT, json!("plan_not_parallel")),
+        ),
+        (
+            json!({"request_id":"p-2","parallel":true,"phase":0}),
+            (StatusCode::BAD_REQUEST, json!("invalid_phase")),
+        ),
+    ] {
+        assert_eq!(
+            code(h.post(&start, body).send().await.unwrap()).await,
+            refusal
+        );
+    }
+    let asked = json!({"request_id":"b-1","goal":" make search faster "});
+    let sent = h.post(&split, asked.clone()).send().await.unwrap();
+    assert_eq!(sent.status(), StatusCode::ACCEPTED);
+    let sent: Value = sent.json().await.unwrap();
+    assert_eq!(sent["mode"], json!("planning"));
+    // A retry is the same run, and the chat shows what was asked.
+    let again = h.post(&split, asked).send().await.unwrap();
+    let again: Value = again.json().await.unwrap();
+    assert_eq!(again["run_id"], sent["run_id"]);
+    let snapshot = h.get(&format!("/sessions/{}", h.f.id)).send().await;
+    let snapshot: Value = snapshot.unwrap().json().await.unwrap();
+    assert_eq!(snapshot["mode"], json!("planning"));
+    let asked = snapshot["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["type"] == json!("user_message"))
+        .unwrap();
+    assert_eq!(asked["data"]["text"], json!("/batch make search faster"));
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn plan_task_toggles_are_positional_revision_checked_and_saved() {
     let h = HttpFixture::new().await;
     let path = format!("/sessions/{}/plan/tasks", h.f.id);

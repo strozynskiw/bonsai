@@ -353,6 +353,30 @@ pub(super) async fn comment_plan(context: SessionRequest, req: Request) -> Resul
         .into_response())
 }
 
+pub(super) async fn split_goal(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Admission).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let input: SplitGoalRequest = body(req).await?;
+    request_id(&input.request_id)?;
+    let goal = input.goal.trim();
+    if goal.is_empty() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_goal"));
+    }
+    authorize(api, id, "control", Some(sid.as_i64())).await?;
+    let command = loaded(api, sid)?
+        .split_goal(sid, &input.request_id, goal)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "start_conflict"))?
+        .ok_or(Failure(StatusCode::CONFLICT, "session_busy"))?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"run_id":command.run_id,"state":command.state,"mode":"planning"})),
+    )
+        .into_response())
+}
+
 pub(super) async fn save_plan(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Control).await?;
     let api = &context.request.api;
@@ -392,9 +416,15 @@ pub(super) async fn start_plan(context: SessionRequest, req: Request) -> Result<
     let input: StartPlanRequest = body(req).await?;
     request_id(&input.request_id)?;
     authorize(api, id, "control", Some(session)).await?;
-    use crate::server::controller::StartPlan;
+    use crate::server::controller::{PlanExtent, StartPlan};
+    let extent = match (input.phase, input.parallel) {
+        (None, false) => PlanExtent::Whole,
+        (Some(phase), false) => PlanExtent::Phase(phase),
+        (None, true) => PlanExtent::Parallel,
+        (Some(_), true) => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_phase")),
+    };
     let command = match loaded(api, sid)?
-        .start_plan(sid, &input.request_id, input.phase)
+        .start_plan(sid, &input.request_id, extent)
         .await
         .map_err(|_| Failure(StatusCode::CONFLICT, "start_conflict"))?
     {
@@ -403,6 +433,9 @@ pub(super) async fn start_plan(context: SessionRequest, req: Request) -> Result<
         StartPlan::NoPlan => return Err(Failure(StatusCode::CONFLICT, "no_plan")),
         StartPlan::NoPhase => {
             return Err(Failure(StatusCode::BAD_REQUEST, "invalid_phase"));
+        }
+        StartPlan::NotParallel => {
+            return Err(Failure(StatusCode::CONFLICT, "plan_not_parallel"));
         }
     };
     Ok((

@@ -175,6 +175,10 @@ pub(super) fn router() -> Router<Api> {
             post(session_mutations::comment_plan),
         )
         .route(
+            "/sessions/{session}/plan/split",
+            post(session_mutations::split_goal),
+        )
+        .route(
             "/sessions/{session}/plan/save",
             post(session_mutations::save_plan),
         )

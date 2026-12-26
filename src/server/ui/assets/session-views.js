@@ -192,6 +192,13 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     library: openPlans,
     start: (phase, id) => startPlan(phase, id),
     send: (text, id) => sendPlanner(text, id),
+    split: async (goal, id) => {
+      const s = await liveSession(id);
+      if (!s) throw new Error('no_session');
+      await state.api.splitGoal(s.id, goal);
+      if (state.session?.id === id) state.session.mode = 'planning';
+      schedule();
+    },
     toggle: async (request, id) => {
       const s = await liveSession(id);
       if (s) await state.api.setPlanTask(s.id, request);
@@ -253,7 +260,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   /**
    * "Start coding →": the server hands the plan to the coding agent and runs
    * it; the console then shows the run.
-   * @param {number|null} phase
+   * @param {number|'parallel'|null} phase
    */
   async function startPlan(phase, id = state.session?.id) {
     const s = await liveSession(id);

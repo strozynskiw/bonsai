@@ -313,19 +313,38 @@ enum TurnInput {
         plan: Box<crate::plan::PlanDoc>,
         phase: Option<usize>,
     },
+    /// Give each open task of the plan to an agent of its own.
+    ParallelPlan {
+        plan: Box<crate::plan::PlanDoc>,
+        store: crate::plan::SharedPlanStore,
+    },
     /// Run the project's checks and report, without a model turn.
     Checks(crate::verification::VerificationWorkflow),
 }
 
 impl TurnInput {
     /// Whether an open-ended message can join this turn. Review replies, plan
-    /// comments and check runs have a fixed scope the message would not fit.
+    /// comments and check runs have a fixed scope the message would not fit,
+    /// and a parallel plan has no model turn of its own to read it.
     fn takes_messages(&self) -> bool {
         match self {
             Self::Prompt | Self::Resume(_) | Self::Images(_) | Self::Plan { .. } => true,
-            Self::Review { .. } | Self::PlanComment { .. } | Self::Checks(_) => false,
+            Self::Review { .. }
+            | Self::PlanComment { .. }
+            | Self::ParallelPlan { .. }
+            | Self::Checks(_) => false,
         }
     }
+}
+
+/// What part of a plan to carry out, and by how many agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanExtent {
+    Whole,
+    /// One phase, counted from zero.
+    Phase(usize),
+    /// Every open task, each by an agent of its own.
+    Parallel,
 }
 
 /// How a plan start request ended.
@@ -335,6 +354,8 @@ pub(crate) enum StartPlan {
     Busy,
     NoPlan,
     NoPhase,
+    /// The plan's tasks cannot be given to several agents.
+    NotParallel,
 }
 
 /// How a task-status change ended.
@@ -365,14 +386,19 @@ pub(crate) enum PlanCommentResult {
 }
 
 /// The task text a plan run records, as the TUI words it.
-fn plan_task_goal(plan: &crate::plan::PlanDoc, phase: Option<usize>) -> String {
-    let title = plan.title.trim();
-    match (title.is_empty(), phase) {
-        (true, None) => "Implement plan".to_owned(),
-        (true, Some(phase)) => format!("Implement plan (phase {})", phase + 1),
-        (false, None) => format!("Implement plan: {title}"),
-        (false, Some(phase)) => format!("Implement plan: {title} (phase {})", phase + 1),
+fn plan_task_goal(plan: &crate::plan::PlanDoc, extent: PlanExtent) -> String {
+    let mut goal = "Implement plan".to_owned();
+    if extent == PlanExtent::Parallel {
+        goal.push_str(" in parallel");
     }
+    let title = plan.title.trim();
+    if !title.is_empty() {
+        goal.push_str(&format!(": {title}"));
+    }
+    if let PlanExtent::Phase(phase) = extent {
+        goal.push_str(&format!(" (phase {})", phase + 1));
+    }
+    goal
 }
 
 /// Shared domain data only; neither provider wire messages nor ratatui state.
@@ -1333,6 +1359,51 @@ impl Controller {
             return Ok(PlanCommentResult::Invalid);
         }
         drop(plan);
+        let command = self
+            .run_planner(loaded, id, request, &prompt, comment.display_text())
+            .await?;
+        Ok(PlanCommentResult::Sent(command))
+    }
+
+    /// Have the planner draft `goal` as tasks for several agents. `None` while
+    /// the session is busy.
+    ///
+    /// # Errors
+    /// Fails when this controller does not own the session, the request ID
+    /// conflicts, or persistence fails.
+    pub(crate) async fn split_goal(
+        &self,
+        id: SessionId,
+        request: &str,
+        goal: &str,
+    ) -> Result<Option<crate::storage::ServerCommand>> {
+        let prompt = crate::plan::split_goal_prompt(goal);
+        let mut state = self.state.lock().await;
+        anyhow::ensure!(!state.closed, "Controller is shut down");
+        let loaded = state.loaded.as_mut().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        if let Some(command) = self.storage.server_command(id, request, &prompt).await? {
+            return Ok(Some(command));
+        }
+        if loaded.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            return Ok(None);
+        }
+        let display = format!("/batch {goal}");
+        self.run_planner(loaded, id, request, &prompt, display)
+            .await
+            .map(Some)
+    }
+
+    /// Switch an idle session to the planner and run `prompt`, which shows as
+    /// `display`.
+    async fn run_planner(
+        &self,
+        loaded: &mut Loaded,
+        id: SessionId,
+        request: &str,
+        prompt: &str,
+        display: String,
+    ) -> Result<crate::storage::ServerCommand> {
         self.storage
             .set_session_agent_mode(id, SessionMode::Planning.as_str())
             .await?;
@@ -1342,18 +1413,8 @@ impl Controller {
             loaded.sink.context_updated(core.agent.context_report());
         }
         loaded.control.lock().await.mode = SessionMode::Planning;
-        let command = self
-            .spawn_run(
-                loaded,
-                id,
-                request,
-                &prompt,
-                TurnInput::PlanComment {
-                    display: comment.display_text(),
-                },
-            )
-            .await?;
-        Ok(PlanCommentResult::Sent(command))
+        let input = TurnInput::PlanComment { display };
+        self.spawn_run(loaded, id, request, prompt, input).await
     }
 
     /// Switch an idle loaded session between the coding and plan agents.
@@ -1430,17 +1491,17 @@ impl Controller {
 
     /// Hand the session's plan to the coding agent and run it, as the TUI's
     /// `/start` does: a fresh context seeded with the plan and its todos.
-    /// `phase` limits the run to one phase of a phased plan.
+    /// `extent` limits the run to one phase of a phased plan, or gives each
+    /// open task to an agent of its own.
     ///
     /// # Errors
     ///
-    /// Fails when the session is busy, not loaded, or has no plan, or when
-    /// `phase` names no phase.
+    /// Fails when the session is not loaded or the run cannot be saved.
     pub(crate) async fn start_plan(
         &self,
         id: SessionId,
         request: &str,
-        phase: Option<usize>,
+        extent: PlanExtent,
     ) -> Result<StartPlan> {
         anyhow::ensure!(
             !request.is_empty() && request.len() <= 128,
@@ -1451,7 +1512,7 @@ impl Controller {
         let loaded = state.loaded.as_mut().context("Resume the session first")?;
         anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
         let plan = loaded.plan_store.lock().await.clone();
-        let prompt = plan_task_goal(&plan, phase);
+        let prompt = plan_task_goal(&plan, extent);
         if let Some(command) = self.storage.server_command(id, request, &prompt).await? {
             return Ok(StartPlan::Started(command));
         }
@@ -1461,21 +1522,27 @@ impl Controller {
         if plan.is_empty() {
             return Ok(StartPlan::NoPlan);
         }
-        if phase.is_some_and(|p| p >= plan.phases.len()) {
-            return Ok(StartPlan::NoPhase);
-        }
-        let command = self
-            .spawn_run(
-                loaded,
-                id,
-                request,
-                &prompt,
-                TurnInput::Plan {
-                    plan: Box::new(plan),
-                    phase,
-                },
-            )
-            .await?;
+        let input = match extent {
+            PlanExtent::Phase(phase) if phase >= plan.phases.len() => {
+                return Ok(StartPlan::NoPhase);
+            }
+            PlanExtent::Parallel if plan.parallel_tasks().is_err() => {
+                return Ok(StartPlan::NotParallel);
+            }
+            PlanExtent::Parallel => TurnInput::ParallelPlan {
+                plan: Box::new(plan),
+                store: loaded.plan_store.clone(),
+            },
+            PlanExtent::Phase(phase) => TurnInput::Plan {
+                plan: Box::new(plan),
+                phase: Some(phase),
+            },
+            PlanExtent::Whole => TurnInput::Plan {
+                plan: Box::new(plan),
+                phase: None,
+            },
+        };
+        let command = self.spawn_run(loaded, id, request, &prompt, input).await?;
         Ok(StartPlan::Started(command))
     }
 
@@ -1614,7 +1681,10 @@ impl Controller {
         );
         let goal = loaded.goal.active_run_lease().await;
         let mut control = loaded.control.lock().await;
-        if matches!(input, TurnInput::Plan { .. }) {
+        if matches!(
+            input,
+            TurnInput::Plan { .. } | TurnInput::ParallelPlan { .. }
+        ) {
             // The handoff switches to the coding agent before the run.
             self.storage
                 .set_session_agent_mode(id, SessionMode::Coding.as_str())

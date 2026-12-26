@@ -162,9 +162,10 @@ fn title_source(input: &TurnInput, prompt: &str, sink: &SessionSink) -> Option<S
                 }
                 _ => None,
             }),
-        TurnInput::Prompt | TurnInput::Images(_) | TurnInput::Plan { .. } => {
-            Some(prompt.to_owned())
-        }
+        TurnInput::Prompt
+        | TurnInput::Images(_)
+        | TurnInput::Plan { .. }
+        | TurnInput::ParallelPlan { .. } => Some(prompt.to_owned()),
     }
 }
 

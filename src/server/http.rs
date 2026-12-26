@@ -668,13 +668,23 @@ struct TaskStatus {
     done: Option<bool>,
     status: Option<crate::plan::PlanTaskStatus>,
 }
-/// `POST /sessions/{id}/start`: run the plan, or one phase of it.
+/// `POST /sessions/{id}/start`: run the plan, one phase of it, or its open
+/// tasks in parallel.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartPlanRequest {
     request_id: String,
     #[serde(default)]
     phase: Option<usize>,
+    #[serde(default)]
+    parallel: bool,
+}
+/// `POST /sessions/{id}/plan/split`: draft a goal as tasks for several agents.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplitGoalRequest {
+    request_id: String,
+    goal: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1908,6 +1918,12 @@ mod contract_tests {
         let save: SavePlanRequest =
             serde_json::from_value(fixture["requests"]["save_plan"].clone()).unwrap();
         assert_eq!((save.request_id.as_str(), save.revision), ("request-4", 1));
+        let split: SplitGoalRequest =
+            serde_json::from_value(fixture["requests"]["split_goal"].clone()).unwrap();
+        assert_eq!(split.goal, "Add CSV export and import");
+        let start: StartPlanRequest =
+            serde_json::from_value(fixture["requests"]["start_parallel"].clone()).unwrap();
+        assert!(start.parallel && start.phase.is_none());
         let comment: PlanCommentRequest =
             serde_json::from_value(fixture["requests"]["plan_comment"].clone()).unwrap();
         let questions: ReviewQuestions =

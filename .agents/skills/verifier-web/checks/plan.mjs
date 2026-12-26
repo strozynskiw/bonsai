@@ -63,6 +63,17 @@ assert.equal(startState({ plan: phased, running: true, readOnly: false }).ok, fa
 assert.equal(startState({ plan: phased, running: false, readOnly: true }).ok, false);
 assert.deepEqual(startState({ plan: plan(), running: false, readOnly: false }), { ok: false, why: 'No plan yet' });
 
+// Running in parallel needs two open tasks that can be told apart.
+{
+  const { canSplit } = await import(`${dir}/plan.js`);
+  const task = (id, done = false) => ({ id, text: 'x', done });
+  assert.equal(canSplit(plan({ tasks: [task('a'), task('b')] })), true);
+  assert.equal(canSplit(plan({ tasks: [task('a'), task('b', true)] })), false);
+  assert.equal(canSplit(plan({ tasks: [task('a'), task(null)] })), false);
+  assert.equal(canSplit(plan({ phases: [{ name: 'One', tasks: [task('a')] }, { name: 'Two', tasks: [task('b')] }] })), true);
+  assert.equal(canSplit(null), false);
+}
+
 // The planner chat keeps messages only.
 const items = [{ kind: 'user', key: 'u' }, { kind: 'tool', key: 't' }, { kind: 'assistant', key: 'a' }, { kind: 'reasoning', key: 'r' }];
 assert.deepEqual(plannerChat(items).map((i) => i.key), ['u', 'a']);

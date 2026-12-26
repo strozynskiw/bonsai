@@ -102,6 +102,12 @@ export function startState({ plan, running, readOnly }) {
   return { ok: true, why: 'Hand the plan to the coding agent' };
 }
 
+/** Whether each open task can go to an agent of its own. @param {Plan|null} plan */
+export function canSplit(plan) {
+  const open = [...(plan?.tasks ?? []), ...(plan?.phases ?? []).flatMap((p) => p.tasks)].filter((t) => !t.done);
+  return open.length > 1 && open.length <= 16 && open.every((t) => t.id);
+}
+
 /** Saving freezes the revision on screen, including while drafting. */
 export function saveState({ plan, readOnly }) {
   if (readOnly) return { ok: false, why: 'Read-only session' };
@@ -135,7 +141,7 @@ export function plannerChat(items, limit = 40) {
 export class PlanView {
   /**
    * @param {HTMLElement} root
-   * @param {{comment:(sessionId:number,comment:any)=>Promise<void>, start: (phase: number|null, sessionId:number) => Promise<void>, send: (text: string, sessionId:number) => Promise<void>, toggle: (request: {revision: number, phase: number|null, index: number, done: boolean}, sessionId:number) => Promise<void>, save:(sessionId:number,revision:number)=>Promise<any>, library:(id?:number|null)=>void, close: () => void, exportPlan: () => void, rerender: () => void}} actions
+   * @param {{comment:(sessionId:number,comment:any)=>Promise<void>, start: (phase: number|'parallel'|null, sessionId:number) => Promise<void>, send: (text: string, sessionId:number) => Promise<void>, split: (goal: string, sessionId:number) => Promise<void>, toggle: (request: {revision: number, phase: number|null, index: number, done: boolean}, sessionId:number) => Promise<void>, save:(sessionId:number,revision:number)=>Promise<any>, library:(id?:number|null)=>void, close: () => void, exportPlan: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -160,7 +166,13 @@ export class PlanView {
     this.note = el('div', 'meta plan-note');
     this.send = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Send'));
     this.send.type = 'submit';
-    this.form.append(this.input, this.note, this.send);
+    this.split = /** @type {HTMLButtonElement} */ (el('button', 'button', 'Split for agents'));
+    this.split.type = 'button';
+    this.split.title = 'Plan this goal as tasks for several agents at once (experimental)';
+    this.split.addEventListener('click', () => this.submit(this.actions.split));
+    const buttons = el('div', 'plan-actions');
+    buttons.append(this.split, this.send);
+    this.form.append(this.input, this.note, buttons);
     this.form.addEventListener('submit', (e) => {
       e.preventDefault();
       this.submit();
@@ -192,7 +204,7 @@ export class PlanView {
     this.drafts = new Map();
   }
 
-  async submit() {
+  async submit(send = this.actions.send) {
     const text = this.input.value.trim();
     if (!text || this.busy) return;
     this.busy = true;
@@ -200,7 +212,7 @@ export class PlanView {
     this.error = '';
     this.input.value = '';
     try {
-      await this.actions.send(text, sessionId);
+      await send(text, sessionId);
     } catch (e) {
       // Give the text back so nothing typed is lost.
       if (this.sessionId === sessionId) {
@@ -313,6 +325,7 @@ export class PlanView {
     }
     this.input.disabled = view.readOnly;
     this.send.disabled = view.readOnly || this.busy;
+    this.split.disabled = this.send.disabled || view.running;
     this.note.textContent = this.error || this.savedNotice || (view.mode === 'planning' ? 'The plan agent reads and writes only the plan.' : 'Sending switches this session to the plan agent.');
     this.note.classList.toggle('error', !!this.error);
   }
@@ -359,7 +372,15 @@ export class PlanView {
     start.title = can.why;
     start.addEventListener('click', () => this.start(null));
     const actions = el('div', 'plan-actions');
-    actions.append(library, exportButton, savedStatus, save, start);
+    actions.append(library, exportButton, savedStatus, save);
+    if (canSplit(plan)) {
+      const parallel = el('button', 'button', 'Run in parallel');
+      parallel.disabled = start.disabled;
+      parallel.title = can.ok ? 'One agent per task, each in its own worktree (experimental)' : can.why;
+      parallel.addEventListener('click', () => this.start('parallel'));
+      actions.append(parallel);
+    }
+    actions.append(start);
     this.head.replaceChildren(back, badge, tabs, actions);
   }
 

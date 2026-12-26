@@ -84,21 +84,27 @@ impl TurnExecution<'_> {
                 ExecutionInput::Prompt(input)
             }
             TurnInput::Plan { plan, phase } => {
-                if let Some(saved) = self
-                    .storage
-                    .session_summary(self.id)
-                    .await?
-                    .and_then(|session| session.source_plan_id)
-                {
-                    self.storage.mark_plan_started(saved, self.id).await?;
-                }
+                self.mark_plan_started().await?;
                 ExecutionInput::Plan {
                     plan,
                     phase,
                     context: crate::agent::PlanContextMode::Clean,
                 }
             }
+            TurnInput::ParallelPlan { plan, store } => {
+                self.mark_plan_started().await?;
+                ExecutionInput::ParallelPlan { plan, store }
+            }
         })
+    }
+
+    /// Record in the library that the session's saved plan is being built.
+    async fn mark_plan_started(&self) -> Result<()> {
+        let session = self.storage.session_summary(self.id).await?;
+        if let Some(saved) = session.and_then(|session| session.source_plan_id) {
+            self.storage.mark_plan_started(saved, self.id).await?;
+        }
+        Ok(())
     }
 
     async fn resume_waiting(

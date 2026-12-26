@@ -100,6 +100,7 @@ export class Api {
   savedPlan(id) { return this.#call('GET', `/plans/${id}`); }
   openSavedPlan(id) { return this.#planMutation(`open:${id}`, `/plans/${id}/open`, {}); }
   savePlan(id, revision) { return this.#planMutation(`save:${id}:${revision}`, `/sessions/${id}/plan/save`, { revision }); }
+  splitGoal(id, goal) { return this.#planMutation(`split:${id}:${goal}`, `/sessions/${id}/plan/split`, { goal }); }
   commentPlan(id, comment) { return this.#planMutation(`comment:${id}:${JSON.stringify(comment)}`, `/sessions/${id}/plan/comments`, { comment }); }
   fixReview(id, comments) { return this.#planMutation(`fix:${id}:${JSON.stringify(comments)}`, `/sessions/${id}/review/fixes`, { comments }); }
   askReview(id, questions) { return this.#planMutation(`ask:${id}:${JSON.stringify(questions)}`, `/sessions/${id}/review/questions`, { questions }); }
@@ -246,10 +247,10 @@ export class Api {
   /**
    * Hands the session's plan (or one phase of it) to the coding agent and
    * runs it, like the TUI's /start.
-   * @param {number} id @param {number|null} [phase] zero-based
+   * @param {number} id @param {number|'parallel'|null} [phase] zero-based, or every task by its own agent
    */
   startPlan(id, phase = null) {
-    return this.#call('POST', `/sessions/${id}/start`, { request_id: requestId(), ...(phase == null ? {} : { phase }) });
+    return this.#call('POST', `/sessions/${id}/start`, { request_id: requestId(), ...(phase == null ? {} : phase === 'parallel' ? { parallel: true } : { phase }) });
   }
 
   /**
