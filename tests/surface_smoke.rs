@@ -1544,6 +1544,84 @@ async fn artifact_startup_upgrades_supported_store_and_preserves_failures() -> R
     Ok(())
 }
 
+/// What every first request costs before the user types a word. Raising the
+/// limit is a deliberate choice: update the parts below in the same commit.
+const PROMPT_TOKEN_LIMIT: i64 = 3_000;
+const PROMPT_PARTS: &[(&str, i64)] = &[
+    ("persona", 438),
+    ("project context", 384),
+    ("grep", 345),
+    ("bash", 294),
+    ("edit", 227),
+    ("read", 210),
+    ("agent", 159),
+    ("glob", 153),
+    ("todowrite", 151),
+    ("set_session_title", 143),
+    ("write", 132),
+    ("start_new_plan", 114),
+    ("skill", 88),
+    ("discover_tools", 87),
+];
+
+#[test]
+fn artifact_keeps_the_fixed_prompt_small() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    // The prompt names the project's path, so keep that short everywhere.
+    let project = tempfile::Builder::new().prefix("p").tempdir_in("/tmp")?;
+    let git = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(project.path())
+        .status()?;
+    anyhow::ensure!(git.success(), "git init failed");
+    let output = std::process::Command::new(surface_binary()?)
+        .current_dir(project.path())
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BONSAI_HOME", home.path().join("state"))
+        .env("PATH", inherited_path())
+        .env("BONSAI_DOTENV", "0")
+        .env("BONSAI_DISABLE_KEYRING", "1")
+        .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+        .env("BONSAI_MEMORY_EMBEDDINGS", "off")
+        .env("OPENCODE_API_KEY", "qualification-synthetic")
+        .args(["-p", "--prompt-budget", "--isolation", "off"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let budget: Value = serde_json::from_slice(&output.stdout)?;
+    let total = budget["total_tokens"].as_i64().context("total_tokens")?;
+    let mut parts = vec![
+        ("persona", &budget["persona_tokens"]),
+        ("project context", &budget["project_context_tokens"]),
+    ];
+    for tool in budget["tools"].as_array().context("tools")? {
+        parts.push((tool["name"].as_str().context("name")?, &tool["tokens"]));
+    }
+    let mut report = String::new();
+    for (name, tokens) in parts {
+        let tokens = tokens.as_i64().context("tokens")?;
+        let change = PROMPT_PARTS
+            .iter()
+            .find(|(part, _)| *part == name)
+            .map_or_else(
+                || "new".to_owned(),
+                |(_, before)| format!("{:+}", tokens - before),
+            );
+        report.push_str(&format!("  {name:<18}{tokens:>5}  {change}\n"));
+    }
+    println!("{total} tokens\n{report}");
+    assert!(
+        total <= PROMPT_TOKEN_LIMIT,
+        "the fixed prompt has {total} tokens, more than {PROMPT_TOKEN_LIMIT}. \
+         Parts, with the change since they were recorded:\n{report}"
+    );
+    Ok(())
+}
+
 /// The parser runs in its own process, so no file can end the session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_reads_pdfs_and_survives_hostile_ones() -> Result<()> {
