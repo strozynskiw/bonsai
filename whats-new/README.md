@@ -1,0 +1,242 @@
+# What's new and what to test
+
+Features from 25 and 26 December 2026, then what comes next. New features are
+added here as they reach `master`.
+
+**0.10.0** means the feature is in the release. Everything else is only on
+`master`:
+
+```sh
+cargo build --release --locked
+./target/release/bonsai
+```
+
+Try features that write files in a project you can throw away. The most
+important ones to test come first.
+
+## Issues and pull requests
+
+These need the [GitHub CLI](https://cli.github.com), signed in.
+
+### Start from an issue
+
+Opens a worktree, reads the issue and sends the first message.
+
+```sh
+bonsai work issue 30
+```
+
+**Test:** finish with `/finish`, then `/pr`. The form shows the text before
+anything is sent, and the description ends with `Closes #30`.
+[Details](../docs/sessions.md)
+
+### More work on the same branch, and failed checks
+
+A second `/finish` in the session adds to the branch it already made. When a
+check failed on the pull request, `/pr` names it and `f` has it repaired.
+
+**Test:** open a pull request that breaks a test, wait for the check, then press
+`f` in `/pr`. Nothing may be pushed before you press `y`.
+[Details](../docs/sessions.md#repair-a-failed-check)
+
+### Review a pull request
+
+Reads the pull request without touching your files, checks each finding against
+the code and offers to post them.
+
+```sh
+bonsai review --pr 45
+```
+
+**Test:** use one with a bug you know. Is it found? Are there false findings?
+Answer `n` and check that nothing was posted.
+[Details](../docs/sessions.md#review-a-pull-request)
+
+### Repeat the checks on a clean copy
+
+Shows whether a finished change passes without files that you forgot to commit.
+
+```sh
+bonsai recheck --all
+```
+
+**Test:** let a test use a file you leave out of `/finish`. The clean copy must
+fail. [Details](../docs/sessions.md#check-a-finished-change-again)
+
+### What else a change may affect
+
+Every review starts with places to check: callers of changed functions,
+dependent packages, migrations, lock files, and files that usually change along.
+There is nothing to turn on.
+
+**Test:** rename a public function without fixing its callers, then run
+`/review`. The review should name them.
+[Details](../docs/agents.md#what-else-a-change-may-affect)
+
+## Several agents at once
+
+### Split a goal with `/batch` (experimental)
+
+Drafts a plan of separate tasks. After your approval, each agent works in its own
+copy, and Bonsai combines and checks the results.
+
+```
+/batch add a --json option to the list, show and export commands
+go
+```
+
+**Test:** your project must stay unchanged until `/finish`. Stop one run halfway
+with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
+use **Split for agents** in a plan.
+[Details](../docs/agents.md#split-a-goal-with-batch)
+
+### Subagents that write at the same time
+
+Ask for independent changes in one message. Each agent gets its own worktree.
+
+```
+Use two agents at once: one adds tests for the parser, one documents the config.
+```
+
+**Test:** apply a result with `bonsai recovery merge <id>`.
+[Details](../docs/agents.md#tasks-that-write)
+
+### Resolve conflicts
+
+When you and the agent changed the same lines, press `c` in `/finish`: `p` keeps
+yours, `a` the agent's, `b` both, `g` asks the agent. In the browser, use
+**Resolve conflicts** in Review.
+
+**Test:** edit a line the agent also edits in its worktree, then finish.
+[Details](../docs/recovery.md#resolve-conflicts)
+
+## Bigger projects
+
+### Work with a second repository
+
+Open its folder for reading. To have it changed too, start `bonsai` there once
+and trust it.
+
+```
+/add-dir ../api
+Rename the field `price` to `amount` in the API and in this page.
+```
+
+At the command line it is `bonsai --add-dir ../api`.
+
+**Test:** without trust, the change in `../api` must be refused. With trust, you
+get a `bonsai recovery merge <id>` command that applies it there.
+[Reading](../docs/tools.md#folders-outside-the-project),
+[changing](../docs/agents.md#tasks-in-another-repository)
+
+### Tests of the affected packages first
+
+In a Cargo workspace, the check after an edit starts with the changed packages
+and those that use them. Then your full suite runs and decides. Turn it on in
+`.bonsai/config.toml`:
+
+```toml
+[verification]
+after_edit = "on"
+```
+
+**Test:** break a function that another package uses. The first command should be
+`cargo test -p …` and name both packages.
+[Details](../docs/configuration.md#verification)
+
+## Fewer interruptions
+
+### Add a message while the agent works
+
+In the terminal, `Enter` adds it to the running turn. In the browser, choose
+**Send now** on the waiting reply. The agent reads it at its next step.
+
+**Test:** correct the agent during a long task. It must not lose finished work.
+
+### Wait for a usage limit
+
+When your plan's limit is reached, the turn waits up to 12 hours and continues by
+itself. Scripts choose how long:
+
+```sh
+bonsai -p "fix the failing test" --wait-for-limit 3600
+```
+
+**Test:** when you hit a limit, check the countdown and that `Ctrl+C` keeps the
+work.
+
+## MCP and files
+
+### Import servers from Claude Code and Codex
+
+`/mcp import` lists them, `/mcp import all` adds them. Keys are not copied; Bonsai
+names the variable to set.
+
+**Test:** import, restart, and look at `/mcp`.
+[Details](../docs/mcp.md#importing-servers)
+
+### Questions and long tasks of MCP servers
+
+A server can ask you for a value, also as typed text, and run tasks that take
+hours.
+
+**Test:** use a server with a form. The question must name the server.
+[Details](../docs/mcp.md#questions-from-a-server)
+
+### Read PDF files
+
+```
+Summarize pages 1 to 5 of docs/spec.pdf
+```
+
+**Test:** a long PDF and a scanned one. The scan must be reported as having no
+text.
+
+## Terminal
+
+| New | How to use it | What to test |
+| --- | --- | --- |
+| Your own shortcuts | `[keys]` in `~/.bonsai/config.toml`, such as `find = "ctrl+r"`, then restart ([details](../docs/configuration.md#keyboard-shortcuts)) | `/keys` shows the new one, `/config validate` names mistakes |
+| Vim keys | `vim mode` in `/settings` ([details](../docs/tui.md#vim-mode)) | `Esc`, `dd`, `p`, `u`, and that `Enter` still sends |
+| Shorter `/` menu | type `/` | everyday commands first, typing searches all |
+| Fork a session (0.10.0) | `/fork`, pick a prompt | the original session and its files stay as they are |
+| Prompt comes back (0.10.0) | `/rewind`, pick a prompt | its text waits in the message box |
+| Every edit of a file (0.10.0) | `/changes`, then `[` and `]` | edits made by shell commands are listed too |
+| List sessions (0.10.0) | `bonsai sessions` | newest first, `bonsai -c <id>` opens one |
+
+## Browser and sandbox
+
+- **Stay signed in (0.10.0):** reload the `bonsai web` page. **Test:** you stay
+  signed in until the server stops.
+- **Sign-in link (0.10.0):** `bonsai web --no-open` prints a link that works
+  once. **Test:** open it over SSH port forwarding.
+- **Sandbox without Bubblewrap (0.10.0):** Linux systems without `bwrap` use
+  Landlock. **Test:** in a container, ask for a file outside the project to be
+  written. It must be blocked or ask first. [Details](../docs/sandbox.md#landlock-fallback)
+
+## Coming next
+
+**In progress**
+
+- **Bonsai learns from your checks.** It remembers how long each one takes and
+  which ones fail without a reason. A check known to be unstable gets one repeat
+  before a repair, and is still reported as unstable. Your required checks never
+  change.
+- **Public API changes in reviews.** Reviews also list changed functions of a
+  published library that nothing in the repository uses.
+
+**Planned**
+
+- **Approval reviewer:** an optional model that answers routine permission
+  questions. Built, not merged yet
+  ([#300](https://github.com/strozynskiw/bonsai/issues/300)).
+- **Several repositories, next steps:** memories and language servers for each
+  one, and `/batch` across them
+  ([#39](https://github.com/strozynskiw/bonsai/issues/39)).
+- **Measurements with real models** for `/batch`, pull request reviews and
+  repairs ([#29](https://github.com/strozynskiw/bonsai/issues/29),
+  [#35](https://github.com/strozynskiw/bonsai/issues/35),
+  [#31](https://github.com/strozynskiw/bonsai/issues/31)).
+
+Found a problem? `/bug <what happened>` collects the details in a local file that
+you can read before you share it.
