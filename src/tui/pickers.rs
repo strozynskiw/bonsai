@@ -438,6 +438,21 @@ pub(crate) fn short_model_label(model: &str) -> &str {
         .unwrap_or(model)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderSelection {
+    pub provider_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSelection {
+    pub provider_id: String,
+    pub connection_id: String,
+    pub model_id: Option<String>,
+    pub model: String,
+    pub selection_input: Option<String>,
+    pub reasoning: ReasoningSelection,
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::LazyLock;
@@ -812,19 +827,4 @@ mod tests {
         ];
         assert_eq!(option.feature_icons(), "⚒︎ ◉ ∴");
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderSelection {
-    pub provider_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelSelection {
-    pub provider_id: String,
-    pub connection_id: String,
-    pub model_id: Option<String>,
-    pub model: String,
-    pub selection_input: Option<String>,
-    pub reasoning: ReasoningSelection,
 }

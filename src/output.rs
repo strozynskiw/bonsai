@@ -71,29 +71,6 @@ impl OutputDeliveryMarker {
     }
 }
 
-#[cfg(test)]
-mod delivery_barrier_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn marker_acknowledgement_releases_barrier() {
-        let (barrier, marker) = OutputDeliveryBarrier::pair();
-
-        marker.acknowledge();
-
-        assert!(barrier.wait().await);
-    }
-
-    #[tokio::test]
-    async fn dropped_marker_releases_barrier_as_undeliverable() {
-        let (barrier, marker) = OutputDeliveryBarrier::pair();
-
-        drop(marker);
-
-        assert!(!barrier.wait().await);
-    }
-}
-
 impl ToolCallStart {
     /// Construct a start record from anything string-like (id, tool name, raw
     /// JSON arguments).
@@ -283,3 +260,26 @@ impl OutputSink for StdoutSink {
 }
 
 pub type SharedSink = Arc<dyn OutputSink>;
+
+#[cfg(test)]
+mod delivery_barrier_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn marker_acknowledgement_releases_barrier() {
+        let (barrier, marker) = OutputDeliveryBarrier::pair();
+
+        marker.acknowledge();
+
+        assert!(barrier.wait().await);
+    }
+
+    #[tokio::test]
+    async fn dropped_marker_releases_barrier_as_undeliverable() {
+        let (barrier, marker) = OutputDeliveryBarrier::pair();
+
+        drop(marker);
+
+        assert!(!barrier.wait().await);
+    }
+}

@@ -756,6 +756,77 @@ impl DiagnosticSnapshot {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DiagnosticKey {
+    path: PathBuf,
+    line: u32,
+    character: u32,
+    message: String,
+    code: Option<String>,
+}
+
+impl From<&LspDiagnostic> for DiagnosticKey {
+    fn from(value: &LspDiagnostic) -> Self {
+        Self {
+            path: value.path.clone(),
+            line: value.range.start.line,
+            character: value.range.start.character,
+            message: value.message.clone(),
+            code: value.code.clone(),
+        }
+    }
+}
+
+pub(crate) fn format_diagnostics(
+    project_root: &Path,
+    diagnostics: &[LspDiagnostic],
+    heading: &str,
+) -> String {
+    if diagnostics.is_empty() {
+        return "No diagnostics found.".to_string();
+    }
+
+    let errors = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == LspDiagnosticSeverity::Error)
+        .count();
+    let warnings = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == LspDiagnosticSeverity::Warning)
+        .count();
+    let mut out = format!("{heading}\nerrors: {errors}  warnings: {warnings}\n");
+    for diagnostic in diagnostics {
+        let path = relative_path(project_root, &diagnostic.path);
+        let line = diagnostic.range.start.line + 1;
+        let character = diagnostic.range.start.character + 1;
+        let code = diagnostic
+            .code
+            .as_ref()
+            .map(|code| format!(" [{code}]"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\n{}:{}:{}: {}{}: {}",
+            path,
+            line,
+            character,
+            diagnostic.severity.label(),
+            code,
+            diagnostic.message
+        ));
+        if let Some(source) = &diagnostic.source {
+            out.push_str(&format!(" ({source})"));
+        }
+    }
+    out
+}
+
+pub(crate) fn relative_path(project_root: &Path, path: &Path) -> String {
+    path.strip_prefix(project_root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
 #[cfg(test)]
 mod recovery_tests {
     use std::collections::VecDeque;
@@ -905,75 +976,4 @@ mod recovery_tests {
 
         assert!(error.to_string().contains("symbol_search/grep"));
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct DiagnosticKey {
-    path: PathBuf,
-    line: u32,
-    character: u32,
-    message: String,
-    code: Option<String>,
-}
-
-impl From<&LspDiagnostic> for DiagnosticKey {
-    fn from(value: &LspDiagnostic) -> Self {
-        Self {
-            path: value.path.clone(),
-            line: value.range.start.line,
-            character: value.range.start.character,
-            message: value.message.clone(),
-            code: value.code.clone(),
-        }
-    }
-}
-
-pub(crate) fn format_diagnostics(
-    project_root: &Path,
-    diagnostics: &[LspDiagnostic],
-    heading: &str,
-) -> String {
-    if diagnostics.is_empty() {
-        return "No diagnostics found.".to_string();
-    }
-
-    let errors = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == LspDiagnosticSeverity::Error)
-        .count();
-    let warnings = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == LspDiagnosticSeverity::Warning)
-        .count();
-    let mut out = format!("{heading}\nerrors: {errors}  warnings: {warnings}\n");
-    for diagnostic in diagnostics {
-        let path = relative_path(project_root, &diagnostic.path);
-        let line = diagnostic.range.start.line + 1;
-        let character = diagnostic.range.start.character + 1;
-        let code = diagnostic
-            .code
-            .as_ref()
-            .map(|code| format!(" [{code}]"))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "\n{}:{}:{}: {}{}: {}",
-            path,
-            line,
-            character,
-            diagnostic.severity.label(),
-            code,
-            diagnostic.message
-        ));
-        if let Some(source) = &diagnostic.source {
-            out.push_str(&format!(" ({source})"));
-        }
-    }
-    out
-}
-
-pub(crate) fn relative_path(project_root: &Path, path: &Path) -> String {
-    path.strip_prefix(project_root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }

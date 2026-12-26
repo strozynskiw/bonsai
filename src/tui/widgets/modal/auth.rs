@@ -183,158 +183,6 @@ pub(super) fn render_openai_compatible_prompt(
     render_auth_fields(f, area, &header, &footer, field_lines, cursor);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ratatui::{Terminal, backend::TestBackend};
-
-    fn app() -> AppState {
-        let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-        app.modal = Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::ApiKeyPrompt {
-                provider_id: "codex".into(),
-                form: Default::default(),
-            },
-        ));
-        app
-    }
-
-    fn rendered_text(terminal: &Terminal<TestBackend>) -> String {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
-    }
-
-    #[test]
-    fn api_key_form_renders_provider_key_and_actions() {
-        let area = Rect::new(0, 0, 70, 12);
-        let mut app = app();
-        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
-            .expect("test backend should initialize");
-        terminal
-            .draw(|frame| render_api_key_prompt(frame, area, &app, "codex"))
-            .expect("API-key form should render");
-        let text = rendered_text(&terminal);
-        assert!(text.contains("Authorize codex"));
-        assert!(text.contains("API key: ******"));
-        assert!(!text.contains("secret"));
-        assert!(text.contains("protected file"));
-        assert!(text.contains("Enter submit"));
-    }
-
-    #[test]
-    fn compatible_form_renders_all_fields() {
-        let area = Rect::new(0, 0, 80, 16);
-        let mut app = app();
-        app.auth_form_mut().unwrap().provider_base_url_input = "http://localhost/v1".to_string();
-        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
-        app.auth_form_mut().unwrap().provider_model_input = "local-model".to_string();
-        app.auth_form_mut().unwrap().context_window_input = "32768".to_string();
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
-            .expect("test backend should initialize");
-        terminal
-            .draw(|frame| render_openai_compatible_prompt(frame, area, &app, "local"))
-            .expect("compatible form should render");
-        let text = rendered_text(&terminal);
-        assert!(text.contains("Base URL"));
-        assert!(text.contains("local-model"));
-        assert!(text.contains("Context"));
-        assert!(text.contains("******"));
-        assert!(!text.contains("secret"));
-        assert!(text.contains("protected file"));
-        assert!(text.contains("Tab field"));
-    }
-
-    #[test]
-    fn api_key_form_renders_predefined_origin_selector() {
-        let area = Rect::new(0, 0, 80, 14);
-        let mut app = app();
-        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
-        app.auth_form_mut().unwrap().provider_auth_field = ProviderAuthField::Origin;
-        app.auth_form_mut().unwrap().origins = vec![crate::model_catalog::ServiceOrigin {
-            id: "china".into(),
-            display_name: "China (Guangzhou)".into(),
-            base_url: "https://tokenhub.tencentmaas.com/v1".into(),
-        }];
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
-            .expect("test backend should initialize");
-        terminal
-            .draw(|frame| render_api_key_prompt(frame, area, &app, "tencent"))
-            .expect("origin form should render");
-        let text = rendered_text(&terminal);
-
-        assert!(text.contains("Origin"));
-        assert!(text.contains("China (Guangzhou)"));
-        assert!(text.contains("https://tokenhub.tencentmaas.com/v1"));
-        assert!(text.contains("API key"));
-        assert!(text.contains("******"));
-        assert!(!text.contains("secret"));
-    }
-
-    #[test]
-    fn unauthorize_picker_renders_title_rows_and_footer() {
-        let area = Rect::new(0, 0, 62, 12);
-        let offset = std::cell::Cell::new(0);
-        let providers = vec![ProviderOption {
-            provider_id: "opencode".to_string(),
-            provider_label: "OpenCode Go".to_string(),
-            authorized: true,
-            current: true,
-            uses_endpoint_auth_form: false,
-        }];
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
-            .expect("test backend should initialize");
-        terminal
-            .draw(|frame| {
-                render_unauthorize_provider_picker(frame, area, &offset, &providers, "", 0)
-            })
-            .expect("unauthorize picker should render");
-        let text = rendered_text(&terminal);
-        assert!(text.contains("Unauthorize Provider"));
-        assert!(text.contains("OpenCode Go"));
-        assert!(text.contains("Enter unauthorize"));
-    }
-
-    #[test]
-    fn unauthorize_picker_shows_empty_state_without_authorized_providers() {
-        let area = Rect::new(0, 0, 62, 10);
-        let offset = std::cell::Cell::new(0);
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
-            .expect("test backend should initialize");
-        terminal
-            .draw(|frame| render_unauthorize_provider_picker(frame, area, &offset, &[], "", 0))
-            .expect("unauthorize picker should render");
-        let text = rendered_text(&terminal);
-        assert!(text.contains("No authorized providers"));
-    }
-
-    #[test]
-    fn unauthorize_confirm_renders_provider_name_and_hints() {
-        let area = Rect::new(0, 0, 66, 10);
-        let app = app();
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
-            .expect("test backend should initialize");
-        terminal
-            .draw(|frame| {
-                Confirmation::new(&ConfirmModal::Unauthorize {
-                    provider_id: "opencode".into(),
-                    display_name: "OpenCode Go".into(),
-                })
-                .render(frame, area, &app)
-            })
-            .expect("unauthorize confirm should render");
-        let text = rendered_text(&terminal);
-        assert!(text.contains("Clear Bonsai auth for OpenCode Go?"));
-        assert!(text.contains("Enter/Y confirm"));
-        assert!(text.contains("Esc/N cancel"));
-    }
-}
-
 const AUTHORIZED_PROVIDER_MARKER: &str = "✓";
 const UNAUTHORIZED_PROVIDER_MARKER: &str = "○";
 
@@ -613,4 +461,156 @@ pub(super) fn authorize_provider_detail_spans(
     }
 
     vec![Span::styled(provider.provider_id.clone(), meta_style)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn app() -> AppState {
+        let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
+        app.modal = Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::ApiKeyPrompt {
+                provider_id: "codex".into(),
+                form: Default::default(),
+            },
+        ));
+        app
+    }
+
+    fn rendered_text(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn api_key_form_renders_provider_key_and_actions() {
+        let area = Rect::new(0, 0, 70, 12);
+        let mut app = app();
+        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
+            .expect("test backend should initialize");
+        terminal
+            .draw(|frame| render_api_key_prompt(frame, area, &app, "codex"))
+            .expect("API-key form should render");
+        let text = rendered_text(&terminal);
+        assert!(text.contains("Authorize codex"));
+        assert!(text.contains("API key: ******"));
+        assert!(!text.contains("secret"));
+        assert!(text.contains("protected file"));
+        assert!(text.contains("Enter submit"));
+    }
+
+    #[test]
+    fn compatible_form_renders_all_fields() {
+        let area = Rect::new(0, 0, 80, 16);
+        let mut app = app();
+        app.auth_form_mut().unwrap().provider_base_url_input = "http://localhost/v1".to_string();
+        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
+        app.auth_form_mut().unwrap().provider_model_input = "local-model".to_string();
+        app.auth_form_mut().unwrap().context_window_input = "32768".to_string();
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
+            .expect("test backend should initialize");
+        terminal
+            .draw(|frame| render_openai_compatible_prompt(frame, area, &app, "local"))
+            .expect("compatible form should render");
+        let text = rendered_text(&terminal);
+        assert!(text.contains("Base URL"));
+        assert!(text.contains("local-model"));
+        assert!(text.contains("Context"));
+        assert!(text.contains("******"));
+        assert!(!text.contains("secret"));
+        assert!(text.contains("protected file"));
+        assert!(text.contains("Tab field"));
+    }
+
+    #[test]
+    fn api_key_form_renders_predefined_origin_selector() {
+        let area = Rect::new(0, 0, 80, 14);
+        let mut app = app();
+        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
+        app.auth_form_mut().unwrap().provider_auth_field = ProviderAuthField::Origin;
+        app.auth_form_mut().unwrap().origins = vec![crate::model_catalog::ServiceOrigin {
+            id: "china".into(),
+            display_name: "China (Guangzhou)".into(),
+            base_url: "https://tokenhub.tencentmaas.com/v1".into(),
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
+            .expect("test backend should initialize");
+        terminal
+            .draw(|frame| render_api_key_prompt(frame, area, &app, "tencent"))
+            .expect("origin form should render");
+        let text = rendered_text(&terminal);
+
+        assert!(text.contains("Origin"));
+        assert!(text.contains("China (Guangzhou)"));
+        assert!(text.contains("https://tokenhub.tencentmaas.com/v1"));
+        assert!(text.contains("API key"));
+        assert!(text.contains("******"));
+        assert!(!text.contains("secret"));
+    }
+
+    #[test]
+    fn unauthorize_picker_renders_title_rows_and_footer() {
+        let area = Rect::new(0, 0, 62, 12);
+        let offset = std::cell::Cell::new(0);
+        let providers = vec![ProviderOption {
+            provider_id: "opencode".to_string(),
+            provider_label: "OpenCode Go".to_string(),
+            authorized: true,
+            current: true,
+            uses_endpoint_auth_form: false,
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
+            .expect("test backend should initialize");
+        terminal
+            .draw(|frame| {
+                render_unauthorize_provider_picker(frame, area, &offset, &providers, "", 0)
+            })
+            .expect("unauthorize picker should render");
+        let text = rendered_text(&terminal);
+        assert!(text.contains("Unauthorize Provider"));
+        assert!(text.contains("OpenCode Go"));
+        assert!(text.contains("Enter unauthorize"));
+    }
+
+    #[test]
+    fn unauthorize_picker_shows_empty_state_without_authorized_providers() {
+        let area = Rect::new(0, 0, 62, 10);
+        let offset = std::cell::Cell::new(0);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
+            .expect("test backend should initialize");
+        terminal
+            .draw(|frame| render_unauthorize_provider_picker(frame, area, &offset, &[], "", 0))
+            .expect("unauthorize picker should render");
+        let text = rendered_text(&terminal);
+        assert!(text.contains("No authorized providers"));
+    }
+
+    #[test]
+    fn unauthorize_confirm_renders_provider_name_and_hints() {
+        let area = Rect::new(0, 0, 66, 10);
+        let app = app();
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
+            .expect("test backend should initialize");
+        terminal
+            .draw(|frame| {
+                Confirmation::new(&ConfirmModal::Unauthorize {
+                    provider_id: "opencode".into(),
+                    display_name: "OpenCode Go".into(),
+                })
+                .render(frame, area, &app)
+            })
+            .expect("unauthorize confirm should render");
+        let text = rendered_text(&terminal);
+        assert!(text.contains("Clear Bonsai auth for OpenCode Go?"));
+        assert!(text.contains("Enter/Y confirm"));
+        assert!(text.contains("Esc/N cancel"));
+    }
 }

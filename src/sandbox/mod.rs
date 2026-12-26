@@ -680,55 +680,6 @@ fn is_executable_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(test)]
-mod resolver_tests {
-    use super::*;
-    #[cfg(not(target_os = "macos"))]
-    use std::ffi::OsString;
-    use std::os::unix::fs::PermissionsExt;
-    #[cfg(not(target_os = "macos"))]
-    use std::os::unix::prelude::OsStringExt;
-
-    #[test]
-    fn executable_resolver_uses_first_valid_path_entry() {
-        let root = tempfile::tempdir().unwrap();
-        let invalid = root.path().join("invalid");
-        let first = root.path().join("first");
-        let second = root.path().join("second");
-        std::fs::create_dir_all(invalid.join("bwrap")).unwrap();
-        std::fs::create_dir_all(&first).unwrap();
-        std::fs::create_dir_all(&second).unwrap();
-        let selected = first.join("bwrap");
-        std::fs::write(&selected, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&selected, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let later = second.join("bwrap");
-        std::fs::write(&later, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&later, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        assert_eq!(
-            resolve_executable_in_paths("bwrap", [invalid, first.clone(), second].into_iter(),),
-            Some(selected),
-        );
-    }
-
-    #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn executable_resolver_preserves_non_utf8_path_components() {
-        let root = tempfile::tempdir().unwrap();
-        let mut name = b"invalid-".to_vec();
-        name.push(0xFF);
-        let directory = root.path().join(OsString::from_vec(name));
-        std::fs::create_dir_all(&directory).unwrap();
-        let executable = directory.join("bwrap");
-        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let resolved = resolve_executable_in_paths("bwrap", [directory]);
-
-        assert_eq!(resolved, Some(executable));
-    }
-}
-
 #[cfg(not(unix))]
 fn is_executable_file(path: &Path) -> bool {
     path.metadata()
@@ -824,5 +775,54 @@ fn env_deny_network() -> Option<bool> {
         "deny" | "denied" | "block" | "off" => Some(true),
         "allow" | "allowed" | "on" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod resolver_tests {
+    use super::*;
+    #[cfg(not(target_os = "macos"))]
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(not(target_os = "macos"))]
+    use std::os::unix::prelude::OsStringExt;
+
+    #[test]
+    fn executable_resolver_uses_first_valid_path_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let invalid = root.path().join("invalid");
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir_all(invalid.join("bwrap")).unwrap();
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let selected = first.join("bwrap");
+        std::fs::write(&selected, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&selected, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let later = second.join("bwrap");
+        std::fs::write(&later, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&later, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            resolve_executable_in_paths("bwrap", [invalid, first.clone(), second].into_iter(),),
+            Some(selected),
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn executable_resolver_preserves_non_utf8_path_components() {
+        let root = tempfile::tempdir().unwrap();
+        let mut name = b"invalid-".to_vec();
+        name.push(0xFF);
+        let directory = root.path().join(OsString::from_vec(name));
+        std::fs::create_dir_all(&directory).unwrap();
+        let executable = directory.join("bwrap");
+        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let resolved = resolve_executable_in_paths("bwrap", [directory]);
+
+        assert_eq!(resolved, Some(executable));
     }
 }

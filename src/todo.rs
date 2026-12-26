@@ -26,25 +26,6 @@ impl TodoStatus {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::TodoStatus;
-
-    #[test]
-    fn todo_status_db_strings_roundtrip() {
-        for (status, db) in [
-            (TodoStatus::Pending, "pending"),
-            (TodoStatus::InProgress, "in_progress"),
-            (TodoStatus::Completed, "completed"),
-            (TodoStatus::Cancelled, "cancelled"),
-        ] {
-            assert_eq!(status.as_db_str(), db);
-            assert_eq!(TodoStatus::from_db_str(db), status);
-        }
-        assert_eq!(TodoStatus::from_db_str("unknown"), TodoStatus::Pending);
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoItem {
     pub content: String,
@@ -73,5 +54,24 @@ impl TodoStore {
 
     pub fn todos(&self) -> &[TodoItem] {
         &self.todos
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TodoStatus;
+
+    #[test]
+    fn todo_status_db_strings_roundtrip() {
+        for (status, db) in [
+            (TodoStatus::Pending, "pending"),
+            (TodoStatus::InProgress, "in_progress"),
+            (TodoStatus::Completed, "completed"),
+            (TodoStatus::Cancelled, "cancelled"),
+        ] {
+            assert_eq!(status.as_db_str(), db);
+            assert_eq!(TodoStatus::from_db_str(db), status);
+        }
+        assert_eq!(TodoStatus::from_db_str("unknown"), TodoStatus::Pending);
     }
 }
