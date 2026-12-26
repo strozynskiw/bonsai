@@ -11,7 +11,8 @@ jobs:
   release-binary:
     name: Release binary (${{ matrix.target }})
     runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 45
+    # The Intel Mac host needs over an hour to build and another to measure.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
