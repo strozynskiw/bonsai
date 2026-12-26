@@ -245,6 +245,9 @@ pub(crate) async fn collect(context: DoctorContext<'_>) -> DoctorReport {
     ));
     checks.push(config_check(context.config));
     checks.push(provider_check(context.session_store, context.registry));
+    if let Some(check) = capability_check(&context) {
+        checks.push(check);
+    }
     if context.network_mode == DoctorNetworkMode::Online {
         checks.push(provider_reachability_check(context.session_store, context.registry).await);
     }
@@ -502,6 +505,23 @@ fn config_check(config: &Config) -> DoctorCheck {
             "Run `/config validate` and fix every reported field, then rerun `/doctor`.",
         )
     }
+}
+
+fn capability_check(context: &DoctorContext<'_>) -> Option<DoctorCheck> {
+    let store = context.session_store?;
+    let id = store.current_kind_id();
+    let model = store.providers.get(id)?.model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let metadata = context.registry?.lookup(id)?.metadata();
+    let report =
+        crate::model_resolution::ModelCapabilities::resolve(context.catalog, metadata, model);
+    Some(DoctorCheck::pass(
+        "model_capabilities",
+        "Model declarations",
+        report.to_string(),
+    ))
 }
 
 fn provider_check(
@@ -1250,6 +1270,70 @@ default_base_url = "http://localhost:11434/v1"
                 format!("Loaded {} provider connections.", count + 1)
             );
             assert!(admitted_project_root(None, root).await.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn model_capabilities_distinguish_declarations_from_stream_support() -> anyhow::Result<()>
+    {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let storage = &fixture.storage;
+        let home = storage.home_dir();
+        let project = tempfile::tempdir()?;
+        std::fs::create_dir_all(home.join("providers"))?;
+        std::fs::create_dir_all(home.join("models"))?;
+        std::fs::write(
+            home.join("providers/fixture.toml"),
+            r#"[[connections]]
+id = "orchard"
+display_name = "Orchard"
+auth = "optional-api-key"
+transport = "openai-chat"
+default_base_url = "http://127.0.0.1:11434/v1"
+default_model = "orchard/pear"
+prompt_cache = true
+"#,
+        )?;
+        let file = home.join("models/fixture.toml");
+        for (extra, expected) in [("", "unknown"), (r#", "tool-streaming""#, "catalog")] {
+            std::fs::write(
+                &file,
+                format!(
+                    r#"[[targets]]
+connection = "orchard"
+model = "orchard/pear"
+remote_model = "pear"
+features = ["reasoning", "attachment", "structured-output", "tool-call"{extra}]
+"#
+                ),
+            )?;
+            let report = collect_from_storage(
+                project.path(),
+                DoctorNetworkMode::Offline,
+                Some(storage),
+                home,
+                Some("orchard"),
+            )
+            .await;
+            let info = report
+                .checks
+                .iter()
+                .find(|c| c.id == "model_capabilities")
+                .ok_or_else(|| anyhow::anyhow!("missing model report: {:?}", report.checks))?;
+            for field in ["reasoning", "vision", "structured output", "tool calls"] {
+                assert!(
+                    info.summary.contains(&format!("{field} (catalog)")),
+                    "{}",
+                    info.summary
+                );
+            }
+            assert!(info.summary.contains("prompt cache (connection)"));
+            assert!(
+                info.summary
+                    .contains(&format!("tool streaming ({expected})"))
+            );
+            assert!(info.summary.contains("openai-chat"));
         }
         Ok(())
     }

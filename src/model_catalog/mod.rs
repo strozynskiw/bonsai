@@ -317,6 +317,9 @@ pub(crate) enum CatalogError {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ModelFeature {
     ToolCall,
+    /// Explicit claim that the model streams tool arguments. A working
+    /// decoder or a catalog entry for tool use alone cannot establish this.
+    ToolStreaming,
     Reasoning,
     StructuredOutput,
     Temperature,

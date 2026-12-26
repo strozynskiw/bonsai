@@ -299,7 +299,9 @@ impl ModelOption {
                 ModelFeature::ToolCall => Some("⚒︎"),
                 ModelFeature::Attachment => Some("◉"),
                 ModelFeature::Reasoning => Some("∴"),
-                ModelFeature::StructuredOutput | ModelFeature::Temperature => None,
+                ModelFeature::StructuredOutput
+                | ModelFeature::ToolStreaming
+                | ModelFeature::Temperature => None,
             })
             .collect::<Vec<_>>()
             .join(" ")

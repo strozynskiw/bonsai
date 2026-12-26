@@ -14,6 +14,12 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## See what the selected model declares
+
+Run `/doctor` and look for **Model declarations**. Try a local model that
+advertises tool calls alone. Tool streaming should still say **unknown**.
+[See what the tests cover](../docs/models.md#capability-evidence).
+
 ## Check a UI with Playwright
 
 Try the [local example](../docs/browser-check.md) with an installed Playwright

@@ -78,6 +78,51 @@ Saving writes `providers/<id>.toml` and `models/<id>.toml` under
 `$BONSAI_HOME`. Creating a provider activates it; editing one leaves the active
 model alone unless the edit dropped the model you were on.
 
+## Capability evidence
+
+Run `bonsai doctor` or select **Model declarations** in `/doctor`. The report
+names the source of each positive claim for the selected model. `catalog`
+means bundled or custom TOML, `models.dev` is cached metadata, `provider`
+is discovery metadata, and `connection` is an adapter capability. `unknown`
+means there is no positive declaration. This offline check makes no inference
+request. The decoder can handle fragmented arguments even when a model's
+support for sending them is unknown.
+
+### What the tests cover
+
+The [recovery matrix](eval.md#offline-qualification-matrix-256) starts with
+`acceptance-model` and hands off to `handoff-model` on the same local
+OpenAI-compatible endpoint. All eight scripted cases passed their graders,
+including the expected failures. Neither name denotes a hosted model.
+
+| Route or fixture | Measured offline | Bundled declarations only |
+| --- | --- | --- |
+| Local `acceptance-model` → `handoff-model` | Streamed tool calls in a single event, retained edit history, independent grading after switching models | No reasoning, vision, structured output or cache claim |
+| Local `orchard/pear` doctor fixture | With just `tool-call`, streaming stays unknown. Adding `tool-streaming` changes only that declaration | Test TOML supplies reasoning, images, structured output and tool calls. The connection enables cache hints |
+| OpenAI `gpt-5.6-terra` and Gemini `gemini-3.1-pro-preview-customtools` | Chat Completions tests reassemble fragmented tool fields, check image filtering and gate cache keys | Both targets declare reasoning, images, structured output and tools. Only the OpenAI connection enables cache hints |
+| Anthropic `claude-sonnet-4-5` | Messages tests assemble tool JSON, read thinking deltas and check image filtering and cache breakpoints | Token budget and connection cache hints |
+| Codex `gpt-5.6-terra` | Responses tests reassemble function arguments, check image filtering, reasoning effort and stable cache keys | Reasoning effort and connection cache hints |
+
+Hosted rows describe transport fixtures. They do not measure a live model's
+acceptance, accuracy or cache hit rate. Reproduce the transport checks with
+`scripts/quick-test.sh provider::` and the declarations with
+`scripts/quick-test.sh model_capabilities_distinguish`.
+
+### When a capability is missing
+
+| Capability | Fallback |
+| --- | --- |
+| Reasoning | Unsupported effort falls back to the default. Check the picker for available levels. |
+| Vision | Use text or switch models if the client refuses an image. Transports strip unsupported image parts. |
+| Structured output | Treat generated text as unvalidated and check its shape locally. A model's schema support is separate from the CLI's JSON report. |
+| Prompt cache | No cache hit is assumed. The wire policy controls hints. Use returned usage to check reads. |
+| Tool streaming | A tool call may arrive whole. The decoder collects fragments and the agent validates arguments before execution. Switch to a tool-capable model if calls are unavailable. |
+
+In a model's `features`, declare `tool-streaming` separately from `tool-call`
+only after testing the endpoint. Neither flag changes the wire format.
+Keep connections on the existing transport when they pass its checks.
+Consider a new transport only for a reproducible protocol incompatibility.
+
 ## Selecting a model
 
 `/model` opens **Provider → Model → Reasoning**. In a narrow window, the

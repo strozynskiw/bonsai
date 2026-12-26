@@ -149,9 +149,9 @@ fn check_lines(check: &DoctorCheck, selected: bool, width: usize) -> Vec<Line<'s
         Span::styled(" ", theme::dim()),
         Span::styled(check.label, theme::body(palette.text)),
     ];
-    // A passed check stays on one line. The reason for a problem is what the
-    // user came to read, so it moves below the label when it does not fit.
-    let wraps = check.status != DoctorStatus::Pass
+    // Keep the overview compact. Moving to a successful check reveals
+    // its full details, including model declarations on narrow screens.
+    let wraps = (selected || check.status != DoctorStatus::Pass)
         && UnicodeWidthStr::width(check.summary.as_str()) > summary_budget;
     if summary_budget >= 8 && !wraps {
         spans.push(Span::styled(separator, theme::dim()));
@@ -285,6 +285,22 @@ mod tests {
         assert!(text.contains("Provider"), "{text}");
         assert!(text.contains("/config validate"), "{text}");
         assert!(text.contains("/authorize opencode"), "{text}");
+    }
+
+    #[test]
+    fn the_selected_model_report_reveals_every_declaration() {
+        let mut check = report().checks.remove(0);
+        check.id = "model_capabilities";
+        check.label = "Model declarations";
+        check.summary =
+            "vision (catalog), structured output (catalog), tool streaming (unknown)".into();
+        assert_eq!(check_lines(&check, false, 50).len(), 1);
+        let selected = check_lines(&check, true, 50);
+        assert!(
+            selected
+                .iter()
+                .any(|line| line.to_string().contains("(unknown)"))
+        );
     }
 
     #[test]
