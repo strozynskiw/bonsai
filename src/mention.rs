@@ -128,19 +128,14 @@ async fn expand_mentions_for_context_inner(
         match mention_path.kind {
             MentionPathKind::File => {
                 match expand_file_mention(&mention, &mention_path, &mut total_file_bytes).await {
-                    Ok(Some((section, evidence))) => {
-                        if mark_reads {
-                            mark_mention_read(
-                                read_tracker,
-                                &mention_path.canonical_path,
-                                &evidence,
-                            )
-                            .await;
+                    Ok((section, evidence)) => {
+                        if mark_reads && let Some(evidence) = &evidence {
+                            mark_mention_read(read_tracker, &mention_path.canonical_path, evidence)
+                                .await;
                         }
                         expansion.sections.push(section);
-                        expansion.read_evidence.push(evidence);
+                        expansion.read_evidence.extend(evidence);
                     }
-                    Ok(None) => {}
                     Err(warning) => expansion.warnings.push(warning),
                 }
             }
@@ -446,11 +441,13 @@ fn has_hidden_component(path: &Path) -> bool {
     })
 }
 
+/// The text to insert, and the evidence that these lines were read. A PDF has
+/// pages instead of lines, so it leaves none.
 async fn expand_file_mention(
     mention: &ParsedMention,
     mention_path: &MentionPath,
     total_file_bytes: &mut usize,
-) -> std::result::Result<Option<(String, ReadEvidence)>, String> {
+) -> std::result::Result<(String, Option<ReadEvidence>), String> {
     if is_image_path(&mention_path.canonical_path) {
         return Err(format!(
             "{}: skipped image file {}",
@@ -465,6 +462,27 @@ async fn expand_file_mention(
         ));
     }
     let limit = MENTION_FILE_CAP_BYTES.min(remaining);
+    if crate::pdf::is_pdf(&mention_path.canonical_path)
+        .await
+        .map_err(|err| format!("{}: failed to open file ({err})", mention.raw))?
+    {
+        let request = crate::pdf::PageRequest {
+            first: 1,
+            count: crate::pdf::MAX_PAGES,
+            // Characters outside ASCII take up to four bytes.
+            max_chars: limit / 4,
+        };
+        let text = crate::pdf::read(&mention_path.canonical_path, request)
+            .await
+            .map_err(|err| format!("{}: {err}", mention.raw))?
+            .render();
+        *total_file_bytes = total_file_bytes.saturating_add(text.len());
+        let section = format!(
+            "\n## {}\nFile: {}\n{text}",
+            mention.raw, mention_path.display_path
+        );
+        return Ok((section, None));
+    }
     let file = tokio::fs::File::open(&mention_path.canonical_path)
         .await
         .map_err(|err| format!("{}: failed to open file ({err})", mention.raw))?;
@@ -521,7 +539,7 @@ async fn expand_file_mention(
         },
     );
 
-    Ok(Some((section, evidence)))
+    Ok((section, Some(evidence)))
 }
 fn file_mention_section(
     mention: &ParsedMention,
@@ -714,6 +732,21 @@ fn format_mention_context(text: &str, expansion: &MentionExpansion) -> String {
 #[cfg(test)]
 mod mcp_mention_tests {
     use super::*;
+    #[tokio::test]
+    async fn a_mentioned_pdf_brings_its_pages_or_the_reason_it_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = crate::pdf::sample::pages(&["Alpha", "Beta"]);
+        std::fs::write(dir.path().join("spec.pdf"), &sample).unwrap();
+        std::fs::write(dir.path().join("half.pdf"), &sample[..sample.len() / 2]).unwrap();
+        let tracker = ReadTracker::new();
+
+        let text = expand_mentions_for_context(dir.path(), &tracker, "see @spec.pdf @half.pdf")
+            .await
+            .unwrap();
+        assert!(text.contains("--- page 2 ---\nBeta"), "{text}");
+        assert!(text.contains("@half.pdf: The PDF is damaged"), "{text}");
+    }
+
     #[test]
     fn typed_text_drops_expanded_files_and_resources() {
         let expansion = MentionExpansion {

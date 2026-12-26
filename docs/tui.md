@@ -311,6 +311,7 @@ brackets mark the current value. Changes apply immediately.
   spaces}` for the braced form). Mentioned files are injected as a
   structured context section with line numbers and count as reads
   (64 KiB/file, 256 KiB total; hidden/binary/out-of-tree paths refused).
+  A PDF brings the text of its first pages.
 - **Completion popup** — `/` lists commands (ranked, `/model` pinned);
   argument completion covers providers, models, themes, sessions, autonomy
   levels, and more. `Tab` accepts; `Enter` on a fully-typed command submits

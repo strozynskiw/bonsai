@@ -35,6 +35,7 @@ mod model_resolution;
 mod model_role;
 mod onboarding;
 mod output;
+mod pdf;
 mod peer;
 mod permissions;
 mod persistence;
@@ -89,6 +90,9 @@ fn main() -> anyhow::Result<()> {
     // Before anything reads the environment or starts a thread.
     #[cfg(target_os = "linux")]
     if let Some(code) = sandbox::landlock::run_helper() {
+        std::process::exit(code);
+    }
+    if let Some(code) = pdf::run_helper() {
         std::process::exit(code);
     }
     #[cfg(target_os = "macos")]

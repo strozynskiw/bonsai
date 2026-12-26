@@ -256,7 +256,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read a project file, directory, or image. Text is line-numbered; pass offset and limit for a range of a large file."
+        "Read a project file, directory, image, or PDF. Text is line-numbered; pass offset and limit for a range of a large file. For a PDF they count pages."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -346,6 +346,21 @@ impl Tool for ReadTool {
             .await?;
         if self.is_image_path(canonical_path) {
             return self.read_image(canonical_path).await;
+        }
+
+        if crate::pdf::is_pdf(canonical_path).await? {
+            check_line_window(args.offset, args.limit)?;
+            let text = crate::pdf::read(
+                canonical_path,
+                crate::pdf::PageRequest {
+                    first: args.offset,
+                    count: args.limit.min(crate::pdf::MAX_PAGES),
+                    max_chars: MAX_READ_CHARS,
+                },
+            )
+            .await
+            .with_context(|| format!("Failed to read {}", args.path))?;
+            return Ok(ToolOutput::Text(text.render()));
         }
 
         if is_binary(canonical_path).await? {
@@ -1632,6 +1647,61 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("Binary file detected"));
+    }
+
+    #[tokio::test]
+    async fn offset_and_limit_count_pages_in_a_pdf() {
+        let fixture = TestFixture::new();
+        std::fs::write(
+            fixture.project_root.join("spec.pdf"),
+            crate::pdf::sample::pages(&["Alpha", "Beta", "Gamma"]),
+        )
+        .unwrap();
+        let tool = ReadTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+
+        let all = tool
+            .execute(serde_json::json!({ "path": "spec.pdf" }))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&all, ToolOutput::Text(text) if text.contains("Alpha") && text.contains("Gamma"))
+        );
+
+        let one = tool
+            .execute(serde_json::json!({ "path": "spec.pdf", "offset": 2, "limit": 1 }))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&one, ToolOutput::Text(text) if text.contains("--- page 2 ---\nBeta") && !text.contains("Gamma"))
+        );
+
+        let error = tool
+            .execute(serde_json::json!({ "path": "spec.pdf", "offset": 4 }))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("There is no page 4"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn secrets_in_a_pdf_are_masked_like_in_text() {
+        let fixture = TestFixture::new();
+        let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+        std::fs::write(
+            fixture.project_root.join("keys.pdf"),
+            crate::pdf::sample::pages(&[secret]),
+        )
+        .unwrap();
+        let tool = ReadTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let mut output = tool
+            .execute(serde_json::json!({ "path": "keys.pdf" }))
+            .await
+            .unwrap();
+        assert!(output.rendered_summary().contains(secret));
+        output.redact_secrets();
+        assert!(!output.rendered_summary().contains(secret));
     }
 
     #[tokio::test]

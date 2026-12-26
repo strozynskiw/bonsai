@@ -84,6 +84,11 @@ of the read-before-write guard. Directories return listings or a tree
 - Supported images up to 32 MiB can be read from disk. Bonsai fits the
   attachment to 5 MiB and 8,000 pixels per side, reporting any downscaling
   or inability to attach it. SVG files are read as source text.
+- A PDF returns its text with page numbers. `offset` and `limit` then count
+  pages, at most 20 per call, and the result names the next page. Scanned pages
+  have no text and say so. Files over 32 MiB, files that need a password and
+  damaged files give an error. A separate process with limits on time and memory
+  parses the file.
 
 ### `read_docs`
 Use an absolute `path` under a directory attached by the user for the current

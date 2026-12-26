@@ -125,7 +125,7 @@ ignore = "0.4.35"
 grep-searcher = "0.1.18"
 grep-regex = "0.1.15"
 regex = "1.13.1"
-nix = { version = "0.32.0", features = ["process", "signal", "time", "poll", "fs", "term", "user", "dir"] }
+nix = { version = "0.32.0", features = ["process", "signal", "time", "poll", "fs", "term", "user", "dir", "resource"] }
 portable-pty = "0.9.0"
 tree-sitter = "0.27.0"
 tree-sitter-go = "0.25.0"
@@ -154,6 +154,9 @@ png = "0.18.1"
 # (`provider::transform::SUPPORTED_IMAGE_MEDIA_TYPES`); default-features = false
 # keeps the TIFF/ICO/DDS/HDR decoders out of the binary.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Text of PDF files (`src/pdf.rs`), pure Rust. It panics on some broken files,
+# so it only ever runs in a separate, limited process.
+pdf-extract = "0.12.1"
 # MCP client (M5.2). client + stdio child-process transport + Streamable HTTP
 # over the reqwest we already ship. rmcp has renamed transport features
 # between minor versions — re-verify these exact names at the next bump.

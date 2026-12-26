@@ -24,6 +24,9 @@ const COMPLETION_RESPONSE: &str = concat!(
     "data: [DONE]\n\n",
 );
 
+#[path = "support/pdf.rs"]
+mod pdf;
+
 #[derive(Clone)]
 struct ScriptedChat {
     requests: Arc<AtomicUsize>,
@@ -1538,6 +1541,42 @@ async fn artifact_startup_upgrades_supported_store_and_preserves_failures() -> R
     assert!(!output.status.success());
     assert!(requests.is_empty());
     assert_eq!(std::fs::read(&database)?, b"corrupt qualification store");
+    Ok(())
+}
+
+/// The parser runs in its own process, so no file can end the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn artifact_reads_pdfs_and_survives_hostile_ones() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let write = |name: &str, bytes: Vec<u8>| std::fs::write(project.path().join(name), bytes);
+    write("spec.pdf", pdf::pages(&["Alpha", "Beta"]))?;
+    // Arrays inside arrays, far deeper than a stack.
+    let nested = "[".repeat(4_000_000);
+    write(
+        "deep.pdf",
+        pdf::document(
+            &[Vec::new()],
+            "",
+            &format!("/MediaBox [0 0 9 9] /X {nested}"),
+        ),
+    )?;
+    // A form that draws itself ten times, ten levels down.
+    write("bomb.pdf", pdf::form_bomb())?;
+
+    let read = async |name: &str| -> Result<String> {
+        let call = tool_response("read", serde_json::json!({ "path": name }));
+        let (output, requests) = scenario(project.path(), call, "ask", "off").await?;
+        let result: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(result["schema_version"], 1, "{name}");
+        Ok(feedback(&requests).join("\n"))
+    };
+    let (spec, deep, bomb) = tokio::join!(read("spec.pdf"), read("deep.pdf"), read("bomb.pdf"));
+    let spec = spec?;
+    assert!(spec.contains("--- page 2 ---\nBeta"), "{spec}");
+    let deep = deep?;
+    assert!(deep.contains("The PDF"), "{deep}");
+    let bomb = bomb?;
+    assert!(bomb.contains("PDF"), "{bomb}");
     Ok(())
 }
 
