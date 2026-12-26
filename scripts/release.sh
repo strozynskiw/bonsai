@@ -196,6 +196,8 @@ for filename in ("site/index.html", "install.sh"):
     updated = original.replace(old_tag, new_tag)
     if updated == original:
         raise SystemExit(f"could not find {old_tag} in {filename}")
+    # What the website announced for the next release is in this one.
+    updated = re.sub(r' ?<span class="next-release">[^<]*</span>', "", updated)
     public_updates.append((path, updated))
 
 desktop = pathlib.Path("desktop/Cargo.toml")

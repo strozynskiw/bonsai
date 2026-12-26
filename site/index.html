@@ -70,6 +70,8 @@
     }
     .skip:focus { top: 12px; }
 
+    /* The tree is wider than its column. */
+    main { overflow-x: clip; }
     .shell {
       width: min(calc(100% - 40px), var(--max));
       margin-inline: auto;
@@ -170,6 +172,7 @@
       gap: 24px;
       color: var(--muted);
       font-size: 12px;
+      white-space: nowrap;
     }
     .nav-links a:hover,
     .nav-links a:focus-visible { color: var(--leaf-hi); }
@@ -760,7 +763,48 @@
     .bullet strong { color: var(--ink); }
 
     .feature:nth-child(12) { grid-column: span 8; }
-    .feature:nth-child(13) { grid-column: span 12; }
+    .feature:nth-child(13),
+    .feature:nth-child(14) { grid-column: span 6; }
+    .next-release {
+      display: inline-block;
+      padding: 0 6px;
+      color: var(--amber);
+      box-shadow: inset 0 0 0 1px var(--bark);
+      font-size: 10px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .practice-steps,
+    .practice-tips {
+      display: grid;
+      gap: 1px;
+      margin: 0;
+      padding: 1px;
+      background: var(--line);
+      list-style: none;
+    }
+    .practice-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); counter-reset: practice; }
+    .practice-tips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .practice-steps > li,
+    .practice-tips > li { padding: 24px; background: var(--panel); }
+    .practice-steps > li { display: flex; flex-direction: column; counter-increment: practice; }
+    .practice-steps h3::before { content: counter(practice) ". "; color: var(--leaf); }
+    #best-practices h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: -.02em; }
+    #best-practices li p { margin: 0; color: var(--muted); font-size: 13px; }
+    #best-practices li p code { color: var(--amber); font-size: 12px; overflow-wrap: anywhere; }
+    .practice-steps pre {
+      margin: auto 0 0;
+      padding: 18px 0 0;
+      color: var(--leaf-hi);
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    #best-practices .practice-title { margin: 48px 0 20px; font-size: 24px; letter-spacing: -.04em; }
+    .practice-more { margin: 20px 0 0; color: var(--muted); font-size: 13px; }
+    .practice-more a { color: var(--leaf-hi); text-decoration: underline; text-underline-offset: 3px; }
 
     .editor-grid {
       display: grid;
@@ -1001,7 +1045,14 @@
       .peer-map { max-width: 650px; width: 100%; }
     }
 
+    @media (max-width: 1020px) {
+      .release-tag { display: none; }
+      .nav-inner, .nav-links { gap: 16px; }
+    }
+
     @media (max-width: 860px) {
+      .nav-links a[href="#editors"],
+      .nav-links a[href="#examples"] { display: none; }
       .install-card, #apt .install-options { grid-template-columns: minmax(0, 1fr); gap: 24px; }
     }
 
@@ -1017,6 +1068,8 @@
       .signal:nth-child(n+3) { border-top: 1px solid var(--line); }
       section.content { padding-top: 76px; padding-bottom: 76px; }
       .feature { grid-column: 1 / -1 !important; min-height: auto; }
+      .practice-steps,
+      .practice-tips { grid-template-columns: minmax(0, 1fr); }
       .autonomy-wrap,
       .separation { grid-template-columns: 1fr; }
       .rung { grid-template-columns: 92px 1fr; }
@@ -1073,6 +1126,7 @@
         <a href="#features">Features</a>
         <a href="#editors">Editors</a>
         <a href="#safety">Safety</a>
+        <a href="#best-practices">Best practices</a>
         <a href="#examples">Examples</a>
         <a href="#install">Install</a>
         <a href="https://docs.bonsaicode.ai" target="_blank" rel="noopener">Docs ↗</a>
@@ -1128,7 +1182,7 @@
       <div class="shell signals">
         <div class="signal"><strong>5 levels</strong><span>one autonomy ladder</span></div>
         <div class="signal"><strong>3 phases</strong><span>plan · code · review</span></div>
-        <div class="signal"><strong>4 surfaces</strong><span>TUI · headless/CI · server API · editors</span></div>
+        <div class="signal"><strong>5 surfaces</strong><span>terminal · desktop · browser · editors · CI</span></div>
         <div class="signal"><strong>1 session</strong><span>switch models without starting over</span></div>
       </div>
     </section>
@@ -1297,8 +1351,8 @@
           <span class="feature-icon" aria-hidden="true">◇◆</span>
           <span class="branch-no">BRANCH 02</span>
           <h3>Plan, code, review</h3>
-          <p>Research in read-only plan mode, hand the canvas to coding with <code>/start</code>, then inspect pending changes in a read-only review pass. The conversation stays intact.</p>
-          <div class="tags"><span>plan canvas</span><span>self-review</span><span>/test</span><span>/commit</span><span>/pr</span></div>
+          <p>Research in read-only plan mode, hand the canvas to coding with <code>/start</code>, then inspect pending changes in a read-only review pass. <code>/finish</code> commits what the session changed and leaves your own edits alone. The conversation stays intact.</p>
+          <div class="tags"><span>plan canvas</span><span>self-review</span><span>/test</span><span>/finish</span><span>/pr</span></div>
         </article>
 
         <article class="feature reveal">
@@ -1329,7 +1383,7 @@
           <span class="feature-icon" aria-hidden="true">♜♟</span>
           <span class="branch-no">BRANCH 06</span>
           <h3>Agents and peers, without the chaos</h3>
-          <p>Delegate exploration and review to scoped read-only subagents. Coordinate separate Bonsai sessions with messages, changed-file visibility, advisory work claims, wait relationships, and wake-on-finish.</p>
+          <p>Delegate exploration and review to scoped read-only subagents. Agents that write can work at the same time, each in its own worktree. <span class="next-release">next release</span> Coordinate separate Bonsai sessions with messages, changed-file visibility, advisory work claims, wait relationships, and wake-on-finish.</p>
           <div class="tags"><span>5 concurrent subagents</span><span>peers</span><span>claims</span><span>read isolation</span></div>
         </article>
 
@@ -1337,7 +1391,7 @@
           <span class="feature-icon" aria-hidden="true">⚙+</span>
           <span class="branch-no">BRANCH 07</span>
           <h3>Extensible with plain files</h3>
-          <p>Layer project and global config. Add MCP over stdio or Streamable HTTP, lifecycle hooks, skills, custom agents, providers, and themes under explicit trust and effect boundaries.</p>
+          <p>Layer project and global config. Add MCP over stdio or Streamable HTTP, import servers from Claude Code and Codex <span class="next-release">next release</span>, and add lifecycle hooks, skills, custom agents, providers, and themes under explicit trust and effect boundaries.</p>
           <div class="tags"><span>MCP</span><span>hooks</span><span>skills</span><span>custom agents</span><span>themes</span></div>
         </article>
 
@@ -1353,7 +1407,7 @@
           <span class="feature-icon" aria-hidden="true">◐◑</span>
           <span class="branch-no">BRANCH 09</span>
           <h3>A terminal you can live in</h3>
-          <p>Keyboard and mouse input, queued steering, selection and copy, diff cards, live task views, model and provider pickers, Serenity transcript mode, truecolor/256-color adaptation, and 18 built-in themes.</p>
+          <p>Keyboard and mouse input, queued steering, selection and copy, diff cards, live task views, model and provider pickers, Serenity transcript mode, truecolor/256-color adaptation, and 18 built-in themes. Set your own shortcuts and edit with Vim keys. <span class="next-release">next release</span></p>
           <div class="tags"><span>18 themes</span><span>serenity</span><span>diffs</span><span>usage dashboard</span></div>
         </article>
 
@@ -1385,6 +1439,13 @@
           <p>Delegate a task with <code>--report brief</code> and read back one JSON line: status, changed files, check results, a capped summary, and cost. Your own <code>--verify</code> commands are retried for you, <code>--scope</code> blocks writes outside an allow-list, and <code>--blocker-exit</code> returns one question with exit 4 instead of a guess.</p>
           <div class="tags"><span>brief report</span><span>verify + retry</span><span>write scope</span><span>exit 4</span></div>
         </article>
+        <article class="feature reveal">
+          <span class="feature-icon" aria-hidden="true">#→</span>
+          <span class="branch-no">BRANCH 14</span>
+          <h3>From issue to pull request <span class="next-release">next release</span></h3>
+          <p><code>bonsai work issue 30</code> reads a GitHub issue and starts on it in a worktree. <code>/pr</code> opens the draft and can have a failed check repaired. <code>bonsai review --pr 12</code> compares its findings with the code before you see them, and <code>bonsai recheck</code> repeats your checks on a clean copy of the commit. Nothing is pushed or posted until you confirm.</p>
+          <div class="tags"><span>GitHub issues</span><span>PR review</span><span>failed checks</span><span>conflicts</span></div>
+        </article>
       </div>
     </section>
 
@@ -1397,7 +1458,7 @@
 
       <div class="editor-grid">
         <div class="editor-copy reveal">
-          <span class="new-badge">new in 0.6 · preview</span>
+          <span class="new-badge">preview</span>
           <h3>Everything a thread needs, nothing it shouldn't have.</h3>
           <p>Your providers, models, sandbox, and budgets come from bonsai's own configuration. The editor renders the work and carries your decisions.</p>
           <ul class="editor-list">
@@ -1527,15 +1588,107 @@ Updated the greeting in main.rs and listed the files.
         <div class="grove-copy reveal">
           <p class="eyebrow">a coordinated grove</p>
           <h2>Parallel work that knows about itself.</h2>
-          <p>Use subagents for focused, read-only work inside a turn. Use peers to coordinate separate Bonsai sessions in the same repository.</p>
+          <p>Use subagents for focused work inside a turn. Use peers to coordinate separate Bonsai sessions in the same repository.</p>
           <div class="bullet-list">
             <div class="bullet"><span>01</span><span><strong>Subagents stay lean.</strong> They return conclusions, not their entire internal transcript.</span></div>
             <div class="bullet"><span>02</span><span><strong>Peers expose changed files.</strong> See which files a peer changed before your assumptions go stale.</span></div>
             <div class="bullet"><span>03</span><span><strong>Claims reduce duplicate work.</strong> Advertise the full test suite or another expensive shared task.</span></div>
             <div class="bullet"><span>04</span><span><strong>Wake when ready.</strong> Park a turn until a working peer finishes, then resume automatically.</span></div>
+            <div class="bullet"><span>05</span><span><strong>Writers stay apart.</strong> <code>/batch</code> splits a goal into tasks, runs them in separate worktrees after you approve, and gives you one checked result. Experimental. <span class="next-release">next release</span></span></div>
           </div>
         </div>
       </div>
+    </section>
+
+    <section class="shell content" id="best-practices">
+      <div class="section-head reveal">
+        <p class="eyebrow">best practices</p>
+        <h2>Better results, less waiting.</h2>
+        <p>A workflow that suits most changes, then settings that save time and tokens.</p>
+      </div>
+
+      <ol class="practice-steps reveal">
+        <li>
+          <h3>Set the project up once</h3>
+          <p><code>/init</code> writes a starter <code>AGENTS.md</code>. Add what the code doesn’t say, such as conventions and files to leave alone. Name your checks in <code>.bonsai/config.toml</code>.</p>
+          <pre>[verification]
+test = ["npm test"]</pre>
+        </li>
+        <li>
+          <h3>Ask for one result</h3>
+          <p>Say what should be different, point to the file with <code>@</code>, and name the check that proves it. Bonsai then knows when it’s done.</p>
+          <pre>Wait between retries in @src/client.ts. Prove it with npm test -- retry.</pre>
+        </li>
+        <li>
+          <h3>Plan bigger changes first</h3>
+          <p><code>Shift+Tab</code> switches to the plan agent, which can’t change your files. Fix mistakes while they are still one line in a plan, then hand it over.</p>
+          <pre>/start</pre>
+        </li>
+        <li>
+          <h3>Correct it early</h3>
+          <p>You can type while Bonsai works. If it went the wrong way, go back to before that prompt instead of adding corrections. Files and chat can both be restored.</p>
+          <pre>/rewind</pre>
+        </li>
+        <li>
+          <h3>Check, then read</h3>
+          <p>Run your checks, walk through the edits, and ask for a second look from a reviewer that can’t edit. With <code>after_edit = "on"</code>, checks run after each turn that changed files.</p>
+          <pre>/test
+/changes
+/review</pre>
+        </li>
+        <li>
+          <h3>Finish and start fresh</h3>
+          <p>Commit, open a draft pull request if you want one, and begin the next task in a new session. Old context costs tokens and distracts the model.</p>
+          <pre>/finish
+/pr
+/new</pre>
+        </li>
+      </ol>
+
+      <h3 class="practice-title reveal">Faster and cheaper</h3>
+      <ul class="practice-tips reveal">
+        <li>
+          <h3>Keep one model per task</h3>
+          <p>Most providers charge less for a conversation they have already read. A new model has to read all of it again, so switch between tasks or once a plan is ready. <code>/usage</code> shows how much came from the cache.</p>
+        </li>
+        <li>
+          <h3>Plan with a strong model, code with a fast one</h3>
+          <p>The plan and coding agents each remember their own model. In <code>/model</code>, press a letter in the Reasoning list to save a model with its effort, then switch with <code>/f</code> or whichever letter you chose.</p>
+        </li>
+        <li>
+          <h3>Lower the reasoning for routine work</h3>
+          <p>Renames, small fixes and test runs rarely need the highest effort. Save it for debugging and design. The third list in <code>/model</code> sets it.</p>
+        </li>
+        <li>
+          <h3>Let subagents do the searching</h3>
+          <p>Ask Bonsai to “use the explore subagent” for questions about a large codebase. It reads the files in its own conversation and returns only the answer. Up to five can run at once.</p>
+        </li>
+        <li>
+          <h3>Look before you compact</h3>
+          <p><code>/ctx</code> shows what fills the context window. Press <code>s</code> to shorten one large result or <code>d</code> to drop it. <code>/compact preview</code> shows what compacting would save.</p>
+        </li>
+        <li>
+          <h3>Turn off MCP servers you don’t need</h3>
+          <p>The descriptions of their tools go to the model with your requests. Use <code>/mcp disable &lt;server&gt;</code>, or list only the tools you use in <code>allow_tools</code>.</p>
+        </li>
+        <li>
+          <h3>Answer fewer questions, safely</h3>
+          <p>With <code>/autonomy balanced</code>, builds, tests and commits run without asking. Keep <code>/sandbox on</code>, so commands can’t write outside approved folders or use the network unless you allow it.</p>
+        </li>
+        <li>
+          <h3>Use the compact profile for small models</h3>
+          <p><code>/smol</code> sends a shorter prompt and fewer tools, which leaves local models more room for your code. It also turns off recalled memories.</p>
+        </li>
+        <li>
+          <h3>Give long jobs a worktree and a limit</h3>
+          <p><code>bonsai -p "…" --isolation auto --max-turns 30</code> works in a separate copy and stops at the limit. Your files stay as they are until you merge the result.</p>
+        </li>
+        <li>
+          <h3>Run separate tasks side by side</h3>
+          <p>Start another Bonsai session in the same project for unrelated work. Sessions see which files the others changed. To split one goal across agents, try <code>/batch</code>. <span class="next-release">next release</span></p>
+        </li>
+      </ul>
+      <p class="practice-more reveal">Read more about <a href="https://docs.bonsaicode.ai/context.html">context</a>, <a href="https://docs.bonsaicode.ai/models.html">models</a>, <a href="https://docs.bonsaicode.ai/agents.html">agents</a> and <a href="https://docs.bonsaicode.ai/configuration.html">configuration</a>.</p>
     </section>
 
     <section class="shell content" id="examples">
@@ -1564,7 +1717,7 @@ Updated the greeting in main.rs and listed the files.
 <span class="comment"># the agent inspects, edits, and self-reviews in the live transcript</span>
 
 <span class="prompt">›</span> <span class="cmd">/test</span>                   <span class="comment"># run the configured test verification profile</span>
-<span class="prompt">›</span> <span class="cmd">/commit</span>                 <span class="comment"># commit the reviewed diff</span></pre>
+<span class="prompt">›</span> <span class="cmd">/finish</span>                 <span class="comment"># commit the reviewed diff</span></pre>
 
       <pre class="example-code reveal" id="example-headless" role="tabpanel" aria-labelledby="example-tab-headless" hidden><button class="copy" type="button" data-copy="bonsai -p &quot;upgrade sqlx, run tests, and summarize changes&quot; --autonomy balanced --isolation auto --max-turns 30 --max-tool-seconds 300 --output-format stream-json">copy</button><span class="prompt">$</span> <span class="cmd">bonsai -p</span> <span class="str">"upgrade sqlx, run tests, and summarize changes"</span> \
     <span class="flag">--autonomy balanced</span> <span class="flag">--isolation auto</span> \
@@ -1825,6 +1978,8 @@ Updated the greeting in main.rs and listed the files.
       }
 
       function resizeCanvas() {
+        // Measure what the page gives it, not the size set last time.
+        canvas.style.width = canvas.style.height = "";
         const rect = canvas.getBoundingClientRect();
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.max(1, Math.round(rect.width * dpr));
