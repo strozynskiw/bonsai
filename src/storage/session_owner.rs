@@ -1,28 +1,18 @@
 //! Non-expiring exclusion for a server-owned session. Every resume path probes
 //! the same OS lock; stale heartbeat is never permission to steal a live owner.
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use super::{SessionId, Storage};
+use crate::util::file_lock::{FileLock, lock_matches_path};
 
 #[derive(Debug)]
 pub(crate) struct SessionOwnerGuard {
-    _file: File,
+    _lock: FileLock,
     pub(super) session_id: SessionId,
-}
-
-impl Drop for SessionOwnerGuard {
-    fn drop(&mut self) {
-        // A forked child can temporarily retain a duplicate descriptor even
-        // when the file is close-on-exec. Unlock the shared file description
-        // before closing so a drained session is immediately reclaimable.
-        if let Err(error) = self._file.unlock() {
-            tracing::warn!(%error, "failed to unlock session owner guard");
-        }
-    }
 }
 
 impl Storage {
@@ -33,42 +23,11 @@ impl Storage {
         let database = self.paths.db_path().canonicalize()?;
         let path =
             super::sidecar_path(&database, &format!(".session-{}.lock", session_id.as_i64()));
-        let mut options = OpenOptions::new();
-        options.create(true).read(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        loop {
-            let file = options
-                .open(&path)
-                .context("Failed to open session owner lock")?;
-            match file.try_lock() {
-                Ok(()) if lock_matches_path(&file, &path)? => {
-                    return Ok(Some(SessionOwnerGuard {
-                        _file: file,
-                        session_id,
-                    }));
-                }
-                // A cleanup may have unlinked the inode between open and lock.
-                // Retry using the live name instead of owning a private inode.
-                Ok(()) => continue,
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                Err(TryLockError::Error(error)) => {
-                    return Err(error).context("Failed to lock session owner");
-                }
-            }
-        }
-    }
-}
-
-fn lock_matches_path(file: &File, path: &Path) -> std::io::Result<bool> {
-    let opened = same_file::Handle::from_file(file.try_clone()?)?;
-    match same_file::Handle::from_path(path) {
-        Ok(on_disk) => Ok(opened == on_disk),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+        let lock = FileLock::try_acquire(&path).context("Failed to lock session owner")?;
+        Ok(lock.map(|lock| SessionOwnerGuard {
+            _lock: lock,
+            session_id,
+        }))
     }
 }
 
@@ -138,32 +97,5 @@ mod tests {
             1
         );
         assert!(storage.try_session_owner(session).unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn released_owner_unlocks_even_if_descriptor_was_duplicated() {
-        let fixture = crate::storage::test_utils::TestStorage::new().await;
-        let session_id = fixture.start_session().await;
-        let guard = fixture
-            .storage
-            .try_session_owner(session_id)
-            .unwrap()
-            .unwrap();
-        let duplicate = guard._file.try_clone().unwrap();
-        assert!(
-            fixture
-                .storage
-                .try_session_owner(session_id)
-                .unwrap()
-                .is_none()
-        );
-        drop(guard);
-        let next = fixture.storage.try_session_owner(session_id).unwrap();
-        assert!(
-            next.is_some(),
-            "released owner must not be held by a duplicate descriptor"
-        );
-        drop(next);
-        drop(duplicate);
     }
 }

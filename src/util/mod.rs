@@ -1,5 +1,6 @@
 pub(crate) mod ansi;
 pub(crate) mod env;
+pub(crate) mod file_lock;
 pub(crate) mod format;
 pub(crate) mod gh;
 pub(crate) mod git;
