@@ -2115,6 +2115,7 @@ mod prompt_budget;
 mod prompts;
 mod read_persistence;
 mod retry;
+mod reviewers;
 #[cfg(unix)]
 mod rewind;
 mod run_loop;

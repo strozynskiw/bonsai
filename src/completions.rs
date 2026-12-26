@@ -40,7 +40,7 @@ const BASH: &str = r#"_bonsai() {
     --autonomy) COMPREPLY=( $(compgen -W "ask conservative balanced auto-accept yolo" -- "$cur") ); return ;;
     --isolation) COMPREPLY=( $(compgen -W "auto worktree off" -- "$cur") ); return ;;
     --mode) COMPREPLY=( $(compgen -W "mock live" -- "$cur") ); return ;;
-    review) COMPREPLY=( $(compgen -W "external" -- "$cur") ); return ;;
+    review) COMPREPLY=( $(compgen -W "external --pr" -- "$cur") ); return ;;
     work) COMPREPLY=( $(compgen -W "issue" -- "$cur") ); return ;;
     --effort) COMPREPLY=( $(compgen -W "none low medium high xhigh" -- "$cur") ); return ;;
     completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ); return ;;
@@ -121,7 +121,7 @@ _bonsai() {
       'completions:generate a shell completion script'
       'serve:run the local HTTP + SSE server (preview)'
       'acp:run as an Agent Client Protocol agent for editors'
-      'review:preview an external ACP review'
+      'review:review a pull request or ask an external reviewer'
       'work:start on a GitHub issue'
       'bug:build a local support bundle'
       '-h:show help'
@@ -139,7 +139,7 @@ _bonsai() {
     doctor) _values 'doctor option' --json --online -h --help; return ;;
     update) _values 'update option' --check -h --help; return ;;
     recovery) _values 'recovery command' list inspect merge keep discard; return ;;
-    review) _values 'review command' external; return ;;
+    review) _values 'review command' external --pr; return ;;
     work) _values 'work command' issue; return ;;
     model-catalog) _values 'model catalog command' check refresh; return ;;
     completions) _values 'shell' bash zsh fish; return ;;
@@ -176,8 +176,9 @@ complete -c bonsai -n __fish_bonsai_needs_command -a recovery -d 'Manage recover
 complete -c bonsai -n __fish_bonsai_needs_command -a completions -d 'Generate a shell completion script'
 complete -c bonsai -n __fish_bonsai_needs_command -a serve -d 'Run the local HTTP + SSE server (preview)'
 complete -c bonsai -n __fish_bonsai_needs_command -a acp -d 'Run as an Agent Client Protocol agent for editors'
-complete -c bonsai -n __fish_bonsai_needs_command -a review -d 'Preview an external ACP review'
+complete -c bonsai -n __fish_bonsai_needs_command -a review -d 'Review a pull request or ask an external reviewer'
 complete -c bonsai -n '__fish_seen_subcommand_from review' -a external
+complete -c bonsai -n '__fish_seen_subcommand_from review' -l pr -r
 complete -c bonsai -n __fish_bonsai_needs_command -a work -d 'Start on a GitHub issue'
 complete -c bonsai -n '__fish_seen_subcommand_from work' -a issue
 complete -c bonsai -n __fish_bonsai_needs_command -a bug -d 'Build a local support bundle'

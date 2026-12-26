@@ -41,6 +41,14 @@ impl WorkspaceTrustGate {
         })
     }
 
+    /// A posture for files the user has made no decision about. Nothing is
+    /// saved, and the project's own decision does not apply.
+    pub(crate) fn restricted() -> Self {
+        Self {
+            permissions: PermissionManager::memory_only(),
+        }
+    }
+
     /// Current startup posture. Unknown and explicitly denied projects both
     /// remain restricted; [`Self::needs_prompt`] distinguishes the former so
     /// a recorded "keep restricted" decision does not ask again.

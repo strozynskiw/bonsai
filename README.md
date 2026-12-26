@@ -747,6 +747,13 @@ Start on a GitHub issue in a worktree of its own (needs the
 bonsai work issue 30
 ```
 
+Review a pull request. Findings are checked against the code, and nothing is
+posted until you confirm ([how it works](docs/sessions.md#review-a-pull-request)):
+
+```sh
+bonsai review --pr 12
+```
+
 Delegate a task from another agent and get one small JSON object back
 (`bonsai --help` has a "For agents" section):
 

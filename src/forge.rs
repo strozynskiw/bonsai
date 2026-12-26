@@ -1,7 +1,9 @@
-//! Issues on the service that hosts a repository.
+//! Issues and pull requests on the service that hosts a repository.
 //!
-//! Only reads. An issue is other people's text: it reaches the model framed as
-//! untrusted data, beside the user's request and never as part of it.
+//! They are other people's text: it reaches the model framed as untrusted
+//! data, beside the user's request and never as part of it.
+
+pub(crate) mod pull_request;
 
 use serde::Deserialize;
 
@@ -28,12 +30,17 @@ impl IssueTarget {
     /// Says what was expected.
     pub(crate) fn parse(text: &str) -> anyhow::Result<Self> {
         let text = text.trim();
-        let number = text.strip_prefix('#').unwrap_or(text);
-        if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Ok(Self::Number(positive(number)?));
+        match plain_number(text) {
+            Some(number) => Ok(Self::Number(positive(number)?)),
+            None => IssueAddress::parse(text).map(Self::Address),
         }
-        IssueAddress::parse(text).map(Self::Address)
     }
+}
+
+/// The digits of `30` or `#30`.
+fn plain_number(text: &str) -> Option<&str> {
+    let number = text.strip_prefix('#').unwrap_or(text);
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
 }
 
 fn positive(number: &str) -> anyhow::Result<u64> {
@@ -41,7 +48,39 @@ fn positive(number: &str) -> anyhow::Result<u64> {
         .parse()
         .ok()
         .filter(|number| *number > 0)
-        .ok_or_else(|| anyhow::anyhow!("Not an issue number: {number}."))
+        .ok_or_else(|| anyhow::anyhow!("Not an issue or pull request number: {number}."))
+}
+
+/// Host and path of an https address.
+struct WebPath {
+    host: String,
+    parts: Vec<String>,
+}
+
+impl WebPath {
+    /// `None` when `text` is no web address at all.
+    fn parse(text: &str) -> anyhow::Result<Option<Self>> {
+        let Ok(url) = reqwest::Url::parse(text) else {
+            return Ok(None);
+        };
+        let Some(host) = url.host_str() else {
+            return Ok(None);
+        };
+        anyhow::ensure!(url.scheme() == "https", "Use the https address.");
+        Ok(Some(Self {
+            host: match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            },
+            parts: url
+                .path_segments()
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect(),
+        }))
+    }
 }
 
 /// Where an issue is: `https://host/owner/name/issues/number`.
@@ -59,21 +98,11 @@ impl IssueAddress {
     /// Says why `text` is not the address of a GitHub issue.
     pub(crate) fn parse(text: &str) -> anyhow::Result<Self> {
         let expected = || anyhow::anyhow!("Expected an issue number or address, not: {text}.");
-        let url = reqwest::Url::parse(text).map_err(|_| expected())?;
-        let host = url.host_str().ok_or_else(expected)?;
-        anyhow::ensure!(url.scheme() == "https", "Use the issue's https address.");
-        let parts: Vec<&str> = url
-            .path_segments()
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect();
+        let WebPath { host, parts } = WebPath::parse(text)?.ok_or_else(expected)?;
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         match parts.as_slice() {
             [owner, name, "issues", number] if is_name(owner) && is_name(name) => Ok(Self {
-                host: match url.port() {
-                    Some(port) => format!("{host}:{port}"),
-                    None => host.to_string(),
-                },
+                host,
                 repository: format!("{owner}/{name}"),
                 number: positive(number)?,
             }),
@@ -288,7 +317,7 @@ mod tests {
     #[test]
     fn other_names_say_what_is_wrong() {
         let error = |text: &str| IssueTarget::parse(text).unwrap_err().to_string();
-        assert_eq!(error("0"), "Not an issue number: 0.");
+        assert!(error("0").starts_with("Not an issue"));
         assert!(error("fix the tests").starts_with("Expected an issue number or address"));
         assert!(error("https://github.com/ada/engine").starts_with("Expected an issue"));
         assert!(error("https://github.com/ada/engine/pull/3").contains("pull request"));
@@ -322,14 +351,12 @@ mod tests {
     #[cfg(unix)]
     mod with_gh {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
         async fn read(target: &str, answer: &str) -> (anyhow::Result<Issue>, String) {
             let dir = tempfile::tempdir().unwrap();
             let program = dir.path().join("gh");
             let script = format!("#!/bin/sh\necho \"$@\" > args\ncat <<'END'\n{answer}\nEND\n");
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::util::git::write_test_script(&program, &script);
             let gh = Gh::with_program(dir.path(), &program);
             let issue = Issue::read(&gh, &IssueTarget::parse(target).unwrap()).await;
             let args = std::fs::read_to_string(dir.path().join("args")).unwrap();

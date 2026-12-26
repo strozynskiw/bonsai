@@ -35,6 +35,23 @@ const SELF_REVIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 // self-review's tighter 270s wall-clock. Don't shrink this back.
 const SELF_REVIEW_CONCLUDE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// A pull request can touch many files, and nobody waits in a conversation.
+const REVIEWER_LIMITS: SubagentRunLimits = SubagentRunLimits {
+    max_iterations: 40,
+    timeout: std::time::Duration::from_secs(900),
+    conclude_timeout: SELF_REVIEW_CONCLUDE_TIMEOUT,
+};
+/// All a reviewer of other people's code gets: nothing that runs commands,
+/// changes files or reaches the network.
+const REVIEWER_TOOLS: [&str; 6] = [
+    "read",
+    "read_region",
+    "read_symbol",
+    "grep",
+    "glob",
+    "symbol_search",
+];
+
 /// Runtime provider and model-budget settings for a nested subagent.
 pub(crate) struct SubagentProviderConfig {
     pub(crate) provider: Box<dyn Provider>,
@@ -171,6 +188,14 @@ pub(super) struct SubagentRunSpec {
     pub(super) model_chain: SubagentModelChain,
     pub(super) lane_kind: ExecutionLaneKind,
     pub(super) limits: SubagentRunLimits,
+}
+
+/// One reviewer with a fresh context that can only read the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewerRun {
+    pub(crate) label: String,
+    pub(crate) instructions: String,
+    pub(crate) task: String,
 }
 
 #[derive(Clone, Default)]
@@ -415,6 +440,30 @@ impl SubagentRunner {
 
     pub(crate) fn subagents(&self) -> &Arc<SubagentRegistry> {
         &self.subagents
+    }
+
+    /// Runs one reviewer to its answer.
+    pub(crate) async fn run_reviewer(
+        &self,
+        run: ReviewerRun,
+        cancellation: CancellationToken,
+        child_budget: crate::run_budget::ChildBudget,
+    ) -> SubagentRunOutput {
+        let registry = self
+            .sub_registry
+            .filtered(|name| REVIEWER_TOOLS.contains(&name));
+        let spec = SubagentRunSpec {
+            label: run.label,
+            instructions: run.instructions,
+            task: run.task,
+            registry: Arc::new(registry),
+            unresolved_grant: None,
+            model_chain: SubagentModelChain::single(None),
+            lane_kind: ExecutionLaneKind::Subagent,
+            limits: REVIEWER_LIMITS,
+        };
+        self.run_new_with_budget(spec, cancellation, child_budget, None)
+            .await
     }
 
     pub(crate) async fn run_self_review(

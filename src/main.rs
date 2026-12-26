@@ -120,6 +120,14 @@ fn main() -> anyhow::Result<()> {
 
     match cli_mode {
         CliMode::ExternalReview(args) => block_on_with_shutdown(acp::external::run_cli(args))?,
+        CliMode::ReviewPullRequest(review) => {
+            logging::init_headless_tracing();
+            if let Err(error) = block_on_with_shutdown(review.run())? {
+                eprintln!("bonsai: {error:#}");
+                std::process::exit(error.exit_code());
+            }
+            Ok(())
+        }
         CliMode::Acp => {
             logging::init_headless_tracing();
             block_on_with_shutdown(acp::run())?

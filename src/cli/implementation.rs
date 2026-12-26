@@ -22,6 +22,8 @@ pub(crate) enum CliMode {
     /// `bonsai acp` — Agent Client Protocol v1 agent over stdio.
     Acp,
     ExternalReview(Vec<String>),
+    /// `bonsai review --pr`.
+    ReviewPullRequest(crate::headless::PullRequestReview),
     Serve {
         command: crate::server::config::Command,
     },
@@ -91,14 +93,7 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         return Ok(CliMode::Help);
     }
     if args.get(1).is_some_and(|arg| arg == "review") {
-        return match &args[2..] {
-            [kind, options @ ..] if kind == "external" => {
-                Ok(CliMode::ExternalReview(options.to_vec()))
-            }
-            _ => anyhow::bail!(
-                "usage: bonsai review external [reviewer-id] [--scope changes|staged|last] [--approve CODE] [--question TEXT]"
-            ),
-        };
+        return parse_review_args(&args[2..]);
     }
     if args.get(1).is_some_and(|arg| arg == "work") {
         return parse_work_args(&args[2..]);
@@ -258,6 +253,28 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     }
 
     super::run_flags::parse(args.get(1..).unwrap_or_default())
+}
+
+fn parse_review_args(args: &[String]) -> anyhow::Result<CliMode> {
+    const USAGE: &str = "Usage: bonsai review --pr <number|url> [--model MODEL]\n       bonsai review external [reviewer-id] [--scope changes|staged|last] [--approve CODE] [--question TEXT]";
+    let (pull_request, model) = match args {
+        [kind, options @ ..] if kind == "external" => {
+            return Ok(CliMode::ExternalReview(options.to_vec()));
+        }
+        [flag, name] if flag == "--pr" => (name, None),
+        [flag, name, option, model] | [option, model, flag, name]
+            if flag == "--pr" && option == "--model" =>
+        {
+            (name, Some(model.clone()))
+        }
+        _ => anyhow::bail!(USAGE),
+    };
+    Ok(CliMode::ReviewPullRequest(
+        crate::headless::PullRequestReview {
+            pull_request: crate::forge::pull_request::PullRequestTarget::parse(pull_request)?,
+            model,
+        },
+    ))
 }
 
 fn parse_work_args(args: &[String]) -> anyhow::Result<CliMode> {
@@ -568,6 +585,7 @@ Usage:
                                            (--no-open prints a sign-in link that works once)
   bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts|providers] [--session <id>] | token revoke <id>
   bonsai acp                   Agent Client Protocol (v1) agent over stdio, for editors such as Zed
+  bonsai review --pr <number>  Review a GitHub pull request and check the findings
   bonsai review external [id]  Preview an isolated, read-only ACP review
 
 Install from source:
@@ -757,6 +775,39 @@ mod tests {
             timeout: None,
             isolation: RecoveryMode::Auto,
             managed: crate::headless::ManagedRunOptions::default(),
+        }
+    }
+
+    #[test]
+    fn review_takes_a_pull_request_or_an_external_reviewer() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = ["bonsai", "review"]
+                .iter()
+                .chain(args)
+                .map(ToString::to_string)
+                .collect();
+            parse_cli_args(&args)
+        };
+        let review = |model: Option<&str>| {
+            CliMode::ReviewPullRequest(crate::headless::PullRequestReview {
+                pull_request: crate::forge::pull_request::PullRequestTarget::Number(12),
+                model: model.map(str::to_string),
+            })
+        };
+        assert_eq!(parse(&["--pr", "12"]).unwrap(), review(None));
+        for args in [
+            ["--pr", "#12", "--model", "m"],
+            ["--model", "m", "--pr", "12"],
+        ] {
+            assert_eq!(parse(&args).unwrap(), review(Some("m")));
+        }
+        assert_eq!(
+            parse(&["external", "goose"]).unwrap(),
+            CliMode::ExternalReview(vec!["goose".to_string()])
+        );
+        for wrong in [&[][..], &["--pr"], &["12"], &["--pr", "12", "--post"]] {
+            let error = parse(wrong).unwrap_err().to_string();
+            assert!(error.starts_with("Usage: bonsai review --pr"), "{error}");
         }
     }
 

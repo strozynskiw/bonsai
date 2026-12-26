@@ -23,6 +23,9 @@ An agent mode picks the persona, tool registry, and view:
   last commit, or the current branch versus `main`/`master` with enforced
   read-only tools. `/security-review` runs the stricter security-only audit
   of uncommitted changes through the same read-only registry.
+- **Pull request review** — `bonsai review --pr <number>` in a shell reviews a
+  GitHub pull request, checks every finding against the code and posts only
+  after you confirm. See [Review a pull request](sessions.md#review-a-pull-request).
 - **External review** — after [setting up Goose](external-review.md#review-with-goose),
   use `/review external goose --scope staged` to preview a patch. Repeat with
   `--approve CODE` to start a separate offline ACP session. The report stays

@@ -25,10 +25,12 @@ mod command;
 mod execution;
 mod managed;
 mod report;
+mod review;
 mod setup;
 mod sink;
 use crate::runtime::transcript::TranscriptRecorder;
 pub(crate) use managed::{ManagedRunOptions, ReportMode};
+pub(crate) use review::PullRequestReview;
 pub(crate) use sink::HeadlessSink;
 
 const BACKGROUND_TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -592,6 +594,7 @@ async fn run_inner(
             project_root,
             session_project_root,
             recovery_id,
+            trust: ProjectTrust::Saved,
         },
         None,
     )
@@ -612,6 +615,16 @@ struct HeadlessRunEnvironment {
     project_root: std::path::PathBuf,
     session_project_root: std::path::PathBuf,
     recovery_id: Option<RecoveryId>,
+    trust: ProjectTrust,
+}
+
+/// Which decision about project-owned configuration a run follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectTrust {
+    /// What the user saved for the project.
+    Saved,
+    /// None of it applies, because the files are someone else's.
+    Restricted,
 }
 
 struct HeadlessRun {
@@ -1285,6 +1298,10 @@ mod tests {
         DelayedSuccess,
         Blocker,
         UnsupportedTestPass,
+        /// Reviews a pull request: finds what a line with `BUG` marks.
+        PullRequestReviewer,
+        /// Finds the same, but gives no verdicts.
+        UndecidedChecker,
     }
 
     pub(super) struct ScenarioFactory {
@@ -1301,8 +1318,8 @@ mod tests {
     impl crate::provider::test_utils::ScriptedProvider for ScenarioProvider {
         async fn stream(
             &self,
-            _messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
-            _tools: &[async_openai::types::chat::ChatCompletionTool],
+            messages: &[async_openai::types::chat::ChatCompletionRequestMessage],
+            tools: &[async_openai::types::chat::ChatCompletionTool],
             cancellation_token: CancellationToken,
             sink: SharedSink,
         ) -> crate::provider::ProviderResult<StreamedResponse> {
@@ -1333,6 +1350,28 @@ mod tests {
                     sink.assistant_done();
                     Ok(StreamedResponse {
                         content: content.to_string(),
+                        terminal: crate::provider::StreamTerminal::Completed(
+                            crate::provider::FinishReason::Stop,
+                        ),
+                        ..StreamedResponse::default()
+                    })
+                }
+                ProviderScenario::PullRequestReviewer | ProviderScenario::UndecidedChecker => {
+                    let request = serde_json::to_string(messages).unwrap();
+                    let content = super::review::test_utils::answer(
+                        &request,
+                        tools,
+                        scenario == ProviderScenario::PullRequestReviewer,
+                    );
+                    sink.assistant_delta(&content);
+                    sink.assistant_done();
+                    Ok(StreamedResponse {
+                        content,
+                        usage: Some(crate::provider::TokenUsage {
+                            prompt_tokens: 100,
+                            completion_tokens: 10,
+                            input_cache: None,
+                        }),
                         terminal: crate::provider::StreamTerminal::Completed(
                             crate::provider::FinishReason::Stop,
                         ),
@@ -1549,6 +1588,7 @@ mod tests {
                 project_root: project_root.clone(),
                 session_project_root: project_root,
                 recovery_id: None,
+                trust: ProjectTrust::Saved,
             },
             Some(runtime),
         )
@@ -1571,6 +1611,7 @@ mod tests {
                 project_root: project_root.clone(),
                 session_project_root: project_root,
                 recovery_id: None,
+                trust: ProjectTrust::Saved,
             },
             Some(runtime),
         )

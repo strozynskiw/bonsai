@@ -53,6 +53,31 @@ A worktree needs a trusted project. If the project is new to Bonsai, start
 `bonsai` there once and answer the trust question first. Without a connected
 provider the request waits in the message box.
 
+## Review a pull request
+
+`bonsai review --pr <number|url>` reviews an open GitHub pull request with your
+connected model and prints what holds up. Run it in a clone of the repository.
+Add `--model MODEL` to use another model once.
+
+1. **Read.** The pull request, its discussion and its files are fetched with
+   Git and the [GitHub CLI](https://cli.github.com). Your branch, index and
+   files stay as they are.
+2. **Review.** One reviewer reads the changes. Large ones, and those that touch
+   things like sign-in, permissions, payments, migrations or CI, get three:
+   logic, security and tests.
+3. **Check.** Findings that quote code that isn't there are dropped. A fresh
+   reviewer then compares the rest with the code, merges repeats and drops what
+   it can't confirm or what the discussion already says.
+4. **Post, if you want.** In a terminal, Bonsai asks whether to post the
+   findings as inline comments. Nothing is posted without your `y`.
+
+Reviewers can only read and search the pull request's files. They run nothing,
+have no network access, and treat everything in the pull request as untrusted
+data. That includes its `AGENTS.md`. Tests are read, not run.
+
+The command ends with exit code 1 when a reviewer or the final check gave no
+usable answer. The review is saved as a session, with its cost.
+
 ## Rewind a prompt
 
 On macOS and Linux, `/rewind` lists up to ten recent prompts submitted while the current session was idle.

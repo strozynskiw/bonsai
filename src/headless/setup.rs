@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use super::{
-    HeadlessConfig, HeadlessError, HeadlessProviderRuntime, HeadlessRunEnvironment,
+    HeadlessConfig, HeadlessError, HeadlessProviderRuntime, HeadlessRunEnvironment, ProjectTrust,
     ProviderSelection, apply_reasoning_override, resolve_prompt, resolve_resume_snapshot,
     select_provider, select_resumed_provider,
 };
@@ -16,6 +16,7 @@ use crate::runtime::run_session::{BudgetOverrides, LimitOverride};
 use crate::session::SessionStore;
 use crate::storage::{SessionId, SessionSnapshot, Storage};
 use crate::tool::{SharedActiveSessionId, write_scope::WriteScope};
+use crate::workspace_trust::WorkspaceTrustGate;
 
 /// The selected session and configured engine, before task admission.
 pub(super) struct PreparedRun {
@@ -54,6 +55,7 @@ pub(super) async fn prepare(
         project_root,
         session_project_root,
         recovery_id,
+        trust: _,
     } = environment;
     let HeadlessPolicy {
         prompt,
@@ -214,11 +216,12 @@ impl HeadlessPolicy {
             .await?;
         // Headless cannot answer a trust prompt, so project catalog/config files
         // stay inert until an interactive session has trusted this workspace.
-        let workspace_trust = crate::workspace_trust::WorkspaceTrustGate::load(
-            environment.storage.clone(),
-            project_id,
-        )
-        .await?;
+        let workspace_trust = match environment.trust {
+            ProjectTrust::Saved => {
+                WorkspaceTrustGate::load(environment.storage.clone(), project_id).await?
+            }
+            ProjectTrust::Restricted => WorkspaceTrustGate::restricted(),
+        };
         let workspace_trusted = matches!(
             workspace_trust.state(),
             crate::workspace_trust::WorkspaceTrust::Trusted
