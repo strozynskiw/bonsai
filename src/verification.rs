@@ -271,6 +271,17 @@ pub(crate) struct VerificationCheckRecord {
 }
 
 impl VerificationCheckRecord {
+    /// The files this check saw, if the run also ended with them.
+    pub(crate) fn delivered_identity(&self) -> Option<&VerificationWorkspaceIdentity> {
+        match (&self.binding, &self.delivered_binding) {
+            (
+                Some(VerificationBinding::Bound { digest: seen, .. }),
+                Some(VerificationBinding::Bound { digest, identity }),
+            ) if seen == digest => Some(identity),
+            _ => None,
+        }
+    }
+
     /// Record one completed attempt of this check by `tool_call_id` at `now_ms`.
     pub(crate) fn record_attempt(
         &mut self,

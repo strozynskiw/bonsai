@@ -1,7 +1,7 @@
 //! Git and GitHub work behind the `/finish` form.
 
 use super::*;
-use crate::finish::{FinishError, FinishPreview, Publisher};
+use crate::finish::{FinishError, Publisher};
 use crate::recovery::{RecoveryWorkspace, WorktreeAfter};
 use crate::storage::{RecoveryPoint, SessionId};
 use crate::tui::event::{EffectAction, ModalAction, ModalEvent, PickerModal};
@@ -39,18 +39,22 @@ impl Work {
     async fn files(
         &self,
         mut owned: std::collections::BTreeSet<String>,
-    ) -> anyhow::Result<FinishPreview> {
+    ) -> anyhow::Result<FinishFiles> {
         let title = self
             .storage
             .session_summary(self.session)
             .await?
             .map(|summary| summary.summary)
             .unwrap_or_default();
-        if let Some(point) = self.point().await? {
-            return crate::recovery::preview_worktree(&self.storage, &point.id, &title).await;
-        }
-        owned.extend(self.storage.session_changed_paths(self.session).await?);
-        crate::finish::preview(self.storage.home_dir(), &self.root, &owned, &title).await
+        let runs = self.storage.load_verification_runs(self.session).await?;
+        let checks = crate::tui::app::checks_label(runs.last());
+        let preview = if let Some(point) = self.point().await? {
+            crate::recovery::preview_worktree(&self.storage, &point.id, &title).await?
+        } else {
+            owned.extend(self.storage.session_changed_paths(self.session).await?);
+            crate::finish::preview(self.storage.home_dir(), &self.root, &owned, &title).await?
+        };
+        Ok(FinishFiles { preview, checks })
     }
 
     async fn commit(
@@ -123,9 +127,8 @@ fn work(deps: &RuntimeActionDeps, session: SessionId, request_id: u64) -> Work {
 
 fn open(app: &mut AppState, what: &'static str) -> u64 {
     let request_id = app.next_local_model_wizard_request_id();
-    let checks = app.checks_label();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-        PickerModal::Finish(Box::new(FinishForm::loading(request_id, checks, what))),
+        PickerModal::Finish(Box::new(FinishForm::loading(request_id, what))),
     ))));
     request_id
 }
@@ -158,7 +161,7 @@ pub(in crate::tui) fn open_finish(
     let request_id = open(app, "Checking for uncommitted files…");
     let work = work(deps, session, request_id);
     spawn_panicked(async move {
-        let result = work.files(owned).await.map(FinishFiles);
+        let result = work.files(owned).await;
         work.send(FinishUpdate::Files(Box::new(
             result.map_err(|error| reason(&error)),
         )));
@@ -239,7 +242,7 @@ async fn apply(
                     work.destination().await;
                 } else if moved && let Ok(files) = work.files(owned).await {
                     // Show what is there now, under the reason.
-                    work.send(FinishUpdate::Files(Box::new(Ok(FinishFiles(files)))));
+                    work.send(FinishUpdate::Files(Box::new(Ok(files))));
                 }
             }
             FinishEffect::Publish(request) => {

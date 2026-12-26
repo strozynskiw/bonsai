@@ -29,6 +29,7 @@ mod provider_auth;
 mod queue;
 mod reducer;
 mod runtime_events;
+pub(in crate::tui) use runtime_events::checks_label;
 mod state_groups;
 mod tool_activity;
 pub(in crate::tui) use tool_activity::tool_waits_for_permission_command;

@@ -146,7 +146,7 @@ impl Storage {
         Ok(())
     }
 
-    pub(super) async fn load_verification_runs(
+    pub(crate) async fn load_verification_runs(
         &self,
         session_id: SessionId,
     ) -> Result<Vec<VerificationRunRecord>> {

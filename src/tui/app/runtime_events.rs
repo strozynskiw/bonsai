@@ -30,6 +30,22 @@ fn check_summary(
     }
 }
 
+/// What the last run's checks came to, for the `/finish` header.
+pub(in crate::tui) fn checks_label(
+    run: Option<&crate::verification::VerificationRunRecord>,
+) -> String {
+    let run = run.filter(|run| !run.checks.is_empty());
+    let summary = run.map_or("Checks not run", |run| {
+        check_summary(run, crate::completion_report::verification_freshness(run))
+    });
+    summary
+        .split(" · ")
+        .next()
+        .unwrap_or(summary)
+        .trim_end_matches('.')
+        .to_lowercase()
+}
+
 impl AppState {
     pub(super) fn apply_runtime_event(&mut self, event: RuntimeEvent) {
         match event {
@@ -92,27 +108,6 @@ impl AppState {
                 self.apply_task_removal(task_id, error)
             }
         }
-    }
-
-    /// What the last run's checks came to, for the `/finish` header.
-    pub(in crate::tui) fn checks_label(&self) -> String {
-        let summary = self.transcript.iter().rev().find_map(|item| {
-            let TranscriptItem::CompletionReport(report) = item else {
-                return None;
-            };
-            report
-                .verification
-                .as_ref()
-                .zip(report.verification_evidence.as_ref())
-                .map(|(run, evidence)| check_summary(run, evidence.freshness))
-        });
-        let summary = summary.unwrap_or("Checks not run");
-        summary
-            .split(" · ")
-            .next()
-            .unwrap_or(summary)
-            .trim_end_matches('.')
-            .to_lowercase()
     }
 
     /// Reports a commit or push even when its form is gone.
@@ -551,7 +546,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::check_summary;
+    use super::{check_summary, checks_label};
     use crate::completion_report::CompletionVerificationFreshness as Freshness;
     use crate::verification::{
         VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
@@ -572,6 +567,9 @@ mod tests {
             check.exit_code = Some(0);
         }
         assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks passed"));
+        // Nothing ties these results to the files yet.
+        assert_eq!(checks_label(Some(&run)), "checks outdated");
+        assert_eq!(checks_label(None), "checks not run");
         assert!(check_summary(&run, Freshness::Stale).starts_with("Checks outdated"));
         run.status = Status::Blocked;
         assert!(check_summary(&run, Freshness::Blocked).starts_with("Checks blocked"));

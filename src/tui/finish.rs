@@ -104,7 +104,11 @@ pub enum FinishUpdate {
 
 /// Wrappers keep the crate-private Git types out of the public event enum.
 #[derive(Debug, Clone)]
-pub struct FinishFiles(pub(crate) FinishPreview);
+pub struct FinishFiles {
+    pub(crate) preview: FinishPreview,
+    /// What the last run's checks came to.
+    pub(crate) checks: String,
+}
 #[derive(Debug, Clone)]
 pub struct CommitDone(pub(crate) CommitReceipt);
 #[derive(Debug, Clone)]
@@ -212,13 +216,13 @@ impl PublishDraft {
 }
 
 impl FinishForm {
-    pub(crate) fn loading(request_id: u64, checks: String, what: &'static str) -> Self {
+    pub(crate) fn loading(request_id: u64, what: &'static str) -> Self {
         Self {
             request_id,
             step: FinishStep::Loading(what),
             busy: None,
             error: None,
-            checks,
+            checks: String::new(),
         }
     }
 
@@ -261,10 +265,15 @@ impl FinishForm {
             FinishUpdate::Files(result) => {
                 self.busy = None;
                 match *result {
-                    Ok(FinishFiles(preview)) => match &mut self.step {
-                        FinishStep::Commit(draft) => draft.refresh(preview),
-                        _ => self.step = FinishStep::Commit(Box::new(CommitDraft::new(preview))),
-                    },
+                    Ok(FinishFiles { preview, checks }) => {
+                        self.checks = checks;
+                        match &mut self.step {
+                            FinishStep::Commit(draft) => draft.refresh(preview),
+                            _ => {
+                                self.step = FinishStep::Commit(Box::new(CommitDraft::new(preview)));
+                            }
+                        }
+                    }
                     Err(error) => self.error = Some(error),
                 }
             }

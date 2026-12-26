@@ -42,9 +42,14 @@ pub(crate) fn destination() -> PublishPreview {
     }
 }
 
+fn files(preview: FinishPreview) -> FinishUpdate {
+    let checks = "checks not run".into();
+    FinishUpdate::Files(Box::new(Ok(FinishFiles { preview, checks })))
+}
+
 pub(crate) fn form(preview: FinishPreview) -> FinishForm {
-    let mut form = FinishForm::loading(1, "checks not run".into(), "Loading…");
-    assert!(form.update(FinishUpdate::Files(Box::new(Ok(FinishFiles(preview))))));
+    let mut form = FinishForm::loading(1, "Loading…");
+    assert!(form.update(files(preview)));
     form
 }
 
@@ -104,7 +109,7 @@ fn choices_and_text_reach_the_request_and_survive_a_refresh() {
 
     let mut newer = preview();
     newer.revision = "r2".into();
-    form.update(FinishUpdate::Files(Box::new(Ok(FinishFiles(newer)))));
+    form.update(files(newer));
 
     let Some(FinishEffect::Commit { request, .. }) = form.input(FinishInput::Commit(true)) else {
         panic!("the form should commit");

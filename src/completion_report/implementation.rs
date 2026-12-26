@@ -151,27 +151,16 @@ pub(crate) struct CompletionSessionEvidence<'a> {
     pub(crate) budget_exhaustion: Option<RunBudgetExhaustion>,
 }
 
-fn completion_verification_evidence(
-    run: Option<&VerificationRunRecord>,
-) -> Option<CompletionVerificationEvidence> {
-    let run = run?;
+/// Whether a check run still speaks for the files as they were delivered.
+pub(crate) fn verification_freshness(
+    run: &VerificationRunRecord,
+) -> CompletionVerificationFreshness {
     let has_fresh_binding = !run.checks.is_empty()
-        && run.checks.iter().all(|check| {
-            matches!(
-                (check.binding.as_ref(), check.delivered_binding.as_ref()),
-                (
-                    Some(crate::verification::VerificationBinding::Bound {
-                        digest: recorded,
-                        ..
-                    }),
-                    Some(crate::verification::VerificationBinding::Bound {
-                        digest: delivered,
-                        ..
-                    })
-                ) if recorded == delivered
-            )
-        });
-    let freshness = match run.status {
+        && run
+            .checks
+            .iter()
+            .all(|check| check.delivered_identity().is_some());
+    match run.status {
         VerificationRunStatus::Passed | VerificationRunStatus::Unstable
             if run.observed_final_workspace == Some(true) && has_fresh_binding =>
         {
@@ -187,7 +176,13 @@ fn completion_verification_evidence(
         VerificationRunStatus::Running | VerificationRunStatus::Failed => {
             CompletionVerificationFreshness::Blocked
         }
-    };
+    }
+}
+
+fn completion_verification_evidence(
+    run: Option<&VerificationRunRecord>,
+) -> Option<CompletionVerificationEvidence> {
+    let run = run?;
     let workspace_binding = run
         .delivered_workspace_binding
         .as_ref()
@@ -199,7 +194,7 @@ fn completion_verification_evidence(
             crate::verification::VerificationBinding::Blocked { .. } => None,
         });
     Some(CompletionVerificationEvidence {
-        freshness,
+        freshness: verification_freshness(run),
         workspace_binding,
         reason: run
             .terminal_reason_kind
