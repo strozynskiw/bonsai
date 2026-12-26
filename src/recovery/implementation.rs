@@ -118,6 +118,23 @@ pub(crate) struct RecoveryWorkspace {
     execution_path: PathBuf,
 }
 
+/// Changes that belong to a session and are not in the project yet.
+#[derive(Debug, Clone)]
+pub(crate) enum Waiting {
+    /// The session works in this worktree.
+    Session(RecoveryPoint),
+    /// Several agents worked for the session. No agent works in it any more.
+    Combined(RecoveryPoint),
+}
+
+impl Waiting {
+    pub(crate) const fn point(&self) -> &RecoveryPoint {
+        match self {
+            Self::Session(point) | Self::Combined(point) => point,
+        }
+    }
+}
+
 impl RecoveryWorkspace {
     pub(crate) async fn prepare(
         storage: Storage,
@@ -352,6 +369,29 @@ impl RecoveryWorkspace {
             );
         }
         Ok(point)
+    }
+
+    /// What `session_id` changed apart from the project's own files, if it
+    /// still waits for a decision.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::session_point`].
+    pub(crate) async fn waiting(
+        storage: &Storage,
+        project_path: &Path,
+        session_id: crate::storage::SessionId,
+    ) -> Result<Option<Waiting>> {
+        if let Some(point) = Self::session_point(storage, project_path, session_id).await? {
+            return Ok(Some(Waiting::Session(point)));
+        }
+        let project_path = canonical_path(project_path)?;
+        let combined = storage.combined_results(&[session_id.as_i64()]).await?;
+        Ok(combined
+            .into_iter()
+            .map(|(_, point)| point)
+            .find(|point| point.project_path == project_path)
+            .map(Waiting::Combined))
     }
 
     /// Resolve a session's checkout without claiming it or activating a worktree.

@@ -1275,10 +1275,11 @@ console.log('Conflict choices passed');
     {kind:'tool', key:'edit', diff:file('a','new')},
     {kind:'completion', key:'done', report:{status:'completed', verification:{status:'passed', checks:[{status:'passed', command:'test a'}]}}},
   ]};
-  const rerender = () => finishing.render(work, 'Finishing', {id:89});
+  let summary = {id:89};
+  const rerender = () => finishing.render(work, 'Finishing', summary);
   const list = {source:'checkout', revision:'r', branch:'main', files:[{path:'a',added:1,removed:0,kind:'modified',owned:true}],
     message:'fix: a', suggested_branch:'fix/a', blocked:null, builds_on:[]};
-  const finishing = new ReviewView(root, { rerender, finish: {
+  const finishing = new ReviewView(root, { rerender, preview: async () => null, finish: {
     load: async () => list,
     commit: async () => ({commit:'0123456789ab', branch:'fix/a', files:1}),
     destination: async () => ({revision:'p', branch:'fix/a', remote:'origin', url:'https://example.com/x.git', repository:'ada/x', base:'main',
@@ -1295,6 +1296,15 @@ console.log('Conflict choices passed');
   await settle();
   assert.ok(find('Push and open draft PR'));
   assert.equal(checks(), 1);
+
+  // A combined result shows the checks that ran on it, not those of the run.
+  const passed = {status:'passed', freshness:'fresh', total:2, passed:2};
+  summary = {id:89, worktree:{id:'r1', combined:true, checks:passed}};
+  rerender();
+  await settle();
+  const [evidence] = root.all().filter(node => node.className === 'merge-verification');
+  const said = evidence.all().filter(node => node.children?.length === 0 || node.className?.startsWith('verification')).map(node => node.textContent);
+  assert.ok(said.includes('Combined result') && said.includes('Verified'), said.join('|'));
 }
 console.log('Checks beside commit and push passed');
 

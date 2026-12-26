@@ -360,6 +360,37 @@ impl Storage {
         .map(checkout_from_row)
         .collect()
     }
+
+    /// Combined results that wait for a decision, newest first, each with the
+    /// session its agents worked for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be read.
+    pub(crate) async fn combined_results(
+        &self,
+        sessions: &[i64],
+    ) -> Result<Vec<(SessionId, RecoveryPoint)>> {
+        let rows = sqlx::query(
+            "SELECT c.session_id, c.recovery_id FROM subagent_checkouts c
+             JOIN recovery_points r ON r.id = c.recovery_id
+             WHERE c.session_id IN (SELECT value FROM json_each(?))
+               AND r.state IN ('ready', 'failed')
+               AND EXISTS (SELECT 1 FROM subagent_checkouts p WHERE p.part_of = c.recovery_id)
+             ORDER BY r.created_at_ms DESC",
+        )
+        .bind(serde_json::to_string(sessions)?)
+        .fetch_all(&self.pool)
+        .await
+        .context("Failed to list combined results")?;
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = RecoveryId::parse(&row.try_get::<String, _>("recovery_id")?)?;
+            let session = SessionId::from_raw(row.try_get("session_id")?);
+            results.push((session, self.recovery_point(&id).await?));
+        }
+        Ok(results)
+    }
 }
 
 fn needs_json(needs: &[RecoveryId]) -> Result<String> {

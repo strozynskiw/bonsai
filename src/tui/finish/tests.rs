@@ -310,6 +310,7 @@ fn conflicts() -> crate::recovery::ConflictSet {
         agent: agent.into(),
     };
     ConflictSet {
+        agent_here: true,
         revision: "c1".into(),
         conflicts: vec![
             Conflict {

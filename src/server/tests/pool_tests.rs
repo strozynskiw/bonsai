@@ -2,7 +2,7 @@
 use super::*;
 use crate::server::pool::{AgentPool, Landing, PoolError};
 
-fn git(repo: &std::path::Path, args: &[&str]) {
+fn git(repo: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -18,6 +18,7 @@ fn git(repo: &std::path::Path, args: &[&str]) {
         "git {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 /// A trusted Git workspace whose bonsai home lives outside it, as isolation
@@ -710,6 +711,98 @@ async fn finishing_commits_the_sessions_files_once_the_checkout_is_idle() {
         f.pool.finish(main, &request).await,
         Err(PoolError::Finish(FinishError::Changed))
     ));
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+/// One file each from two agents of `session`, combined into one result.
+async fn combined_result(
+    f: &PoolFixture,
+    session: SessionId,
+    files: [&str; 2],
+) -> crate::storage::RecoveryId {
+    use crate::recovery::{BatchBaseline, CheckoutTask, Combination};
+    use crate::storage::{CheckoutOutcome, SetupState};
+    let config = crate::config::load(&f.repo, &f.repo.join("no-home")).worktree;
+    let base = BatchBaseline::record(f.storage.clone(), session, "call-1", &f.repo, &config)
+        .await
+        .unwrap();
+    let open = async |id| {
+        let start = base.start_from(&[]).await.unwrap().unwrap();
+        let task = CheckoutTask {
+            id,
+            agent: "batch",
+            setup: SetupState::None,
+        };
+        base.open(task, start).await.unwrap()
+    };
+    let combined = open("combined").await;
+    let mut combination = Combination::begin(&combined);
+    for name in files {
+        let part = open(name).await;
+        std::fs::write(part.root().join(format!("{name}.txt")), name).unwrap();
+        let part = part
+            .settle(CheckoutOutcome::Succeeded, &[], None, None)
+            .await
+            .unwrap();
+        combination.add(&combined, &part.result).await.unwrap();
+        combination
+            .accept(&combined, &part.id.unwrap())
+            .await
+            .unwrap();
+    }
+    let settled = combined
+        .settle(CheckoutOutcome::Succeeded, &[], None, None)
+        .await
+        .unwrap();
+    let id = settled.id.unwrap();
+    combination.absorb(&f.storage, &id).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn a_combined_result_lands_like_a_worktree_and_its_session_stays_loaded() {
+    use crate::finish::FinishSource;
+    let f = PoolFixture::new(3).await;
+    let main = f.session().await;
+    f.resume(main).await.unwrap();
+    combined_result(&f, main, ["one", "two"]).await;
+
+    let preview = f.pool.preview(main).await.unwrap();
+    let mut paths: Vec<_> = preview.files.iter().map(|d| d.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["one.txt", "two.txt"]);
+    let finish = f.pool.finish_preview(main, "Two files").await.unwrap();
+    assert_eq!(finish.source, FinishSource::Worktree);
+    // No agent works there, so nothing can be left to one.
+    assert!(!f.pool.conflicts(main).await.unwrap().agent_here);
+
+    // Its session writes in the checkout too.
+    f.start(main).await;
+    assert!(matches!(
+        f.pool.land(main, Landing::Merge).await,
+        Err(PoolError::SessionBusy)
+    ));
+    f.finish_all(&[main]).await;
+    f.pool.land(main, Landing::Merge).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("two.txt")).unwrap(),
+        "two"
+    );
+    assert!(f.pool.loaded_ids().contains(&main));
+    assert!(matches!(
+        f.pool.preview(main).await,
+        Err(PoolError::NoWorktree)
+    ));
+
+    // The session itself never moved into a result.
+    let waiting = combined_result(&f, main, ["three", "four"]).await;
+    f.pool.release_idle(main).await.unwrap();
+    f.resume(main).await.unwrap();
+    assert_eq!(f.pool.worktree(main), None);
+    f.pool.land(main, Landing::Discard).await.unwrap();
+    let point = f.storage.recovery_point(&waiting).await.unwrap();
+    assert_eq!(point.state, crate::storage::RecoveryState::Discarded);
+    assert_eq!(git(&f.repo, &["for-each-ref", "refs/bonsai"]), "");
     f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 

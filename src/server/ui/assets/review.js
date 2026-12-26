@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 import { FinishPanel } from './finish.js';
@@ -525,13 +525,14 @@ export class ReviewView {
     }
     this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
     this.finishing = !!this.finish && !!summary;
+    this.combined = summary?.worktree?.combined ? summary.worktree : null;
     if (this.#toFinish && !(this.finishing && this.finish.loading(session.id))) {
       this.#toFinish = false;
       if (this.finishing) this.focusTarget = 'finish:message';
     }
     if (this.finishing) this.finish.sync(session.id, JSON.stringify([this.idle, summary.worktree?.id, [...edits.values()].map(f => f.edits.length)]));
     const key = JSON.stringify([
-      title, this.split, this.wide?.matches, session.offset, session.paging,
+      title, this.combined, this.split, this.wide?.matches, session.offset, session.paging,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       omitted.map((f) => f.path),
       this.current.comments,
@@ -1721,14 +1722,17 @@ export class ReviewView {
     if (this.#report) {
       const { result, node } = this.#report;
       this.#report.verification ??= node.querySelector('.verification')?.closest('details') ?? node.querySelector('.verification');
-      const verification = this.#report.verification;
-      if (verification && landingPanel) {
+      const { verification } = this.#report;
+      // A combined result was checked by itself, not by the run.
+      const own = this.combined && verificationPanel({ ...verificationSummary(this.combined.checks), checks: [] });
+      if (own && verification && !node.contains(verification)) node.append(verification);
+      if ((own || verification) && landingPanel) {
         const evidence = el('div', 'merge-verification');
-        evidence.append(el('span', 'meta', this.#selectedRun ? 'Selected run' : 'Last run'), verification);
+        evidence.append(el('span', 'meta', own ? 'Combined result' : this.#selectedRun ? 'Selected run' : 'Last run'), own || verification);
         const actions = landingPanel.querySelector('.land-actions');
         if (actions) actions.parentElement.insertBefore(evidence, actions);
         else landingPanel.append(evidence);
-        const checks = this.idle && !this.locked && this.actions.checks?.(result);
+        const checks = !own && this.idle && !this.locked && this.actions.checks?.(result);
         if (checks) evidence.append(checks);
       } else if (verification && !node.contains(verification)) node.append(verification);
       section.append(node, el('p', 'meta fine', 'Recorded by bonsai.'));

@@ -3,8 +3,8 @@
 use super::*;
 use crate::finish::{FinishError, Publisher};
 use crate::forge::checks::FailedCheck;
-use crate::recovery::{RecoveryWorkspace, WorktreeAfter};
-use crate::storage::{RecoveryPoint, SessionId};
+use crate::recovery::{RecoveryWorkspace, Waiting, WorktreeAfter};
+use crate::storage::SessionId;
 use crate::tui::event::{EffectAction, ModalAction, ModalEvent, PickerModal};
 use crate::tui::finish::{
     CheckToRepair, CommitDone, ConflictsFound, ConflictsSettled, FinishEffect, FinishFiles,
@@ -34,8 +34,8 @@ impl Work {
         }));
     }
 
-    async fn point(&self) -> anyhow::Result<Option<RecoveryPoint>> {
-        RecoveryWorkspace::session_point(&self.storage, &self.project, self.session).await
+    async fn waiting(&self) -> anyhow::Result<Option<Waiting>> {
+        RecoveryWorkspace::waiting(&self.storage, &self.project, self.session).await
     }
 
     async fn files(
@@ -51,8 +51,15 @@ impl Work {
                 .map(|summary| summary.summary)
                 .unwrap_or_default(),
         };
-        let runs = self.storage.load_verification_runs(self.session).await?;
-        let checks = crate::tui::app::checks_label(runs.last());
+        let waiting = self.waiting().await?;
+        let checks = if let Some(Waiting::Combined(point)) = &waiting {
+            let checkout = self.storage.subagent_checkout(&point.id).await?;
+            let checks = checkout.map(|checkout| checkout.checks).unwrap_or_default();
+            crate::tui::app::combined_checks_label(&checks).to_owned()
+        } else {
+            let runs = self.storage.load_verification_runs(self.session).await?;
+            crate::tui::app::checks_label(runs.last())
+        };
         let session_branch = match &self.repair {
             Some(repair) => Some(repair.branch.clone()),
             None => self
@@ -61,10 +68,10 @@ impl Work {
                 .await?
                 .map(|saved| saved.branch),
         };
-        let preview = if let Some(point) = self.point().await? {
+        let preview = if let Some(waiting) = &waiting {
             crate::recovery::preview_worktree(
                 &self.storage,
-                &point.id,
+                &waiting.point().id,
                 &title,
                 session_branch.as_deref(),
             )
@@ -84,15 +91,14 @@ impl Work {
         &self,
         request: &crate::finish::CommitRequest,
     ) -> Result<crate::finish::CommitReceipt, FinishError> {
-        let receipt = match self.point().await? {
-            Some(point) => {
-                crate::recovery::commit_worktree(
-                    &self.storage,
-                    &point.id,
-                    request,
-                    WorktreeAfter::KeepWorking,
-                )
-                .await?
+        let receipt = match self.waiting().await? {
+            Some(waiting) => {
+                let after = match &waiting {
+                    Waiting::Session(_) => WorktreeAfter::KeepWorking,
+                    Waiting::Combined(_) => WorktreeAfter::Remove,
+                };
+                crate::recovery::commit_worktree(&self.storage, &waiting.point().id, request, after)
+                    .await?
             }
             None => crate::finish::commit(self.storage.home_dir(), &self.root, request).await?,
         };
@@ -125,9 +131,9 @@ impl Work {
     async fn failed_check(&self, url: &str) -> anyhow::Result<FailedCheck> {
         let check = FailedCheck::read(&crate::util::gh::Gh::new(&self.root), url).await?;
         // A worktree's own first commit sits on top of the one it came from.
-        let start = match self.point().await? {
-            Some(_) => "HEAD^",
-            None => "HEAD",
+        let start = match self.waiting().await? {
+            Some(Waiting::Session(_)) => "HEAD^",
+            Some(Waiting::Combined(_)) | None => "HEAD",
         };
         let here = crate::util::git::optional_git_stdout(
             &self.root,
@@ -145,9 +151,10 @@ impl Work {
     /// What conflicts with the project, or None when nothing does and the
     /// project's changes simply came in.
     async fn conflicts(&self) -> anyhow::Result<Option<crate::recovery::ConflictSet>> {
-        let point = self.point().await?;
-        let point = point.ok_or_else(|| anyhow::anyhow!("This session works in the project."))?;
-        let set = crate::recovery::conflicts(&self.storage, &point.id).await?;
+        let waiting = self.waiting().await?;
+        let waiting =
+            waiting.ok_or_else(|| anyhow::anyhow!("This session works in the project."))?;
+        let set = crate::recovery::conflicts(&self.storage, &waiting.point().id).await?;
         if !set.conflicts.is_empty() {
             return Ok(Some(set));
         }
@@ -160,10 +167,11 @@ impl Work {
         revision: &str,
         choices: &crate::recovery::Choices,
     ) -> Result<crate::recovery::Settled, FinishError> {
-        let point = self.point().await?;
-        let point = point
+        let waiting = self.waiting().await?;
+        let waiting = waiting
             .ok_or_else(|| FinishError::Invalid("This session works in the project.".into()))?;
-        crate::recovery::settle_conflicts(&self.storage, &point.id, revision, choices).await
+        crate::recovery::settle_conflicts(&self.storage, &waiting.point().id, revision, choices)
+            .await
     }
 
     async fn destination(&self) {

@@ -573,12 +573,14 @@ fn conflict_input(draft: &mut ConflictDraft, input: FinishInput) -> Option<Finis
                 Side::Project => Choice::Project,
                 Side::Agent => Choice::Agent,
                 Side::Both => Choice::Both,
+                // Nobody goes on in a combined result.
+                Side::Markers if !draft.agent_here() => return None,
                 Side::Markers => Choice::Open,
             });
             return None;
         }
         FinishInput::Apply if draft.decided() == draft.total() => false,
-        FinishInput::AskAgent if draft.decided() < draft.total() => true,
+        FinishInput::AskAgent if draft.agent_here() && draft.decided() < draft.total() => true,
         _ => return None,
     };
     let (revision, choices) = draft.request();
@@ -622,7 +624,7 @@ pub(crate) fn settled_text(done: &ConflictsSettled) -> Option<String> {
         return None;
     }
     Some(if open.is_empty() {
-        "The project's changes are in this session's files, without conflicts.".into()
+        "The project's changes came in without conflicts.".into()
     } else {
         format!(
             "The project's changes are in this session's files. Still open: {}. Edit there, then use /finish again.",

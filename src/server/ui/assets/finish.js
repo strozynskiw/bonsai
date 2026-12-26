@@ -133,7 +133,7 @@ export function finishError(e) {
 /** What a worktree's commit holds, and what it leaves out. */
 function worktreeFiles({ files, builds_on: shared, blocked }) {
   const count = files.length === 1 ? 'the 1 file' : `all ${files.length} files`;
-  const nodes = [el('p', 'meta', `Includes ${count} this agent changed.`)];
+  const nodes = [el('p', 'meta', `Includes ${count} changed in the worktree.`)];
   if (shared.length && !blocked) {
     nodes.push(el('p', 'land-status warn', `You had uncommitted edits in ${shared.join(', ')} when the agent started. They stay out of this commit.`));
   }

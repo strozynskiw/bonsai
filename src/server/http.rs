@@ -7,7 +7,8 @@ use super::{
     pool::{AgentPool, Landing, PoolError},
 };
 use crate::protocol::{ReviewIntent, ReviewSource, SentReview};
-use crate::storage::{SessionId, SessionRunSelection, Storage};
+use crate::storage::{CheckoutCheck, SessionId, SessionRunSelection, Storage};
+use crate::verification::FinalResult;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -1369,7 +1370,41 @@ async fn worktrees(api: &Api, sessions: &[i64]) -> Result<(WorktreeMap, Worktree
             }
         }
     }
+    let combined = api.0.storage.combined_results(sessions).await;
+    for (session, point) in combined.map_err(|_| Failure::internal())? {
+        if point.project_path.to_string_lossy() != api.0.root
+            || found.contains_key(&session.as_i64())
+        {
+            continue;
+        }
+        let checkout = api.0.storage.subagent_checkout(&point.id).await;
+        let checks = checkout.map_err(|_| Failure::internal())?;
+        found.insert(
+            session.as_i64(),
+            json!({
+                "id": point.id.as_str(),
+                "state": point.state.as_db_str(),
+                "combined": true,
+                "checks": checks.and_then(|checkout| checks_of_result(&checkout.checks)),
+            }),
+        );
+    }
     Ok((found, landed))
+}
+/// What the checks of a combined result came to, like a session's
+/// `completion_verification`. `None` when none ran.
+fn checks_of_result(checks: &[CheckoutCheck]) -> Option<Value> {
+    let count = |result| checks.iter().filter(|check| check.result == result).count();
+    let passed = count(FinalResult::Passed);
+    let outdated = count(FinalResult::FilesChanged);
+    (!checks.is_empty()).then(|| {
+        json!({
+            "status": if passed + outdated == checks.len() { "passed" } else { "failed" },
+            "freshness": if outdated == 0 { "fresh" } else { "stale" },
+            "passed": passed,
+            "total": checks.len(),
+        })
+    })
 }
 /// The selection for a model the server offers, or `400 unknown_model`.
 async fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRunSelection> {
@@ -1728,6 +1763,34 @@ async fn artifact(
 #[cfg(test)]
 mod contract_tests {
     use super::*;
+
+    #[test]
+    fn a_combined_result_says_what_its_checks_came_to() {
+        let check = |result| CheckoutCheck {
+            command: "cargo test".to_owned(),
+            result,
+        };
+        let passed = || check(FinalResult::Passed);
+        let of = |checks: &[CheckoutCheck]| {
+            checks_of_result(checks).map(|value| {
+                let text = |key: &str| value[key].as_str().unwrap().to_owned();
+                (text("status"), text("freshness"), value["passed"].clone())
+            })
+        };
+        let said = |status: &str, freshness: &str, passed: usize| {
+            Some((status.to_owned(), freshness.to_owned(), json!(passed)))
+        };
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[passed(), passed()]), said("passed", "fresh", 2));
+        assert_eq!(
+            of(&[passed(), check(FinalResult::FilesChanged)]),
+            said("passed", "stale", 1)
+        );
+        assert_eq!(
+            of(&[passed(), check(FinalResult::Failed)]),
+            said("failed", "fresh", 1)
+        );
+    }
 
     #[test]
     fn documented_request_fixtures_decode_with_actual_http_dtos() {

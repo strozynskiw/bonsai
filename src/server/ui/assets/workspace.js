@@ -321,11 +321,11 @@ export function createWorkspace({ state, dom, $ }) {
     dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings'
       : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission Control'
       : fresh ? (panels.narrow.matches || !projects) && workspace ? 'New chat · ' + (projects?.name || workspace.name) : 'New chat' : '';
-    const isolation = summary?.worktree ? 'worktree' : '';
+    const isolation = summary?.worktree ? summary.worktree.combined ? 'combined result' : 'worktree' : '';
     const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
     dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
     dom.title.title = [dom.title.textContent, dom.detail.textContent].filter(Boolean).join(' · ');
-    dom.detail.title = isolation ? 'Separate Git worktree. Open Review to commit, apply or discard its changes.' : '';
+    dom.detail.title = isolation ? 'In a separate Git worktree. Open Review to commit, apply or discard the changes.' : '';
     dom.shell.classList.toggle('home', home);
     dom.shell.classList.toggle('configuring', state.settings);
     dom.shell.classList.toggle('browsing-plans', state.library);

@@ -37,6 +37,11 @@ impl ConflictDraft {
         }
     }
 
+    /// Whether an agent can go on with what is left open.
+    pub(crate) fn agent_here(&self) -> bool {
+        self.set.agent_here
+    }
+
     pub(crate) fn rows(&self) -> Vec<ConflictRow<'_>> {
         let mut choices = self.choices.iter();
         let mut rows = Vec::with_capacity(self.choices.len());

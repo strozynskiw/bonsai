@@ -46,6 +46,23 @@ pub(in crate::tui) fn checks_label(
         .to_lowercase()
 }
 
+/// The same for the checks that ran on a combined result.
+pub(in crate::tui) fn combined_checks_label(
+    checks: &[crate::storage::CheckoutCheck],
+) -> &'static str {
+    use crate::verification::FinalResult;
+    let any = |result| checks.iter().any(|check| check.result == result);
+    if checks.is_empty() {
+        "checks not run"
+    } else if any(FinalResult::Failed) {
+        "checks failed"
+    } else if any(FinalResult::FilesChanged) {
+        "checks outdated"
+    } else {
+        "checks passed"
+    }
+}
+
 impl AppState {
     pub(super) fn apply_runtime_event(&mut self, event: RuntimeEvent) {
         match event {

@@ -444,6 +444,73 @@ async fn failed_tasks_leave_nothing_to_combine() {
     assert!(project.settled(0).await.is_empty());
 }
 
+#[tokio::test]
+async fn finish_settles_and_commits_the_combined_result() {
+    use crate::finish::{CommitRequest, Destination};
+    use crate::recovery::{
+        Choice, Choices, RecoveryWorkspace, Waiting, WorktreeAfter, commit_worktree, conflicts,
+        preview_worktree, settle_conflicts,
+    };
+    let project = Project::new("[verification]\ntest = [\"cat two.txt\"]\n").await;
+    project
+        .combine(vec![
+            task("line", "writer", &[], on_line("theirs\n")),
+            task("two", "writer", &[], vec![write("two.txt", "2\n")]),
+        ])
+        .await;
+    let storage = &project.db.storage;
+    let waiting = async || {
+        RecoveryWorkspace::waiting(storage, &project.root, project.session)
+            .await
+            .unwrap()
+    };
+    let Some(Waiting::Combined(point)) = waiting().await else {
+        panic!("the combined result waits");
+    };
+    for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.com")] {
+        project.git(&["config", key, value]);
+    }
+    // The user edited the same line meanwhile.
+    std::fs::write(project.root.join("tracked.txt"), "mine\n").unwrap();
+    let set = conflicts(storage, &point.id).await.unwrap();
+    assert_eq!((set.conflicts.len(), set.agent_here), (1, false));
+    let choices = Choices::from([("tracked.txt".to_string(), vec![Choice::Both])]);
+    let settled = settle_conflicts(storage, &point.id, &set.revision, &choices)
+        .await
+        .unwrap();
+    assert!(settled.open.is_empty());
+    let checkout = storage.subagent_checkout(&point.id).await.unwrap();
+    assert_eq!(
+        checkout.unwrap().checks[0].result,
+        FinalResult::FilesChanged
+    );
+
+    let preview = async || {
+        preview_worktree(storage, &point.id, "Both parts", None)
+            .await
+            .unwrap()
+    };
+    // It holds the user's edit now, which is theirs to commit.
+    assert!(preview().await.blocked.unwrap().contains("Commit those"));
+    project.git(&["commit", "--quiet", "-m", "mine", "tracked.txt"]);
+    let shown = preview().await;
+    assert_eq!(shown.blocked, None);
+    let request = CommitRequest {
+        revision: shown.revision,
+        files: shown.files.iter().map(|file| file.path.clone()).collect(),
+        message: shown.message,
+        destination: Destination::New("both".into()),
+    };
+    commit_worktree(storage, &point.id, &request, WorktreeAfter::Remove)
+        .await
+        .unwrap();
+    assert_eq!(project.git(&["show", "both:two.txt"]), "2\n");
+    assert_eq!(project.git(&["show", "both:tracked.txt"]), "mine\ntheirs\n");
+    assert_eq!(project.file("tracked.txt"), "mine\n");
+    assert!(waiting().await.is_none());
+    assert_eq!(project.git(&["for-each-ref", "refs/bonsai"]), "");
+}
+
 /// A plan task with an id whose agent plays `steps`.
 fn planned(id: &str, after: &[&str], steps: Vec<Value>) -> crate::plan::PlanTask {
     let named = |id: &str| crate::plan::PlanTaskId::try_from(id.to_owned()).unwrap();

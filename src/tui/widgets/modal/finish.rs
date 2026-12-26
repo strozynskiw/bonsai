@@ -48,6 +48,20 @@ const LINES_HINTS: &[(&str, &str)] = &[
     ("g", "ask agent"),
     ("Esc", "cancel"),
 ];
+/// No agent works in a combined result, so every conflict is decided here.
+const COMBINED_LINES_HINTS: &[(&str, &str)] = &[
+    ("p", "project"),
+    ("a", "agents"),
+    ("b", "both"),
+    ("Esc", "cancel"),
+];
+const COMBINED_VERSIONS_HINTS: &[(&str, &str)] =
+    &[("p", "project"), ("a", "agents"), ("Esc", "cancel")];
+const COMBINED_SETTLED_HINTS: &[(&str, &str)] = &[
+    ("Enter", "apply to the combined result"),
+    ("↑↓", "change"),
+    ("Esc", "cancel"),
+];
 const VERSIONS_HINTS: &[(&str, &str)] = &[
     ("p", "project"),
     ("a", "agent"),
@@ -85,11 +99,21 @@ pub(super) fn finish_hints(form: &FinishForm) -> &'static [(&'static str, &'stat
         FinishStep::Commit(draft) if draft.resolvable() => CONFLICTED_HINTS,
         FinishStep::Commit(draft) if draft.picks_files() => COMMIT_HINTS,
         FinishStep::Commit(_) => WORKTREE_HINTS,
-        FinishStep::Conflicts(draft) if draft.decided() == draft.total() => SETTLED_HINTS,
-        FinishStep::Conflicts(draft) => match draft.rows().get(draft.cursor) {
-            Some(row) if row.lines.is_none() => VERSIONS_HINTS,
-            _ => LINES_HINTS,
-        },
+        FinishStep::Conflicts(draft) => {
+            let settled = draft.decided() == draft.total();
+            let rows = draft.rows();
+            let whole_file = rows
+                .get(draft.cursor)
+                .is_some_and(|row| row.lines.is_none());
+            match (draft.agent_here(), settled, whole_file) {
+                (true, true, _) => SETTLED_HINTS,
+                (true, false, true) => VERSIONS_HINTS,
+                (true, false, false) => LINES_HINTS,
+                (false, true, _) => COMBINED_SETTLED_HINTS,
+                (false, false, true) => COMBINED_VERSIONS_HINTS,
+                (false, false, false) => COMBINED_LINES_HINTS,
+            }
+        }
         FinishStep::Publish(draft) if draft.problem().is_some() && !draft.title.text.is_empty() => {
             CLOSE_HINTS
         }

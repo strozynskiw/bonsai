@@ -267,11 +267,13 @@ export function createConsole({
     dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
     const wait = rewindBlocked ? { text: rewind.flow.notice(s.id), canMove: false }
       : queued ? {text: `${queued.state === 'held' ? holdReason(queued.reason) : 'Queued on the server. It starts when a slot is free.'} Manage this start from Mission control.`, canMove:false}
-      : s && state.readOnly ? waitNotice(state.waitCode) : null;
+      : s && state.readOnly ? waitNotice(state.waitCode)
+      : s && !running && summary?.worktree?.combined ? { text: 'The combined result is ready. Your project has not changed yet.', combined: true } : null;
     dom.waitBar.hidden = !wait;
     dom.rewindCheck.hidden = !rewindBlocked;
     if (wait) {
       dom.waitText.textContent = wait.text;
+      dom.reviewCombined.hidden = !wait.combined;
       dom.continueWorktree.hidden = !wait.canMove;
       dom.continueWorktree.disabled = state.movingToWorktree;
       dom.continueWorktree.textContent = state.movingToWorktree ? 'Moving…' : 'Continue in a worktree';
@@ -1204,6 +1206,7 @@ export function createConsole({
     });
     dom.rewindOpen.addEventListener('click', openRewind);
     dom.rewindCheck.addEventListener('click', openRewind);
+    dom.reviewCombined.addEventListener('click', () => openReview(null, dom.reviewCombined));
     dom.exportRow.addEventListener('click', (e) => {
       const format = /** @type {HTMLElement} */ (e.target).closest('button')?.dataset.format;
       if (format === 'markdown' || format === 'json') exportSession(format);

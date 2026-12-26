@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::Context;
 
 use super::controller::{Controller, FinishedRun, SessionFactory};
-use crate::recovery::{RecoveryMode, RecoveryWorkspace};
+use crate::recovery::{RecoveryMode, RecoveryWorkspace, Waiting};
 use crate::storage::{RecoveryPoint, SessionId, SessionRunSelection, Storage};
 
 /// Loaded sessions when the operator does not choose.
@@ -568,10 +568,9 @@ impl AgentPool {
     pub(crate) async fn land(&self, id: SessionId, landing: Landing) -> Result<String, PoolError> {
         let _admission = self.admission.lock().await;
         self.ensure_not_landing(id)?;
-        self.release_locked(id).await?;
-        let point = RecoveryWorkspace::session_point(&self.storage, &self.root, id)
-            .await?
-            .ok_or(PoolError::NoWorktree)?;
+        let waiting = self.waiting(id).await?.ok_or(PoolError::NoWorktree)?;
+        self.free(id, &waiting).await?;
+        let point = waiting.point();
         if landing == Landing::Merge {
             self.ensure_checkout_idle().await?;
         }
@@ -593,8 +592,8 @@ impl AgentPool {
         &self,
         id: SessionId,
     ) -> Result<crate::recovery::ConflictSet, PoolError> {
-        let point = self.point_of(id).await?.ok_or(PoolError::NoWorktree)?;
-        Ok(crate::recovery::conflicts(&self.storage, &point.id).await?)
+        let waiting = self.waiting(id).await?.ok_or(PoolError::NoWorktree)?;
+        Ok(crate::recovery::conflicts(&self.storage, &waiting.point().id).await?)
     }
 
     /// Settles those conflicts in the worktree of an idle session, which is
@@ -612,8 +611,9 @@ impl AgentPool {
     ) -> Result<crate::recovery::Settled, PoolError> {
         let _admission = self.admission.lock().await;
         self.ensure_not_landing(id)?;
-        self.release_locked(id).await?;
-        let point = self.point_of(id).await?.ok_or(PoolError::NoWorktree)?;
+        let waiting = self.waiting(id).await?.ok_or(PoolError::NoWorktree)?;
+        self.free(id, &waiting).await?;
+        let point = waiting.point();
         Ok(crate::recovery::settle_conflicts(&self.storage, &point.id, revision, choices).await?)
     }
 
@@ -644,7 +644,8 @@ impl AgentPool {
         id: SessionId,
         title: &str,
     ) -> Result<crate::finish::FinishPreview, PoolError> {
-        if let Some(point) = self.point_of(id).await? {
+        if let Some(waiting) = self.waiting(id).await? {
+            let point = waiting.point();
             // Committing here ends the worktree, so there is no earlier branch.
             return Ok(
                 crate::recovery::preview_worktree(&self.storage, &point.id, title, None).await?,
@@ -678,25 +679,25 @@ impl AgentPool {
             .finishing
             .try_lock()
             .map_err(|_| PoolError::CheckoutBusy)?;
-        let point = {
+        let waiting = {
             let _admission = self.admission.lock().await;
-            let point = self.point_of(id).await?;
-            if point.is_some() {
-                self.release_locked(id).await?;
+            let waiting = self.waiting(id).await?;
+            if let Some(waiting) = &waiting {
+                self.free(id, waiting).await?;
                 self.set_landing(Some(id));
             }
-            if point.is_none() || request.destination == crate::finish::Destination::Current {
+            if waiting.is_none() || request.destination == crate::finish::Destination::Current {
                 self.ensure_checkout_idle()
                     .await
                     .inspect_err(|_| self.set_landing(None))?;
             }
-            point
+            waiting
         };
-        let result = match point {
-            Some(point) => {
+        let result = match waiting {
+            Some(waiting) => {
                 crate::recovery::commit_worktree(
                     &self.storage,
-                    &point.id,
+                    &waiting.point().id,
                     request,
                     crate::recovery::WorktreeAfter::Remove,
                 )
@@ -789,8 +790,20 @@ impl AgentPool {
         }
     }
 
-    async fn point_of(&self, id: SessionId) -> anyhow::Result<Option<RecoveryPoint>> {
-        RecoveryWorkspace::session_point(&self.storage, &self.root, id).await
+    async fn waiting(&self, id: SessionId) -> anyhow::Result<Option<Waiting>> {
+        RecoveryWorkspace::waiting(&self.storage, &self.root, id).await
+    }
+
+    /// Makes sure no agent of `id` works on what `waiting` holds.
+    async fn free(&self, id: SessionId, waiting: &Waiting) -> Result<(), PoolError> {
+        match waiting {
+            Waiting::Session(_) => self.release_locked(id).await,
+            // The session works elsewhere, so it can stay loaded.
+            Waiting::Combined(_) => match self.get(id) {
+                Some(controller) if controller.is_busy().await => Err(PoolError::SessionBusy),
+                _ => Ok(()),
+            },
+        }
     }
 
     fn set_landing(&self, id: Option<SessionId>) {
@@ -824,10 +837,8 @@ impl AgentPool {
         &self,
         id: SessionId,
     ) -> Result<crate::recovery::WorktreePreview, PoolError> {
-        let point = RecoveryWorkspace::session_point(&self.storage, &self.root, id)
-            .await?
-            .ok_or(PoolError::NoWorktree)?;
-        Ok(crate::recovery::preview(&self.storage, &point.id).await?)
+        let waiting = self.waiting(id).await?.ok_or(PoolError::NoWorktree)?;
+        Ok(crate::recovery::preview(&self.storage, &waiting.point().id).await?)
     }
 
     /// Drains every session. Ownership of any that fails to drain is kept.

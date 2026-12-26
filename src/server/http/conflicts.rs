@@ -56,6 +56,7 @@ pub(super) async fn read(context: SessionRequest) -> Result<Response> {
     Ok(response(json!({
         "session_id": context.sid.as_i64(),
         "revision": set.revision,
+        "agent": set.agent_here,
         "conflicts": set.conflicts.iter().map(view).collect::<Vec<_>>(),
     })))
 }

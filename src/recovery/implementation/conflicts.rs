@@ -28,6 +28,8 @@ pub(crate) struct ConflictSet {
     /// Names what was compared. Decisions hold for exactly this.
     pub(crate) revision: String,
     pub(crate) conflicts: Vec<Conflict>,
+    /// A session's agent works in this worktree, so it can settle the rest.
+    pub(crate) agent_here: bool,
 }
 
 /// One file, or a few that conflict together, such as two new names for one.
@@ -424,6 +426,7 @@ impl Comparison {
             set: ConflictSet {
                 revision: revision_of([Some(&source), Some(&result), Some(&baseline)]),
                 conflicts,
+                agent_here: point.session_id.is_some(),
             },
             groups,
             merged: tree,

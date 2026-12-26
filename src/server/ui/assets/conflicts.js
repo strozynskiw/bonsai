@@ -50,7 +50,7 @@ function files(versions) {
 
 /**
  * Stays open while the session behind it reloads, so no choice is lost.
- * @param {{revision: string, conflicts: any[]}} set
+ * @param {{revision: string, conflicts: any[], agent: boolean}} set
  * @param {{load: () => Promise<any>, settle: (request: {revision: string, choices: object}) => Promise<void>, closed: () => void}} actions
  */
 export function openConflicts(set, actions) {
@@ -66,6 +66,7 @@ export function openConflicts(set, actions) {
   const status = el('div', 'meta');
   status.setAttribute('role', 'status');
   const ask = button('', () => send());
+  ask.hidden = !set.agent;
   const apply = button('Apply to worktree', () => send(), 'button primary');
   const foot = el('div', 'rewind-actions');
   foot.append(status, ask, apply);

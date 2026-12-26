@@ -218,7 +218,8 @@ export function cardActivity(card) {
 /** Completion and recorded verification are separate signals on the board. */
 export function cardVerification(summary) {
   if (summary.working || !summary.completion_status) return null;
-  const evidence = verificationSummary(summary.completion_verification);
+  // A combined result has checks of its own; the session ran none.
+  const evidence = verificationSummary(summary.worktree?.combined ? summary.worktree.checks : summary.completion_verification);
   const label = evidence.tone === 'verified' ? 'Checks passed'
     : evidence.label;
   return { ...evidence, label };
@@ -893,7 +894,7 @@ export class MissionView {
       wrapper.append(bar, el('span', 'meta', progress.label));
       body.append(wrapper);
     }
-    if (summary.worktree) body.append(el('p', 'card-worktree', landable(summary) ? 'Unmerged worktree · inspect changes' : 'In its own worktree'));
+    if (summary.worktree) body.append(el('p', 'card-worktree', landable(summary) ? `${summary.worktree.combined ? 'Combined result' : 'Unmerged worktree'} · inspect changes` : 'In its own worktree'));
     else if (landedLabel(summary.landed)) body.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
     if (activity) body.append(el('p', 'card-activity mono', activity));
