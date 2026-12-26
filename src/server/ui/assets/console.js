@@ -1254,6 +1254,15 @@ export function createConsole({
     });
     dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
     wireOptions(dom.chatMenuOpen, dom.chatMenuList);
+    // On phones the menu owns focus when search or the palette closes.
+    for (const [shortcut, action] of [
+      ['chat-search', 'find-open'], ['chat-commands', 'palette-open'], ['chat-settings', 'settings-open'],
+    ]) {
+      $(shortcut).onclick = () => {
+        dom.chatMenuOpen.focus();
+        $(action).click();
+      };
+    }
 
     dom.attach.addEventListener('click', () => dom.imageFiles.click());
     dom.imageFiles.addEventListener('change', () => {

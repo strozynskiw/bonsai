@@ -66,6 +66,9 @@ streaming with Authorization, not credential-less EventSource.
 ## Built-in web UI
 
 The server also serves its own browser client ([desktop.md](desktop.md)).
+In a narrow chat, open **⋯** for **Find in chat**, **Command palette** and
+**Settings**. Send and Stop share the right end of the message box.
+
 These paths are outside `/api/experimental/v0` and grant no API access:
 
 | Path | Purpose |

@@ -336,6 +336,7 @@ option { background: var(--surface); color: var(--text); }
 .ctx-meter[data-level="full"] i { background: var(--error); }
 #ctx-share { min-width: 3.4ch; text-align: right; }
 .chat-menu { position: relative; flex: none; }
+.chat-shortcuts { display: none; }
 .menu { position: absolute; z-index: 5; top: 100%; left: 0; width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 48px var(--shadow); }
 .menu button { display: block; width: 100%; min-height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text-2); text-align: left; font-size: var(--type-small); cursor: pointer; }
 .menu button:hover { background: var(--surface-active); color: var(--text); }
@@ -486,7 +487,8 @@ option { background: var(--surface); color: var(--text); }
 .conversation { position: relative; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scroll-padding-block: 20px; }
 .conversation:focus-visible { outline-offset: -2px; }
 /* Reserve space below the reading area so the button can't cover output. */
-.chat-dock { position: relative; flex: none; min-width: 0; }
+.chat-dock { position: relative; flex: 0 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.chat-dock :is(.status-line, .jump-latest) { flex: none; }
 .jump-latest { display: block; margin: 4px auto; max-width: 100%; min-height: 36px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); color: var(--accent); font-size: var(--type-small); cursor: pointer; }
 .jump-latest:hover { background: var(--surface-active); border-color: currentColor; }
 /* Let short screens show several lines around a match. Keep the draft
@@ -1581,14 +1583,24 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .shell.home #session-title { border: 0; padding: 0; font-size: var(--type-body); }
   .topbar .brand, #settings-open { height: 44px; min-width: 44px; }
   .topbar #session-title { flex: 1 1 5ch; max-width: none; }
-  /* Keep the chat tools together below the title and context percentage. */
-  .topbar:has(#context-open:not([hidden])) #session-title { flex-basis: calc(100% - 216px); }
-  .menu { position: fixed; inset: 52px 10px auto auto; }
+  /* Keep the title, panels and context in one row. Other tools move into Chat options. */
+  .shell .topbar:has(#chat-menu:not([hidden])) { padding: 4px 6px; min-height: 52px; gap: 0; }
+  .topbar:has(#chat-menu:not([hidden])) :is(#find-open, #settings-open, #palette-open),
+  .topbar:has(#find-open[hidden]) #chat-search,
+  .topbar:has(#settings-open[hidden]) #chat-settings { display: none; }
+  .topbar:has(#chat-menu:not([hidden])) #session-title { flex: 1 1 0; padding-inline: 5px; }
+  .topbar #chat-menu { order: 2; }
+  .topbar #chat-menu-open { font-size: 1.25rem; }
+  .topbar #ctx-meter { padding-inline: 6px; }
+  .menu { position: fixed; inset: 52px 10px auto auto; max-height: calc(100dvh - 64px); overflow-y: auto; }
+  .chat-shortcuts { display: block; border-block: 1px solid var(--hairline); margin-block: 4px; padding-block: 4px; }
   .topbar .ctx-bar { display: none; }
   #needs-you { order: 4; margin-left: auto; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
   .palette-open::after { content: '>_'; font: bold 1rem var(--mono); }
   .shell:not(.reviewing) .run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; flex: 1 1 9ch; justify-content: flex-end; white-space: normal; }
+  .shell:not(.reviewing) #run-summary { flex: 1 0 calc(100% - 130px); justify-content: flex-start; margin: 0 6px; }
+  .shell:not(.reviewing) #run-summary:has([data-state="idle"] + :empty) { display: none; }
   #run-progress { text-wrap: balance; }
   .shell.home #needs-you { display: none; }
   .main, .mission, .review, .plan, .settings, .plan-library { grid-column: 1; grid-row: 2; min-width: 0; }
@@ -1606,19 +1618,30 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .wait-bar { flex: none; flex-wrap: wrap; margin: 0 18px 10px; }
   .approval { margin-inline: 8px; }
   .composer { margin: 4px 8px max(8px, env(safe-area-inset-bottom)); }
-  .composer, .spawn { padding: 10px; }
+  .spawn { padding: 10px; }
+  .composer { padding: 8px; }
+  .composer textarea { padding: 5px 8px; }
+  .composer > .composer-actions { gap: 0; margin-top: 2px; }
+  .composer .model-pick { flex: 1 1 44px; }
+  .composer #mode-wrap { max-width: 28vw; }
+  .composer #mode { font-size: var(--type-small); }
+  .composer :is(#mode, #chat-mode, #model) { padding-inline: 5px 19px; }
   .composer textarea, .spawn textarea { min-height: 44px; max-height: 20dvh; }
   /* Beside the controls there is room for one word, and Send wraps. */
   #composer-hint { order: -1; flex: 1 0 100%; text-align: left; -webkit-line-clamp: 3; }
   #composer-hint:not(:empty) ~ :is(#stop, #send) { margin-left: auto; }
   .completion { gap: 4px 12px; }
-  .composer #stop { font-size: 0; width: 48px; height: 48px; border: 1px solid var(--error); border-radius: 50%; padding: 0; }
+  .composer :is(#send, #stop) { width: 44px; height: 44px; border-radius: 50%; }
+  .composer #send::before { font-size: 1.4rem; }
+  .composer #stop { font-size: 0; border: 1px solid var(--error); padding: 0; }
   .composer #stop::before { content: ''; display: block; width: 14px; height: 14px; margin: auto; border-radius: 3px; background: currentColor; }
   .prompt { padding: 14px; }
-  .approval { padding: 12px 14px; }
+  .approval { padding: 12px; }
   .prompt .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prompt .actions > .button { height: auto; padding: 8px 10px; }
   .prompt .actions > .button.primary { grid-column: 1 / -1; min-height: 48px; }
+  .approval .actions { gap: 6px; }
+  .approval .actions > .button { padding: 6px; font-size: var(--type-small); white-space: normal; text-wrap: balance; }
   .permission-options[open] { grid-column: 1 / -1; }
   .permission-options summary { display: list-item; padding-block: 10px; }
   .permission-choices .button { flex: 1 1 100%; }
@@ -1680,7 +1703,7 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .plan-doc { padding: 16px 14px; }
 }
 @media (max-width: 380px) {
-  .prompt .actions { grid-template-columns: minmax(0, 1fr); }
+  .inbox .prompt .actions { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Composer commands share the palette's arrow-only selection. */

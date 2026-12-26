@@ -32,6 +32,24 @@ async function check() {
     await page.click('#new-session');
     await send('write example.txt');
     await page.waitForSelector('.pending .button.primary');
+    for (const [width, height] of [[355,700], [320,568], [390,844]]) {
+      await page.setViewportSize({width, height});
+      const stop = await page.locator('#stop').boundingBox();
+      const attach = await page.locator('#attach-image').boundingBox();
+      assert.ok(stop && stop.y + stop.height <= height, 'The approval must leave Stop fully visible');
+      assert.ok(attach && Math.abs(attach.y - stop.y) < 3, 'Chat controls share one row');
+      assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    }
+    await page.press('#chat-menu-open', 'Enter');
+    const menu = page.locator('#chat-menu-list');
+    for (const name of ['Find in chat', 'Command palette', 'Settings']) {
+      assert.ok(await menu.getByRole('button', {name}).isVisible(), name);
+    }
+    await menu.getByRole('button', {name:'Find in chat'}).press('Enter');
+    await page.waitForSelector('#chat-find');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-menu-open');
+    await page.setViewportSize({width:1250,height:800});
     await page.click('#new-session');
     await send('Queued task');
     await page.click('#all-sessions');

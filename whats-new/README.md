@@ -14,6 +14,12 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Chat on a narrow screen
+
+Open **⋯** for search, commands and settings. Try **Find in chat** and press
+Escape to return to the menu button. Ask for a file edit at phone width.
+Check that you can review the change, deny it or reach Stop without zooming out.
+
 ## Issues and pull requests
 
 These need the [GitHub CLI](https://cli.github.com), signed in.
