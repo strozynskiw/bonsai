@@ -16,6 +16,7 @@ good workflow and ways to save time and tokens.
 | [Overview](overview.md) | What bonsai is, the product contract, and a feature map |
 | [Architecture](architecture.md) | Module layout, startup sequence, the agent loop, and the key abstractions |
 | [Getting started](getting-started.md) | Installation, first-run onboarding, and the first task |
+| [A Linux workspace over SSH](ssh-workspace.md) | Run a pinned CLI and keep the project and its history on a Linux host |
 | [Debian and Ubuntu](apt.md) | Add the APT repository and install, update or remove either interface |
 | [Distribution](distribution.md) | CLI and Desktop installs, shared data, Linux packaging and release checks |
 

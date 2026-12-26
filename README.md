@@ -60,6 +60,9 @@ connections and workspace trust settings.
 | [Bonsai Desktop](#install-bonsai-desktop) | Open **Bonsai** and choose a folder | `bonsai-desktop` |
 | [Bonsai CLI](#install-the-cli-only) | Run `bonsai` in a terminal or `bonsai web` to open a browser | `bonsai-cli` |
 
+If the clone and build tools already live on a Linux host, try the
+[SSH terminal pilot](docs/ssh-workspace.md).
+
 For managed updates, use [Homebrew](docs/getting-started.md#homebrew)
 or [add the Bonsai APT repository](docs/apt.md) on Debian and Ubuntu.
 
