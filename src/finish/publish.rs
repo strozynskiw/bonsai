@@ -12,6 +12,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::{FinishError, revision_of};
+use crate::forge::checks::{CheckResult, CheckView};
 use crate::recheck::{Recheck, code_span, short_commit};
 use crate::storage::{SessionId, Storage};
 use crate::util::gh::Gh;
@@ -238,16 +239,6 @@ struct PullRequestView {
     head_repository_owner: Option<OwnerView>,
 }
 
-/// A check run has `status` and `conclusion`; a commit status only `state`.
-#[derive(Debug, Deserialize)]
-struct CheckView {
-    name: Option<String>,
-    context: Option<String>,
-    status: Option<String>,
-    conclusion: Option<String>,
-    state: Option<String>,
-}
-
 const PULL_REQUEST_FIELDS: &str =
     "number,url,title,state,isDraft,statusCheckRollup,headRepositoryOwner";
 
@@ -255,23 +246,13 @@ impl From<PullRequestView> for PullRequest {
     fn from(view: PullRequestView) -> Self {
         let mut checks = Checks::default();
         for check in view.status_check_rollup.unwrap_or_default() {
-            let waiting = check
-                .status
-                .as_deref()
-                .is_some_and(|status| status != "COMPLETED");
-            let result = check
-                .conclusion
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .or(check.state.as_deref());
-            match result {
-                _ if waiting => checks.pending += 1,
-                None | Some("PENDING" | "EXPECTED") => checks.pending += 1,
-                Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => checks.passed += 1,
-                Some("CANCELLED") => checks.cancelled += 1,
-                Some(_) => {
+            match check.result() {
+                CheckResult::Passed => checks.passed += 1,
+                CheckResult::Pending => checks.pending += 1,
+                CheckResult::Cancelled => checks.cancelled += 1,
+                CheckResult::Failed => {
                     checks.failed += 1;
-                    checks.failures.extend(check.name.or(check.context));
+                    checks.failures.extend(check.name());
                 }
             }
         }

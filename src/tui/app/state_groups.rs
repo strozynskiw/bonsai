@@ -383,8 +383,9 @@ pub(crate) struct OnboardingState {
     pub(crate) first_run_step: Option<crate::onboarding::FirstRunStep>,
     /// The project was explicitly kept restricted before setup asked.
     pub(crate) workspace_restricted: bool,
-    /// The composer holds a task that is sent as soon as the active provider
-    /// is connected. Closing the provider list keeps the text and drops this.
+    /// The composer holds a task that is sent as soon as nothing is open and
+    /// the active provider is connected. Closing the provider list keeps the
+    /// text and drops this.
     pub(crate) send_when_connected: bool,
     /// The last key on the trust screen was text, so the next Enter most
     /// likely ends a message and must not choose anything.

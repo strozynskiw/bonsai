@@ -42,8 +42,9 @@ pub enum ChipPayload {
         width: u32,
         height: u32,
     },
-    /// An issue. Only its label joins the message; the text goes beside it.
-    Issue {
+    /// Other people's text, such as an issue. Only its label joins the
+    /// message; the text goes beside it.
+    Reference {
         title: String,
         reference: UntrustedReference,
     },
@@ -859,7 +860,7 @@ impl Composer {
             match chip.payload {
                 ChipPayload::Text(_) => self.next_text_seq = self.next_text_seq.max(number),
                 ChipPayload::Image { .. } => self.next_image_seq = self.next_image_seq.max(number),
-                ChipPayload::Issue { .. } => {}
+                ChipPayload::Reference { .. } => {}
             }
         }
         self.chips = content.chips;
@@ -921,12 +922,27 @@ impl Composer {
 
     /// Insert an `[Issue #N]` chip.
     pub(crate) fn insert_issue_chip(&mut self, issue: &crate::forge::Issue) {
+        self.insert_reference_chip(
+            format!("[Issue #{}]", issue.address.number),
+            &issue.title,
+            issue.reference(),
+        );
+    }
+
+    /// Insert a chip for `reference`. The model reads `label` as the user's
+    /// words, so nothing in it may come from the reference.
+    pub(crate) fn insert_reference_chip(
+        &mut self,
+        label: String,
+        title: &str,
+        reference: UntrustedReference,
+    ) {
         let before = self.edit_state();
         self.insert_chip(ComposerChip {
-            label: format!("[Issue #{}]", issue.address.number),
-            payload: ChipPayload::Issue {
-                title: issue.title.clone(),
-                reference: issue.reference(),
+            label,
+            payload: ChipPayload::Reference {
+                title: title.to_string(),
+                reference,
             },
         });
         self.record_edit(before);
@@ -1108,7 +1124,7 @@ impl ComposerContent {
                         + match &chip.payload {
                             ChipPayload::Text(text) => text.len(),
                             ChipPayload::Image { base64, .. } => base64.len(),
-                            ChipPayload::Issue { title, reference } => {
+                            ChipPayload::Reference { title, reference } => {
                                 title.len() + reference.body.len()
                             }
                         }
@@ -1172,7 +1188,7 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
                     byte_len: *byte_len,
                 });
             }
-            ChipPayload::Issue { title, reference } => {
+            ChipPayload::Reference { title, reference } => {
                 // The title is not the user's text either, so only people see it here.
                 transcript_text.push_str(&format!("{} {title}", chip.label));
                 model_text.push_str(&chip.label);
@@ -1202,7 +1218,7 @@ fn numbered_label(payload: &ChipPayload, number: u32) -> String {
             lines => format!("[Text {number}: {lines} lines]"),
         },
         ChipPayload::Image { .. } => format!("[Image {number}]"),
-        ChipPayload::Issue { .. } => format!("[Issue #{number}]"),
+        ChipPayload::Reference { .. } => format!("[Reference {number}]"),
     }
 }
 

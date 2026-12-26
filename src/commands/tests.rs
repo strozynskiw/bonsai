@@ -1850,7 +1850,7 @@ fn command_metadata_builds_completion_preview() {
     );
     assert_eq!(
         command_completion_preview("/pr").as_deref(),
-        Some("Push this chat's branch and open a draft pull request")
+        Some("Push this chat's branch to a pull request, or repair its failed check")
     );
     assert_eq!(
         command_completion_preview("/wizard").as_deref(),

@@ -259,3 +259,44 @@ fn a_plain_commit_closes_the_form() {
         "Committed 1 file to feat/add-x · 01234567"
     );
 }
+
+#[test]
+fn a_failed_check_can_be_repaired_from_the_push_form() {
+    let shown = |failed| {
+        let mut form = FinishForm::loading(1, "Loading…");
+        let mut to = destination();
+        to.pull_request = Some(crate::finish::PullRequest {
+            number: 12,
+            url: "https://github.com/ada/project/pull/12".into(),
+            title: "feat: add x".into(),
+            state: "open".into(),
+            draft: true,
+            checks: crate::finish::Checks {
+                failed,
+                ..Default::default()
+            },
+        });
+        form.update(FinishUpdate::Destination(Box::new(Ok(PublishTarget(to)))));
+        form
+    };
+    assert_eq!(shown(0).input(FinishInput::Repair), None);
+    let mut form = shown(1);
+    assert_eq!(
+        form.input(FinishInput::Repair),
+        Some(FinishEffect::ReadFailedCheck {
+            url: "https://github.com/ada/project/pull/12".into(),
+            branch: "feat/add-x".into(),
+        })
+    );
+    assert_eq!(form.input(FinishInput::Publish), None, "it reads first");
+    assert_eq!(form.busy, None, "reading can be closed");
+
+    let mut refused = form.clone();
+    let failed = |result| FinishUpdate::FailedCheck(Box::new(result));
+    assert!(refused.update(failed(Err("No check has failed.".into()))));
+    assert_eq!(refused.error.as_deref(), Some("No check has failed."));
+    assert!(!form.update(failed(Ok(CheckToRepair {
+        check: crate::forge::checks::test_failed_check(),
+        branch: "feat/add-x".into(),
+    }))));
+}

@@ -459,7 +459,7 @@ impl Composer {
             ChipPayload::Text(_) => &mut self.next_text_seq,
             ChipPayload::Image { .. } => &mut self.next_image_seq,
             // Named by the issue's own number.
-            ChipPayload::Issue { .. } => return,
+            ChipPayload::Reference { .. } => return,
         };
         if taken {
             *last += 1;

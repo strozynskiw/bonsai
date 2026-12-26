@@ -11,6 +11,8 @@ use crate::finish::{
     CommitReceipt, CommitRequest, Continuation, Destination, FinishFile, FinishPreview,
     FinishSource, PublishPreview, PublishReceipt, PublishRequest,
 };
+use crate::forge::checks::FailedCheck;
+use crate::storage::SessionId;
 use crate::tui::filter::{Edit, Filter};
 
 /// Which branch gets the commit.
@@ -81,6 +83,8 @@ pub enum FinishInput {
     SwitchBranch,
     /// Yes to pushing exactly what is on screen.
     Publish,
+    /// Ask the agent to repair the check that failed on the pull request.
+    Repair,
     Text(TextInput),
     EndEdit,
 }
@@ -97,6 +101,11 @@ pub(crate) enum FinishEffect {
         then_publish: bool,
     },
     Publish(PublishRequest),
+    /// Read what failed on the pull request at `url`, opened from `branch`.
+    ReadFailedCheck {
+        url: String,
+        branch: String,
+    },
 }
 
 /// A finished piece of background work.
@@ -109,6 +118,7 @@ pub enum FinishUpdate {
     },
     Destination(Box<Result<PublishTarget, String>>),
     Published(Result<PublishDone, String>),
+    FailedCheck(Box<Result<CheckToRepair, String>>),
 }
 
 /// Wrappers keep the crate-private Git types out of the public event enum.
@@ -117,7 +127,7 @@ pub struct FinishFiles {
     pub(crate) preview: FinishPreview,
     /// What the last run's checks came to.
     pub(crate) checks: String,
-    /// The branch this session committed to before.
+    /// The branch this session committed to before, or was asked to repair.
     pub(crate) session_branch: Option<String>,
 }
 #[derive(Debug, Clone)]
@@ -126,6 +136,21 @@ pub struct CommitDone(pub(crate) CommitReceipt);
 pub struct PublishTarget(pub(crate) PublishPreview);
 #[derive(Debug, Clone)]
 pub struct PublishDone(pub(crate) PublishReceipt);
+#[derive(Debug, Clone)]
+pub struct CheckToRepair {
+    pub(crate) check: FailedCheck,
+    /// The branch it ran on.
+    pub(crate) branch: String,
+}
+
+/// A repair a session was asked for and has not committed yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Repair {
+    pub(crate) session: SessionId,
+    pub(crate) branch: String,
+    /// What the commit is called.
+    pub(crate) title: String,
+}
 
 fn text(value: &str) -> Filter {
     let mut field = Filter::default();
@@ -267,6 +292,12 @@ impl PublishDraft {
         }
     }
 
+    /// The open pull request's address when one of its checks failed.
+    pub(crate) fn repairable(&self) -> Option<&str> {
+        let open = self.preview.pull_request.as_ref()?;
+        (open.checks.failed > 0 && !self.editing).then_some(&open.url)
+    }
+
     fn request(&self) -> PublishRequest {
         PublishRequest {
             revision: self.preview.revision.clone(),
@@ -310,6 +341,16 @@ impl FinishForm {
                 let effect = commit_input(draft, input)?;
                 self.busy = Some("Committing… Commit hooks may take a while.");
                 self.error = None;
+                Some(effect)
+            }
+            FinishStep::Publish(draft) if matches!(input, FinishInput::Repair) => {
+                let effect = FinishEffect::ReadFailedCheck {
+                    url: draft.repairable()?.to_string(),
+                    branch: draft.preview.branch.clone(),
+                };
+                self.error = None;
+                // Nothing is changed by reading, so this can be closed.
+                self.step = FinishStep::Loading("Reading the failed check…");
                 Some(effect)
             }
             FinishStep::Publish(draft) => {
@@ -363,6 +404,10 @@ impl FinishForm {
                     Err(error) => self.error = Some(error),
                 }
             }
+            FinishUpdate::FailedCheck(result) => match *result {
+                Ok(_) => return false,
+                Err(error) => self.error = Some(error),
+            },
             FinishUpdate::Published(Ok(_)) => return false,
             FinishUpdate::Committed {
                 result: Err(error), ..
@@ -415,7 +460,10 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
                 then_publish,
             });
         }
-        FinishInput::Commit(_) | FinishInput::Publish | FinishInput::Toggle => {}
+        FinishInput::Commit(_)
+        | FinishInput::Publish
+        | FinishInput::Repair
+        | FinishInput::Toggle => {}
     }
     None
 }

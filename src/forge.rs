@@ -3,6 +3,7 @@
 //! They are other people's text: it reaches the model framed as untrusted
 //! data, beside the user's request and never as part of it.
 
+pub(crate) mod checks;
 pub(crate) mod pull_request;
 
 use serde::Deserialize;

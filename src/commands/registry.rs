@@ -1347,7 +1347,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/pr",
-        description: "Push this chat's branch and open a draft pull request",
+        description: "Push this chat's branch to a pull request, or repair its failed check",
         usage_hint: None,
         surface: tui_only_no_args(
             "/pr is a TUI command — type /pr inside the bonsai TUI to push a branch and open a draft pull request.",

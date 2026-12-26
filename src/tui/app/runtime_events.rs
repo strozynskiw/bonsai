@@ -121,6 +121,13 @@ impl AppState {
             FinishUpdate::Published(Ok(done)) => Some(publish_text(&done.0)),
             _ => None,
         };
+        if matches!(&update, FinishUpdate::Committed { result: Ok(_), .. }) {
+            self.repair = None;
+        }
+        let repair = match &update {
+            FinishUpdate::FailedCheck(result) => result.as_ref().clone().ok(),
+            _ => None,
+        };
         let open = match &mut self.modal {
             Some(ModalKind::Picker(PickerModal::Finish(form))) if form.request_id == request_id => {
                 Some(form.update(update))
@@ -129,6 +136,9 @@ impl AppState {
         };
         if open == Some(false) {
             self.reduce(AppAction::Modal(ModalAction::CloseModal));
+            if let Some(found) = repair {
+                self.ask_for_repair(found);
+            }
         }
         if let Some(text) = message {
             self.reduce(AppAction::Core(CoreAction::CommandOutput {
@@ -136,6 +146,31 @@ impl AppState {
                 text,
             }));
         }
+    }
+
+    /// Writes a request to repair a check and marks it for sending.
+    fn ask_for_repair(&mut self, found: crate::tui::finish::CheckToRepair) {
+        let crate::tui::finish::CheckToRepair { check, branch } = found;
+        self.composer.insert_text("Repair ");
+        // The name is the repository's text, so only the reference has it.
+        self.composer.insert_reference_chip(
+            "[Failed check]".into(),
+            &check.name,
+            check.reference(),
+        );
+        self.composer.insert_text(&format!(
+            " of pull request #{}. Find the cause, reproduce it here if you can, and make the \
+             smallest change that repairs it, within what this branch is about. Run the project's \
+             checks again. Then tell me the cause, what changed and what is still open. If the \
+             cause lies outside this branch, change nothing and say so. I will commit and push.",
+            check.pull_request.number
+        ));
+        self.onboarding.send_when_connected = true;
+        self.repair = self.session.id.map(|session| crate::tui::finish::Repair {
+            session,
+            branch,
+            title: format!("Repair the failed check {}", check.name),
+        });
     }
 
     fn apply_modal_event(&mut self, event: ModalEvent) {

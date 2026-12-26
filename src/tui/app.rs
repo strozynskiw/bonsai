@@ -264,6 +264,7 @@ pub struct AppState {
     /// Queued follow-up inputs, deferred commands and peer/background wait bookkeeping.
     pub(crate) queue: QueueState,
     pub(crate) next_local_model_wizard_request_id: u64,
+    pub(crate) repair: Option<crate::tui::finish::Repair>,
     /// Generation tag for command-style background work (auth/model/local-model
     /// commits) that runs on a raw `tokio::spawn` outside `TaskController`.
     /// Cancelling such a command bumps this so its late `CommandFinished` is
@@ -399,6 +400,7 @@ impl AppState {
             completion: CompletionState::default(),
             queue: QueueState::default(),
             next_local_model_wizard_request_id: 1,
+            repair: None,
             command_generation: 0,
             composer: Composer::default(),
             choices: CachedChoices::default(),

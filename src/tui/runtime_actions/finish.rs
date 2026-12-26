@@ -2,12 +2,13 @@
 
 use super::*;
 use crate::finish::{FinishError, Publisher};
+use crate::forge::checks::FailedCheck;
 use crate::recovery::{RecoveryWorkspace, WorktreeAfter};
 use crate::storage::{RecoveryPoint, SessionId};
 use crate::tui::event::{EffectAction, ModalAction, ModalEvent, PickerModal};
 use crate::tui::finish::{
-    CommitDone, FinishEffect, FinishFiles, FinishForm, FinishInput, FinishUpdate, PublishDone,
-    PublishTarget,
+    CheckToRepair, CommitDone, FinishEffect, FinishFiles, FinishForm, FinishInput, FinishUpdate,
+    PublishDone, PublishTarget, Repair,
 };
 use crate::tui::transcript::TranscriptItem;
 
@@ -20,6 +21,7 @@ struct Work {
     /// The project the session belongs to.
     project: std::path::PathBuf,
     session: SessionId,
+    repair: Option<Repair>,
     request_id: u64,
     sender: mpsc::UnboundedSender<RuntimeEvent>,
 }
@@ -40,19 +42,25 @@ impl Work {
         &self,
         mut owned: std::collections::BTreeSet<String>,
     ) -> anyhow::Result<FinishFiles> {
-        let title = self
-            .storage
-            .session_summary(self.session)
-            .await?
-            .map(|summary| summary.summary)
-            .unwrap_or_default();
+        let title = match &self.repair {
+            Some(repair) => repair.title.clone(),
+            None => self
+                .storage
+                .session_summary(self.session)
+                .await?
+                .map(|summary| summary.summary)
+                .unwrap_or_default(),
+        };
         let runs = self.storage.load_verification_runs(self.session).await?;
         let checks = crate::tui::app::checks_label(runs.last());
-        let session_branch = self
-            .storage
-            .session_branch(self.session)
-            .await?
-            .map(|saved| saved.branch);
+        let session_branch = match &self.repair {
+            Some(repair) => Some(repair.branch.clone()),
+            None => self
+                .storage
+                .session_branch(self.session)
+                .await?
+                .map(|saved| saved.branch),
+        };
         let preview = if let Some(point) = self.point().await? {
             crate::recovery::preview_worktree(
                 &self.storage,
@@ -112,6 +120,28 @@ impl Work {
         .ok_or_else(|| anyhow::anyhow!("Commit this work first with /finish."))
     }
 
+    /// The check that failed on the pull request at `url`, if this session's
+    /// files started from the commit it ran on.
+    async fn failed_check(&self, url: &str) -> anyhow::Result<FailedCheck> {
+        let check = FailedCheck::read(&crate::util::gh::Gh::new(&self.root), url).await?;
+        // A worktree's own first commit sits on top of the one it came from.
+        let start = match self.point().await? {
+            Some(_) => "HEAD^",
+            None => "HEAD",
+        };
+        let here = crate::util::git::optional_git_stdout(
+            &self.root,
+            &["rev-parse", "--verify", "--quiet", start],
+        )
+        .await?;
+        anyhow::ensure!(
+            here.as_deref() == Some(check.commit.as_str()),
+            "The check ran on commit {}, which is not the one here. Push your commits or check out that branch, then try again.",
+            crate::recheck::short_commit(&check.commit)
+        );
+        Ok(check)
+    }
+
     async fn destination(&self) {
         let result = async {
             let branch = self.branch().await?;
@@ -133,8 +163,12 @@ fn reason(error: &anyhow::Error) -> String {
     crate::redact::redact(&format!("{error:#}")).into_owned()
 }
 
-fn work(deps: &RuntimeActionDeps, session: SessionId, request_id: u64) -> Work {
+fn work(app: &AppState, deps: &RuntimeActionDeps, session: SessionId, request_id: u64) -> Work {
     Work {
+        repair: app
+            .repair
+            .clone()
+            .filter(|repair| repair.session == session),
         storage: deps.storage.clone(),
         root: deps.project_root.clone(),
         project: deps.session_project_root.clone(),
@@ -178,7 +212,7 @@ pub(in crate::tui) fn open_finish(
 ) {
     let owned = unsaved_paths(app);
     let request_id = open(app, "Checking for uncommitted files…");
-    let work = work(deps, session, request_id);
+    let work = work(app, deps, session, request_id);
     spawn_panicked(async move {
         let result = work.files(owned).await;
         work.send(FinishUpdate::Files(Box::new(
@@ -194,7 +228,7 @@ pub(in crate::tui) fn open_publish(
     session: SessionId,
 ) {
     let request_id = open(app, "Checking where to push…");
-    let work = work(deps, session, request_id);
+    let work = work(app, deps, session, request_id);
     spawn_panicked(async move { work.destination().await });
 }
 
@@ -218,9 +252,13 @@ async fn apply(
 ) {
     let owned = unsaved_paths(app);
     let busy = app.task_state.is_busy();
+    let has_draft = !app.composer.text.trim().is_empty();
     let Some(ModalKind::Picker(PickerModal::Finish(form))) = &mut app.modal else {
         return;
     };
+    if has_draft && matches!(input, FinishInput::Repair) {
+        return refuse(form, "Send or clear the message you started first.");
+    }
     let Some(effect) = form.input(input) else {
         return;
     };
@@ -240,10 +278,20 @@ async fn apply(
         return refuse(form, "Finish or stop background work in this copy first.");
     }
     let request_id = form.request_id;
-    let work = work(deps, session, request_id);
+    let work = work(app, deps, session, request_id);
     spawn_panicked(async move {
-        let _agent = agent;
+        let held = agent;
         match effect {
+            FinishEffect::ReadFailedCheck { url, branch } => {
+                // Reading changes nothing, and the form can be closed meanwhile.
+                drop(held);
+                let result = work.failed_check(&url).await;
+                work.send(FinishUpdate::FailedCheck(Box::new(
+                    result
+                        .map(|check| CheckToRepair { check, branch })
+                        .map_err(|error| reason(&error)),
+                )));
+            }
             FinishEffect::Commit {
                 request,
                 then_publish,

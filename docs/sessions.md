@@ -56,6 +56,25 @@ A worktree needs a trusted project. If the project is new to Bonsai, start
 `bonsai` there once and answer the trust question first. Without a connected
 provider the request waits in the message box.
 
+## Repair a failed check
+
+When a check failed on the session's open pull request, `/pr` names it. Press
+`f` to have it repaired. Bonsai reads the log of the failed steps from GitHub
+Actions and sends one request to find the cause and fix it. The agent then runs
+the project's checks again and reports what it found.
+
+- **One attempt.** The agent works on one failed check and then stops. If
+  several failed, it is told their names.
+- **Nothing is sent without you.** `/finish` commits the repair to the same
+  branch, and `/pr` pushes it after `y`.
+- **The log is other people's text.** The model gets it as untrusted data. Long
+  logs are cut to their end.
+- **It starts from what was checked.** Bonsai refuses when the check ran on
+  another commit than the one here.
+
+Logs of other CI services can't be read. The agent then gets only the check's
+name and link.
+
 ## Review a pull request
 
 `bonsai review --pr <number|url>` reviews an open GitHub pull request with your

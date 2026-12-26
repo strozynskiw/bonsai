@@ -1434,6 +1434,7 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
             KeyCode::Down => FinishInput::Move(1),
             _ if !action_press(key) => return KeyIntent::Noop,
             KeyCode::Char('y' | 'Y') if publishing => FinishInput::Publish,
+            KeyCode::Char('f') if publishing => FinishInput::Repair,
             KeyCode::Char('e') => FinishInput::Edit(FinishField::Message),
             _ if publishing => return KeyIntent::Noop,
             KeyCode::Enter => FinishInput::Commit(false),

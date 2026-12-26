@@ -137,7 +137,7 @@ fn preview_paste(app: &mut AppState) {
                 byte_len,
                 ..
             } => lines.push(format!("{width} × {height} · {byte_len} bytes")),
-            ChipPayload::Issue { reference, .. } => {
+            ChipPayload::Reference { reference, .. } => {
                 let clean = crate::util::ansi::strip_terminal_controls(&reference.body);
                 lines.extend(clean.split('\n').map(str::to_owned));
             }

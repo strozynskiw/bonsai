@@ -34,6 +34,11 @@ const PUBLISH_HINTS: &[(&str, &str)] = &[
     ("Esc", "not now"),
 ];
 const UPDATE_HINTS: &[(&str, &str)] = &[("Y", "push to the open PR"), ("Esc", "not now")];
+const REPAIR_HINTS: &[(&str, &str)] = &[
+    ("f", "repair the failed check"),
+    ("Y", "push to the open PR"),
+    ("Esc", "not now"),
+];
 const EDIT_HINTS: &[(&str, &str)] = &[("Enter", "done"), ("Ctrl+U", "clear")];
 const CLOSE_HINTS: &[(&str, &str)] = &[("Esc", "close")];
 
@@ -51,6 +56,7 @@ pub(super) fn finish_hints(form: &FinishForm) -> &'static [(&'static str, &'stat
         FinishStep::Publish(draft) if draft.problem().is_some() && !draft.title.text.is_empty() => {
             CLOSE_HINTS
         }
+        FinishStep::Publish(draft) if draft.repairable().is_some() => REPAIR_HINTS,
         FinishStep::Publish(draft) if draft.preview.pull_request.is_some() => UPDATE_HINTS,
         FinishStep::Publish(_) => PUBLISH_HINTS,
         FinishStep::Loading(_) => CLOSE_HINTS,
