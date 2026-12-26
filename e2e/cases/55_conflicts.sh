@@ -72,7 +72,7 @@ tui_keys Enter
 expect "the commit form comes back without a conflict" "commit + PR"
 forbid "the conflict is gone" "changed on your branch"
 tui_keys Escape
-expect "the transcript says what happened" "The project's changes are in this session's files"
+expect "the transcript says what happened" "The project's changes came in without conflicts"
 tui_keys "!cat notes.txt" Enter
 expect "the fork holds the project's line" "from the project"
 
