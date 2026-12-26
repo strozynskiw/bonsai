@@ -54,7 +54,8 @@ impl Script {
             if self.signals.lock().unwrap().contains(name) {
                 return;
             }
-            next.await;
+            let signalled = tokio::time::timeout(Duration::from_secs(30), next).await;
+            assert!(signalled.is_ok(), "nothing signalled '{name}'");
         }
     }
 
@@ -407,12 +408,8 @@ impl Project {
     /// The checkouts that are settled but not applied, once there are `count`.
     pub(super) async fn settled(&self, count: usize) -> Vec<crate::storage::SubagentCheckout> {
         for _ in 0..600 {
-            let open = self
-                .db
-                .storage
-                .open_subagent_checkouts(self.session)
-                .await
-                .unwrap();
+            let list = || self.db.storage.open_subagent_checkouts(self.session);
+            let open = list().await.unwrap();
             let mut ready = 0;
             for checkout in &open {
                 let id = &checkout.recovery_id;
@@ -420,7 +417,8 @@ impl Project {
                 ready += usize::from(point.state == RecoveryState::Ready);
             }
             if open.len() == count && ready == count {
-                return open;
+                // One may have ended after the list was read.
+                return list().await.unwrap();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

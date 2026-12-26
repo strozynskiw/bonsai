@@ -1,8 +1,9 @@
 //! Git-backed workspace recovery points and isolation commands.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
@@ -277,19 +278,13 @@ impl RecoveryWorkspace {
                 format!("Failed to create recovery directory {}", parent.display())
             })?;
         }
-        if let Err(err) = run_git(
-            repository_path,
-            [
-                OsString::from("worktree"),
-                OsString::from("add"),
-                OsString::from("--detach"),
-                worktree_path.as_os_str().to_owned(),
-                OsString::from(baseline_commit),
-            ],
-            &[],
-        )
-        .await
-        {
+        let add = [
+            "add".as_ref(),
+            "--detach".as_ref(),
+            worktree_path.as_os_str(),
+            baseline_commit.as_ref(),
+        ];
+        if let Err(err) = run_git_worktree(repository_path, &add).await {
             if let Err(err) = delete_ref(repository_path, baseline_ref).await {
                 tracing::warn!(%err, "failed to clean up baseline ref after worktree creation error");
             }
@@ -1787,29 +1782,51 @@ async fn remove_folder_if_present(path: &Path) -> Result<()> {
     }
 }
 
-async fn remove_worktree(repository_path: &Path, worktree_path: &Path) -> Result<()> {
-    let remove_result = run_git(
-        repository_path,
-        [
-            OsString::from("worktree"),
-            OsString::from("remove"),
-            OsString::from("--force"),
-            worktree_path.as_os_str().to_owned(),
-        ],
-        &[],
-    )
-    .await;
-    if let Err(err) = remove_result
-        && worktree_path.exists()
-    {
-        return Err(err);
+/// Pauses before `git worktree` is tried again.
+const WORKTREE_PAUSES: [Duration; 4] = [
+    Duration::from_millis(25),
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+];
+
+/// Run `git worktree` with `args`.
+///
+/// Git reads the entries of all worktrees for that, and gives up on one that
+/// another command is still writing. Tasks that start together would stop each
+/// other. Git says so only in the user's language and leaves nothing behind,
+/// so any failure is tried again.
+async fn run_git_worktree(repository_path: &Path, args: &[&OsStr]) -> Result<()> {
+    let run = || {
+        let args = std::iter::once("worktree".as_ref()).chain(args.iter().copied());
+        run_git(repository_path, args.map(OsStr::to_owned), &[])
+    };
+    let Err(first) = run().await else {
+        return Ok(());
+    };
+    for pause in WORKTREE_PAUSES {
+        tokio::time::sleep(pause).await;
+        if run().await.is_ok() {
+            return Ok(());
+        }
     }
-    run_git(
-        repository_path,
-        [OsString::from("worktree"), OsString::from("prune")],
-        &[],
-    )
-    .await
+    Err(first)
+}
+
+async fn remove_worktree(repository_path: &Path, worktree_path: &Path) -> Result<()> {
+    if worktree_path.exists() {
+        let remove = [
+            "remove".as_ref(),
+            "--force".as_ref(),
+            worktree_path.as_os_str(),
+        ];
+        if let Err(err) = run_git_worktree(repository_path, &remove).await
+            && worktree_path.exists()
+        {
+            return Err(err);
+        }
+    }
+    run_git_worktree(repository_path, &["prune".as_ref()]).await
 }
 
 async fn delete_ref(repository_path: &Path, reference: &str) -> Result<()> {
@@ -1883,6 +1900,35 @@ pub(crate) mod tests {
             .await
             .expect("project should be trusted");
         (root, storage, repository)
+    }
+
+    #[tokio::test]
+    async fn a_worktree_is_added_while_another_one_is_still_being_written() {
+        let (root, _storage, repository) = recovery_fixture().await;
+        // What Git has written of another worktree when it is halfway.
+        let other = repository.join(".git/worktrees/other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("gitdir"), "elsewhere/.git\n").unwrap();
+        std::fs::write(other.join("HEAD"), "ref: refs/heads/other\n").unwrap();
+        std::fs::write(other.join("commondir"), "").unwrap();
+        let add = |name: &str| {
+            let path = root.path().join(name);
+            let repository = &repository;
+            async move {
+                RecoveryWorkspace::create_worktree(repository, &path, "HEAD", "refs/bonsai/none")
+                    .await
+                    .map(|()| path)
+            }
+        };
+        assert!(add("never").await.is_err());
+        assert!(!root.path().join("never").exists());
+
+        let finish = async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            std::fs::remove_dir_all(&other).unwrap();
+        };
+        let (path, ()) = tokio::join!(add("soon"), finish);
+        assert!(path.unwrap().join("tracked.txt").is_file());
     }
 
     #[test]
