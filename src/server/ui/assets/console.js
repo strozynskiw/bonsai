@@ -551,6 +551,9 @@ export function createConsole({
   }
 
   async function stream(id) {
+    // Two actions can load a stored chat at the same time. Following it twice
+    // would show every event twice.
+    state.stream?.abort();
     const controller = new AbortController();
     state.stream = controller;
     let lastEventId = null;
