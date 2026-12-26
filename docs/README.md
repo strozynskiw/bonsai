@@ -3,6 +3,11 @@
 Bonsai is a local coding agent for the terminal, desktop, browser and
 editors. The CLI and Desktop each include the same Rust engine. This
 directory covers both interfaces, the shared runtime and its integrations.
+It follows the `master` branch, so a page can describe something that comes
+with the next release. `/help` lists the commands your version has.
+
+[Best practices](https://bonsaicode.ai/#best-practices) on the website sum up a
+good workflow and ways to save time and tokens.
 
 ## Orientation
 
@@ -21,11 +26,11 @@ directory covers both interfaces, the shared runtime and its integrations.
 | [Configuration](configuration.md) | `.bonsai/config.toml` layering, every recognized key, env vars, `/settings`, `/config` |
 | [Providers](providers.md) | The built-in connections, wire transports, authentication, and credential storage |
 | [Models](models.md) | The model catalog, `/model`, reasoning effort, shortcuts, custom model definitions, pricing |
-| [Agents and modes](agents.md) | Agent/plan/review modes, subagents, and custom agent definitions |
+| [Agents and modes](agents.md) | Agent/plan/review modes, subagents, parallel tasks and `/batch`, and custom agent definitions |
 | [Tools](tools.md) | Complete reference for every built-in tool the model can call |
 | [Slash commands](slash-commands.md) | Complete reference for every `/command` |
 | [TUI guide](tui.md) | Layout, keybindings, the composer, transcript features, serenity mode |
-| [Sessions](sessions.md) | Session lifecycle, resume, persistence, budgets, and the usage ledger |
+| [Sessions](sessions.md) | GitHub issues and pull requests, repeated checks, session lifecycle, resume, budgets, and the usage ledger |
 | [Runtime timing](timing.md) | The work/wait split, the clocks budgets consume, and where the breakdown is visible |
 | [Context management](context.md) | Token accounting, compaction, task episodes, recall, and `/ctx` |
 | [Memory](memory.md) | The persistent user/project memory stores and relevance-gated recall |
@@ -58,7 +63,7 @@ directory covers both interfaces, the shared runtime and its integrations.
 | [Agent Client Protocol](acp.md) | `bonsai acp`: run bonsai inside ACP editors such as Zed, the event and permission mapping, and what ACP cannot carry (experimental) |
 | [External ACP reviews](external-review.md) | Ask [Goose](external-review.md#review-with-goose) to review a staged diff offline or try the model-free Python example |
 | [Server changelog](server-changelog.md) | Every breaking change in the `experimental-v0` server contract, with client migration notes |
-| [Recovery worktrees](recovery.md) | Isolated runs, `bonsai recovery` commands, merge semantics |
+| [Recovery worktrees](recovery.md) | Isolated runs, `bonsai recovery` commands, merging, and resolving conflicts |
 | [Eval harness](eval.md) | The deterministic eval suite, graders, live mode, reports |
 | [Troubleshooting](troubleshooting.md) | `bonsai doctor`, common failures, and where to look |
 | [Compatibility and upgrades](compatibility.md) | The 1.x compatibility contract, upgrade backups, rollback |

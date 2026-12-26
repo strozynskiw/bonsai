@@ -16,6 +16,12 @@ desktop app, or headless command.
 
 - **Terminal-first workflow** — coding, planning, and read-only review agents in
   one responsive TUI.
+- **From issue to pull request** — start from a GitHub issue, commit with
+  `/finish`, open a draft with `/pr`, and review or recheck a finished change.
+  Nothing is pushed or posted without your confirmation.
+- **Parallel agents** — subagents research side by side, and tasks that write
+  each get a worktree of their own. `/batch` (experimental) splits a goal into
+  such tasks and combines the results.
 - **Durable goals** — `/goal <objective>` records an objective and its lifecycle
   in SQLite, so long runs can be paused, resumed, replaced, or cleared, and
   completion needs evidence from the run.
@@ -802,6 +808,8 @@ Full guides and reference documentation are at
 **[docs.bonsaicode.ai](https://docs.bonsaicode.ai)**.
 
 - [Getting started](https://docs.bonsaicode.ai/getting-started.html)
+- [Best practices](https://bonsaicode.ai/#best-practices)
+- [Agents and parallel work](https://docs.bonsaicode.ai/agents.html)
 - [Desktop and browser UI](https://docs.bonsaicode.ai/desktop.html)
 - [APT packages for Debian and Ubuntu](https://docs.bonsaicode.ai/apt.html)
 - [Providers and models](https://docs.bonsaicode.ai/providers.html)

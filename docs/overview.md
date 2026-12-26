@@ -41,6 +41,19 @@ awareness, and a fallback model chain can take over a delegated run. A
 self-review pass can re-check the agent's own diff before it reports done.
 See [Architecture](architecture.md) and [Agents and modes](agents.md).
 
+**Parallel work.** Subagents that only read run side by side. Related tasks can
+run as one batch, and tasks that write each get a worktree of their own.
+`/batch` (experimental) splits a goal into such tasks and puts the results
+together after you approve the plan. See
+[Agents and modes](agents.md#tasks-that-write).
+
+**From issue to pull request.** `bonsai work issue` starts from a GitHub issue,
+`/finish` commits, and `/pr` opens a draft pull request and can have a failed
+check repaired. `bonsai review --pr` reviews a pull request, and
+`bonsai recheck` repeats the checks on a clean copy of the commit. Nothing is
+pushed or posted without your confirmation. See
+[Sessions](sessions.md#work-on-an-issue).
+
 **Three controls, kept separate.** *Agent mode* picks the persona and tool set
 (coding, plan, review). *Autonomy* picks which actions run without an approval
 prompt (`ask` → `yolo`, with a destructive floor below `yolo`). The *sandbox*

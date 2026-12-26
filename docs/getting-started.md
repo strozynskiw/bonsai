@@ -155,7 +155,7 @@ everything later with `/authorize`, `/model`, `/sandbox`, `/autonomy` and
 
 With a provider connected, just type. A few things worth knowing on day one:
 
-- **Modes.** `Tab` (or `1`/`2`) switches between the coding agent and the
+- **Modes.** `Shift+Tab` switches between the coding agent and the
   read-only plan mode; `/review` starts a read-only code review. See
   [Agents and modes](agents.md).
 - **Approvals.** At the default `balanced` autonomy, the routine dev loop
@@ -192,6 +192,7 @@ With a provider connected, just type. A few things worth knowing on day one:
 
 ## Next steps
 
+- Work faster and spend less: [Best practices](https://bonsaicode.ai/#best-practices).
 - Wire it into CI: [Headless mode](headless.md).
 - Use it from your editor (Zed, VS Code): [Agent Client Protocol](acp.md).
 - Ask [Goose to review a staged patch offline](external-review.md#review-with-goose).

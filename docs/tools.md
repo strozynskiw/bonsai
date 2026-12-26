@@ -229,11 +229,13 @@ wake.
 ### `agent` (alias `task`)
 Delegate a focused sub-task to a subagent; only its final conclusion returns
 to the parent conversation. Params: `agent` (name), `prompt`,
-`run_in_background`. Built-in subagents (`explore`, `review`, `research`,
+`run_in_background`, or `tasks` for [2–16 related tasks](agents.md#subagents)
+in one call. Built-in subagents (`explore`, `review`, `research`,
 `security-review`) are read-only; custom agents get only their
 frontmatter-granted tools. Each confirmed read-only delegation counts as a
 read of the entire checkout until it finishes, even in the background.
-Write-capable and unresolved targets serialize. Results carry nested token
+Write-capable and unresolved targets serialize, except the tasks of one call:
+each that writes gets [a worktree of its own](agents.md#tasks-that-write). Results carry nested token
 usage and delegated read evidence. Subagents cannot spawn subagents. See
 [Agents and modes](agents.md).
 
