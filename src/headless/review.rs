@@ -3,6 +3,8 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
@@ -152,7 +154,7 @@ async fn verified_findings(
     let focuses = Focus::for_diff(diff);
     let task = review_task(pull_request, diff, &checkout.reach);
     eprintln!(
-        "Reviewing with {}…",
+        "Reviewing with {}. This can take a few minutes…",
         match focuses {
             [_] => "one reviewer".to_string(),
             several =>
@@ -172,7 +174,14 @@ async fn verified_findings(
             task: task.clone(),
         })
         .collect();
-    let answers = agent.run_reviewers(runs, cancellation).await;
+    let progress = Progress::new(focuses);
+    let answers = agent
+        .run_reviewers(runs, cancellation, &|index| {
+            if let Some(line) = progress.finished(focuses[index]) {
+                eprintln!("{line}");
+            }
+        })
+        .await;
     let mut candidates = Candidates::default();
     let mut failed = Vec::new();
     for (focus, answer) in focuses.iter().zip(answers) {
@@ -198,13 +207,45 @@ async fn verified_findings(
         task: check_task(pull_request, diff, &checkout.reach, &candidates.findings),
     };
     let answer = agent
-        .run_reviewers(vec![check], cancellation)
+        .run_reviewers(vec![check], cancellation, &|_| {})
         .await
         .pop()
         .context("The final check did not run")?
         .context("The final check failed")?;
     let verified = Verified::new(candidates, &answer).context("The final check failed")?;
     Ok(Verified { failed, ..verified })
+}
+
+/// Which reviewers are still reading.
+struct Progress {
+    started: Instant,
+    reading: Mutex<Vec<Focus>>,
+}
+
+impl Progress {
+    fn new(focuses: &[Focus]) -> Self {
+        Self {
+            started: Instant::now(),
+            reading: Mutex::new(focuses.to_vec()),
+        }
+    }
+
+    /// What to say when `focus` is done. The last one needs no words: the next
+    /// step follows at once.
+    fn finished(&self, focus: Focus) -> Option<String> {
+        let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        reading.retain(|other| *other != focus);
+        if reading.is_empty() {
+            return None;
+        }
+        let others: Vec<&str> = reading.iter().map(|focus| focus.label()).collect();
+        Some(format!(
+            "The {} reviewer is done after {} s. Still reading: {}…",
+            focus.label(),
+            self.started.elapsed().as_secs(),
+            others.join(", ")
+        ))
+    }
 }
 
 /// Shows where the comments would go and posts them only on a clear yes.
@@ -337,6 +378,22 @@ mod tests {
     use crate::forge::pull_request::test_pull_request;
     use crate::review::checkout::test_utils::{clone_with_pull_request, git};
     use crate::storage::test_utils::TestStorage;
+
+    #[test]
+    fn each_finished_reviewer_is_named_until_the_last() {
+        let progress = Progress::new(&[Focus::Logic, Focus::Security, Focus::Tests]);
+        assert_eq!(
+            progress.finished(Focus::Security).unwrap(),
+            "The security reviewer is done after 0 s. Still reading: logic, tests…"
+        );
+        assert!(
+            progress
+                .finished(Focus::Logic)
+                .unwrap()
+                .ends_with(": tests…")
+        );
+        assert_eq!(progress.finished(Focus::Tests), None);
+    }
 
     struct Reviewed {
         result: Result<Verified, HeadlessError>,
