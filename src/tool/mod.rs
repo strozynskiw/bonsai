@@ -67,9 +67,9 @@ pub use agent::AgentTool;
 pub(crate) use agent::{
     GRANTABLE_AGENT_TOOLS, ReviewerRun, SelfReviewRunOptions, SubagentProviderConfig,
     SubagentProviderFactory, SubagentRunner, SubagentToolRegistryFactory,
-    agents_index_section_with_settings, batch_len as delegation_batch_len, builtin_agents,
-    builtin_settings_model_chain, canonical_agent_tool, declares_batch, grantable_agent_tool,
-    is_builtin_agent,
+    agents_index_section_with_settings, batch_len as delegation_batch_len, batch_summary,
+    builtin_agents, builtin_settings_model_chain, canonical_agent_tool, declares_batch,
+    grantable_agent_tool, is_builtin_agent,
 };
 pub(crate) use apply_patch::{
     patch_target_paths, patch_target_paths_from_arguments, patched_paths_from_arguments,
@@ -1271,6 +1271,16 @@ pub struct ToolExecutionContext {
     /// reported as queue time instead of inflating active tool work (#146).
     timing: Option<SharedTimingLedger>,
     background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
+    started_by: StartedBy,
+}
+
+/// Who asked for something to run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum StartedBy {
+    #[default]
+    Model,
+    /// Bonsai itself, to carry out what the user approved.
+    Bonsai,
 }
 
 impl ToolExecutionContext {
@@ -1284,7 +1294,18 @@ impl ToolExecutionContext {
             child_budget: Default::default(),
             timing: None,
             background_wakes: None,
+            started_by: StartedBy::Model,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_started_by(mut self, started_by: StartedBy) -> Self {
+        self.started_by = started_by;
+        self
+    }
+
+    pub(crate) fn started_by(&self) -> StartedBy {
+        self.started_by
     }
 
     #[must_use]

@@ -90,6 +90,8 @@ pub(crate) struct SubagentCheckout {
     pub outcome: Option<CheckoutOutcome>,
     pub checks: Vec<CheckoutCheck>,
     pub usage: Option<CheckoutUsage>,
+    /// The checkout whose result includes this one's.
+    pub part_of: Option<RecoveryId>,
 }
 
 impl SubagentCheckout {
@@ -111,6 +113,9 @@ impl SubagentCheckout {
         if !self.needs.is_empty() {
             let needs: Vec<&str> = self.needs.iter().map(RecoveryId::as_str).collect();
             lines.push(format!("Builds on: {}", needs.join(", ")));
+        }
+        if let Some(combined) = &self.part_of {
+            lines.push(format!("Part of: {combined}"));
         }
         let setup = match self.setup {
             SetupState::None => None,
@@ -254,6 +259,65 @@ impl Storage {
         Ok(())
     }
 
+    /// Record that the files of checkout `id` changed since its checks passed.
+    /// Does nothing for a worktree that no subagent worked in.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be read or written.
+    pub(crate) async fn outdate_checkout_checks(&self, id: &RecoveryId) -> Result<()> {
+        let Some(mut checkout) = self.subagent_checkout(id).await? else {
+            return Ok(());
+        };
+        for check in &mut checkout.checks {
+            if check.result == FinalResult::Passed {
+                check.result = FinalResult::FilesChanged;
+            }
+        }
+        sqlx::query("UPDATE subagent_checkouts SET checks_json = ? WHERE recovery_id = ?")
+            .bind(serde_json::to_string(&checkout.checks)?)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to update the checks of checkout {id}"))?;
+        Ok(())
+    }
+
+    /// Record that the result of checkout `id` is part of that of `combined`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be written.
+    pub(crate) async fn set_part_of(&self, id: &RecoveryId, combined: &RecoveryId) -> Result<()> {
+        sqlx::query("UPDATE subagent_checkouts SET part_of = ? WHERE recovery_id = ?")
+            .bind(combined.as_str())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to save what checkout {id} is part of"))?;
+        Ok(())
+    }
+
+    /// The checkouts whose results `combined` includes, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be read.
+    pub(crate) async fn parts_of(&self, combined: &RecoveryId) -> Result<Vec<SubagentCheckout>> {
+        sqlx::query(
+            "SELECT c.* FROM subagent_checkouts c
+             JOIN recovery_points r ON r.id = c.recovery_id
+             WHERE c.part_of = ? ORDER BY r.created_at_ms, c.slot",
+        )
+        .bind(combined.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("Failed to list the parts of {combined}"))?
+        .iter()
+        .map(checkout_from_row)
+        .collect()
+    }
+
     /// The subagent's part of a recovery point, if a subagent worked there.
     ///
     /// # Errors
@@ -341,6 +405,10 @@ fn checkout_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<SubagentCheckout> 
                     cost_micros: count("cost_micros")?,
                 })
             })
+            .transpose()?,
+        part_of: row
+            .try_get::<Option<String>, _>("part_of")?
+            .map(|id| RecoveryId::parse(&id))
             .transpose()?,
     })
 }

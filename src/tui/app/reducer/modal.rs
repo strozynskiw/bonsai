@@ -174,9 +174,11 @@ fn clamp_open_cursor(kind: &mut ModalKind) {
             (cursor, max)
         }
         ModalKind::Picker(crate::tui::event::PickerModal::PlanOpenChoice { cursor, .. })
-        | ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor })
         | ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning { cursor, .. }) => {
             (cursor, 1)
+        }
+        ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { modes, cursor }) => {
+            (cursor, modes.len().saturating_sub(1))
         }
         ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
             providers,

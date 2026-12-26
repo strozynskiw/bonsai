@@ -46,6 +46,8 @@ pub struct ResolvedSubmission {
 pub enum SubmissionRoute {
     Composer(String),
     CustomPrompt,
+    /// Have the planning agent split a goal into tasks for several agents.
+    SplitGoal,
     Queue(String),
 }
 
@@ -81,6 +83,8 @@ pub enum PickerModal {
         cursor: usize,
     },
     StartPlanChoice {
+        /// The ways this plan can be started, in the order shown.
+        modes: &'static [StartPlanMode],
         cursor: usize,
     },
     BudgetWarning {
@@ -777,13 +781,19 @@ pub enum PlanOpenMode {
 pub enum StartPlanMode {
     CleanContext,
     KeepContext,
+    /// An agent for each task instead of one for the whole plan.
+    Parallel,
 }
 
 impl StartPlanMode {
+    pub const ONE_AGENT: &'static [Self] = &[Self::CleanContext, Self::KeepContext];
+    pub const ALL: &'static [Self] = &[Self::CleanContext, Self::KeepContext, Self::Parallel];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::CleanContext => "Start clean",
             Self::KeepContext => "Keep context",
+            Self::Parallel => "In parallel",
         }
     }
 
@@ -791,6 +801,7 @@ impl StartPlanMode {
         match self {
             Self::CleanContext => "Plan only",
             Self::KeepContext => "Plan + current transcript",
+            Self::Parallel => "One agent per task (experimental)",
         }
     }
 }

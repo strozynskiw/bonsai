@@ -384,7 +384,9 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
         PickerModal::PlanOpenChoice { plan, cursor } => {
             render_plan_open_choice(f, modal, app, plan, *cursor)
         }
-        PickerModal::StartPlanChoice { cursor } => render_start_plan_choice(f, modal, app, *cursor),
+        PickerModal::StartPlanChoice { modes, cursor } => {
+            render_start_plan_choice(f, modal, app, modes, *cursor)
+        }
         PickerModal::BudgetWarning { usage, cursor, .. } => {
             render_budget_warning(f, modal, app, *usage, *cursor)
         }

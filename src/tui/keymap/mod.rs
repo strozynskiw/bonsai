@@ -2874,7 +2874,10 @@ mod tests {
     fn start_plan_choice_keys_submit_typed_actions() {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::StartPlanChoice { cursor: 0 },
+            crate::tui::event::PickerModal::StartPlanChoice {
+                modes: crate::tui::event::StartPlanMode::ALL,
+                cursor: 0,
+            },
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);

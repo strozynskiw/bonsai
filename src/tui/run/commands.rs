@@ -1152,6 +1152,17 @@ pub(in crate::tui::run) fn resolve_composer_submit(
         // Built-ins such as /help display this snapshot too. Refresh it
         // before selecting the route, but never shadow a built-in.
         let registry = app.resources.custom_commands.reload();
+        if name == "/batch"
+            && let Some(goal) = content.input.text.trim().strip_prefix(name)
+            && !goal.trim().is_empty()
+        {
+            content.input.text = crate::plan::split_goal_prompt(goal.trim());
+            content.transcript_text = input;
+            return Some(ResolvedSubmission {
+                route: SubmissionRoute::SplitGoal,
+                content,
+            });
+        }
         if crate::commands::is_builtin_command(name) {
             return Some(ResolvedSubmission {
                 route: SubmissionRoute::Composer(input),
@@ -1588,8 +1599,77 @@ pub(in crate::tui) async fn open_start_plan_choice(
         return;
     }
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-        crate::tui::event::PickerModal::StartPlanChoice { cursor: 0 },
+        start_plan_choice(app),
     ))));
+}
+
+/// The ways to start the plan on the canvas. A plan drafted for several agents
+/// starts with them selected.
+fn start_plan_choice(app: &AppState) -> crate::tui::event::PickerModal {
+    use crate::tui::event::StartPlanMode;
+
+    let (modes, cursor) = match app.plan.parallel_tasks() {
+        Ok(_) if app.plan_run.split_goal => (StartPlanMode::ALL, StartPlanMode::ALL.len() - 1),
+        Ok(_) => (StartPlanMode::ALL, 0),
+        Err(_) => (StartPlanMode::ONE_AGENT, 0),
+    };
+    crate::tui::event::PickerModal::StartPlanChoice { modes, cursor }
+}
+
+/// Give each open task of the plan to an agent of its own. Says why when the
+/// plan does not allow it.
+pub(in crate::tui) async fn run_plan_in_parallel(
+    app: &mut AppState,
+    tasks: &mut TaskController,
+    agent: Arc<Mutex<Agent>>,
+    sink: SharedSink,
+    plan_store: SharedPlanStore,
+) -> bool {
+    if app.task_state.is_busy() {
+        return false;
+    }
+    let shared = plan_store.lock().await.clone();
+    if !shared.is_empty() {
+        app.plan = shared;
+    }
+    let plan = app.plan.clone();
+    if plan.is_empty() {
+        push_command_message(
+            app,
+            CommandOutputKind::Status,
+            "There is no plan yet. Describe what to build with /batch <goal>.",
+        );
+        return false;
+    }
+    if let Err(reason) = plan.parallel_tasks() {
+        push_command_message(app, CommandOutputKind::Error, &reason.to_string());
+        return false;
+    }
+    // The board of the running tasks takes the checklist's place.
+    app.clear_plan_execution();
+    app.plan_run.resting_todo_phase = None;
+    app.plan_run.phase_advance = None;
+    app.plan_run.split_goal = false;
+    app.todo.clear();
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
+    if !plan.title.trim().is_empty() {
+        app.session.summary = plan.title.clone();
+    }
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
+    app.mark_run_started(std::time::Instant::now());
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        "Running the plan's tasks in parallel".to_string(),
+    ))));
+    if let Err(err) = tasks.start_parallel_plan(agent, plan, plan_store, sink) {
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
+        return false;
+    }
+    true
 }
 
 pub(in crate::tui) async fn implement_plan_with_context(
@@ -1609,6 +1689,7 @@ pub(in crate::tui) async fn implement_plan_with_context(
         return false;
     };
     seed_plan_todos(app, &todo_store, &plan, phase).await;
+    app.plan_run.split_goal = false;
     app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
     if !plan.title.trim().is_empty() {
         app.session.summary = plan.title.clone();
@@ -2019,6 +2100,7 @@ mod tests {
             "/ctx",
             "/episodes",
             "/start",
+            "/batch",
             "/test",
             "/build",
             "/init",
@@ -2063,6 +2145,7 @@ mod tests {
     fn model_work_classification_covers_inline_run_commands() {
         for input in [
             "/start",
+            "/batch",
             "/continue",
             "/test",
             "/build",

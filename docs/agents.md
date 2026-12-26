@@ -17,7 +17,8 @@ An agent mode picks the persona, tool registry, and view:
   `plan_*` tools). Switch with `Shift+Tab` or press `1`/`2` outside the composer. The
   conversation stays in place, and a mode transition note tells the model
   the persona changed. `/start` (or `Alt+I`) hands the plan to the coding
-  agent. Plan-canvas state persists (`/save`, `/plans`, `/export <path>`,
+  agent. [`/batch`](#split-a-goal-with-batch) drafts a plan that several
+  agents carry out at once. Plan-canvas state persists (`/save`, `/plans`, `/export <path>`,
   `/discard`, `/new-plan`).
 - **Review** — launched with `/review`; reviews uncommitted changes, the
   last commit, or the current branch versus `main`/`master` with enforced
@@ -167,6 +168,42 @@ stays as it is.
 This needs a trusted Git repository without unresolved conflicts and a saved
 session. If a worktree can't be created, no task of the batch starts. A single
 writing task outside a batch works in your project as before.
+
+### Split a goal with `/batch`
+
+`/batch` is experimental: it has not been measured yet against one agent doing
+the same work.
+
+`/batch <goal>` asks the plan agent to look into the goal and draft it as
+separate tasks, each with an id, its files and the tasks it waits for. Nothing
+runs until you have read the plan. Change it like any other plan, then start it
+with `go`, or with `/start` and **In parallel**. `/batch` alone starts the plan
+you already have. In the browser, use **Split for agents** and **Run in
+parallel** in the plan.
+
+- **One agent per task.** Each works in [a worktree of its own](#tasks-that-write)
+  and can write only the files its task names, plus the lock files that go with
+  them. Tasks that wait for each other run in order. In a plan with phases, a
+  phase waits for the one before it unless its tasks say what they need. A plan
+  needs 2–16 open tasks, each with an id.
+- **One result.** Bonsai puts the results together in one more worktree, in the
+  order of their dependencies. After each one, it runs the checks again that
+  passed for the tasks so far, and at the end your project's own
+  [checks](configuration.md#verification) on everything.
+- **What doesn't fit goes back.** When a result conflicts with the others or
+  breaks a check, the agent that wrote it gets two attempts to fix that.
+  Otherwise the result is left out, together with everything that builds on it,
+  and waits under its own recovery id. New files outside a task's own, such as
+  caches that a check wrote, are not part of the combined result. The report
+  names them.
+- **You apply it.** Your project stays as it is. `/finish` shows the combined
+  change, [settles conflicts](recovery.md#resolve-conflicts) with your own edits
+  and commits it. In the browser, the same is in Review. The plan's tasks that
+  made it into the result are marked as done.
+- **Each task stays readable.** `bonsai recovery list` names every task, and
+  `inspect` and `diff` show its own report and changes until you commit, merge
+  or discard the combined result. Discarding it discards its tasks' results too.
+  The plan still shows those tasks as done; open them again to run them once more.
 
 ## Defining your own
 

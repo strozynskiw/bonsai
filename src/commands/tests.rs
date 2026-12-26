@@ -1981,6 +1981,7 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/peers", ReadOnlyNow),
         ("/subagents", ReadOnlyNow),
         ("/start", Block),
+        ("/batch", Block),
         ("/continue", Block),
         ("/test", Block),
         ("/build", Block),

@@ -7,11 +7,12 @@
 mod batch;
 mod catalog;
 mod checkouts;
+mod combine;
 mod lifecycle;
 mod runner;
 mod tool;
 
-pub(crate) use batch::{batch_len, declares_batch};
+pub(crate) use batch::{batch_len, batch_summary, declares_batch};
 pub(crate) use catalog::{
     GRANTABLE_AGENT_TOOLS, agents_index_section_with_settings, builtin_agents,
     builtin_settings_model_chain, canonical_agent_tool, grantable_agent_tool, is_builtin_agent,

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use super::combine::release_parts;
 use super::conflicts::{open_conflicts, open_reason};
 use super::*;
 use crate::finish::{
@@ -404,6 +405,7 @@ pub(crate) async fn commit_worktree(
                 Destination::Current => (RecoveryState::Merged, None),
             };
             async {
+                release_parts(storage, id).await?;
                 cleanup_managed_recovery(&point).await?;
                 storage
                     .mark_recovery_state(id, state, kept, None, true)
@@ -493,6 +495,19 @@ async fn switch_worktree(worktree: &Path, on_disk: &str, head: &str, tree: &str)
     run_git_stdout(worktree, &["read-tree", on_disk]).await?;
     run_git_stdout(worktree, &["update-ref", "--no-deref", "HEAD", head]).await?;
     run_git_stdout(worktree, &["read-tree", "--reset", "-u", tree]).await?;
+    Ok(())
+}
+
+/// Puts the files of `shown` on disk, as uncommitted changes to `head`.
+/// `on_disk` is what the worktree holds now; ignored files stay.
+pub(super) async fn show_in_worktree(
+    worktree: &Path,
+    on_disk: &str,
+    head: &str,
+    shown: &str,
+) -> Result<()> {
+    switch_worktree(worktree, on_disk, head, shown).await?;
+    run_git_stdout(worktree, &["read-tree", head]).await?;
     Ok(())
 }
 

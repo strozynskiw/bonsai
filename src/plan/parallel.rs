@@ -1,0 +1,272 @@
+//! A plan as tasks that several agents carry out at the same time.
+
+use super::{PlanDoc, PlanTask, PlanTaskId};
+
+/// The most tasks one parallel run takes, as many as one batch of subagents.
+pub(crate) const MAX_PARALLEL_TASKS: usize = 16;
+
+/// Files that tools change together with a manifest, next to it or at the top
+/// of the project.
+const LOCK_FILES: &[(&str, &[&str])] = &[
+    ("Cargo.toml", &["Cargo.lock"]),
+    (
+        "package.json",
+        &[
+            "package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "bun.lock",
+        ],
+    ),
+    ("go.mod", &["go.sum"]),
+    ("pyproject.toml", &["uv.lock", "poetry.lock"]),
+];
+
+/// Why a plan cannot run in parallel, for the user.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NotParallel {
+    #[error("The plan has {open} open task{}. Running in parallel needs at least two.", if *open == 1 { "" } else { "s" })]
+    TooFew { open: usize },
+    #[error("The plan has {open} open tasks, and at most {MAX_PARALLEL_TASKS} can run in one go.")]
+    TooMany { open: usize },
+    #[error(
+        "The task \"{text}\" has no ID. Ask the plan agent to give every task an ID, its files and the tasks it depends on."
+    )]
+    NoId { text: String },
+    #[error("The plan's tasks do not fit together: {0}.")]
+    Graph(String),
+}
+
+/// One task of a plan, for an agent of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParallelTask {
+    pub(crate) id: PlanTaskId,
+    /// Everything its agent needs to know.
+    pub(crate) prompt: String,
+    /// The only files it may write. `None` allows every file.
+    pub(crate) paths: Option<Vec<String>>,
+    /// The tasks that have to be done first.
+    pub(crate) after: Vec<PlanTaskId>,
+}
+
+impl PlanDoc {
+    /// The open tasks, each ready for an agent of its own.
+    ///
+    /// Without dependencies of its own, a task of a later phase waits for the
+    /// phase before it.
+    ///
+    /// # Errors
+    ///
+    /// Says why these tasks cannot run in parallel.
+    pub(crate) fn parallel_tasks(&self) -> Result<Vec<ParallelTask>, NotParallel> {
+        self.validate_task_graph()
+            .map_err(|error| NotParallel::Graph(error.to_string()))?;
+        let open = self.all_tasks().filter(|task| !task.is_done()).count();
+        if open < 2 {
+            return Err(NotParallel::TooFew { open });
+        }
+        if open > MAX_PARALLEL_TASKS {
+            return Err(NotParallel::TooMany { open });
+        }
+        let plan = self.to_markdown_for_handoff();
+        let findings = self.findings_handoff_block();
+        let mut tasks = Vec::with_capacity(open);
+        let mut before: Vec<PlanTaskId> = Vec::new();
+        let phases =
+            std::iter::once(&self.tasks).chain(self.phases.iter().map(|phase| &phase.tasks));
+        for phase in phases {
+            let mut here = Vec::new();
+            for task in phase.iter().filter(|task| !task.is_done()) {
+                let id = task.id.clone().ok_or_else(|| NotParallel::NoId {
+                    text: task.text.clone(),
+                })?;
+                let after = if task.depends_on.is_empty() {
+                    before.clone()
+                } else {
+                    // What is done already is in the project.
+                    let open = |id: &&PlanTaskId| {
+                        self.all_tasks()
+                            .any(|task| task.id.as_ref() == Some(*id) && !task.is_done())
+                    };
+                    task.depends_on.iter().filter(open).cloned().collect()
+                };
+                here.push(id.clone());
+                tasks.push(ParallelTask {
+                    prompt: prompt(task, &id, &plan, &findings),
+                    paths: paths(task),
+                    id,
+                    after,
+                });
+            }
+            if !here.is_empty() {
+                before = here;
+            }
+        }
+        Ok(tasks)
+    }
+}
+
+/// Ask the planning agent for a plan several agents can carry out at once.
+pub(crate) fn split_goal_prompt(goal: &str) -> String {
+    format!(
+        "Plan this goal as separate tasks for several agents that work at the same time, each in \
+its own copy of the project:
+
+{goal}
+
+Look into the code first, then draft the plan. The user reviews it and starts it; nothing runs \
+before that.
+
+- Split where the work touches different files. Two to eight tasks are usual, {MAX_PARALLEL_TASKS} \
+are the most.
+- Give every task an `id`, and in `files` every file and folder it may change, with its tests. Its \
+agent cannot write anywhere else.
+- Name in `depends_on` the tasks whose changes a task needs. If two tasks change the same file, \
+one of them depends on the other.
+- An agent knows the plan but not what the others are doing. Put the names, signatures and formats \
+they have to agree on in `Implementation details`.
+- Every task leaves the project building and its tests passing.
+- If the goal does not split into at least two such tasks, say so and draft an ordinary plan."
+    )
+}
+
+fn prompt(task: &PlanTask, id: &PlanTaskId, plan: &str, findings: &str) -> String {
+    let mut text = format!(
+        "The user approved the plan below. Your task is '{}': {}\n",
+        id.as_str(),
+        task.text.trim()
+    );
+    if !task.files.is_empty() {
+        text.push_str(&format!(
+            "You may change only these files and folders: {}. If that is not enough, do what you \
+can and say what is missing.\n",
+            task.files.join(", ")
+        ));
+    }
+    text.push_str("\nThe whole plan, so that you know what the others do:\n\n");
+    text.push_str(plan);
+    if !findings.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(findings);
+    }
+    text
+}
+
+/// The task's files, and the lock files that change with them.
+fn paths(task: &PlanTask) -> Option<Vec<String>> {
+    if task.files.is_empty() {
+        return None;
+    }
+    let mut paths = task.files.clone();
+    for file in &task.files {
+        let (folder, name) = file.rsplit_once('/').unwrap_or(("", file));
+        let locks = LOCK_FILES
+            .iter()
+            .filter(|(manifest, _)| *manifest == name)
+            .flat_map(|(_, locks)| *locks);
+        for lock in locks {
+            for path in [(*lock).to_owned(), format!("{folder}/{lock}")] {
+                let path = path.trim_start_matches('/').to_owned();
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    Some(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{PlanPhase, PlanTaskStatus};
+    use super::*;
+
+    fn id(name: &str) -> PlanTaskId {
+        PlanTaskId::try_from(name.to_owned()).unwrap()
+    }
+
+    fn task(name: &str, files: &[&str], after: &[&str]) -> PlanTask {
+        PlanTask {
+            id: Some(id(name)),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            depends_on: after.iter().map(|name| id(name)).collect(),
+            ..PlanTask::new(format!("Do {name}"))
+        }
+    }
+
+    fn done(mut task: PlanTask) -> PlanTask {
+        task.status = PlanTaskStatus::Done;
+        task
+    }
+
+    fn after(tasks: &[ParallelTask], name: &str) -> Vec<String> {
+        let task = tasks.iter().find(|task| task.id == id(name)).unwrap();
+        task.after.iter().map(|id| id.as_str().to_owned()).collect()
+    }
+
+    #[test]
+    fn open_tasks_keep_their_order_files_and_what_they_wait_for() {
+        let plan = PlanDoc {
+            title: "Two parts".into(),
+            tasks: vec![
+                done(task("base", &[], &[])),
+                task("api", &["api/Cargo.toml", "api/src"], &["base"]),
+                task("docs", &[], &["api"]),
+            ],
+            ..PlanDoc::default()
+        };
+        let tasks = plan.parallel_tasks().unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(after(&tasks, "api"), Vec::<String>::new());
+        assert_eq!(after(&tasks, "docs"), ["api"]);
+        assert_eq!(
+            tasks[0].paths.as_deref().unwrap(),
+            ["api/Cargo.toml", "api/src", "Cargo.lock", "api/Cargo.lock"]
+        );
+        assert_eq!(tasks[1].paths, None);
+        assert!(tasks[0].prompt.contains("Your task is 'api': Do api"));
+        assert!(tasks[0].prompt.contains("# Two parts"));
+    }
+
+    #[test]
+    fn a_later_phase_waits_for_the_one_before_unless_it_says_otherwise() {
+        let phase = |name: &str, tasks| PlanPhase {
+            name: name.into(),
+            tasks,
+        };
+        let plan = PlanDoc {
+            phases: vec![
+                phase("One", vec![task("a", &[], &[]), task("b", &[], &[])]),
+                phase("Done", vec![done(task("c", &[], &[]))]),
+                phase("Two", vec![task("d", &[], &[]), task("e", &[], &["a"])]),
+            ],
+            ..PlanDoc::default()
+        };
+        let tasks = plan.parallel_tasks().unwrap();
+        assert_eq!(after(&tasks, "d"), ["a", "b"]);
+        assert_eq!(after(&tasks, "e"), ["a"]);
+    }
+
+    #[test]
+    fn a_plan_that_does_not_fit_says_why() {
+        let with = |tasks| PlanDoc {
+            tasks,
+            ..PlanDoc::default()
+        };
+        let one = with(vec![task("a", &[], &[]), done(task("b", &[], &[]))]);
+        assert_eq!(
+            one.parallel_tasks().unwrap_err().to_string(),
+            "The plan has 1 open task. Running in parallel needs at least two."
+        );
+        let unnamed = with(vec![task("a", &[], &[]), PlanTask::new("Tidy up")]);
+        assert!(matches!(
+            unnamed.parallel_tasks(),
+            Err(NotParallel::NoId { text }) if text == "Tidy up"
+        ));
+        let many = (0..17).map(|n| task(&format!("t{n}"), &[], &[])).collect();
+        assert_eq!(
+            with(many).parallel_tasks(),
+            Err(NotParallel::TooMany { open: 17 })
+        );
+    }
+}

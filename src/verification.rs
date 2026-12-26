@@ -390,6 +390,28 @@ pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, Fina
     results
 }
 
+/// The checks whose latest run passed on the final files, each command once.
+pub(crate) fn passed_on_final_files(
+    runs: &[VerificationRunRecord],
+) -> Vec<&VerificationCheckRecord> {
+    let passed: Vec<String> = final_results(runs)
+        .into_iter()
+        .filter(|(_, result)| *result == FinalResult::Passed)
+        .map(|(command, _)| command)
+        .collect();
+    let all: Vec<&VerificationCheckRecord> = runs.iter().flat_map(|run| &run.checks).collect();
+    passed
+        .iter()
+        .filter_map(|command| {
+            all.iter().rev().copied().find(|check| {
+                check.status == VerificationCheckStatus::Passed
+                    && check.delivered_identity().is_some()
+                    && one_line(&check.command) == *command
+            })
+        })
+        .collect()
+}
+
 /// A check command with its whitespace evened out, for comparing.
 pub(crate) fn one_line(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")

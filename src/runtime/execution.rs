@@ -10,7 +10,7 @@ use crate::agent::{
     RunCancellation, TaskCompletionContract, UserInput,
 };
 use crate::output::SharedSink;
-use crate::plan::PlanDoc;
+use crate::plan::{PlanDoc, SharedPlanStore};
 use crate::verification::VerificationWorkflow;
 
 /// Input already admitted under the runtime's workspace and autonomy policy.
@@ -33,6 +33,11 @@ pub(crate) enum ExecutionInput {
         plan: Box<PlanDoc>,
         phase: Option<usize>,
         context: PlanContextMode,
+    },
+    /// Give each open task of an approved plan to an agent of its own.
+    ParallelPlan {
+        plan: Box<PlanDoc>,
+        store: SharedPlanStore,
     },
     ReviewReply {
         input: UserInput,
@@ -126,6 +131,16 @@ impl ExecutionRequest {
                 return Box::pin(agent.run_checks(
                     input,
                     &workflow,
+                    context.cancellation.foreground_token(),
+                    context.sink,
+                ))
+                .await;
+            }
+            ExecutionInput::ParallelPlan { plan, store } => {
+                context.update_context(agent);
+                return Box::pin(agent.run_plan_in_parallel(
+                    &plan,
+                    &store,
                     context.cancellation.foreground_token(),
                     context.sink,
                 ))

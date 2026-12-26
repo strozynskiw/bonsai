@@ -90,6 +90,9 @@ pub(crate) struct PlanRunState {
     /// only by a completed planning run and never applies to permission,
     /// destructive, privileged, or external-action prompts.
     pub(crate) pending_safe_plan_start_confirmation: bool,
+    /// The plan was drafted to be split between several agents, so that is how
+    /// `/start` and a plain `go` offer to carry it out.
+    pub(crate) split_goal: bool,
     /// Which phase the todo card shows. `None` follows the active execution
     /// phase; `Some(i)` means the user parked the view on phase `i` (Left/Right).
     /// Reset to `None` whenever the model rewrites the todo list.

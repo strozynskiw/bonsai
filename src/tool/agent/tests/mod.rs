@@ -10,7 +10,7 @@ use crate::resource::agent::AgentRegistry;
 use crate::subagent::{SubagentModelChain, SubagentRegistry, SubagentStatus};
 use crate::tool::schema::closed_object;
 use crate::tool::{
-    ParallelPolicy, ProjectInfoRuntime, ReadTracker, Tool, ToolOutput, ToolRegistry,
+    ParallelPolicy, ProjectInfoRuntime, ReadTracker, StartedBy, Tool, ToolOutput, ToolRegistry,
 };
 use crate::{agent::ExecutionLaneKind, output::SharedSink};
 use anyhow::Result;
@@ -216,6 +216,7 @@ fn test_run_spec(
     limits: SubagentRunLimits,
 ) -> SubagentRunSpec {
     SubagentRunSpec {
+        batch_task: None,
         label: label.to_string(),
         instructions: instructions.to_string(),
         task: task.to_string(),
@@ -361,5 +362,6 @@ async fn project_info_tools(registry: &ToolRegistry) -> Vec<String> {
 mod batch;
 mod catalog;
 mod checkouts;
+mod combine;
 mod runner;
 mod tool;

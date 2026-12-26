@@ -889,6 +889,7 @@ async fn self_review_timeout_gets_one_bounded_conclude_turn() {
     let result = runner
         .run_new(
             SubagentRunSpec {
+                batch_task: None,
                 label: "self-review-timeout-test".to_string(),
                 instructions: "review".to_string(),
                 task: "task".to_string(),
@@ -947,6 +948,7 @@ async fn conclude_timeout_returns_bounded_partial_evidence() {
     let result = runner
         .run_new(
             SubagentRunSpec {
+                batch_task: None,
                 label: "partial-timeout-test".to_string(),
                 instructions: "explore".to_string(),
                 task: "task".to_string(),

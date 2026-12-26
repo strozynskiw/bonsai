@@ -1203,6 +1203,7 @@ mod tests {
         ];
         let free_form_commands = [
             "/agents",
+            "/batch",
             "/bug",
             "/config",
             "/export",

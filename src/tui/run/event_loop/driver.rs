@@ -1037,7 +1037,9 @@ impl TuiLoop {
         };
         let model_work = match &submission.route {
             SubmissionRoute::Composer(input) => submitted_input_dispatches_model_work(input),
-            SubmissionRoute::CustomPrompt | SubmissionRoute::Queue(_) => true,
+            SubmissionRoute::CustomPrompt
+            | SubmissionRoute::SplitGoal
+            | SubmissionRoute::Queue(_) => true,
         };
         if matches!(self.app.task_state, TaskState::Idle)
             && model_work

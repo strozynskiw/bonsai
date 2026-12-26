@@ -6,11 +6,11 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::batch::{TaskArgs, declares_batch, tasks_schema};
+use super::batch::{Results, TaskArgs, declares_batch, tasks_schema};
 use super::catalog::{
     SubagentRunLimits, builtin_agent, builtin_settings_model_chain, custom_subagent_limits,
     frontmatter_model_chain, grantable_agent_tool, merged_agent_entries, registry_grants_mutation,
-    registry_is_read_only,
+    registry_is_read_only, writing_registry,
 };
 use super::runner::{SubagentRunSpec, SubagentRunner};
 use crate::agent::ExecutionLaneKind;
@@ -18,7 +18,9 @@ use crate::subagent::SubagentModelChain;
 use crate::tool::schema::{
     boolean_property, closed_object, parse_args, rejected_args, string_property,
 };
-use crate::tool::{ParallelPolicy, Tool, ToolExecutionContext, ToolOutput, ToolRegistry};
+use crate::tool::{
+    ParallelPolicy, StartedBy, Tool, ToolExecutionContext, ToolOutput, ToolRegistry,
+};
 
 pub struct AgentTool {
     name: &'static str,
@@ -82,6 +84,7 @@ impl AgentTool {
         cancellation: CancellationToken,
         child_budget: crate::run_budget::ChildBudget,
         effect_observer: Option<crate::output::SharedSink>,
+        started_by: StartedBy,
     ) -> Result<ToolOutput> {
         let payload = args.to_string();
         let AgentToolArgs {
@@ -93,14 +96,31 @@ impl AgentTool {
         // Some models fill in every optional field, so blank means absent.
         let given = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
         let tasks = tasks.filter(|tasks| !tasks.is_empty());
-        let (agent, prompt) = match (given(agent), given(prompt), tasks) {
+        let agent = given(agent);
+        let mut names = agent
+            .iter()
+            .chain(tasks.iter().flatten().map(|task| &task.agent));
+        if started_by == StartedBy::Model
+            && let Some(name) = names.find(|name| {
+                builtin_agent(name).is_some_and(|spec| spec.started_by == StartedBy::Bonsai)
+            })
+        {
+            anyhow::bail!(
+                "Only the user starts '{name}' agents, with a plan and `/batch`. Pick another agent."
+            );
+        }
+        let (agent, prompt) = match (agent, given(prompt), tasks) {
             (Some(agent), Some(prompt), None) => (agent, prompt),
             (None, None, Some(_)) if run_in_background => anyhow::bail!(
                 "`tasks` always run in the foreground. Leave out `run_in_background`."
             ),
             (None, None, Some(tasks)) => {
+                let results = match started_by {
+                    StartedBy::Model => Results::Separate,
+                    StartedBy::Bonsai => Results::Combined,
+                };
                 return self
-                    .run_batch(tasks, cancellation, child_budget, effect_observer)
+                    .run_batch(tasks, results, cancellation, child_budget, effect_observer)
                     .await;
             }
             _ => {
@@ -248,7 +268,10 @@ impl AgentTool {
             return Ok(ResolvedAgent {
                 name: spec.name.to_string(),
                 instructions: spec.instructions.to_string(),
-                registry: self.runner.read_only_registry().clone(),
+                registry: match spec.started_by {
+                    StartedBy::Model => self.runner.read_only_registry().clone(),
+                    StartedBy::Bonsai => writing_registry(self.runner.full_registry()),
+                },
                 unresolved_grant: None,
                 model_chain: settings
                     .as_ref()
@@ -445,6 +468,7 @@ impl ResolvedAgent {
 
     pub(super) fn into_run_spec(self, task: String) -> SubagentRunSpec {
         SubagentRunSpec {
+            batch_task: None,
             label: self.name,
             instructions: self.instructions,
             task,
@@ -546,8 +570,14 @@ All paths must stay in-project."
         // No execution context here, so no parent token is available — fall back
         // to a detached one. The run loop always calls `execute_with_context`,
         // which forwards the real token.
-        self.run_delegation(args, CancellationToken::new(), Default::default(), None)
-            .await
+        self.run_delegation(
+            args,
+            CancellationToken::new(),
+            Default::default(),
+            None,
+            StartedBy::Model,
+        )
+        .await
     }
 
     async fn execute_with_context(
@@ -563,6 +593,7 @@ All paths must stay in-project."
             cancellation,
             context.child_budget(),
             Some(context.sink().clone()),
+            context.started_by(),
         )
         .await
     }

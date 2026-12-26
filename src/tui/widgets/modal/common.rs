@@ -249,8 +249,8 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows = plan_open_choice_rows(area, plan, *cursor);
             ModalFootprint::Prompt.area(area, Some(rows))
         }
-        PickerModal::StartPlanChoice { cursor } => {
-            let rows = start_plan_choice_rows(area, *cursor);
+        PickerModal::StartPlanChoice { modes, cursor } => {
+            let rows = start_plan_choice_rows(area, modes, *cursor);
             ModalFootprint::Prompt.area(area, Some(rows))
         }
         PickerModal::BudgetWarning { usage, cursor, .. } => {
@@ -534,8 +534,8 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
             let layout = plan_open_choice_layout(plan, *cursor, decision_inner_width(modal));
             Some(decision_max_scroll(modal, layout))
         }
-        PickerModal::StartPlanChoice { cursor } => {
-            let layout = start_plan_choice_layout(*cursor, decision_inner_width(modal));
+        PickerModal::StartPlanChoice { modes, cursor } => {
+            let layout = start_plan_choice_layout(modes, *cursor, decision_inner_width(modal));
             Some(decision_max_scroll(modal, layout))
         }
         PickerModal::BudgetWarning { usage, cursor, .. } => {

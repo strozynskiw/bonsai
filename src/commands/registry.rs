@@ -1057,6 +1057,29 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/batch",
+        description: "Split a goal, or run the current plan, across parallel agents (experimental)",
+        usage_hint: Some("[goal]"),
+        surface: tui_only(
+            "/batch is a TUI plan command — type /batch <goal> inside the bonsai TUI, review the plan, then start it.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            action: IdleAction::Batch,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        menu: CommandMenu::Search,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
         name: "/continue",
         description: "Resume plan implementation from the next pending phase",
         usage_hint: None,
@@ -1947,7 +1970,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 73 + usize::from(cfg!(unix)));
+        assert_eq!(COMMANDS.len(), 74 + usize::from(cfg!(unix)));
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

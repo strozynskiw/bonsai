@@ -23,7 +23,10 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::catalog::{SubagentRunLimits, grantable_agent_tool, registry_is_read_only};
-use super::checkouts::{CheckoutHost, Placement, Workspace, relocated, task_paths};
+use super::checkouts::{
+    CheckoutHost, Leftover, PassedCheck, Placement, Workspace, relocated, task_paths,
+};
+use super::combine::{Combiner, Part};
 use super::runner::{SubagentRunSpec, SubagentRunner};
 use super::tool::AgentTool;
 use crate::agent::{UsageTotals, UsageTurn};
@@ -36,9 +39,14 @@ use crate::tool::schema::{array_property, object};
 use crate::tool::{ToolOutput, ToolRegistry, ToolWorkspaceEffect};
 
 pub(super) const MAX_TASKS: usize = 16;
-const MAX_ID_CHARS: usize = 40;
+/// As long as the id of a plan's task.
+const MAX_ID_CHARS: usize = 64;
+/// What starts the part of a report about one task.
+const TASK_HEADING: &str = "\n\n## ";
 /// Shared by all the findings one task receives.
 const MAX_FINDINGS_CHARS: usize = 40_000;
+/// Of why a task did not succeed, in the summary.
+const MAX_REASON_CHARS: usize = 300;
 /// Changed files the report names for one task.
 const MAX_REPORTED_FILES: usize = 20;
 
@@ -53,13 +61,21 @@ pub(crate) fn batch_len(args: &serde_json::Value) -> Option<usize> {
     (!tasks.is_empty()).then_some(tasks.len())
 }
 
+/// The start of a batch's report, which is about all of its tasks.
+pub(crate) fn batch_summary(report: &str) -> &str {
+    report
+        .split_once(TASK_HEADING)
+        .map_or(report, |(summary, _)| summary)
+        .trim()
+}
+
 /// One declared task. Unknown fields are refused: a misspelt `after` or limit
 /// would otherwise start a task too early or let it run without its cap.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskArgs {
     id: String,
-    agent: String,
+    pub(super) agent: String,
     prompt: String,
     #[serde(default)]
     expect: Option<String>,
@@ -78,7 +94,7 @@ pub(super) struct TaskArgs {
 /// share of the session allowance still apply, so these only ever narrow.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct TaskLimits {
+pub(super) struct TaskLimits {
     turns: Option<usize>,
     seconds: Option<u64>,
     tokens: Option<u64>,
@@ -288,12 +304,12 @@ impl Outcome {
 
 /// The part of the session allowance no running task has claimed.
 #[derive(Debug)]
-struct Allowance(ChildBudget);
+pub(super) struct Allowance(ChildBudget);
 
 impl Allowance {
     /// Claim an even share for the next task, leaving one for each task still
     /// `waiting` (which counts the claimant).
-    fn claim(&mut self, waiting: usize, limits: &TaskLimits) -> ChildBudget {
+    pub(super) fn claim(&mut self, waiting: usize, limits: &TaskLimits) -> ChildBudget {
         let mut share = self.0.share(0, waiting);
         share.billed_tokens = tighter(share.billed_tokens, limits.tokens);
         share.cost_micros = tighter(share.cost_micros, limits.cost_micros());
@@ -304,7 +320,7 @@ impl Allowance {
 
     /// Give back what a finished task left of its share. An overrun comes out
     /// of what the others have.
-    fn settle(&mut self, share: ChildBudget, turns: &[UsageTurn]) {
+    pub(super) fn settle(&mut self, share: ChildBudget, turns: &[UsageTurn]) {
         let tokens = turns.iter().try_fold(0u64, |sum, turn| {
             Some(
                 sum.saturating_add(turn.prompt_tokens?)
@@ -360,9 +376,9 @@ struct BatchReport {
 
 /// What the worktrees of one batch come from.
 #[derive(Clone)]
-struct Grounds {
-    host: Arc<CheckoutHost>,
-    base: Arc<BatchBaseline>,
+pub(super) struct Grounds {
+    pub(super) host: Arc<CheckoutHost>,
+    pub(super) base: Arc<BatchBaseline>,
     /// Whether the user has been told that worktrees are being set up.
     announced: Arc<AtomicBool>,
 }
@@ -374,12 +390,23 @@ struct TaskEnd {
     turns: Vec<UsageTurn>,
     evidence: Vec<DelegatedReadEvidence>,
     work: Option<TaskWork>,
+    /// Checks that passed on what it left.
+    passed: Vec<PassedCheck>,
 }
 
 /// What a task left in its worktree.
-struct TaskWork {
-    settled: SettledCheckout,
-    checks: Vec<CheckoutCheck>,
+pub(super) struct TaskWork {
+    pub(super) settled: SettledCheckout,
+    pub(super) checks: Vec<CheckoutCheck>,
+}
+
+/// What becomes of the results of a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Results {
+    /// Each waits by itself.
+    Separate,
+    /// Those that fit together wait as one.
+    Combined,
 }
 
 impl TaskEnd {
@@ -394,6 +421,7 @@ impl TaskEnd {
             turns: Vec::new(),
             evidence: Vec::new(),
             work: None,
+            passed: Vec::new(),
         }
     }
 }
@@ -402,6 +430,7 @@ impl AgentTool {
     pub(super) async fn run_batch(
         &self,
         tasks: Vec<TaskArgs>,
+        results: Results,
         cancellation: CancellationToken,
         budget: ChildBudget,
         observer: Option<SharedSink>,
@@ -425,6 +454,7 @@ Without them, delegate one writing task at a time in calls of their own",
             &self.runner,
             grounds,
             tasks,
+            results,
             cancellation,
             budget,
             observer,
@@ -477,8 +507,11 @@ Without them, delegate one writing task at a time in calls of their own",
             let _ = write!(prompt, "\n\nExpected output: {expect}");
         }
         Ok(PlannedTask {
+            spec: SubagentRunSpec {
+                batch_task: Some(task.id.clone()),
+                ..agent.into_run_spec(prompt)
+            },
             id: task.id,
-            spec: agent.into_run_spec(prompt),
             after,
             limits,
             paths: task.paths,
@@ -552,14 +585,15 @@ async fn run_in_project(
         turns,
         evidence,
         work: None,
+        passed: Vec::new(),
     }
 }
 
 /// One task that works in a worktree, ready to run.
 struct PlacedTask {
     placement: Placement,
-    /// What the tasks it builds on left behind.
-    starts: Vec<StartingPoint>,
+    results: Results,
+    start: StartingPoint,
     /// Where those tasks worked. Their answers may name these folders.
     folders: Vec<PathBuf>,
 }
@@ -575,13 +609,15 @@ async fn run_in_checkout(
 ) -> (TaskEnd, Option<PathBuf>) {
     let PlacedTask {
         placement,
-        starts,
+        results,
+        start,
         folders,
     } = task;
+    let base = grounds.base.clone();
     let prepared = tokio::select! {
         biased;
         _ = stop.cancelled() => Err(Outcome::Cancelled("Stopped before it started.".to_owned())),
-        prepared = prepare(&grounds, &runner.project_root, placement, &spec.registry, &starts, &stop, observer.as_ref()) => prepared,
+        prepared = prepare(&grounds, &runner.project_root, placement, &spec.registry, start, &stop, observer.as_ref()) => prepared,
     };
     let workspace = match prepared {
         Ok(workspace) => workspace,
@@ -616,28 +652,35 @@ your changes are reviewed and applied later"
         Outcome::Cancelled(_) => CheckoutOutcome::Cancelled,
         Outcome::Failed(_) | Outcome::Skipped(_) => CheckoutOutcome::Failed,
     };
-    let settling = workspace.settle(
-        recorded,
-        CheckoutUsage {
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            cost_micros: usage.cost_micros,
-        },
-    );
-    let mut work = None;
+    let settling = workspace.settle(recorded, recorded_usage(usage));
+    let (mut work, mut passed) = (None, Vec::new());
     if stop.is_cancelled() {
         // The call ends now. Settling goes on without it.
         outcome.add(&format!("Anything it changed is kept as recovery {id}."));
     } else {
         match settling.await.map_err(anyhow::Error::from).flatten() {
-            Ok((settled, checks)) => {
+            Ok((mut settled, checks)) => {
+                if results == Results::Combined {
+                    // Caches of two tasks would conflict, and no agent may
+                    // write there.
+                    match base.tidy_result(&settled).await {
+                        Ok(result) => settled.result = result,
+                        Err(error) => outcome.fail(&format!(
+                            "Its result cannot be combined with others: {error:#}."
+                        )),
+                    }
+                }
                 if !settled.outside.is_empty() {
                     outcome.fail(&format!(
                         "It changed files outside its paths: {}.",
                         named(settled.outside.iter().map(String::as_str))
                     ));
                 }
-                work = Some(TaskWork { settled, checks });
+                passed = checks.passed;
+                work = Some(TaskWork {
+                    settled,
+                    checks: checks.results,
+                });
             }
             Err(error) => outcome.fail(&format!(
                 "Its changes could not be captured ({error:#}). They are still in {}. Try `bonsai recovery inspect {id}`.",
@@ -651,8 +694,18 @@ your changes are reviewed and applied later"
         turns,
         evidence: Vec::new(),
         work,
+        passed,
     };
     (end, Some(root))
+}
+
+/// What a subagent spent, as it is saved.
+pub(super) fn recorded_usage(usage: UsageTotals) -> CheckoutUsage {
+    CheckoutUsage {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        cost_micros: usage.cost_micros,
+    }
 }
 
 /// Create a task's worktree and run the project's setup commands in it.
@@ -661,21 +714,11 @@ async fn prepare(
     project: &Path,
     placement: Placement,
     registry: &ToolRegistry,
-    starts: &[StartingPoint],
+    start: StartingPoint,
     stop: &CancellationToken,
     observer: Option<&SharedSink>,
 ) -> Result<Workspace, Outcome> {
     let failed = |error: anyhow::Error| Outcome::Failed(format!("Not started: {error:#}."));
-    let starts: Vec<&StartingPoint> = starts.iter().collect();
-    let start = match grounds.base.start_from(&starts).await.map_err(failed)? {
-        Ok(start) => start,
-        Err(files) => {
-            return Err(Outcome::Skipped(format!(
-                "Not started: the results it builds on conflict in {}.",
-                named(files.iter().map(String::as_str))
-            )));
-        }
-    };
     let mut workspace = Workspace::open(
         &grounds.host,
         &grounds.base,
@@ -717,6 +760,7 @@ async fn run_tasks(
     runner: &SubagentRunner,
     grounds: Option<Grounds>,
     tasks: Vec<PlannedTask>,
+    results: Results,
     cancellation: CancellationToken,
     budget: ChildBudget,
     observer: Option<SharedSink>,
@@ -732,75 +776,229 @@ async fn run_tasks(
     let after: Vec<Vec<usize>> = tasks.iter().map(|task| task.after.clone()).collect();
     let mut work: Vec<Option<TaskWork>> = std::iter::repeat_with(|| None).take(count).collect();
     let mut folders: Vec<Option<PathBuf>> = vec![None; count];
+    let mut passed: Vec<Vec<PassedCheck>> = vec![Vec::new(); count];
+    // What it takes to send a result back to the agent that wrote it.
+    let mut again: Vec<Option<(SubagentRunSpec, Option<Vec<String>>)>> = vec![None; count];
+    let limits: Vec<TaskLimits> = tasks.iter().map(|task| task.limits).collect();
     let mut waiting: Vec<Option<PlannedTask>> = tasks.into_iter().map(Some).collect();
     let mut outcomes: Vec<Option<Outcome>> = vec![None; count];
     let mut spent: Vec<UsageTotals> = Vec::with_capacity(count);
     let mut usage_turns = Vec::new();
     let mut evidence = Vec::new();
     let mut allowance = Allowance(budget);
-    let mut running = FuturesUnordered::new();
+    let mut combiner = grounds
+        .as_ref()
+        .filter(|_| results == Results::Combined)
+        .map(|grounds| Combiner::new(runner, grounds, &cancellation, observer.as_ref()));
+    let mut unfit = None;
+    // Tasks that build on results in conflict. They start once those are
+    // combined.
+    let mut held = vec![false; count];
+    let mut begins: Vec<Option<StartingPoint>> = vec![None; count];
     loop {
-        drop_unreachable(&mut waiting, &mut outcomes, &labels, &cancellation);
-        while running.len() < allowance.width()
-            && let Some((index, task)) = next_ready(&mut waiting, &outcomes)
-        {
-            let unclaimed = waiting.iter().flatten().count() + 1;
-            let share = allowance.claim(unclaimed, &task.limits);
-            let mut spec = task.spec;
-            spec.task
-                .push_str(&findings(&task.after, &labels, &outcomes));
-            let (stop, observer) = (cancellation.clone(), observer.clone());
-            let placed = grounds.clone().filter(|_| task.in_checkout).map(|grounds| {
-                let task = PlacedTask {
-                    placement: Placement {
-                        task: task.id,
-                        agent: spec.label.clone(),
-                        paths: task.paths,
-                    },
-                    starts: task
-                        .after
-                        .iter()
-                        .filter_map(|&after| Some(work[after].as_ref()?.settled.result.clone()))
-                        .collect(),
-                    folders: task
-                        .after
-                        .iter()
-                        .filter_map(|&after| folders[after].clone())
-                        .collect(),
-                };
-                (grounds, task)
-            });
-            running.push(async move {
-                let (end, folder) = match placed {
-                    Some((grounds, task)) => {
-                        let run =
-                            run_in_checkout(runner, grounds, task, spec, stop, share, observer);
-                        run.boxed().await
+        let mut running = FuturesUnordered::new();
+        loop {
+            drop_unreachable(&mut waiting, &mut outcomes, &labels, &cancellation);
+            while running.len() < allowance.width()
+                && let Some((index, task)) = next_ready(&mut waiting, &held, &outcomes)
+            {
+                let grounds = grounds.clone().filter(|_| task.in_checkout);
+                let start = match (&grounds, begins[index].take()) {
+                    (Some(grounds), None) => {
+                        let results: Vec<&StartingPoint> = task
+                            .after
+                            .iter()
+                            .filter_map(|&after| Some(&work[after].as_ref()?.settled.result))
+                            .collect();
+                        match grounds.base.start_from(&results).await {
+                            Ok(Ok(start)) => Some(start),
+                            Ok(Err(_)) if combiner.is_some() => {
+                                held[index] = true;
+                                waiting[index] = Some(task);
+                                continue;
+                            }
+                            Ok(Err(files)) => {
+                                outcomes[index] = Some(Outcome::Skipped(format!(
+                                    "Not started: the results it builds on conflict in {}.",
+                                    named(files.iter().map(String::as_str))
+                                )));
+                                drop_unreachable(
+                                    &mut waiting,
+                                    &mut outcomes,
+                                    &labels,
+                                    &cancellation,
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                outcomes[index] =
+                                    Some(Outcome::Failed(format!("Not started: {error:#}.")));
+                                drop_unreachable(
+                                    &mut waiting,
+                                    &mut outcomes,
+                                    &labels,
+                                    &cancellation,
+                                );
+                                continue;
+                            }
+                        }
                     }
-                    None => {
-                        let run = run_in_project(runner, spec, stop, share, observer);
-                        (run.boxed().await, None)
-                    }
+                    (_, start) => start,
                 };
-                (index, share, end, folder)
-            });
+                let unclaimed = waiting.iter().flatten().count() + 1;
+                let share = allowance.claim(unclaimed, &task.limits);
+                let mut spec = task.spec;
+                spec.task
+                    .push_str(&findings(&task.after, &labels, &outcomes));
+                if results == Results::Combined {
+                    again[index] = Some((spec.clone(), task.paths.clone()));
+                }
+                let (stop, observer) = (cancellation.clone(), observer.clone());
+                let placed = grounds.zip(start).map(|(grounds, start)| {
+                    let task = PlacedTask {
+                        results,
+                        placement: Placement {
+                            task: task.id,
+                            agent: spec.label.clone(),
+                            paths: task.paths,
+                            leftover: Leftover::Keep,
+                        },
+                        start,
+                        folders: task
+                            .after
+                            .iter()
+                            .filter_map(|&after| folders[after].clone())
+                            .collect(),
+                    };
+                    (grounds, task)
+                });
+                running.push(async move {
+                    let (end, folder) = match placed {
+                        Some((grounds, task)) => {
+                            let run =
+                                run_in_checkout(runner, grounds, task, spec, stop, share, observer);
+                            run.boxed().await
+                        }
+                        None => {
+                            let run = run_in_project(runner, spec, stop, share, observer);
+                            (run.boxed().await, None)
+                        }
+                    };
+                    (index, share, end, folder)
+                });
+            }
+            let Some((index, share, end, folder)) = running.next().await else {
+                break;
+            };
+            allowance.settle(share, &end.turns);
+            outcomes[index] = Some(end.outcome);
+            spent.push(end.usage);
+            usage_turns.extend(end.turns);
+            evidence.extend(end.evidence);
+            work[index] = end.work;
+            folders[index] = folder;
+            passed[index] = end.passed;
         }
-        let Some((index, share, end, folder)) = running.next().await else {
+        drop(running);
+        let Some(combiner) = combiner.as_mut().filter(|_| !cancellation.is_cancelled()) else {
             break;
         };
-        allowance.settle(share, &end.turns);
-        outcomes[index] = Some(end.outcome);
-        spent.push(end.usage);
-        usage_turns.extend(end.turns);
-        evidence.extend(end.evidence);
-        work[index] = end.work;
-        folders[index] = folder;
+        let mut parts = Vec::new();
+        for index in in_order(&after) {
+            let (Some(Outcome::Succeeded(answer)), Some(work), Some(folder)) =
+                (&outcomes[index], &work[index], &folders[index])
+            else {
+                continue;
+            };
+            let Some(recovery) = work.settled.id.clone() else {
+                continue;
+            };
+            // Taken by the round that combined it before.
+            let Some((spec, paths)) = again[index].take() else {
+                continue;
+            };
+            parts.push(Part {
+                id: labels[index].0.clone(),
+                spec,
+                limits: limits[index],
+                paths,
+                answer: answer.clone(),
+                result: work.settled.result.clone(),
+                recovery,
+                checks: std::mem::take(&mut passed[index]),
+                folder: folder.clone(),
+                builds_on: ancestors(&after, index)
+                    .into_iter()
+                    .map(|index| labels[index].0.clone())
+                    .collect(),
+                left_behind: work.settled.left_behind.clone(),
+            });
+        }
+        if !parts.is_empty() {
+            let later = waiting.iter().flatten().count();
+            let added = combiner.add(parts, &mut allowance, later).boxed().await;
+            unfit = added.err();
+        }
+        let mut released = false;
+        for index in 0..count {
+            if waiting[index].is_none() {
+                continue;
+            }
+            let missing = ancestors(&after, index)
+                .into_iter()
+                .map(|before| &labels[before].0)
+                .find(|id| combiner.is_left_out(id));
+            let reason = match missing {
+                Some(id) => format!("the result of '{id}' does not fit the others"),
+                None if !std::mem::take(&mut held[index]) => continue,
+                None => match combiner.starting_point() {
+                    Some(start) => {
+                        begins[index] = Some(start);
+                        released = true;
+                        continue;
+                    }
+                    None => "the results it builds on could not be combined".to_owned(),
+                },
+            };
+            waiting[index] = None;
+            outcomes[index] = Some(Outcome::Skipped(format!("Not started: {reason}.")));
+        }
+        if !released {
+            break;
+        }
     }
-    let (mut text, status) = report(&labels, &outcomes, &work);
-    if let Some(grounds) = &grounds
-        && !cancellation.is_cancelled()
-    {
-        text.push_str(&outlook(&grounds.base, &labels, &after, &outcomes, &work).await);
+    drop_unreachable(&mut waiting, &mut outcomes, &labels, &cancellation);
+    let mut combined = None;
+    if let Some(combiner) = &mut combiner {
+        if unfit.is_none() && !cancellation.is_cancelled() {
+            match combiner.finish().boxed().await {
+                Ok(made) => combined = made,
+                Err(error) => unfit = Some(error),
+            }
+        }
+        spent.append(&mut combiner.spent);
+        usage_turns.append(&mut combiner.turns);
+    }
+    let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
+    let mut text = heading;
+    if results == Results::Combined {
+        text.push_str(&not_done(&labels, &outcomes));
+    }
+    if let Some(combined) = combined {
+        let _ = write!(text, "\n\n{}", combined.text);
+        if !combined.complete {
+            status = ToolExecutionStatus::Failed;
+        }
+        text.push_str(&tasks);
+    } else {
+        if let Some(error) = unfit {
+            let _ = write!(text, "\n\nThe results could not be combined: {error:#}.");
+            status = ToolExecutionStatus::Failed;
+        }
+        text.push_str(&tasks);
+        if let Some(grounds) = grounds.as_ref().filter(|_| !cancellation.is_cancelled()) {
+            text.push_str(&outlook(&grounds.base, &labels, &after, &outcomes, &work).await);
+        }
     }
     let finished = |(outcome, work): (&Option<Outcome>, &Option<TaskWork>)| {
         matches!(outcome, Some(Outcome::Succeeded(_)))
@@ -865,16 +1063,20 @@ fn did(label: &str) -> String {
     }
 }
 
-/// The first declared task whose prerequisites have all succeeded.
+/// The first declared task whose prerequisites have all succeeded, except those
+/// `held` back.
 fn next_ready(
     waiting: &mut [Option<PlannedTask>],
+    held: &[bool],
     outcomes: &[Option<Outcome>],
 ) -> Option<(usize, PlannedTask)> {
-    let index = waiting.iter().position(|task| {
+    let index = waiting.iter().zip(held).position(|(task, held)| {
         task.as_ref().is_some_and(|task| {
-            task.after
-                .iter()
-                .all(|&after| matches!(outcomes[after], Some(Outcome::Succeeded(_))))
+            !held
+                && task
+                    .after
+                    .iter()
+                    .all(|&after| matches!(outcomes[after], Some(Outcome::Succeeded(_))))
         })
     })?;
     waiting[index].take().map(|task| (index, task))
@@ -905,24 +1107,30 @@ fn findings(after: &[usize], labels: &[(String, String)], outcomes: &[Option<Out
     text
 }
 
-/// Every declared task with its outcome, in the order the parent named them.
+/// How many tasks succeeded, then every declared task with its outcome, in
+/// the order the parent named them.
 fn report(
     labels: &[(String, String)],
     outcomes: &[Option<Outcome>],
     work: &[Option<TaskWork>],
-) -> (String, ToolExecutionStatus) {
+) -> (String, String, ToolExecutionStatus) {
     let succeeded = outcomes
         .iter()
         .filter(|outcome| matches!(outcome, Some(Outcome::Succeeded(_))))
         .count();
-    let mut text = format!("{succeeded} of {} tasks succeeded.", labels.len());
+    let heading = format!("{succeeded} of {} tasks succeeded.", labels.len());
+    let mut text = String::new();
     for (((id, agent), outcome), work) in labels.iter().zip(outcomes).zip(work) {
         let (label, body) = outcome
             .as_ref()
             .map_or(("skipped", "Not started."), |outcome| {
                 (outcome.label(), outcome.text())
             });
-        let _ = write!(text, "\n\n## {id} · {agent} · {label}\n\n{}", body.trim());
+        let _ = write!(
+            text,
+            "{TASK_HEADING}{id} · {agent} · {label}\n\n{}",
+            body.trim()
+        );
         if let Some(work) = work {
             let _ = write!(text, "\n\n{}", work.summary());
         }
@@ -932,12 +1140,37 @@ fn report(
     } else {
         ToolExecutionStatus::Failed
     };
-    (text, status)
+    (heading, text, status)
+}
+
+/// Which tasks did not succeed and why, for the summary the user reads.
+fn not_done(labels: &[(String, String)], outcomes: &[Option<Outcome>]) -> String {
+    let mut text = String::new();
+    for ((id, _), outcome) in labels.iter().zip(outcomes) {
+        let Some(outcome) = outcome else { continue };
+        if matches!(outcome, Outcome::Succeeded(_)) {
+            continue;
+        }
+        let reason = outcome.text().trim().lines().next().unwrap_or_default();
+        let reason = reason.trim_end_matches([':', '.']);
+        let shown: String = reason.chars().take(MAX_REASON_CHARS).collect();
+        let more = if shown.len() < reason.len() {
+            "…"
+        } else {
+            "."
+        };
+        let label = did(outcome.label());
+        let _ = write!(text, "\n- '{id}' {label}. {shown}{more}");
+    }
+    if !text.is_empty() {
+        text.insert(0, '\n');
+    }
+    text
 }
 
 impl TaskWork {
     /// What the task left, for the parent.
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         let SettledCheckout {
             id,
             baseline,
@@ -989,7 +1222,7 @@ impl TaskWork {
 }
 
 /// File names for a sentence, marked as code: many contain underscores.
-fn named<'a>(files: impl ExactSizeIterator<Item = &'a str>) -> String {
+pub(super) fn named<'a>(files: impl ExactSizeIterator<Item = &'a str>) -> String {
     let more = files.len().saturating_sub(MAX_REPORTED_FILES);
     let shown: Vec<String> = files
         .take(MAX_REPORTED_FILES)
@@ -1003,7 +1236,7 @@ fn named<'a>(files: impl ExactSizeIterator<Item = &'a str>) -> String {
     format!("{}{rest}", shown.join(", "))
 }
 
-fn counted(count: usize, thing: &str) -> String {
+pub(super) fn counted(count: usize, thing: &str) -> String {
     format!("{count} {thing}{}", if count == 1 { "" } else { "s" })
 }
 
@@ -1052,6 +1285,19 @@ async fn outlook(
         let _ = write!(text, "\n`bonsai recovery merge {id}`");
     }
     text
+}
+
+/// Every task that the one at `index` builds on, directly or not.
+fn ancestors(after: &[Vec<usize>], index: usize) -> Vec<usize> {
+    let mut found: Vec<usize> = Vec::new();
+    let mut open = after[index].clone();
+    while let Some(next) = open.pop() {
+        if !found.contains(&next) {
+            found.push(next);
+            open.extend(&after[next]);
+        }
+    }
+    found
 }
 
 /// Task positions with every task behind the ones it builds on, otherwise as

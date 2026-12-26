@@ -88,6 +88,7 @@ impl Agent {
                     crate::tool::ToolExecutionContext::new(tool_call.id.clone(), env.sink.clone())
                         .with_cancellation_token(tool_cancellation.clone())
                         .with_child_budget(env.child_budget)
+                        .with_started_by(env.tool_decisions.started_by)
                         .with_timing(env.timing);
                 if let Some(background_wakes) = env.background_wakes {
                     context = context.with_background_wakes(background_wakes);

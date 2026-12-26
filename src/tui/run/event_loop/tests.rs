@@ -554,6 +554,99 @@ fn safe_plan_start_confirmation_accepts_only_exact_scoped_words_once() {
     }
 }
 
+fn split_plan() -> crate::plan::PlanDoc {
+    let task = |id: &str| crate::plan::PlanTask {
+        id: Some(crate::plan::PlanTaskId::try_from(id.to_owned()).unwrap()),
+        ..crate::plan::PlanTask::new(id)
+    };
+    crate::plan::PlanDoc {
+        title: "Faster search".into(),
+        tasks: vec![task("index"), task("query")],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn batch_sends_the_goal_to_the_planner_and_starts_its_plan_in_parallel() {
+    use crate::tui::event::{PickerModal, StartPlanMode};
+
+    let folder = tempfile::TempDir::new().unwrap();
+    let (storage, session_id) = storage_with_active_session(folder.path()).await;
+    let session_store = Arc::new(Mutex::new(SessionStore::default()));
+    let (sender, _receiver) = mpsc::unbounded_channel();
+    let deps = runtime_action_deps(
+        &storage,
+        folder.path(),
+        session_id,
+        session_store,
+        sender.clone(),
+    );
+    let mut app = app();
+    let mut tasks = TaskController::new(sender);
+    let mut repo_map = empty_repo_map_injector();
+
+    app.composer.set_text("/batch make search faster".into());
+    let resolved = resolve_composer_submit(&mut app).unwrap();
+    assert_eq!(resolved.route, SubmissionRoute::SplitGoal);
+    assert_eq!(
+        resolved.content.transcript_text,
+        "/batch make search faster"
+    );
+    assert!(resolved.content.input.text.contains("make search faster"));
+    submit_and_start_run(resolved, &mut app, &mut tasks, deps.clone(), &mut repo_map).await;
+    assert_eq!(app.active_mode(), AgentMode::Planning);
+    assert_eq!(
+        app.activity.pending_title.as_deref(),
+        Some("make search faster")
+    );
+    tasks.abort();
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
+
+    // The split is what `/start` offers first, as long as the plan allows it.
+    let offered = |app: &AppState| match &app.modal {
+        Some(ModalKind::Picker(PickerModal::StartPlanChoice { modes, cursor })) => {
+            (*modes, *cursor)
+        }
+        other => panic!("{other:?}"),
+    };
+    *deps.plan_store.lock().await = split_plan();
+    open_start_plan_choice(&mut app, &deps.plan_store).await;
+    assert_eq!(offered(&app), (StartPlanMode::ALL, 2));
+    deps.plan_store.lock().await.tasks[0].id = None;
+    open_start_plan_choice(&mut app, &deps.plan_store).await;
+    assert_eq!(offered(&app), (StartPlanMode::ONE_AGENT, 0));
+    app.modal = None;
+
+    // `/batch` alone says why this plan cannot run in parallel.
+    let run = async |app: &mut AppState, tasks: &mut TaskController| {
+        let (agent, sink) = (deps.agent.clone(), deps.sink.clone());
+        run_plan_in_parallel(app, tasks, agent, sink, deps.plan_store.clone()).await
+    };
+    assert!(!run(&mut app, &mut tasks).await);
+    assert_eq!(app.task_state, TaskState::Idle);
+    let told = format!("{:?}", app.transcript.iter().last());
+    assert!(told.contains("has no ID"), "{told}");
+
+    *deps.plan_store.lock().await = split_plan();
+    assert!(run(&mut app, &mut tasks).await);
+    assert_eq!(app.task_state, TaskState::Running);
+    assert_eq!(app.active_mode(), AgentMode::Coding);
+    assert!(!app.plan_run.split_goal);
+    tasks.abort();
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
+
+    // So does a plain go after the planner is done.
+    app.plan_run.split_goal = true;
+    app.plan_run.pending_safe_plan_start_confirmation = true;
+    app.composer.set_text("go".into());
+    let resolved = resolve_composer_submit(&mut app).unwrap();
+    submit_and_start_run(resolved, &mut app, &mut tasks, deps.clone(), &mut repo_map).await;
+    assert_eq!(app.task_state, TaskState::Running);
+    assert!(!app.plan_run.split_goal);
+    assert!(app.composer.content().text.is_empty());
+    tasks.abort();
+}
+
 #[test]
 fn safe_plan_start_confirmation_requires_prior_planning_completion() {
     let mut app = app();

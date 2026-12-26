@@ -685,6 +685,7 @@ const EMPTY_STATE_INDENT: &str = "  ";
 /// The relevant plan commands, listed one per table row.
 const EMPTY_STATE_ROWS: &[(&str, &str)] = &[
     ("/start", "hand the plan to the coding agent"),
+    ("/batch <goal>", "plan it as tasks for several agents"),
     ("/save", "save the current plan"),
     ("/discard", "delete the canvas plan"),
     ("/export", "write the plan to a file"),

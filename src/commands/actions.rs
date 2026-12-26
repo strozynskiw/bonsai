@@ -31,6 +31,7 @@ pub(crate) enum IdleAction {
     AgentBrowser,
     AgentComposer,
     Autonomy,
+    Batch,
     Build,
     ContinuePlan,
     Ctx,

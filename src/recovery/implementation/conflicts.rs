@@ -791,6 +791,9 @@ pub(crate) async fn settle_conflicts(
         }
         return Err(FinishError::Git(error));
     }
+    if let Err(error) = storage.outdate_checkout_checks(id).await {
+        tracing::warn!(%error, %id, "the checks of a settled result still count as passed");
+    }
     Ok(Settled {
         request: request_for(&open),
         open: open.iter().map(|conflict| conflict.path.clone()).collect(),

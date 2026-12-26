@@ -159,15 +159,14 @@ impl AppState {
     }
 
     pub(crate) fn selected_start_plan_mode(&self) -> Option<crate::tui::event::StartPlanMode> {
-        let Some(ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor })) =
-            self.modal.as_ref()
+        let Some(ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice {
+            modes,
+            cursor,
+        })) = self.modal.as_ref()
         else {
             return None;
         };
-        Some(match (*cursor).min(1) {
-            0 => crate::tui::event::StartPlanMode::CleanContext,
-            _ => crate::tui::event::StartPlanMode::KeepContext,
-        })
+        modes.get(*cursor).or(modes.last()).copied()
     }
 
     /// Whether the displayed model's provider needs authorization.
@@ -594,7 +593,10 @@ mod tests {
     fn start_plan_choice_defaults_to_clean_context_and_moves() {
         let mut app = app();
         app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-            crate::tui::event::PickerModal::StartPlanChoice { cursor: 0 },
+            crate::tui::event::PickerModal::StartPlanChoice {
+                modes: crate::tui::event::StartPlanMode::ALL,
+                cursor: 0,
+            },
         ))));
 
         assert_eq!(
@@ -605,6 +607,11 @@ mod tests {
         assert_eq!(
             app.selected_start_plan_mode(),
             Some(crate::tui::event::StartPlanMode::KeepContext)
+        );
+        app.reduce(AppAction::Picker(PickerAction::StartPlanChoiceMove(9)));
+        assert_eq!(
+            app.selected_start_plan_mode(),
+            Some(crate::tui::event::StartPlanMode::Parallel)
         );
     }
 

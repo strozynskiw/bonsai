@@ -253,14 +253,15 @@ pub(super) fn render_plan_open_choice(
 
 /// Header, body and footer of the Start-Plan choice.
 pub(super) fn start_plan_choice_layout(
+    modes: &[StartPlanMode],
     cursor: usize,
     inner_width: u16,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
     let header = vec![
         modal_subtitle("The plan canvas is ready to implement."),
-        modal_heading("Which context should implementation use?"),
+        modal_heading("How should it be carried out?"),
     ];
-    let options = [StartPlanMode::CleanContext, StartPlanMode::KeepContext]
+    let options = modes
         .iter()
         .map(|mode| (mode.label().to_string(), mode.description().to_string()))
         .collect::<Vec<_>>();
@@ -273,14 +274,20 @@ pub(super) fn start_plan_choice_layout(
     (header, body, footer)
 }
 
-pub(super) fn start_plan_choice_rows(area: Rect, cursor: usize) -> u16 {
+pub(super) fn start_plan_choice_rows(area: Rect, modes: &[StartPlanMode], cursor: usize) -> u16 {
     let inner_width = decision_inner_width(area);
-    let (header, body, footer) = start_plan_choice_layout(cursor, inner_width);
+    let (header, body, footer) = start_plan_choice_layout(modes, cursor, inner_width);
     decision_rows(&header, &body, &footer, inner_width)
 }
 
-pub(super) fn render_start_plan_choice(f: &mut Frame, area: Rect, app: &AppState, cursor: usize) {
-    let layout = start_plan_choice_layout(cursor, decision_inner_width(area));
+pub(super) fn render_start_plan_choice(
+    f: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    modes: &[StartPlanMode],
+    cursor: usize,
+) {
+    let layout = start_plan_choice_layout(modes, cursor, decision_inner_width(area));
     render_decision_popup(f, area, app, "Start Plan", layout);
 }
 

@@ -50,7 +50,7 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
         .selection_range()
         .map(|(s, e)| (display.to_display(s), display.to_display(e)));
     let content = if display.text.is_empty() {
-        vec![placeholder_line(body_width, app.view)]
+        vec![placeholder_line(body_width, app)]
     } else {
         composer_lines(
             &display.text,
@@ -219,9 +219,12 @@ fn composer_cursor_position(area: Rect, app: &AppState) -> Option<Position> {
     })
 }
 
-fn placeholder_line(width: usize, view: crate::tui::event::View) -> Line<'static> {
-    let hint = match view {
+fn placeholder_line(width: usize, app: &AppState) -> Line<'static> {
+    let hint = match app.view {
         crate::tui::event::View::Agent => "Ask the agent to inspect, edit, test, or explain...",
+        crate::tui::event::View::Plan if app.plan_run.split_goal && !app.plan.is_empty() => {
+            "Type go to start the tasks in parallel, or say what to change..."
+        }
         crate::tui::event::View::Plan => {
             "Describe the task — the planner drafts it on the canvas..."
         }

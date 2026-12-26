@@ -38,6 +38,16 @@ pub(crate) struct StartingPoint {
     needs: Vec<RecoveryId>,
 }
 
+impl StartingPoint {
+    pub(super) fn new(commit: String, needs: Vec<RecoveryId>) -> Self {
+        Self { commit, needs }
+    }
+
+    pub(super) fn commit(&self) -> &str {
+        &self.commit
+    }
+}
+
 /// Who works in a new checkout.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CheckoutTask<'a> {
@@ -72,8 +82,10 @@ pub(crate) struct SettledCheckout {
     /// Its changes, with paths inside the repository.
     pub changes: Vec<ChangedFile>,
     /// The project's files among them that the task was not allowed to change.
-    /// New files don't count: running a check often leaves some behind.
     pub outside: Vec<String>,
+    /// New files among them where the task was not allowed to write. Checks
+    /// and builds often leave some behind.
+    pub left_behind: Vec<String>,
     /// What a task that builds on this one starts from.
     pub result: StartingPoint,
 }
@@ -224,6 +236,30 @@ impl BatchBaseline {
         Ok(Ok(start))
     }
 
+    /// What a task that builds on `settled` starts from, without the new files
+    /// it left outside its paths.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Git cannot write the commit.
+    pub(crate) async fn tidy_result(&self, settled: &SettledCheckout) -> Result<StartingPoint> {
+        let (Some(id), false) = (&settled.id, settled.left_behind.is_empty()) else {
+            return Ok(settled.result.clone());
+        };
+        let commit = commit_without(
+            &self.repository_path,
+            &managed_index_path(self.storage.home_dir(), id, "tidy"),
+            &settled.result.commit,
+            &settled.baseline,
+            &settled.left_behind,
+        )
+        .await?;
+        Ok(StartingPoint {
+            commit,
+            needs: settled.result.needs.clone(),
+        })
+    }
+
     /// Files in which the results would conflict when applied one after the
     /// other, by the position of the later one.
     ///
@@ -364,6 +400,32 @@ impl Checkout {
         self.build.as_deref()
     }
 
+    /// The commit its own changes are counted from.
+    pub(super) fn baseline(&self) -> &str {
+        &self.baseline
+    }
+
+    pub(super) fn repository(&self) -> &Path {
+        &self.point.repository_path
+    }
+
+    pub(super) fn home_dir(&self) -> &Path {
+        self.storage.home_dir()
+    }
+
+    /// Those of `changes` that `paths` does not cover.
+    pub(super) fn outside(&self, changes: &[ChangedFile], paths: Option<&WriteScope>) -> Outside {
+        Outside::of(changes, &project_folder(&self.point, &self.root), paths)
+    }
+
+    /// The top of the worktree, above the project's folder in it.
+    pub(super) fn worktree(&self) -> Result<&Path> {
+        self.point
+            .worktree_path
+            .as_deref()
+            .context("The checkout has no worktree")
+    }
+
     pub(crate) fn environment(&self) -> &BTreeMap<String, String> {
         &self.environment
     }
@@ -389,11 +451,7 @@ impl Checkout {
     }
 
     async fn include_setup_in_baseline(&mut self) -> Result<()> {
-        let worktree = self
-            .point
-            .worktree_path
-            .as_deref()
-            .context("The checkout has no worktree")?;
+        let worktree = self.worktree()?;
         let index = managed_index_path(self.storage.home_dir(), &self.point.id, "setup");
         let after = commit_snapshot(
             worktree,
@@ -444,12 +502,7 @@ impl Checkout {
             ..
         } = self;
         let id = point.id.clone();
-        let project = point
-            .worktree_path
-            .as_deref()
-            .and_then(|worktree| root.strip_prefix(worktree).ok())
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        let project = project_folder(&point, &root);
         storage
             .finish_subagent_checkout(&id, outcome, checks, usage)
             .await?;
@@ -461,20 +514,10 @@ impl Checkout {
         workspace.finalize().await?;
         let changes = workspace.diff_summary().await?.changed_files;
         let point = workspace.point;
-        let outside: Vec<String> = paths.map_or_else(Vec::new, |paths| {
-            let allowed = |path: &str| {
-                Path::new(path)
-                    .strip_prefix(&project)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .is_some_and(|path| paths.allows_relative(path))
-            };
-            changes
-                .iter()
-                .filter(|file| file.kind != ChangeKind::Added && !allowed(&file.path))
-                .map(|file| file.path.clone())
-                .collect()
-        });
+        let Outside {
+            changed: outside,
+            new: left_behind,
+        } = Outside::of(&changes, &project, paths);
         if !outside.is_empty() && outcome == CheckoutOutcome::Succeeded {
             storage
                 .finish_subagent_checkout(&id, CheckoutOutcome::Failed, checks, usage)
@@ -487,6 +530,7 @@ impl Checkout {
                 baseline,
                 changes,
                 outside,
+                left_behind,
                 result: start,
             }
         } else {
@@ -504,6 +548,7 @@ impl Checkout {
                 baseline,
                 changes,
                 outside,
+                left_behind,
                 result: StartingPoint {
                     commit,
                     needs: vec![id],
@@ -513,6 +558,84 @@ impl Checkout {
         drop(lease);
         Ok(settled)
     }
+}
+
+/// The project's folder inside the worktree of `point`.
+fn project_folder(point: &RecoveryPoint, root: &Path) -> PathBuf {
+    point
+        .worktree_path
+        .as_deref()
+        .and_then(|worktree| root.strip_prefix(worktree).ok())
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+/// Changes where a task was not allowed to write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Outside {
+    /// Files that were there before.
+    pub(super) changed: Vec<String>,
+    pub(super) new: Vec<String>,
+}
+
+impl Outside {
+    fn of(changes: &[ChangedFile], project: &Path, paths: Option<&WriteScope>) -> Self {
+        let Some(paths) = paths else {
+            return Self::default();
+        };
+        let allowed = |path: &str| {
+            Path::new(path)
+                .strip_prefix(project)
+                .ok()
+                .and_then(Path::to_str)
+                .is_some_and(|path| paths.allows_relative(path))
+        };
+        let (new, changed): (Vec<_>, Vec<_>) = changes
+            .iter()
+            .filter(|file| !allowed(&file.path))
+            .partition(|file| file.kind == ChangeKind::Added);
+        let names = |files: Vec<&ChangedFile>| files.iter().map(|file| file.path.clone()).collect();
+        Self {
+            changed: names(changed),
+            new: names(new),
+        }
+    }
+}
+
+/// The files of `commit` without `files`, as a commit on top of `parent`.
+/// Works through the private index at `index`.
+pub(super) async fn commit_without(
+    repository: &Path,
+    index: &Path,
+    commit: &str,
+    parent: &str,
+    files: &[String],
+) -> Result<String> {
+    let env = [("GIT_INDEX_FILE", index.as_os_str().to_owned())];
+    let tree = async {
+        remove_file_if_present(index).await?;
+        run_git(repository, ["read-tree", commit].map(OsString::from), &env).await?;
+        let mut names = files.join("\0");
+        names.push('\0');
+        let remove = ["update-index", "--force-remove", "-z", "--stdin"].map(OsString::from);
+        let removed = git_output(repository, remove, &env, Some(names.as_bytes())).await?;
+        ensure_git_success(&removed)?;
+        run_git_stdout_os(repository, [OsString::from("write-tree")], &env).await
+    }
+    .await;
+    if let Err(error) = remove_file_if_present(index).await {
+        tracing::warn!(path = %index.display(), %error, "failed to remove a temporary index");
+    }
+    let args = [
+        "commit-tree",
+        &tree?,
+        "-p",
+        parent,
+        "-m",
+        "Bonsai batch: without new files outside its paths",
+    ]
+    .map(OsString::from);
+    run_git_stdout_os(repository, args, &recovery_identity()).await
 }
 
 /// Remove a checkout that holds nothing worth keeping.
@@ -535,18 +658,52 @@ async fn merge_commits(
     ours: &str,
     theirs: &str,
 ) -> Result<std::result::Result<String, Vec<String>>> {
+    let (commit, conflicts) = merge_results(repository, ours, theirs).await?;
+    Ok(if conflicts.is_empty() {
+        Ok(commit)
+    } else {
+        Err(conflicts)
+    })
+}
+
+/// The commit that merges two results of a batch by their history, and the
+/// files they changed incompatibly. The commit holds those with conflict
+/// markers.
+pub(super) async fn merge_results(
+    repository: &Path,
+    ours: &str,
+    theirs: &str,
+) -> Result<(String, Vec<String>)> {
     let output = git_output(
         repository,
-        ["merge-tree", "--write-tree", "--name-only", ours, theirs]
-            .into_iter()
-            .map(OsString::from),
+        [
+            "-c",
+            "merge.conflictStyle=zdiff3",
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            ours,
+            theirs,
+        ]
+        .into_iter()
+        .map(OsString::from),
         &[],
         None,
     )
     .await?;
-    let tree = match read_merge_tree("this batch", &output)? {
-        MergeTree::Merged(tree) => tree,
-        MergeTree::Conflicts(files) => return Ok(Err(files)),
+    let (tree, conflicts) = match read_merge_tree("this batch", &output)? {
+        MergeTree::Merged(tree) => (tree, Vec::new()),
+        MergeTree::Conflicts(files) => {
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let tree = printed.lines().next().unwrap_or_default().trim().to_owned();
+            // Git may name none, for example when only a file mode differs.
+            let files = if files.is_empty() {
+                vec!["files Git did not name".to_owned()]
+            } else {
+                files
+            };
+            (tree, files)
+        }
     };
     let args = [
         "commit-tree",
@@ -558,9 +715,9 @@ async fn merge_commits(
         "-m",
         "Bonsai batch: combined results",
     ];
-    run_git_stdout_os(repository, args.map(OsString::from), &recovery_identity())
-        .await
-        .map(Ok)
+    let commit =
+        run_git_stdout_os(repository, args.map(OsString::from), &recovery_identity()).await?;
+    Ok((commit, conflicts))
 }
 
 #[cfg(test)]
@@ -568,14 +725,14 @@ mod tests {
     use super::super::tests::recovery_fixture;
     use super::*;
 
-    struct Bench {
+    pub(in super::super) struct Bench {
         _root: tempfile::TempDir,
-        storage: Storage,
-        repository: PathBuf,
-        base: BatchBaseline,
+        pub(in super::super) storage: Storage,
+        pub(in super::super) repository: PathBuf,
+        pub(in super::super) base: BatchBaseline,
     }
 
-    async fn bench(config: &str) -> Bench {
+    pub(in super::super) async fn bench(config: &str) -> Bench {
         let (root, storage, repository) = recovery_fixture().await;
         let session = storage
             .start_session(&repository, "test", "model", Default::default())

@@ -214,6 +214,7 @@ pub(super) fn session_title_loop_stop_message() -> String {
 
 #[derive(Debug, Default)]
 pub(super) struct ToolDecisions {
+    pub(super) started_by: crate::tool::StartedBy,
     /// Title calls after the one metadata attempt permitted at a human boundary.
     pub(super) session_title: HashMap<String, String>,
     /// Mutations planned before newly discovered or changed scoped steering was

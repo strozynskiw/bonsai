@@ -694,6 +694,35 @@ impl TaskController {
         })
     }
 
+    /// Start a run that gives each open task of `plan` to an agent of its own.
+    pub fn start_parallel_plan(
+        &mut self,
+        agent: Arc<tokio::sync::Mutex<Agent>>,
+        plan: PlanDoc,
+        store: crate::plan::SharedPlanStore,
+        sink: SharedSink,
+    ) -> Result<(), UiError> {
+        let title = plan.title.trim();
+        let task_goal = if title.is_empty() {
+            "Implement plan in parallel".to_string()
+        } else {
+            format!("Implement plan in parallel: {title}")
+        };
+        self.spawn_execution(TuiExecution {
+            retry_model: None,
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
+            persona: crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::Start(task_goal),
+            request: ExecutionRequest::new(ExecutionInput::ParallelPlan {
+                plan: Box::new(plan),
+                store,
+            }),
+        })
+    }
+
     /// Begin a "review pending changes" run. Mirrors plan implementation: seeds
     /// the agent with the diff for `scope` and
     /// a review instruction, then dispatches the run loop. The agent stays in

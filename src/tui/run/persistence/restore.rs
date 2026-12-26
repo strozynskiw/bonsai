@@ -481,6 +481,7 @@ fn project_resumed_canvas(
     app.transcript = transcript;
     app.reset_next_execution_group_id();
     app.plan = plan;
+    app.plan_run.split_goal = false;
     app.todo = todos;
     app.provider = selection.provider.clone();
     app.model = selection.model.clone();

@@ -3,11 +3,13 @@
 pub mod editor;
 mod markdown;
 mod model;
+mod parallel;
 mod projection;
 pub mod query;
 mod selection;
 mod task_graph;
 
+pub(crate) use parallel::{ParallelTask, split_goal_prompt};
 pub(crate) use selection::PlanComment;
 pub use task_graph::PlanTaskConfiguration;
 

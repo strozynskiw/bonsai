@@ -15,9 +15,12 @@ use crate::util::git::{
 use crate::util::time::now_ms;
 
 mod checkout;
+mod combine;
 mod conflicts;
 mod finish;
 pub(crate) use checkout::{BatchBaseline, Checkout, CheckoutTask, SettledCheckout, StartingPoint};
+pub(crate) use combine::Combination;
+use combine::release_parts;
 pub(crate) use conflicts::{
     Choice, Choices, Conflict, ConflictBody, ConflictSet, Part, Settled, Version, conflicts,
     settle_conflicts,
@@ -1016,6 +1019,7 @@ pub(crate) async fn merge(storage: &Storage, id: &RecoveryId) -> Result<String> 
             run_git_with_input(&point.repository_path, &["apply"], &patch).await?;
         }
     }
+    release_parts(storage, id).await?;
     cleanup_managed_recovery(&point).await?;
     storage
         .mark_recovery_state(id, RecoveryState::Merged, None, None, true)
@@ -1355,6 +1359,7 @@ pub(crate) async fn keep(
         &[],
     )
     .await?;
+    release_parts(storage, id).await?;
     cleanup_managed_recovery(&point).await?;
     storage
         .mark_recovery_state(id, RecoveryState::Kept, Some(&branch), None, true)
@@ -1372,6 +1377,7 @@ pub(crate) async fn discard(storage: &Storage, id: &RecoveryId) -> Result<String
     ensure_actionable(&point)?;
     ensure_not_live(storage, &point).await?;
     ensure_nothing_waits_inside(storage, &point).await?;
+    release_parts(storage, id).await?;
     cleanup_managed_recovery(&point).await?;
     storage
         .mark_recovery_state(id, RecoveryState::Discarded, None, None, true)
@@ -1398,6 +1404,12 @@ async fn ensure_prerequisites_settled(storage: &Storage, id: &RecoveryId) -> Res
         return Ok(());
     };
     for need in &checkout.needs {
+        // A result that was combined with others lands with them.
+        let combined = storage
+            .subagent_checkout(need)
+            .await?
+            .and_then(|need| need.part_of);
+        let need = combined.as_ref().unwrap_or(need);
         let state = storage.recovery_point(need).await?.state;
         anyhow::ensure!(
             matches!(
@@ -1547,11 +1559,17 @@ fn ensure_actionable(point: &RecoveryPoint) -> Result<()> {
     Ok(())
 }
 
-async fn cleanup_managed_recovery(point: &RecoveryPoint) -> Result<()> {
+/// Remove a point's worktree. Its commits stay.
+async fn remove_managed_worktree(point: &RecoveryPoint) -> Result<()> {
     if let Some(worktree_path) = point.worktree_path.as_deref() {
         remove_worktree(&point.repository_path, worktree_path).await?;
         remove_folder_if_present(&checkout::build_folder(worktree_path)).await?;
     }
+    Ok(())
+}
+
+async fn cleanup_managed_recovery(point: &RecoveryPoint) -> Result<()> {
+    remove_managed_worktree(point).await?;
     if let Some(result_ref) = point.result_ref.as_deref() {
         delete_ref(&point.repository_path, result_ref).await?;
     }

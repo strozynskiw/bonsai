@@ -943,10 +943,33 @@ async fn submit_and_start_run(
         SubmissionRoute::CustomPrompt => {
             (SubmissionSource::Composer, submission.display_text.trim())
         }
+        SubmissionRoute::SplitGoal => {
+            app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
+            app.plan_run.split_goal = true;
+            let command = submission.display_text.trim();
+            let goal = command.strip_prefix("/batch").unwrap_or(command);
+            (SubmissionSource::Composer, goal.trim())
+        }
     };
     let typed = matches!(route, SubmissionRoute::Composer(_));
     if typed && take_safe_plan_start_confirmation(app, input) {
         let plan_exists = !deps.plan_store.lock().await.is_empty() || !app.plan.is_empty();
+        if plan_exists {
+            app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+                input.to_string(),
+            )));
+        }
+        if plan_exists && app.plan_run.split_goal {
+            run_plan_in_parallel(
+                app,
+                tasks,
+                deps.agent.clone(),
+                deps.sink.clone(),
+                deps.plan_store.clone(),
+            )
+            .await;
+            return false;
+        }
         if plan_exists {
             let _ = implement_plan_with_context(
                 app,
@@ -1953,6 +1976,7 @@ async fn rotate_persisted_session_on_clear(
         let mut plan = plan_store.lock().await;
         plan.edit().clear();
         app.plan = plan.clone();
+        app.plan_run.split_goal = false;
     }
     app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(None)));
     match rotate_persisted_session(storage, *current_session_id, project_root, &*app).await {

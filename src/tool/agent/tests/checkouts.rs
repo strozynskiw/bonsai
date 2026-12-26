@@ -27,9 +27,10 @@ const OUTSIDER: &str =
     "---\nname: outsider\ndescription: Ask outside\ntools: [read, write, bash]\n---\nAsk.";
 
 /// Plays each task's steps, which its prompt lists as JSON: tool calls, and
-/// `@signal`, `@wait`, `@stall` and `@break` between them.
+/// `@signal`, `@wait`, `@stall` and `@answer` between them. A task that is sent
+/// back goes on after its latest `@answer`.
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     position: Mutex<HashMap<String, usize>>,
     /// The latest tool results each task was sent.
     results: Mutex<HashMap<String, Vec<String>>>,
@@ -43,7 +44,7 @@ impl Script {
         self.signalled.notify_waiters();
     }
 
-    async fn wait(&self, name: &str) {
+    pub(super) async fn wait(&self, name: &str) {
         loop {
             let next = self.signalled.notified();
             tokio::pin!(next);
@@ -55,7 +56,7 @@ impl Script {
         }
     }
 
-    fn results(&self, task: &str) -> Vec<String> {
+    pub(super) fn results(&self, task: &str) -> Vec<String> {
         self.results
             .lock()
             .unwrap()
@@ -104,7 +105,8 @@ impl Script {
                 *at += 1;
                 *at - 1
             };
-            let Some((step, args)) = steps.get(at) else {
+            let next = steps.get(at).filter(|(step, _)| step != "@answer");
+            let Some((step, args)) = next else {
                 return StreamedResponse {
                     content: format!("answer of {task}"),
                     usage,
@@ -131,7 +133,7 @@ impl Script {
     }
 }
 
-struct ScriptProvider(Arc<Script>);
+pub(super) struct ScriptProvider(pub(super) Arc<Script>);
 
 #[async_trait]
 impl crate::provider::test_utils::ScriptedProvider for ScriptProvider {
@@ -147,11 +149,13 @@ impl crate::provider::test_utils::ScriptedProvider for ScriptProvider {
 }
 
 /// A saved session in a repository with uncommitted changes.
-struct Project {
-    db: TestStorage,
-    root: PathBuf,
-    session: SessionId,
-    script: Arc<Script>,
+pub(super) struct Project {
+    pub(super) db: TestStorage,
+    pub(super) root: PathBuf,
+    pub(super) session: SessionId,
+    pub(super) script: Arc<Script>,
+    /// The tools of the session's coding agent.
+    pub(super) tools: Arc<ToolRegistry>,
     agent: Arc<dyn Tool>,
     subagents: Arc<SubagentRegistry>,
     notices: Arc<Notices>,
@@ -167,15 +171,15 @@ impl crate::output::OutputSink for Notices {
     }
 }
 
-struct Report {
-    text: String,
-    status: ToolExecutionStatus,
-    effect: ToolWorkspaceEffect,
+pub(super) struct Report {
+    pub(super) text: String,
+    pub(super) status: ToolExecutionStatus,
+    pub(super) effect: ToolWorkspaceEffect,
 }
 
 impl Report {
     /// The recovery id the report gives for `task`.
-    fn id(&self, task: &str) -> RecoveryId {
+    pub(super) fn id(&self, task: &str) -> RecoveryId {
         let section = self.section(task);
         let id = section
             .split_once("Recovery ")
@@ -184,7 +188,7 @@ impl Report {
         RecoveryId::parse(id).unwrap()
     }
 
-    fn section(&self, task: &str) -> &str {
+    pub(super) fn section(&self, task: &str) -> &str {
         let (_, rest) = self
             .text
             .split_once(&format!("## {task} ·"))
@@ -193,31 +197,31 @@ impl Report {
     }
 }
 
-fn step(name: &str, args: Value) -> Value {
+pub(super) fn step(name: &str, args: Value) -> Value {
     json!([name, args])
 }
 
-fn bash(command: &str) -> Value {
+pub(super) fn bash(command: &str) -> Value {
     step("bash", json!({ "command": command }))
 }
 
-fn write(path: &str, content: &str) -> Value {
+pub(super) fn write(path: &str, content: &str) -> Value {
     step("write", json!({"path": path, "content": content}))
 }
 
-fn read(path: &str) -> Value {
+pub(super) fn read(path: &str) -> Value {
     step("read", json!({ "path": path }))
 }
 
-fn signal(name: &str) -> Value {
+pub(super) fn signal(name: &str) -> Value {
     step("@signal", json!(name))
 }
 
-fn wait(name: &str) -> Value {
+pub(super) fn wait(name: &str) -> Value {
     step("@wait", json!(name))
 }
 
-fn task(id: &str, agent: &str, after: &[&str], steps: Vec<Value>) -> Value {
+pub(super) fn task(id: &str, agent: &str, after: &[&str], steps: Vec<Value>) -> Value {
     json!({
         "id": id,
         "agent": agent,
@@ -227,7 +231,7 @@ fn task(id: &str, agent: &str, after: &[&str], steps: Vec<Value>) -> Value {
 }
 
 impl Project {
-    async fn new(settings: &str) -> Self {
+    pub(super) async fn new(settings: &str) -> Self {
         Self::with(settings, |deps| deps).await
     }
 
@@ -287,20 +291,42 @@ impl Project {
             session,
             script,
             agent: coding.get("agent").unwrap(),
+            tools: coding,
             subagents,
             notices: Arc::default(),
             db,
         }
     }
 
-    async fn try_run(&self, tasks: Vec<Value>, stop: CancellationToken) -> Result<Report> {
+    pub(super) async fn try_run(
+        &self,
+        tasks: Vec<Value>,
+        stop: CancellationToken,
+    ) -> Result<Report> {
+        self.call(tasks, StartedBy::Model, stop).await
+    }
+
+    /// Run `tasks` and combine their results.
+    pub(super) async fn combine(&self, tasks: Vec<Value>) -> Report {
+        self.call(tasks, StartedBy::Bonsai, CancellationToken::new())
+            .await
+            .unwrap()
+    }
+
+    pub(super) async fn call(
+        &self,
+        tasks: Vec<Value>,
+        started_by: StartedBy,
+        stop: CancellationToken,
+    ) -> Result<Report> {
+        let args = json!({ "tasks": tasks });
         let context =
             crate::tool::ToolExecutionContext::new("call-1".to_string(), self.notices.clone())
-                .with_cancellation_token(stop);
+                .with_cancellation_token(stop)
+                .with_started_by(started_by);
         let output = tokio::time::timeout(
             Duration::from_secs(60),
-            self.agent
-                .execute_with_context(json!({ "tasks": tasks }), context),
+            self.agent.execute_with_context(args, context),
         )
         .await
         .expect("the batch must finish")?;
@@ -320,15 +346,15 @@ impl Project {
         })
     }
 
-    async fn run(&self, tasks: Vec<Value>) -> Report {
+    pub(super) async fn run(&self, tasks: Vec<Value>) -> Report {
         self.try_run(tasks, CancellationToken::new()).await.unwrap()
     }
 
-    fn file(&self, name: &str) -> String {
+    pub(super) fn file(&self, name: &str) -> String {
         std::fs::read_to_string(self.root.join(name)).unwrap()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(super) fn git(&self, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .current_dir(&self.root)
             .args(args)
@@ -339,7 +365,7 @@ impl Project {
     }
 
     /// Everything a task could disturb in the project.
-    fn state(&self) -> [String; 4] {
+    pub(super) fn state(&self) -> [String; 4] {
         [
             self.file("tracked.txt"),
             self.file("untracked.txt"),
@@ -348,7 +374,7 @@ impl Project {
         ]
     }
 
-    async fn checkout(&self, id: &RecoveryId) -> crate::storage::SubagentCheckout {
+    pub(super) async fn checkout(&self, id: &RecoveryId) -> crate::storage::SubagentCheckout {
         self.db
             .storage
             .subagent_checkout(id)
@@ -358,7 +384,7 @@ impl Project {
     }
 
     /// Wait until the user was told something that contains `part`.
-    async fn told(&self, part: &str) {
+    pub(super) async fn told(&self, part: &str) {
         for _ in 0..200 {
             let notices = self.notices.0.lock().unwrap().join("\n");
             if notices.contains(part) {
@@ -370,7 +396,7 @@ impl Project {
     }
 
     /// The checkouts that are settled but not applied, once there are `count`.
-    async fn settled(&self, count: usize) -> Vec<crate::storage::SubagentCheckout> {
+    pub(super) async fn settled(&self, count: usize) -> Vec<crate::storage::SubagentCheckout> {
         for _ in 0..600 {
             let open = self
                 .db

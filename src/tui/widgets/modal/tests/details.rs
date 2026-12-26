@@ -1331,7 +1331,10 @@ fn start_plan_choice_explains_itself_and_pins_its_hints() {
     let area = Rect::new(0, 0, 80, 24);
     let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
     app.modal = Some(ModalKind::Picker(
-        crate::tui::event::PickerModal::StartPlanChoice { cursor: 1 },
+        crate::tui::event::PickerModal::StartPlanChoice {
+            modes: StartPlanMode::ALL,
+            cursor: 1,
+        },
     ));
     let buffer = render_full_modal(area, &app);
     let text = buffer_text(&buffer);
@@ -1339,11 +1342,8 @@ fn start_plan_choice_explains_itself_and_pins_its_hints() {
         text.contains("The plan canvas is ready to implement."),
         "{text}"
     );
-    assert!(
-        text.contains("Which context should implementation use?"),
-        "{text}"
-    );
-    for mode in [StartPlanMode::CleanContext, StartPlanMode::KeepContext] {
+    assert!(text.contains("How should it be carried out?"), "{text}");
+    for mode in StartPlanMode::ALL {
         assert!(text.contains(mode.label()), "{text}");
     }
     assert!(text.contains("Enter") && text.contains("start"), "{text}");

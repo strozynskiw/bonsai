@@ -30,6 +30,9 @@ pub(crate) enum BuiltinSubagentId {
     Review,
     SecurityReview,
     Research,
+    /// Writes one part of a plan that runs in parallel. Bonsai starts it, so
+    /// it is absent from the index the model gets.
+    Batch,
     /// The internal self-review policy lane. Unlike the others it is NOT a
     /// delegation target (absent from `BUILTIN_AGENTS`) — the model can never
     /// call it — but it IS a configurable-model identity: `/self-review model`
@@ -46,6 +49,7 @@ impl BuiltinSubagentId {
             Self::Review => "review",
             Self::SecurityReview => "security-review",
             Self::Research => "research",
+            Self::Batch => "batch",
             Self::SelfReview => "self-review",
         }
     }
@@ -56,6 +60,7 @@ impl BuiltinSubagentId {
             "review" => Some(Self::Review),
             "security-review" => Some(Self::SecurityReview),
             "research" => Some(Self::Research),
+            "batch" => Some(Self::Batch),
             "self-review" => Some(Self::SelfReview),
             _ => None,
         }

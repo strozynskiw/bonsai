@@ -372,11 +372,26 @@ async fn start_selected_plan(
     deps: &RuntimeActionDeps,
     current_session_id: crate::storage::SessionId,
 ) {
+    use crate::tui::event::StartPlanMode;
+
     let mode = match app.selected_start_plan_mode() {
-        Some(crate::tui::event::StartPlanMode::KeepContext) => crate::agent::PlanContextMode::Keep,
-        Some(crate::tui::event::StartPlanMode::CleanContext) | None => {
-            crate::agent::PlanContextMode::Clean
+        Some(StartPlanMode::Parallel) => {
+            app.reduce(AppAction::Modal(ModalAction::CloseModal));
+            if run_plan_in_parallel(
+                app,
+                tasks,
+                deps.agent.clone(),
+                deps.sink.clone(),
+                deps.plan_store.clone(),
+            )
+            .await
+            {
+                mark_started_saved_plan(app, &deps.storage, current_session_id).await;
+            }
+            return;
         }
+        Some(StartPlanMode::KeepContext) => crate::agent::PlanContextMode::Keep,
+        Some(StartPlanMode::CleanContext) | None => crate::agent::PlanContextMode::Clean,
     };
     app.reduce(AppAction::Modal(ModalAction::CloseModal));
     if implement_plan_with_context(

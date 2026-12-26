@@ -261,6 +261,7 @@ pub(in crate::tui) async fn clear_canvas_plan(app: &mut AppState, plan_store: &S
         let mut plan = plan_store.lock().await;
         plan.edit().clear();
         app.plan = plan.clone();
+        app.plan_run.split_goal = false;
     }
     app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(None)));
 }
@@ -451,6 +452,7 @@ async fn install_saved_plan_canvas(
     app.queue.queued_inputs.clear();
     app.todo.clear();
     app.plan = snapshot.plan;
+    app.plan_run.split_goal = false;
     reset_saved_plan_view(app, snapshot.summary.id);
 }
 

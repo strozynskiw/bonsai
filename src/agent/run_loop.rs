@@ -14,6 +14,7 @@ pub(crate) use guards::{ReadGuardBlocker, ReadGuardBlockerReason};
 mod read_plan;
 use read_plan::ReadPlan;
 mod model_call;
+mod parallel;
 use model_call::ModelCallOutcome;
 pub(super) mod recovery;
 mod settlement;

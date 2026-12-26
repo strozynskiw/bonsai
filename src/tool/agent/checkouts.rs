@@ -16,9 +16,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::runner::SubagentToolRegistryFactory;
 use crate::background::BackgroundTaskRegistry;
-use crate::config::Config;
+use crate::config::{Config, VerificationConfig};
 use crate::output::SharedSink;
-use crate::recovery::{BatchBaseline, Checkout, CheckoutTask, SettledCheckout, StartingPoint};
+use crate::recovery::{
+    BatchBaseline, Checkout, CheckoutTask, Combination, SettledCheckout, StartingPoint,
+};
 use crate::sandbox::CommandSandbox;
 use crate::storage::{
     CheckoutCheck, CheckoutOutcome, CheckoutUsage, RecoveryId, SetupState, Storage,
@@ -26,16 +28,18 @@ use crate::storage::{
 use crate::terminal::TerminalRegistry;
 use crate::tool::write_scope::WriteScope;
 use crate::tool::{
-    ProjectInfoRuntime, ReadTracker, SharedActiveSessionId, ToolExecutionContext, ToolOutput,
+    ProjectInfoRuntime, ReadTracker, SharedActiveSessionId, Tool, ToolExecutionContext, ToolOutput,
     ToolRegistry,
 };
-use crate::verification::{VerificationRunRecord, VerifyAfterEdit, final_results};
+use crate::verification::{
+    VerificationRunRecord, VerifyAfterEdit, final_results, passed_on_final_files,
+};
 use crate::workspace_trust::WorkspaceTrust;
 
-/// Longest a setup command may take, the most the shell tool allows.
-const SETUP_TIMEOUT_SECS: u64 = 900;
-/// The end of a failed setup command's output, for the report.
-const SETUP_TAIL_LINES: usize = 20;
+/// Longest a setup command or check may take, the most the shell tool allows.
+const COMMAND_TIMEOUT_SECS: u64 = 900;
+/// The end of a failed command's output, for the report.
+const TAIL_LINES: usize = 40;
 /// How long background commands of a finished subagent get to stop.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -77,23 +81,52 @@ impl std::fmt::Debug for CheckoutHost {
     }
 }
 
+/// A check that passed, as it can run again in another worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct PassedCheck {
+    /// As the subagent wrote it, so never saved or shown as is.
+    pub(super) command: String,
+    /// Where in the project it ran.
+    pub(super) folder: PathBuf,
+}
+
+/// What a subagent's checks said about the files it ended with.
+#[derive(Debug, Clone, Default)]
+pub(super) struct FinalChecks {
+    pub(super) results: Vec<CheckoutCheck>,
+    pub(super) passed: Vec<PassedCheck>,
+}
+
 /// The checks a subagent ran, filled in when it ends.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ChildChecks(Arc<Mutex<Vec<CheckoutCheck>>>);
+pub(crate) struct ChildChecks(Arc<Mutex<FinalChecks>>);
 
 impl ChildChecks {
     pub(super) fn record(&self, runs: &[VerificationRunRecord]) {
-        let checks = final_results(runs)
+        let results = final_results(runs)
             .into_iter()
             .map(|(command, result)| CheckoutCheck {
                 command: crate::redact::redact(&command).into_owned(),
                 result,
             })
             .collect();
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = checks;
+        let passed = passed_on_final_files(runs)
+            .into_iter()
+            .filter_map(|check| {
+                let identity = check.delivered_identity()?;
+                let folder = Path::new(&identity.command_cwd)
+                    .strip_prefix(&identity.project_root)
+                    .ok()?;
+                Some(PassedCheck {
+                    command: check.command.clone(),
+                    folder: folder.to_owned(),
+                })
+            })
+            .collect();
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = FinalChecks { results, passed };
     }
 
-    fn take(&self) -> Vec<CheckoutCheck> {
+    fn take(&self) -> FinalChecks {
         std::mem::take(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()))
     }
 }
@@ -159,6 +192,11 @@ impl CheckoutHost {
         })
     }
 
+    /// The project's checks.
+    pub(super) fn verification(&self) -> &VerificationConfig {
+        &self.config.verification
+    }
+
     /// Whether a task with these tools needs the project's setup commands.
     fn needs_setup(&self, registry: &ToolRegistry) -> bool {
         !self.config.worktree.setup.is_empty() && registry.get("bash").is_some()
@@ -177,8 +215,19 @@ pub(super) struct Workspace {
     work: Option<Work>,
 }
 
+/// What happens to the files of a task that was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leftover {
+    /// They are its work, and wait for the user.
+    Keep,
+    /// They are only made of what others left.
+    Discard,
+}
+
 /// What must be settled in the end.
 struct Work {
+    storage: Storage,
+    leftover: Leftover,
     task: String,
     /// Hears about changes that a stopped task leaves behind. The run that
     /// asked for the task no longer reports them.
@@ -201,17 +250,23 @@ impl Work {
             self.background_tasks.stop_all_running(STOP_GRACE),
             self.terminals.stop_all_running(STOP_GRACE),
         );
-        let settled = self
+        let mut settled = self
             .checkout
             .settle(outcome, &checks, usage, self.paths.as_deref())
             .await?;
-        if outcome == CheckoutOutcome::Cancelled
-            && let (Some(observer), Some(id)) = (self.observer, &settled.id)
-        {
-            observer.status(&format!(
+        if outcome != CheckoutOutcome::Cancelled {
+            return Ok(settled);
+        }
+        match (self.leftover, &settled.id, self.observer) {
+            (Leftover::Discard, Some(id), _) => {
+                crate::recovery::discard(&self.storage, id).await?;
+                settled.id = None;
+            }
+            (Leftover::Keep, Some(id), Some(observer)) => observer.status(&format!(
                 "Task '{}' was stopped. What it changed is kept: `bonsai recovery inspect {id}`",
                 self.task
-            ));
+            )),
+            _ => {}
         }
         Ok(settled)
     }
@@ -224,6 +279,44 @@ pub(super) struct Placement {
     pub(super) agent: String,
     /// Project-relative globs, already checked.
     pub(super) paths: Option<Vec<String>>,
+    pub(super) leftover: Leftover,
+}
+
+/// The shell of one worktree, for commands that Bonsai runs there itself. The
+/// permissions, sandbox, environment and hooks of a subagent's shell apply.
+pub(super) struct Shell {
+    tool: Arc<dyn Tool>,
+    context: ToolExecutionContext,
+}
+
+impl Shell {
+    /// Run one command in `folder` of the project. The error is the end of
+    /// what it printed.
+    pub(super) async fn run(&self, command: &str, folder: &Path) -> Result<(), String> {
+        let folder = match folder.to_string_lossy() {
+            folder if folder.is_empty() => ".".into(),
+            folder => folder,
+        };
+        let args = json!({
+            "command": command,
+            "workdir": folder,
+            "timeout": COMMAND_TIMEOUT_SECS,
+        });
+        let output = self
+            .tool
+            .execute_with_context(args, self.context.clone())
+            .await;
+        let failure = match output {
+            Ok(ToolOutput::Command {
+                exit_code: Some(0),
+                timed_out: false,
+                ..
+            }) => return Ok(()),
+            Ok(output) => tail(output.rendered_summary()),
+            Err(error) => format!("{error:#}"),
+        };
+        Err(crate::redact::redact(&failure).into_owned())
+    }
 }
 
 impl Workspace {
@@ -260,12 +353,7 @@ impl Workspace {
                 .map(|paths| task_paths(checkout.root(), &paths))
                 .transpose()?
                 .map(Arc::new);
-            let tools = (host.tools)(CheckoutAccess {
-                root: checkout.root().to_owned(),
-                build: checkout.build().map(Path::to_owned),
-                environment: checkout.environment().clone(),
-                paths: paths.clone(),
-            });
+            let tools = (host.tools)(access(&checkout, paths.clone()));
             Ok(Self {
                 root: checkout.root().to_owned(),
                 id: checkout.id().clone(),
@@ -274,6 +362,8 @@ impl Workspace {
                 sandbox: tools.sandbox,
                 checks: ChildChecks::default(),
                 work: Some(Work {
+                    storage: host.storage.clone(),
+                    leftover: placement.leftover,
                     task: placement.task,
                     observer,
                     checkout,
@@ -322,9 +412,71 @@ impl Workspace {
         )
     }
 
-    /// Run the project's setup commands, through the same shell tool the
-    /// subagent gets: its permissions, sandbox, environment and hooks apply.
-    /// The inner error says which command failed.
+    /// The worktree itself, until it is settled.
+    pub(super) fn checkout(&self) -> Result<&Checkout> {
+        self.work
+            .as_ref()
+            .map(|work| &work.checkout)
+            .context("The worktree is already settled")
+    }
+
+    /// A shell here, whose permission prompts name `origin`. `registry` has
+    /// the shell tool.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `registry` has none.
+    pub(super) fn shell(
+        &self,
+        registry: &ToolRegistry,
+        origin: &str,
+        cancellation: &CancellationToken,
+        observer: Option<&SharedSink>,
+    ) -> Result<Shell> {
+        let tools = (self.registry_factory)(
+            &registry.filtered(|name| name == "bash"),
+            Arc::new(ProjectInfoRuntime::new(None)),
+            ReadTracker::new(),
+        )?;
+        let sink = observer
+            .cloned()
+            .unwrap_or_else(|| Arc::new(crate::agent::SilentSink));
+        Ok(Shell {
+            tool: tools.get("bash").context("The shell tool is missing")?,
+            context: ToolExecutionContext::new(format!("shell-{}", self.id), sink)
+                .with_cancellation_token(cancellation.child_token())
+                .with_origin(origin),
+        })
+    }
+
+    /// Stop what still runs here, then limit the next runner to `paths`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `paths` are not valid.
+    pub(super) async fn set_paths(
+        &mut self,
+        host: &CheckoutHost,
+        paths: Option<Arc<WriteScope>>,
+    ) -> Result<()> {
+        let work = self
+            .work
+            .as_mut()
+            .context("The worktree is already settled")?;
+        tokio::join!(
+            work.background_tasks.stop_all_running(STOP_GRACE),
+            work.terminals.stop_all_running(STOP_GRACE),
+        );
+        let tools = (host.tools)(access(&work.checkout, paths));
+        self.registry_factory = tools.registry_factory;
+        self.sandbox = tools.sandbox;
+        work.background_tasks = tools.background_tasks;
+        work.terminals = tools.terminals;
+        Ok(())
+    }
+
+    /// Run the project's setup commands. The inner error says which one
+    /// failed.
     ///
     /// # Errors
     ///
@@ -339,33 +491,14 @@ impl Workspace {
         if !host.needs_setup(registry) {
             return Ok(Ok(()));
         }
-        let shell = (self.registry_factory)(
-            &registry.filtered(|name| name == "bash"),
-            Arc::new(ProjectInfoRuntime::new(None)),
-            ReadTracker::new(),
-        )?;
-        let shell = shell.get("bash").context("The shell tool is missing")?;
-        let sink = observer
-            .cloned()
-            .unwrap_or_else(|| Arc::new(crate::agent::SilentSink));
+        let shell = self.shell(registry, "worktree setup", cancellation, observer)?;
         let mut result = Ok(());
         for command in &host.config.worktree.setup {
-            let shown = crate::redact::redact(command);
-            let context = ToolExecutionContext::new(format!("setup-{}", self.id), sink.clone())
-                .with_cancellation_token(cancellation.child_token())
-                .with_origin("worktree setup");
-            let args = json!({ "command": command, "timeout": SETUP_TIMEOUT_SECS });
-            let failure = match shell.execute_with_context(args, context).await {
-                Ok(ToolOutput::Command {
-                    exit_code: Some(0),
-                    timed_out: false,
-                    ..
-                }) => continue,
-                Ok(output) => tail(output.rendered_summary()),
-                Err(error) => format!("{error:#}"),
-            };
-            result = Err(format!("`{shown}`: {}", crate::redact::redact(&failure)));
-            break;
+            if let Err(failure) = shell.run(command, Path::new("")).await {
+                let shown = crate::redact::redact(command);
+                result = Err(format!("`{shown}`:\n{failure}"));
+                break;
+            }
         }
         if let Some(work) = &mut self.work {
             let outcome = match &result {
@@ -383,14 +516,56 @@ impl Workspace {
         mut self,
         outcome: CheckoutOutcome,
         usage: CheckoutUsage,
-    ) -> tokio::task::JoinHandle<Result<(SettledCheckout, Vec<CheckoutCheck>)>> {
+    ) -> tokio::task::JoinHandle<Result<(SettledCheckout, FinalChecks)>> {
         let checks = self.checks.take();
         let work = self.work.take();
         tokio::spawn(async move {
             let work = work.context("The worktree is already settled")?;
-            let settled = work.settle(outcome, checks.clone(), Some(usage)).await?;
+            let settled = work
+                .settle(outcome, checks.results.clone(), Some(usage))
+                .await?;
             Ok((settled, checks))
         })
+    }
+
+    /// Settle a worktree in which results were combined. They become parts of
+    /// what it holds. Runs to its end even when the caller goes away.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the files cannot be captured or storage cannot be written.
+    pub(super) async fn settle_combined(
+        mut self,
+        outcome: CheckoutOutcome,
+        checks: Vec<CheckoutCheck>,
+        usage: CheckoutUsage,
+        combination: Combination,
+    ) -> Result<SettledCheckout> {
+        let work = self.work.take();
+        tokio::spawn(async move {
+            let work = work.context("The worktree is already settled")?;
+            let storage = work.storage.clone();
+            let settled = work.settle(outcome, checks, Some(usage)).await?;
+            if let Some(id) = &settled.id {
+                combination.absorb(&storage, id).await?;
+            }
+            Ok(settled)
+        })
+        .await
+        .context("Saving the combined result stopped")?
+    }
+
+    /// Remove the worktree as if the task was stopped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the files cannot be captured.
+    pub(super) async fn abandon(mut self) -> Result<()> {
+        if let Some(work) = self.work.take() {
+            work.settle(CheckoutOutcome::Cancelled, Vec::new(), None)
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -404,11 +579,22 @@ impl Drop for Workspace {
         // captures the files when asked.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if let Err(error) = work.settle(CheckoutOutcome::Cancelled, checks, None).await {
+                let settled = work.settle(CheckoutOutcome::Cancelled, checks.results, None);
+                if let Err(error) = settled.await {
                     tracing::warn!(%error, %id, "failed to settle a dropped worktree");
                 }
             });
         }
+    }
+}
+
+/// What the tools in `checkout` may use, writing only `paths` there.
+fn access(checkout: &Checkout, paths: Option<Arc<WriteScope>>) -> CheckoutAccess {
+    CheckoutAccess {
+        root: checkout.root().to_owned(),
+        build: checkout.build().map(Path::to_owned),
+        environment: checkout.environment().clone(),
+        paths,
     }
 }
 
@@ -420,7 +606,7 @@ pub(super) fn task_paths(root: &Path, paths: &[String]) -> Result<WriteScope> {
 
 fn tail(output: &str) -> String {
     let lines: Vec<&str> = output.trim().lines().collect();
-    lines[lines.len().saturating_sub(SETUP_TAIL_LINES)..].join("\n")
+    lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
 }
 
 /// `text` with every mention of a folder in `from` pointing into `to`.

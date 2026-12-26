@@ -1,0 +1,595 @@
+//! One result out of the results of a batch.
+//!
+//! They come together in a worktree of their own, each on top of the ones it
+//! builds on. After each one the checks that passed so far run again. A result
+//! that does not fit goes back to the agent that wrote it, a limited number of
+//! times. If that fails it is left out, and waits for the user by itself.
+//!
+//! A task that builds on results in conflict cannot start before they are
+//! combined, so results come in rounds.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Result, bail, ensure};
+use futures::FutureExt as _;
+use tokio_util::sync::CancellationToken;
+
+use super::batch::{Allowance, Grounds, TaskLimits, TaskWork, counted, named, recorded_usage};
+use super::checkouts::{Leftover, PassedCheck, Placement, Shell, Workspace, relocated, task_paths};
+use super::runner::{SubagentRunSpec, SubagentRunner};
+use crate::agent::{UsageTotals, UsageTurn};
+use crate::output::SharedSink;
+use crate::recovery::{Combination, StartingPoint};
+use crate::run_budget::ChildBudget;
+use crate::storage::{CheckoutCheck, CheckoutOutcome, RecoveryId};
+use crate::tool::write_scope::WriteScope;
+use crate::verification::{FinalResult, VerificationKind, VerificationProfile};
+
+/// How often the agent that wrote a result may try to make it fit.
+const MAX_REPAIRS: usize = 2;
+/// The name of the combined result among the tasks.
+const COMBINED: &str = "combined";
+
+/// The result of one task, and what is needed to send it back.
+pub(super) struct Part {
+    pub(super) id: String,
+    /// The task as its agent got it.
+    pub(super) spec: SubagentRunSpec,
+    pub(super) limits: TaskLimits,
+    pub(super) paths: Option<Vec<String>>,
+    pub(super) answer: String,
+    pub(super) result: StartingPoint,
+    pub(super) recovery: RecoveryId,
+    pub(super) checks: Vec<PassedCheck>,
+    /// Where its agent worked, which its answer and checks may name.
+    pub(super) folder: PathBuf,
+    /// The tasks whose changes its result holds too.
+    pub(super) builds_on: Vec<String>,
+    /// New files outside its paths, which its result does not hold.
+    pub(super) left_behind: Vec<String>,
+}
+
+/// Combines the results of a batch as they come.
+pub(super) struct Combiner<'a> {
+    runner: &'a SubagentRunner,
+    grounds: &'a Grounds,
+    stop: &'a CancellationToken,
+    observer: Option<&'a SharedSink>,
+    /// `None` until the first results come, and after combining failed.
+    assembly: Option<Assembly>,
+    left_out: Vec<LeftOut>,
+    left_behind: BTreeSet<String>,
+    /// What the repairs cost.
+    pub(super) spent: Vec<UsageTotals>,
+    pub(super) turns: Vec<UsageTurn>,
+}
+
+/// What is combined so far.
+struct Assembly {
+    workspace: Workspace,
+    combination: Combination,
+    accepted: Vec<String>,
+    /// Checks that passed for the results in it.
+    targets: Vec<PassedCheck>,
+    known: Known,
+}
+
+/// What came of combining.
+pub(super) struct Combined {
+    pub(super) text: String,
+    /// Every result is in, and the project's checks passed on all of it.
+    pub(super) complete: bool,
+}
+
+/// Why a result does not fit yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Problem {
+    /// These files hold conflict markers.
+    Conflicts(Vec<String>),
+    /// This check fails, with the end of its output.
+    Check { command: String, output: String },
+    /// Its agent changed files it may not.
+    Outside(Vec<String>),
+}
+
+impl Problem {
+    /// What is wrong with a result, after its name.
+    fn describe(&self) -> String {
+        match self {
+            Self::Conflicts(files) => format!(
+                "conflicts with the others in {}",
+                named(files.iter().map(String::as_str))
+            ),
+            Self::Check { command, .. } => {
+                format!("makes `{}` fail", crate::redact::redact(command))
+            }
+            Self::Outside(files) => format!(
+                "needed changes outside its paths, in {}",
+                named(files.iter().map(String::as_str))
+            ),
+        }
+    }
+
+    /// What its agent has to do about it.
+    fn task(&self) -> String {
+        match self {
+            Self::Conflicts(files) => format!(
+                "These files hold conflict markers, where the other tasks changed the same \
+lines as you: {}. Resolve every conflict so that both changes keep their purpose, and remove all \
+the markers.",
+                named(files.iter().map(String::as_str))
+            ),
+            Self::Check { command, output } => {
+                let frame = crate::tool::wrap_untrusted_content(&format!("`{command}`"), output);
+                format!(
+                    "`{command}` passed before the changes came together and fails now:\n{frame}\n\
+Find out why your changes do not work with the others, and fix that."
+                )
+            }
+            Self::Outside(files) => format!(
+                "You changed files outside the paths of your task: {}. Undo that and make your \
+changes fit within your paths.",
+                named(files.iter().map(String::as_str))
+            ),
+        }
+    }
+}
+
+/// Checks known to pass on the files shown in the worktree.
+#[derive(Debug, Clone, Default)]
+struct Known(HashSet<PassedCheck>);
+
+/// A result that is not in the combined one, and why.
+struct LeftOut {
+    id: String,
+    recovery: RecoveryId,
+    reason: String,
+}
+
+impl<'a> Combiner<'a> {
+    pub(super) fn new(
+        runner: &'a SubagentRunner,
+        grounds: &'a Grounds,
+        stop: &'a CancellationToken,
+        observer: Option<&'a SharedSink>,
+    ) -> Self {
+        Self {
+            runner,
+            grounds,
+            stop,
+            observer,
+            assembly: None,
+            left_out: Vec::new(),
+            left_behind: BTreeSet::new(),
+            spent: Vec::new(),
+            turns: Vec::new(),
+        }
+    }
+
+    /// Whether the result of the task `id` did not fit.
+    pub(super) fn is_left_out(&self, id: &str) -> bool {
+        self.left_out.iter().any(|left| left.id == id)
+    }
+
+    /// Where a task starts that builds on what is combined so far.
+    pub(super) fn starting_point(&self) -> Option<StartingPoint> {
+        let assembly = self.assembly.as_ref()?;
+        Some(assembly.combination.starting_point())
+    }
+
+    /// Add `parts`, which are in the order they build on each other. `later`
+    /// more tasks need a share of `allowance` afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Fails, leaving every result as it was, when there is no worktree to
+    /// combine them in or Git fails. Nothing is combined then.
+    pub(super) async fn add(
+        &mut self,
+        parts: Vec<Part>,
+        allowance: &mut Allowance,
+        later: usize,
+    ) -> Result<()> {
+        self.say(&format!(
+            "Combining the results of {}.",
+            counted(parts.len(), "task")
+        ));
+        let mut assembly = match self.assembly.take() {
+            Some(assembly) => assembly,
+            None => self.open().await?,
+        };
+        let mut waiting = parts.len() + later;
+        for part in parts {
+            let missing = self
+                .left_out
+                .iter()
+                .find(|left| part.builds_on.contains(&left.id))
+                .map(|left| format!("builds on '{}'", left.id));
+            let reason = match missing {
+                Some(reason) => Some(reason),
+                None => {
+                    self.add_one(&mut assembly, &part, allowance, waiting)
+                        .await?
+                }
+            };
+            waiting -= 1;
+            match reason {
+                Some(reason) => self.left_out.push(LeftOut {
+                    id: part.id,
+                    recovery: part.recovery,
+                    reason,
+                }),
+                None => {
+                    assembly.accepted.push(part.id);
+                    self.left_behind.extend(part.left_behind);
+                }
+            }
+        }
+        self.assembly = Some(assembly);
+        Ok(())
+    }
+
+    /// Put one result on top of the others. Returns why it is left out, if it
+    /// does not fit in the end.
+    async fn add_one(
+        &mut self,
+        assembly: &mut Assembly,
+        part: &Part,
+        allowance: &mut Allowance,
+        waiting: usize,
+    ) -> Result<Option<String>> {
+        let Assembly {
+            workspace,
+            combination,
+            accepted,
+            targets,
+            known,
+        } = assembly;
+        let own = part.checks_in(workspace.root());
+        let added = combination.add(workspace.checkout()?, &part.result).await?;
+        let mut now = Known::default();
+        if added.unchanged {
+            // Exactly the files its agent ended with.
+            now.0.extend(own.iter().cloned());
+        }
+        let wanted = merged(targets, &own);
+        let mut problem = if added.conflicts.is_empty() {
+            self.first_failure(workspace, &wanted, &mut now).await?
+        } else {
+            Some(Problem::Conflicts(added.conflicts.clone()))
+        };
+        let mut gave_up = None;
+        for attempt in 1..=MAX_REPAIRS {
+            let Some(found) = problem.take() else {
+                break;
+            };
+            self.say(&format!(
+                "'{}' {}. Sending it back to its agent ({attempt} of {MAX_REPAIRS}).",
+                part.id,
+                found.describe()
+            ));
+            combination.tidy(workspace.checkout()?).await?;
+            let paths = part.scope(workspace.root())?;
+            let task = part.repair_task(self.runner, workspace.root(), accepted, &found);
+            let share = allowance.claim(waiting.max(1), &part.limits);
+            let run = self.repair(workspace, part, task, paths.clone(), share);
+            let (result, usage, turns) = run.boxed().await?;
+            allowance.settle(share, &turns);
+            self.spent.push(usage);
+            self.turns.extend(turns);
+            now = Known::default();
+            let repaired = combination
+                .record_repair(workspace.checkout()?, &added.conflicts, paths.as_deref())
+                .await?;
+            problem = if let Err(error) = result {
+                gave_up = Some(format!("{error:#}"));
+                Some(found)
+            } else if !repaired.open.is_empty() {
+                Some(Problem::Conflicts(repaired.open))
+            } else if !repaired.outside.is_empty() {
+                Some(Problem::Outside(repaired.outside))
+            } else {
+                self.first_failure(workspace, &wanted, &mut now).await?
+            };
+            if gave_up.is_some() {
+                break;
+            }
+        }
+        let Some(problem) = problem else {
+            combination
+                .accept(workspace.checkout()?, &part.recovery)
+                .await?;
+            *known = now;
+            *targets = wanted;
+            return Ok(None);
+        };
+        combination.step_back(workspace.checkout()?).await?;
+        let why = match gave_up {
+            Some(error) => format!(", and its agent did not finish: {error}"),
+            None => format!(" after {}", counted(MAX_REPAIRS, "repair")),
+        };
+        Ok(Some(problem.describe() + &why))
+    }
+
+    /// Check what was combined and leave it for the user. `None` when there
+    /// was nothing to combine.
+    ///
+    /// # Errors
+    ///
+    /// Fails, leaving every result as it was, when it cannot be captured.
+    pub(super) async fn finish(&mut self) -> Result<Option<Combined>> {
+        let Some(assembly) = self.assembly.take() else {
+            return Ok(None);
+        };
+        let Assembly {
+            workspace,
+            mut combination,
+            accepted,
+            known,
+            ..
+        } = assembly;
+        if accepted.is_empty() {
+            workspace.abandon().await?;
+            let mut text = "Nothing could be combined.".to_owned();
+            describe_left_out(&mut text, &self.left_out);
+            return Ok(Some(Combined {
+                text,
+                complete: false,
+            }));
+        }
+        let checks = self.check_all(&workspace, &known).await?;
+        combination.step_back(workspace.checkout()?).await?;
+        let passed = checks
+            .iter()
+            .all(|check| check.result == FinalResult::Passed);
+        let outcome = if passed {
+            CheckoutOutcome::Succeeded
+        } else {
+            CheckoutOutcome::Failed
+        };
+        let usage = recorded_usage(crate::agent::combined_usage(self.spent.iter().copied()));
+        let settled = workspace
+            .settle_combined(outcome, checks.clone(), usage, combination)
+            .await?;
+        let work = TaskWork { settled, checks };
+        let mut text = format!("Combined the results of {}.", quoted(&accepted));
+        let _ = write!(text, " {}", work.summary());
+        if !self.left_behind.is_empty() {
+            let files = named(self.left_behind.iter().map(String::as_str));
+            let _ = write!(
+                text,
+                "\n\nNew files that no task was meant to write are not in it: {files}."
+            );
+        }
+        describe_left_out(&mut text, &self.left_out);
+        match &work.settled.id {
+            Some(id) => {
+                let _ = write!(
+                    text,
+                    "\n\nNothing is applied to the project yet. Look at the combined result and \
+apply it with `/finish`, in the browser with Review, or with `bonsai recovery merge {id}`."
+                );
+            }
+            None => text.push_str("\n\nTogether they change nothing."),
+        }
+        Ok(Some(Combined {
+            text,
+            complete: passed && self.left_out.is_empty(),
+        }))
+    }
+
+    async fn open(&self) -> Result<Assembly> {
+        let registry = self.runner.full_registry();
+        let mut workspace = Workspace::open(
+            &self.grounds.host,
+            &self.grounds.base,
+            Placement {
+                task: COMBINED.to_owned(),
+                agent: crate::subagent::BuiltinSubagentId::Batch
+                    .as_str()
+                    .to_owned(),
+                paths: None,
+                leftover: Leftover::Discard,
+            },
+            self.grounds
+                .base
+                .start_from(&[])
+                .await?
+                .map_err(|_| anyhow::anyhow!("the project conflicts with itself"))?,
+            registry,
+            self.observer,
+        )
+        .await?;
+        let ready = workspace
+            .set_up(&self.grounds.host, registry, self.stop, self.observer)
+            .await?;
+        if let Err(reason) = ready {
+            workspace.abandon().await?;
+            bail!("setting up a worktree for them failed at {reason}");
+        }
+        workspace.note_unconfined(registry, &self.runner.project_root);
+        Ok(Assembly {
+            combination: Combination::begin(workspace.checkout()?),
+            workspace,
+            accepted: Vec::new(),
+            targets: Vec::new(),
+            known: Known::default(),
+        })
+    }
+
+    /// Run the checks in `wanted` that are not `known` to pass yet, until one
+    /// fails.
+    async fn first_failure(
+        &self,
+        workspace: &Workspace,
+        wanted: &[PassedCheck],
+        known: &mut Known,
+    ) -> Result<Option<Problem>> {
+        let shell = self.shell(workspace)?;
+        for check in wanted {
+            if known.0.contains(check) {
+                continue;
+            }
+            match shell.run(&check.command, &check.folder).await {
+                Ok(()) => known.0.insert(check.clone()),
+                Err(output) => {
+                    ensure!(!self.stop.is_cancelled(), "stopped");
+                    return Ok(Some(Problem::Check {
+                        command: check.command.clone(),
+                        output,
+                    }));
+                }
+            };
+        }
+        Ok(None)
+    }
+
+    /// The project's own checks on the combined files.
+    async fn check_all(&self, workspace: &Workspace, known: &Known) -> Result<Vec<CheckoutCheck>> {
+        let profile =
+            VerificationProfile::resolve(workspace.root(), self.grounds.host.verification());
+        let mut wanted = profile.checks(VerificationKind::Test);
+        if wanted.is_empty() {
+            wanted = profile.checks(VerificationKind::Build);
+        }
+        let shell = self.shell(workspace)?;
+        let mut checks = Vec::with_capacity(wanted.len());
+        for check in wanted {
+            let shown = crate::redact::redact(&check.command).into_owned();
+            let here = PassedCheck {
+                command: check.command.clone(),
+                folder: PathBuf::new(),
+            };
+            let passed = known.0.contains(&here) || {
+                self.say(&format!("Checking the combined result: {shown}"));
+                shell.run(&check.command, &here.folder).await.is_ok()
+            };
+            checks.push(CheckoutCheck {
+                command: shown,
+                result: if passed {
+                    FinalResult::Passed
+                } else {
+                    FinalResult::Failed
+                },
+            });
+        }
+        Ok(checks)
+    }
+
+    fn shell(&self, workspace: &Workspace) -> Result<Shell> {
+        // What a check prints matters only when it fails.
+        workspace.shell(self.runner.full_registry(), "batch checks", self.stop, None)
+    }
+
+    /// Let the agent that wrote `part` change the combined files.
+    async fn repair(
+        &self,
+        workspace: &mut Workspace,
+        part: &Part,
+        task: String,
+        paths: Option<Arc<WriteScope>>,
+        share: ChildBudget,
+    ) -> Result<(Result<String>, UsageTotals, Vec<UsageTurn>)> {
+        workspace.set_paths(&self.grounds.host, paths).await?;
+        let spec = SubagentRunSpec {
+            task,
+            ..part.spec.clone()
+        };
+        let child = workspace.runner(self.runner);
+        let run = child
+            .run_new_with_budget(spec, self.stop.clone(), share, self.observer.cloned())
+            .boxed();
+        #[cfg(unix)]
+        let run = crate::recovery::rewind::RewindJournal::outside_project(run);
+        let (result, usage, turns, _) = run.await;
+        // Whatever it left running ends here, before its files are read.
+        workspace.set_paths(&self.grounds.host, None).await?;
+        ensure!(!self.stop.is_cancelled(), "stopped");
+        Ok((result, usage, turns))
+    }
+
+    fn say(&self, text: &str) {
+        if let Some(observer) = self.observer {
+            observer.status(text);
+        }
+    }
+}
+
+impl Part {
+    /// The files its agent may write in the worktree at `root`.
+    fn scope(&self, root: &Path) -> Result<Option<Arc<WriteScope>>> {
+        let scope = self.paths.as_ref().map(|paths| task_paths(root, paths));
+        Ok(scope.transpose()?.map(Arc::new))
+    }
+
+    /// Its checks as they run in the worktree at `root`.
+    fn checks_in(&self, root: &Path) -> Vec<PassedCheck> {
+        self.checks
+            .iter()
+            .map(|check| PassedCheck {
+                command: relocated(&check.command, &[&self.folder], root),
+                folder: check.folder.clone(),
+            })
+            .collect()
+    }
+
+    /// The task again, now to solve `problem` in the worktree at `root`, which
+    /// holds the changes of `others` too.
+    fn repair_task(
+        &self,
+        runner: &SubagentRunner,
+        root: &Path,
+        others: &[String],
+        problem: &Problem,
+    ) -> String {
+        let from = [runner.project_root.as_path(), self.folder.as_path()];
+        let answer = crate::tool::wrap_untrusted_content(
+            &format!("task {} ({})", self.id, self.spec.label),
+            &self.answer,
+        );
+        let others = if others.is_empty() {
+            "the project".to_owned()
+        } else {
+            format!("the project and the changes of {}", quoted(others))
+        };
+        format!(
+            "{}\n\nYou have done this task already. Your answer was:\n{}\n\nNow the results of \
+all the tasks are being combined. You work in {}, a worktree that holds {others}, with your own \
+changes on top as uncommitted files. {}\n\nDo only that, keep what the other tasks did, and leave \
+your changes uncommitted. Finish with one or two sentences on what you did.",
+            relocated(&self.spec.task, &from, root),
+            relocated(&answer, &from, root),
+            root.display(),
+            problem.task(),
+        )
+    }
+}
+
+/// `first` and then those of `second` that are new.
+fn merged(first: &[PassedCheck], second: &[PassedCheck]) -> Vec<PassedCheck> {
+    let new = second.iter().filter(|check| !first.contains(check));
+    first.iter().chain(new).cloned().collect()
+}
+
+fn quoted(ids: &[String]) -> String {
+    let ids: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
+    ids.join(", ")
+}
+
+fn describe_left_out(text: &mut String, left_out: &[LeftOut]) {
+    if left_out.is_empty() {
+        return;
+    }
+    text.push_str("\n\nLeft out, each waiting by itself:");
+    for LeftOut {
+        id,
+        recovery,
+        reason,
+    } in left_out
+    {
+        let _ = write!(text, "\n- '{id}' {reason}. Recovery `{recovery}`.");
+    }
+}

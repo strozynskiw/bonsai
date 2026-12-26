@@ -404,6 +404,7 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
             (Fixed("/copy"), "copy the selected row"),
             (Fixed("/save  /export"), "save or export the plan"),
             (Fixed("/start"), "implement the plan"),
+            (Fixed("/batch"), "split a goal between agents"),
         ],
     ),
 ];

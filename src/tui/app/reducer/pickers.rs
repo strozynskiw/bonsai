@@ -244,10 +244,12 @@ fn plan_open_choice_move(app: &mut AppState, delta: i16) {
 }
 
 fn start_plan_choice_move(app: &mut AppState, delta: i16) {
-    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor })) =
-        &mut app.modal
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice {
+        modes,
+        cursor,
+    })) = &mut app.modal
     {
-        *cursor = move_index(*cursor, delta, 1);
+        *cursor = move_index(*cursor, delta, modes.len().saturating_sub(1));
     }
 }
 

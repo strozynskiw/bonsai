@@ -126,6 +126,7 @@ their explicit approval requirements.
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
 | `/start` | — | hand the current plan to the coding agent (also `Alt+I`) | no |
+| `/batch` | `[goal]` | experimental: draft the goal as separate tasks, then run them in parallel after you approve ([details](agents.md#split-a-goal-with-batch)). Without a goal, run the current plan that way | no |
 | `/continue` | — | resume phased plan implementation from the next pending phase | no |
 | `/save`, `/discard`, `/new-plan` | — | save / discard / reset the plan canvas | no |
 | `/plans` | — | saved-plans picker | no |

@@ -30,6 +30,7 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::AgentBrowser => agent_browser(context),
         IdleAction::AgentComposer => agent_composer(context),
         IdleAction::Autonomy => autonomy(context),
+        IdleAction::Batch => batch(context),
         IdleAction::Build => build(context),
         IdleAction::ContinuePlan => continue_plan(context),
         IdleAction::Ctx => ctx(context),
@@ -93,6 +94,31 @@ fn start<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
         let IdleContext { app, deps, .. } = context;
 
         open_start_plan_choice(app, &deps.plan_store).await;
+    })
+}
+
+/// Carry out the current plan with an agent for each task.
+fn batch<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let IdleContext {
+            app,
+            tasks,
+            deps,
+            persistence,
+            ..
+        } = context;
+
+        if run_plan_in_parallel(
+            app,
+            tasks,
+            deps.agent.clone(),
+            deps.sink.clone(),
+            deps.plan_store.clone(),
+        )
+        .await
+        {
+            mark_started_saved_plan(app, &deps.storage, *persistence.current_session_id).await;
+        }
     })
 }
 

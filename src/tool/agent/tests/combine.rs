@@ -1,0 +1,540 @@
+//! Batches whose results are combined into one.
+
+use serde_json::{Value, json};
+
+use super::checkouts::{Project, ScriptProvider, bash, read, signal, step, task, wait, write};
+use super::*;
+use crate::output::ToolExecutionStatus;
+use crate::recovery::{discard, merge};
+use crate::storage::{CheckoutOutcome, RecoveryState};
+use crate::tool::ToolWorkspaceEffect;
+use crate::verification::FinalResult;
+
+/// Fails once both files exist, unless a third one makes up for it.
+const TOGETHER: &str =
+    "[verification]\ntest = [\"test ! -e one.txt || test ! -e two.txt || test -e fix.txt\"]\n";
+const CHECK: &str = "test ! -e one.txt || test ! -e two.txt || test -e fix.txt";
+
+fn answer() -> Value {
+    step("@answer", Value::Null)
+}
+
+fn on_line(text: &str) -> Vec<Value> {
+    vec![read("tracked.txt"), write("tracked.txt", text)]
+}
+
+fn limited(mut task: Value, paths: &[&str]) -> Value {
+    task["paths"] = json!(paths);
+    task
+}
+
+#[tokio::test]
+async fn results_that_fit_wait_as_one_and_each_stays_readable() {
+    let project = Project::new("[verification]\ntest = [\"cat one.txt two.txt\"]\n").await;
+    let before = project.state();
+    let report = project
+        .combine(vec![
+            task("two", "writer", &["one"], vec![write("two.txt", "2\n")]),
+            task("one", "writer", &[], vec![write("one.txt", "1\n")]),
+            task("line", "writer", &[], on_line("changed\n")),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    assert_eq!(report.effect, ToolWorkspaceEffect::AwaitsMerge);
+    assert!(
+        report.text.starts_with(
+            "3 of 3 tasks succeeded.\n\nCombined the results of 'one', 'two', 'line'."
+        ),
+        "{}",
+        report.text
+    );
+    assert!(report.text.contains("Checks: `cat one.txt two.txt` passed"));
+    assert_eq!(project.state(), before);
+
+    // Only the combined result still waits.
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.task_id, "combined");
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Succeeded));
+    assert_eq!(combined.checks[0].result, FinalResult::Passed);
+    let storage = &project.db.storage;
+    let parts = storage.parts_of(&combined.recovery_id).await.unwrap();
+    assert_eq!(parts.len(), 3);
+    for part in &parts {
+        let point = storage.recovery_point(&part.recovery_id).await.unwrap();
+        assert_eq!(
+            (point.state, point.worktree_path),
+            (RecoveryState::Merged, None)
+        );
+        let stat = project.git(&[
+            "diff",
+            "--stat",
+            &point.baseline_ref,
+            &point.result_ref.unwrap(),
+        ]);
+        assert!(stat.contains("1 file changed"), "{stat}");
+    }
+
+    merge(storage, &combined.recovery_id).await.unwrap();
+    assert_eq!(project.file("one.txt"), "1\n");
+    assert_eq!(project.file("two.txt"), "2\n");
+    assert_eq!(project.file("tracked.txt"), "changed\n");
+    assert_eq!(project.git(&["for-each-ref", "refs/bonsai"]), "");
+}
+
+#[tokio::test]
+async fn a_conflict_goes_back_to_the_agent_that_wrote_it() {
+    let project = Project::new("").await;
+    let mut second = on_line("second\n");
+    second.extend([
+        answer(),
+        read("tracked.txt"),
+        write("tracked.txt", "first and second\n"),
+    ]);
+    let report = project
+        .combine(vec![
+            task("first", "writer", &[], on_line("first\n")),
+            task("second", "writer", &[], second),
+            task(
+                "third",
+                "writer",
+                &["second"],
+                vec![write("three.txt", "3\n")],
+            ),
+        ])
+        .await;
+    assert!(
+        report
+            .text
+            .contains("Combined the results of 'first', 'second', 'third'."),
+        "{}",
+        report.text
+    );
+    let seen = project.script.results("second").join("\n");
+    assert!(
+        seen.contains("<<<<<<<") && seen.contains("first") && seen.contains(">>>>>>>"),
+        "{seen}"
+    );
+    project.told("'second' conflicts with the others in `tracked.txt`. Sending it back to its agent (1 of 2).").await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    // The combined result says what the repair cost.
+    assert!(combined.usage.unwrap().prompt_tokens > 0);
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("tracked.txt"), "first and second\n");
+    assert_eq!(project.file("three.txt"), "3\n");
+}
+
+#[tokio::test]
+async fn a_task_that_builds_on_results_in_conflict_starts_once_they_fit() {
+    let project = Project::new("").await;
+    let mut second = on_line("second\n");
+    second.extend([
+        answer(),
+        read("tracked.txt"),
+        write("tracked.txt", "first and second\n"),
+    ]);
+    let report = project
+        .combine(vec![
+            task("first", "writer", &[], on_line("first\n")),
+            task("second", "writer", &[], second),
+            task(
+                "third",
+                "writer",
+                &["first", "second"],
+                on_line("all three\n"),
+            ),
+            task("fourth", "writer", &["third"], on_line("all four\n")),
+        ])
+        .await;
+    assert!(
+        report.text.starts_with(
+            "4 of 4 tasks succeeded.\n\nCombined the results of 'first', 'second', 'third', 'fourth'."
+        ),
+        "{}",
+        report.text
+    );
+    let read = project.script.results("third").join("\n");
+    assert!(read.contains("first and second"), "{read}");
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("tracked.txt"), "all four\n");
+    assert_eq!(project.git(&["for-each-ref", "refs/bonsai"]), "");
+}
+
+#[tokio::test]
+async fn files_that_checks_leave_behind_neither_conflict_nor_land() {
+    let project = Project::new("").await;
+    let cache = |text: &str| bash(&format!("mkdir -p cache && echo {text} > cache/built"));
+    let line = |text: &str| [read("tracked.txt"), write("tracked.txt", text)];
+    let (mut first, mut second) = (line("first\n").to_vec(), line("second\n").to_vec());
+    first.push(cache("one"));
+    second.extend([cache("two"), answer()]);
+    second.extend(line("first and second\n"));
+    second.push(cache("three"));
+    let paths = ["tracked.txt"];
+    let report = project
+        .combine(vec![
+            limited(task("first", "writer", &[], first), &paths),
+            limited(task("second", "writer", &[], second), &paths),
+            limited(
+                task(
+                    "third",
+                    "writer",
+                    &["first", "second"],
+                    vec![write("three.txt", "3\n"), cache("four")],
+                ),
+                &["three.txt"],
+            ),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    project
+        .told("'second' conflicts with the others in `tracked.txt`. Sending it back to its agent (1 of 2).")
+        .await;
+    assert!(
+        report
+            .text
+            .contains("New files that no task was meant to write are not in it: `cache/built`."),
+        "{}",
+        report.text
+    );
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("tracked.txt"), "first and second\n");
+    assert_eq!(project.file("three.txt"), "3\n");
+    assert!(!project.root.join("cache").exists());
+}
+
+#[tokio::test]
+async fn a_task_that_builds_on_a_result_that_never_fits_does_not_start() {
+    let project = Project::new("").await;
+    let report = project
+        .combine(vec![
+            task("first", "writer", &[], on_line("first\n")),
+            task("second", "writer", &[], on_line("second\n")),
+            task(
+                "third",
+                "writer",
+                &["first", "second"],
+                vec![write("three.txt", "3\n")],
+            ),
+            task(
+                "fourth",
+                "writer",
+                &["third"],
+                vec![write("four.txt", "4\n")],
+            ),
+        ])
+        .await;
+    // The summary, which is all the user reads, names both.
+    assert!(
+        report.text.starts_with(
+            "2 of 4 tasks succeeded.\n
+- 'third' was skipped. Not started: the result of 'second' does not fit the others.
+- 'fourth' was skipped. Not started: the result of 'second' does not fit the others.\n
+Combined the results of 'first'."
+        ),
+        "{}",
+        report.text
+    );
+    assert!(project.script.results("third").is_empty());
+}
+
+#[tokio::test]
+async fn a_result_that_never_fits_is_left_out_with_what_builds_on_it() {
+    let project = Project::new("").await;
+    let before = project.state();
+    let report = project
+        .combine(vec![
+            task("first", "writer", &[], on_line("first\n")),
+            task("second", "writer", &[], on_line("second\n")),
+            task(
+                "third",
+                "writer",
+                &["second"],
+                vec![write("three.txt", "3\n")],
+            ),
+            task("fourth", "writer", &[], vec![write("four.txt", "4\n")]),
+        ])
+        .await;
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    let text = &report.text;
+    assert!(
+        text.contains("Combined the results of 'first', 'fourth'."),
+        "{text}"
+    );
+    assert!(
+        text.contains("- 'second' conflicts with the others in `tracked.txt` after 2 repairs."),
+        "{text}"
+    );
+    assert!(text.contains("- 'third' builds on 'second'."), "{text}");
+    assert_eq!(project.state(), before);
+
+    let open = project.settled(3).await;
+    let mut names: Vec<&str> = open.iter().map(|open| &*open.task_id).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["combined", "second", "third"]);
+    let combined = open.iter().find(|open| open.task_id == "combined");
+    merge(&project.db.storage, &combined.unwrap().recovery_id)
+        .await
+        .unwrap();
+    // Nothing of the failed attempts is in the combined result.
+    assert_eq!(project.file("tracked.txt"), "first\n");
+    assert_eq!(project.file("four.txt"), "4\n");
+    assert!(!project.root.join("three.txt").exists());
+}
+
+#[tokio::test]
+async fn checks_that_passed_alone_run_again_on_the_combined_files() {
+    let project = Project::new(TOGETHER).await;
+    let report = project
+        .combine(vec![
+            task(
+                "one",
+                "writer",
+                &[],
+                vec![write("one.txt", "1\n"), bash(CHECK)],
+            ),
+            task(
+                "two",
+                "writer",
+                &[],
+                vec![
+                    write("two.txt", "2\n"),
+                    bash(CHECK),
+                    answer(),
+                    write("fix.txt", "fixed\n"),
+                ],
+            ),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    project
+        .told(&format!(
+            "'two' makes `{CHECK}` fail. Sending it back to its agent (1 of 2)."
+        ))
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("fix.txt"), "fixed\n");
+}
+
+#[tokio::test]
+async fn failing_project_checks_are_reported_with_the_result() {
+    // Nobody runs the check alone, so only the final run can find it.
+    let project = Project::new(TOGETHER).await;
+    let report = project
+        .combine(vec![
+            task("one", "writer", &[], vec![write("one.txt", "1\n")]),
+            task("two", "writer", &[], vec![write("two.txt", "2\n")]),
+        ])
+        .await;
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    assert!(
+        report.text.contains(&format!("Checks: `{CHECK}` failed")),
+        "{}",
+        report.text
+    );
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+    discard(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.git(&["for-each-ref", "refs/bonsai"]), "");
+}
+
+#[tokio::test]
+async fn a_repair_stays_within_the_paths_of_the_task() {
+    let project = Project::new("").await;
+    let mut second = on_line("second\n");
+    let resolved = "printf 'first and second\\n' > tracked.txt";
+    second.extend([
+        answer(),
+        bash(&format!("{resolved}; printf 'mine now\\n' > untracked.txt")),
+        answer(),
+        bash("printf 'starting untracked\\n' > untracked.txt"),
+    ]);
+    let report = project
+        .combine(vec![
+            task("first", "writer", &[], on_line("first\n")),
+            limited(task("second", "writer", &[], second), &["tracked.txt"]),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    project
+        .told("'second' needed changes outside its paths, in `untracked.txt`. Sending it back to its agent (2 of 2).")
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("tracked.txt"), "first and second\n");
+    assert_eq!(project.file("untracked.txt"), "starting untracked\n");
+}
+
+#[tokio::test]
+async fn stopping_while_results_are_combined_keeps_each_of_them() {
+    let project = Arc::new(Project::new("").await);
+    let mut second = on_line("second\n");
+    second.extend([answer(), signal("repairing"), step("@stall", Value::Null)]);
+    let tasks = vec![
+        task("first", "writer", &[], on_line("first\n")),
+        task("second", "writer", &[], second),
+    ];
+    let stop = CancellationToken::new();
+    let run = {
+        let (project, stop) = (project.clone(), stop.clone());
+        tokio::spawn(async move { project.call(tasks, StartedBy::Bonsai, stop).await })
+    };
+    project.script.wait("repairing").await;
+    stop.cancel();
+    let _ = run.await.unwrap();
+    let open = project.settled(2).await;
+    let mut names: Vec<&str> = open.iter().map(|open| &*open.task_id).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn failed_tasks_leave_nothing_to_combine() {
+    let project = Project::new("[worktree]\nsetup = [\"false\"]\n").await;
+    let report = project
+        .combine(vec![
+            task("one", "writer", &[], vec![write("one.txt", "1\n")]),
+            task("two", "writer", &[], vec![wait("never")]),
+        ])
+        .await;
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    assert!(
+        report.text.starts_with(
+            "0 of 2 tasks succeeded.\n
+- 'one' failed. Not started: setting up its worktree failed at `false`.
+- 'two' failed. Not started: setting up its worktree failed at `false`.\n\n## one"
+        ),
+        "{}",
+        report.text
+    );
+    assert!(project.settled(0).await.is_empty());
+}
+
+/// A plan task with an id whose agent plays `steps`.
+fn planned(id: &str, after: &[&str], steps: Vec<Value>) -> crate::plan::PlanTask {
+    let named = |id: &str| crate::plan::PlanTaskId::try_from(id.to_owned()).unwrap();
+    crate::plan::PlanTask {
+        id: Some(named(id)),
+        depends_on: after.iter().map(|id| named(id)).collect(),
+        ..crate::plan::PlanTask::new(format!("{id} STEPS {}", Value::from(steps)))
+    }
+}
+
+#[tokio::test]
+async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
+    let project = Project::new("").await;
+    let before = project.state();
+    let mut agent = crate::agent::Agent::builder(
+        // Asking the session's own model anything would panic: no steps for it.
+        Box::new(ScriptProvider(project.script.clone())),
+        project.tools.clone(),
+        Arc::new(ToolRegistry::new()),
+        ReadTracker::new(),
+        project.root.clone(),
+    )
+    .system_context(String::new())
+    .build()
+    .unwrap();
+    agent.enable_session_checkpoints(project.db.storage.clone());
+    agent.set_execution_lane(crate::agent::ExecutionLane::parent(
+        project.session.as_i64().to_string(),
+    ));
+    let base = vec![read("tracked.txt"), write("tracked.txt", "first\n")];
+    let plan = crate::plan::PlanDoc {
+        title: "Two files".into(),
+        tasks: vec![
+            planned("base", &[], base),
+            planned("next", &["base"], vec![write("next.txt", "1\n")]),
+            // Never fits, so it is left out.
+            planned("clash", &[], on_line("clash\n")),
+        ],
+        ..Default::default()
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(plan.clone()));
+    let result = agent
+        .run_plan_in_parallel(
+            &plan,
+            &store,
+            CancellationToken::new(),
+            Arc::new(crate::output::StdoutSink),
+        )
+        .await
+        .unwrap();
+    let crate::agent::AgentRunResult::Completed(text) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        text.contains("Combined the results of 'base', 'next'.") && text.contains("- 'clash'"),
+        "{text}"
+    );
+    assert!(!text.contains("\n\n## "), "only what concerns all: {text}");
+    assert_eq!(project.state(), before);
+
+    let done: Vec<bool> = store
+        .lock()
+        .await
+        .all_tasks()
+        .map(|task| task.is_done())
+        .collect();
+    assert_eq!(done, [true, true, false]);
+
+    // The chat holds the plan, one closed tool exchange, and the outcome.
+    let shape: Vec<String> = agent
+        .context_messages()
+        .iter()
+        .map(|message| {
+            serde_json::to_value(message).unwrap()["role"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .filter(|role| role != "system")
+        .collect();
+    assert_eq!(shape, ["user", "assistant", "tool", "assistant"]);
+}
+
+#[tokio::test]
+async fn the_model_cannot_start_the_agents_of_an_approved_plan() {
+    let project = Project::new("").await;
+    let tasks = vec![task("one", "batch", &[], vec![write("one.txt", "1\n")])];
+    let refused = project.try_run(tasks, CancellationToken::new()).await;
+    let error = refused.err().unwrap().to_string();
+    assert!(
+        error.contains("Only the user starts 'batch' agents"),
+        "{error}"
+    );
+}

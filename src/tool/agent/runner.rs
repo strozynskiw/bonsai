@@ -194,8 +194,11 @@ struct ScopedRunTools {
     skills_index: String,
 }
 
+#[derive(Clone)]
 pub(super) struct SubagentRunSpec {
     pub(super) label: String,
+    /// Its id among tasks that were declared together.
+    pub(super) batch_task: Option<String>,
     pub(super) instructions: String,
     pub(super) task: String,
     pub(super) registry: Arc<ToolRegistry>,
@@ -510,6 +513,7 @@ impl SubagentRunner {
             .sub_registry
             .filtered(|name| REVIEWER_TOOLS.contains(&name));
         let spec = SubagentRunSpec {
+            batch_task: None,
             label: run.label,
             instructions: run.instructions,
             task: run.task,
@@ -539,6 +543,7 @@ impl SubagentRunner {
         SubagentStatus,
     ) {
         let spec = SubagentRunSpec {
+            batch_task: None,
             label: "self-review".to_string(),
             instructions: instructions.to_string(),
             task: task.to_string(),
@@ -867,7 +872,10 @@ impl SubagentRunner {
         .system_prompt_suffix(std::mem::take(&mut spec.instructions))
         .workspace_trust(trust)
         .project_info_runtime(project_info_runtime)
-        .tool_origin(format!("subagent {} ({subtask_id})", spec.label))
+        .tool_origin(match &spec.batch_task {
+            Some(task) => format!("task '{task}', subagent {} ({subtask_id})", spec.label),
+            None => format!("subagent {} ({subtask_id})", spec.label),
+        })
         // A scoped delegation never self-reviews.
         .self_review_mode(SelfReviewMode::Off);
         let builder = match active_model_identity {
