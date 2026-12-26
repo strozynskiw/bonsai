@@ -39,6 +39,7 @@ pub(crate) mod artifacts;
 mod authorization;
 mod background_wakes;
 mod builtin_subagents;
+mod checkouts;
 mod context;
 mod episodes;
 mod goals;
@@ -99,6 +100,11 @@ mod workspace_locks;
 pub(crate) use authorization::{AuthorizationDecisionRecord, NewAuthorizationDecision};
 pub(crate) use background_wakes::{
     BackgroundWakeRegistration, BackgroundWakeTargetKind, BackgroundWakeTrigger,
+};
+#[cfg(test)]
+pub(crate) use checkouts::SubagentCheckout;
+pub(crate) use checkouts::{
+    CheckoutCheck, CheckoutOutcome, CheckoutUsage, NewSubagentCheckout, SetupState,
 };
 pub use inspection_stats::InspectionBatchingStats;
 pub(crate) use peers::PEER_LIVENESS_THRESHOLD_MS;

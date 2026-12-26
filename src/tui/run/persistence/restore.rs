@@ -134,6 +134,9 @@ pub(in crate::tui) async fn resume_session_or_reopen(
         return Ok(());
     }
     prepared.install(app, &deps, state).await;
+    if let Some(notice) = crate::recovery::open_results_notice(deps.storage, session_id).await? {
+        push_command_message(app, CommandOutputKind::Status, &notice);
+    }
     Ok(())
 }
 

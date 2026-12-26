@@ -71,15 +71,17 @@ Mechanics:
   completion in the TUI and server. Headless runs the delegation synchronously
   when background mode is requested and reports that fallback.
 - **Batches** — one `agent` call can declare 2–16 related tasks when some
-  need another's answer: two inspections run together, then a third task
-  compares them. Every task has an id, an agent and a prompt. It can also
-  list the tasks it waits for (`after`), what the answer must contain
-  (`expect`), a smaller set of the agent's tools, and its own limits for
-  turns, seconds, tokens and cost. Those limits only narrow what the agent
-  and the session already allow.
+  need another's answer or write at the same time: two inspections run
+  together, then a third task compares them. Every task has an id, an agent
+  and a prompt. It can also list the tasks it waits for (`after`), what the
+  answer must contain (`expect`), a smaller set of the agent's tools, the
+  files it may write (`paths`), and its own limits for turns, seconds, tokens
+  and cost. Those limits only narrow what the agent and the session already
+  allow.
   - Bonsai checks the whole batch first. A duplicate id, an unknown
-    prerequisite, a cycle, an unavailable tool or an agent that is not
-    confirmed read-only stops it before anything starts.
+    prerequisite, a cycle or an unavailable tool stops it before anything
+    starts.
+  - A task that writes works in [a worktree of its own](#tasks-that-write).
   - Tasks start as soon as the ones they wait for succeed, up to the
     `parallel agents` setting. The batch divides the remaining session
     limits, and what a task leaves unused goes to the tasks still waiting.
@@ -128,6 +130,43 @@ Mechanics:
   `subagent`, or `both`, plus `built-in`/`project`/`global` origin. Editing
   a built-in changes only its enabled state and model assignments (stored in
   SQLite); its compiled prompt, tools, and limits stay built in.
+
+### Tasks that write
+
+Subagents that write can work at the same time when one `agent` call declares
+them as tasks. Each gets its own [recovery worktree](recovery.md), created from
+one snapshot of your project, uncommitted changes included. A task that builds
+on others starts from their results instead, and so does a read-only task that
+reviews them. Nobody sees or overwrites another task's edits, and your project
+stays as it is.
+
+- **Same limits.** A worktree changes where a subagent works, not what it may
+  do: permissions, sandbox, hooks and budgets are the session's. With the
+  sandbox on, its commands can write to that worktree but not to your project.
+  MCP tools cannot be tied to a worktree, so a task that writes can't have any.
+- **`paths`** narrows a task to some files, as globs such as `src/import/**`.
+  File tools refuse anything else. A task whose commands changed another of
+  the project's files counts as failed, and its files are kept. New files that
+  commands leave behind, such as caches, are only listed.
+- **Databases, ports and setup** come from
+  [`[worktree]`](configuration.md#worktrees-of-subagents) in the project's
+  settings.
+- **Results** are listed for each task: its recovery id, the commit it started
+  from, changed files and the checks it ran. The report also says which results
+  conflict. Nothing is applied until you do it, in the order given:
+
+  ```sh
+  bonsai recovery inspect <id>
+  bonsai recovery merge <id>
+  ```
+
+- **Interrupted work is kept.** When a task fails, you stop the call or Bonsai
+  itself ends, what the task had written stays available under its recovery id.
+  Continuing the session lists the results still waiting.
+
+This needs a trusted Git repository without unresolved conflicts and a saved
+session. If a worktree can't be created, no task of the batch starts. A single
+writing task outside a batch works in your project as before.
 
 ## Defining your own
 

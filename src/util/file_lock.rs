@@ -56,6 +56,30 @@ impl FileLock {
             }
         }
     }
+
+    /// Whether some owner has the lock at `path`. Never creates the file.
+    pub(crate) fn is_held(path: &Path) -> bool {
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+            return false;
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(_)) => false,
+        }
+    }
+
+    /// Remove the lock file while still holding the lock, then let go of it.
+    pub(crate) fn remove(self, path: &Path) {
+        if let Err(error) = std::fs::remove_file(path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(%error, path = %path.display(), "failed to remove a lock file");
+        }
+    }
 }
 
 /// Whether `path` still names the file that was locked.
@@ -76,9 +100,13 @@ mod tests {
     fn one_owner_at_a_time_until_it_lets_go() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.lock");
+        assert!(!FileLock::is_held(&path));
+        assert!(!path.exists());
         let owner = FileLock::try_acquire(&path).unwrap().unwrap();
+        assert!(FileLock::is_held(&path));
         assert!(FileLock::try_acquire(&path).unwrap().is_none());
-        drop(owner);
+        owner.remove(&path);
+        assert!(!path.exists() && !FileLock::is_held(&path));
         assert!(FileLock::try_acquire(&path).unwrap().is_some());
     }
 

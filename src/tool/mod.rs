@@ -10,6 +10,7 @@ pub(crate) mod cargo_output;
 mod credential_reads;
 mod edit;
 mod edit_recovery;
+pub(crate) mod exclusive;
 mod file_mutation;
 pub(crate) use file_mutation::MutationConflict;
 pub(crate) mod git;
@@ -147,6 +148,9 @@ pub enum ToolWorkspaceEffect {
     /// reviewable, but ownership is low confidence and peer paths must be
     /// subtracted before attribution.
     WindowMutation(Vec<String>),
+    /// The workspace is unchanged. Finished changes wait in other worktrees for
+    /// the user to apply them.
+    AwaitsMerge,
     /// The completed call may have mutated the workspace, but observation could
     /// not recover a trustworthy path scope.
     Unscoped,

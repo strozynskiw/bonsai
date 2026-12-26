@@ -16,6 +16,7 @@ use crate::interaction::{InteractionService, SandboxAccess};
 use crate::permissions::PermissionManager;
 use crate::sandbox::CommandSandbox;
 use crate::terminal::TerminalRegistry;
+use crate::tool::exclusive::ExclusiveResources;
 use crate::tool::schema::{
     boolean_property, bounded_integer_property, closed_object, parse_args, string_property,
 };
@@ -23,6 +24,7 @@ use crate::tool::{
     AuthorizationLedger, ParallelPolicy, ReadTracker, Tool, ToolExecutionContext, ToolOutput,
     diagnostic_excerpt_lines,
 };
+use crate::util::file_lock::FileLock;
 use crate::yolo::YoloMode;
 
 pub(in crate::tool) mod command;
@@ -124,6 +126,7 @@ pub struct BashTool {
     /// Bash path, which is what test runtimes and the eval runner use.
     pub(in crate::tool::bash) verification_scheduler:
         Option<crate::tool::VerificationSchedulerContext>,
+    exclusive: ExclusiveResources,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -151,6 +154,7 @@ pub(crate) struct BashExecutionPolicy {
     authorization_ledger: AuthorizationLedger,
     verification_cache: Arc<Mutex<HashMap<VerificationCacheKey, CachedVerificationOutput>>>,
     verification_scheduler: Option<crate::tool::VerificationSchedulerContext>,
+    exclusive: ExclusiveResources,
 }
 
 impl BashExecutionPolicy {
@@ -167,7 +171,15 @@ impl BashExecutionPolicy {
             authorization_ledger,
             verification_cache: Arc::new(Mutex::new(HashMap::new())),
             verification_scheduler: None,
+            exclusive: ExclusiveResources::default(),
         }
+    }
+
+    /// Let commands that share one of these resources run one at a time.
+    #[must_use]
+    pub(crate) fn with_exclusive(mut self, exclusive: ExclusiveResources) -> Self {
+        self.exclusive = exclusive;
+        self
     }
 
     /// Coordinate recognized verification checks across Bonsai processes through
@@ -325,6 +337,7 @@ impl BashTool {
             authorization_ledger,
             verification_cache,
             verification_scheduler,
+            exclusive,
         } = execution_policy;
         let canonical_project_root = project_root
             .canonicalize()
@@ -350,6 +363,7 @@ impl BashTool {
             capability: BashCapability::Coding,
             verification_cache,
             verification_scheduler,
+            exclusive,
         }
     }
 
@@ -382,6 +396,7 @@ impl BashTool {
             capability: self.capability,
             verification_cache: self.verification_cache.clone(),
             verification_scheduler: self.verification_scheduler.clone(),
+            exclusive: self.exclusive.clone(),
         }
     }
 
@@ -853,6 +868,26 @@ impl BashTool {
             timeout_secs,
             ..
         } = prepared;
+        // Waiting comes before the command starts, so it never counts towards
+        // the command's own time limit.
+        let resources = self
+            .exclusive
+            .needed_by(prepared.analysis.permission_commands());
+        anyhow::ensure!(
+            resources.is_empty() || !matches!(prepared.mode, RunMode::Interactive),
+            "This command uses '{}', which only one command may use at a time. Run it without interactive.",
+            resources.join("', '")
+        );
+        let held = self
+            .exclusive
+            .hold(&resources, |name| {
+                if let Some(context) = &context {
+                    context
+                        .sink()
+                        .status(&format!("Waiting for '{name}', in use by another command"));
+                }
+            })
+            .await?;
         match prepared.mode {
             RunMode::Interactive => {
                 self.start_interactive_terminal(command, cwd, timeout_secs, context.as_ref())
@@ -865,18 +900,22 @@ impl BashTool {
                     timeout_secs,
                     verification_cache_key,
                     context.as_ref(),
+                    held,
                 )
                 .await
             }
             RunMode::Foreground => {
-                self.execute_foreground(
-                    prepared,
-                    escape,
-                    escape_auto_declined,
-                    verification_cache_key,
-                    context,
-                )
-                .await
+                let output = self
+                    .execute_foreground(
+                        prepared,
+                        escape,
+                        escape_auto_declined,
+                        verification_cache_key,
+                        context,
+                    )
+                    .await;
+                drop(held);
+                output
             }
         }
     }
@@ -1382,6 +1421,7 @@ impl BashTool {
         timeout_secs: u64,
         verification_cache_key: Option<VerificationCacheKey>,
         context: Option<&ToolExecutionContext>,
+        held: Vec<FileLock>,
     ) -> Result<ToolOutput> {
         let notify_spawn = || {
             if let Some(context) = context {
@@ -1394,6 +1434,16 @@ impl BashTool {
             .await?;
         if let Some(key) = verification_cache_key {
             self.cache_background_verification(task.id.clone(), key, timeout_secs);
+        }
+        if !held.is_empty() {
+            let (tasks, id) = (self.background_tasks.clone(), task.id.clone());
+            let limit = Duration::from_secs(timeout_secs.saturating_add(5));
+            tokio::spawn(async move {
+                if let Err(error) = tasks.wait_for_task(&id, limit).await {
+                    tracing::debug!(%error, task = %id, "stopped waiting for a background task");
+                }
+                drop(held);
+            });
         }
         let message = format!(
             "Started background task {} (timeout {}s) in {}",

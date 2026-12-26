@@ -883,6 +883,9 @@ pub(super) fn workspace_effect_progress_reason(
 ) -> Option<String> {
     match effect {
         crate::tool::ToolWorkspaceEffect::NoMutation => None,
+        crate::tool::ToolWorkspaceEffect::AwaitsMerge => {
+            Some("changes finished in other worktrees".to_string())
+        }
         crate::tool::ToolWorkspaceEffect::ScopedMutation(paths) => Some(format!(
             "delegated workspace change observed: {}",
             summarize_progress_paths(paths)

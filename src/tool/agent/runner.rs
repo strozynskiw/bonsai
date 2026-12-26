@@ -9,6 +9,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::catalog::{SubagentRunLimits, registry_is_read_only};
+use super::checkouts::{CheckoutHost, ChildChecks};
 use super::lifecycle::{ActiveSubagentRun, CancelSubagentOnDrop};
 use crate::agent::{
     ActiveModelIdentity, Agent, AgentRunResult, ExecutionLane, ExecutionLaneKind, UsageTotals,
@@ -159,6 +160,22 @@ pub(crate) struct SubagentRunner {
     active_runs: Arc<StdMutex<BTreeMap<String, CancellationToken>>>,
     background_wake_enabled: bool,
     skills: SharedSkillRegistry,
+    /// Gives tasks of a batch a worktree of their own. `None` where sessions
+    /// are not saved, as in evals.
+    checkouts: Option<Arc<CheckoutHost>>,
+    workplace: Workplace,
+}
+
+/// Where the runs of a [`SubagentRunner`] work.
+#[derive(Clone)]
+enum Workplace {
+    /// The project folder, which one writer at a time may change.
+    Project,
+    /// A worktree nobody else uses. The checks run there are kept.
+    Checkout {
+        config: Arc<crate::config::Config>,
+        checks: ChildChecks,
+    },
 }
 
 impl std::fmt::Debug for SubagentRunner {
@@ -365,6 +382,39 @@ impl SubagentRunner {
             active_runs: Arc::new(StdMutex::new(BTreeMap::new())),
             background_wake_enabled: false,
             skills: shared_registry(SkillRegistry::empty()),
+            checkouts: None,
+            workplace: Workplace::Project,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with_checkouts(mut self, checkouts: CheckoutHost) -> Self {
+        self.checkouts = Some(Arc::new(checkouts));
+        self
+    }
+
+    pub(super) fn checkouts(&self) -> Option<&Arc<CheckoutHost>> {
+        self.checkouts.as_ref()
+    }
+
+    pub(super) fn workspace_trust(&self) -> crate::workspace_trust::WorkspaceTrust {
+        self.project_info_runtime.workspace_trust()
+    }
+
+    /// The same runner for one task that works in a checkout at `root`, with
+    /// tools from `registry_factory`. `checks` receives what the task checked.
+    pub(super) fn in_checkout(
+        &self,
+        root: PathBuf,
+        registry_factory: SubagentToolRegistryFactory,
+        config: Arc<crate::config::Config>,
+        checks: ChildChecks,
+    ) -> Self {
+        Self {
+            project_root: root,
+            registry_factory,
+            workplace: Workplace::Checkout { config, checks },
+            ..self.clone()
         }
     }
 
@@ -701,7 +751,10 @@ impl SubagentRunner {
         // Detached runs and other callers of this runner can outlive
         // the planner's batch. Reserve the entire pool atomically for a
         // writer so two writers cannot each hold a partial reservation.
-        let permits = if spec.unresolved_grant.is_none() && registry_is_read_only(&spec.registry) {
+        // In a checkout of its own it has nobody to disturb.
+        let alone = matches!(self.workplace, Workplace::Checkout { .. });
+        let read_only = spec.unresolved_grant.is_none() && registry_is_read_only(&spec.registry);
+        let permits = if alone || read_only {
             1
         } else {
             MAX_CONCURRENT_SUBAGENTS as u32
@@ -821,6 +874,10 @@ impl SubagentRunner {
             Some(identity) => builder.active_model_identity(identity),
             None => builder,
         };
+        let builder = match &self.workplace {
+            Workplace::Checkout { config, .. } => builder.config(config.clone()),
+            Workplace::Project => builder,
+        };
         let mut subagent = builder.build()?;
         subagent.set_prompt_estimator(prompt_estimator);
         if let Some(backup) = backup {
@@ -855,6 +912,9 @@ impl SubagentRunner {
         // usage here so every branch below can return it.
         let usage = subagent.usage_totals();
         let usage_turns = subagent.usage_turns().to_vec();
+        if let Workplace::Checkout { checks, .. } = &self.workplace {
+            checks.record(subagent.verification_runs());
+        }
         let partial_result = self
             .subagents
             .snapshot(subtask_id)

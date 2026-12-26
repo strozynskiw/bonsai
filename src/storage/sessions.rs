@@ -1162,7 +1162,10 @@ impl Storage {
             "SELECT EXISTS(SELECT 1 FROM server_start_queue WHERE state IN ('queued','starting','held')
                AND session_id IN (SELECT value FROM json_each(?1)))
              OR EXISTS(SELECT 1 FROM recovery_points WHERE state IN ('active','ready','failed')
-               AND session_id IN (SELECT value FROM json_each(?1)))")
+               AND session_id IN (SELECT value FROM json_each(?1)))
+             OR EXISTS(SELECT 1 FROM subagent_checkouts c JOIN recovery_points r
+               ON r.id=c.recovery_id WHERE r.state IN ('active','ready','failed')
+               AND c.session_id IN (SELECT value FROM json_each(?1)))")
             .bind(&targets).fetch_one(&mut *tx).await?;
         anyhow::ensure!(
             !blocked,

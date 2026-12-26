@@ -84,7 +84,7 @@ pub use crate::review::ReviewScope;
 /// (compaction summary, episode card) whose streamed output must never surface
 /// in the user's transcript.
 #[derive(Default)]
-pub(in crate::agent) struct SilentSink;
+pub(crate) struct SilentSink;
 
 impl OutputSink for SilentSink {
     fn wants_context_updates(&self) -> bool {

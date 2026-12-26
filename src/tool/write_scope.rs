@@ -23,13 +23,39 @@ const MATCH_OPTIONS: MatchOptions = MatchOptions {
 /// Error for a `--scope` value that is not a valid project-relative glob.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WriteScopeError {
-    #[error("--scope {pattern:?} must be a project-relative path or glob")]
-    NotRelative { pattern: String },
-    #[error("--scope {pattern:?} is not a valid glob: {source}")]
+    #[error("{} {pattern:?} must be a project-relative path or glob", owner.setting())]
+    NotRelative { owner: ScopeOwner, pattern: String },
+    #[error("{} {pattern:?} is not a valid glob: {source}", owner.setting())]
     InvalidGlob {
+        owner: ScopeOwner,
         pattern: String,
         source: ::glob::PatternError,
     },
+}
+
+/// Who set the limit, for messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeOwner {
+    /// `--scope` of a headless run.
+    Run,
+    /// `paths` of one task in a batch.
+    Task,
+}
+
+impl ScopeOwner {
+    const fn setting(self) -> &'static str {
+        match self {
+            Self::Run => "--scope",
+            Self::Task => "paths",
+        }
+    }
+
+    const fn possessive(self) -> &'static str {
+        match self {
+            Self::Run => "the run's",
+            Self::Task => "this task's",
+        }
+    }
 }
 
 /// One `--scope` entry: a glob, plus prefix semantics for a literal directory.
@@ -56,6 +82,7 @@ impl ScopeEntry {
 /// The project root plus the globs a managed run may write under it.
 #[derive(Debug, Clone)]
 pub(crate) struct WriteScope {
+    owner: ScopeOwner,
     roots: Vec<PathBuf>,
     entries: Vec<ScopeEntry>,
 }
@@ -68,6 +95,19 @@ impl WriteScope {
     /// Returns [`WriteScopeError`] when a pattern is absolute, escapes the
     /// project with `..`, or is not a valid glob.
     pub(crate) fn new(root: &Path, patterns: &[String]) -> Result<Self, WriteScopeError> {
+        Self::owned_by(ScopeOwner::Run, root, patterns)
+    }
+
+    /// [`Self::new`] for a limit set by `owner`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new`].
+    pub(crate) fn owned_by(
+        owner: ScopeOwner,
+        root: &Path,
+        patterns: &[String],
+    ) -> Result<Self, WriteScopeError> {
         let mut entries = Vec::with_capacity(patterns.len());
         for raw in patterns {
             let normalized = normalize_pattern(raw);
@@ -76,11 +116,13 @@ impl WriteScope {
                 .any(|component| !matches!(component, Component::Normal(_)));
             if normalized.is_empty() || escapes {
                 return Err(WriteScopeError::NotRelative {
+                    owner,
                     pattern: raw.clone(),
                 });
             }
             let pattern =
                 Pattern::new(&normalized).map_err(|source| WriteScopeError::InvalidGlob {
+                    owner,
                     pattern: raw.clone(),
                     source,
                 })?;
@@ -97,7 +139,11 @@ impl WriteScope {
         {
             roots.push(canonical);
         }
-        Ok(Self { roots, entries })
+        Ok(Self {
+            owner,
+            roots,
+            entries,
+        })
     }
 
     /// The patterns as the operator wrote them (normalized), for prompts.
@@ -129,14 +175,15 @@ impl WriteScope {
 
     /// `None` when `path` may be written, otherwise the rejection message.
     pub(crate) fn violation(&self, path: &Path) -> Option<String> {
+        let (owner, setting) = (self.owner.possessive(), self.owner.setting());
         match self.relative_path(path) {
             Some(relative) if self.allows_relative(&relative) => None,
             Some(relative) => Some(format!(
-                "Write to '{relative}' is outside the run's --scope ({}). Leave this file unchanged; if the task cannot be done inside the scope, report that instead.",
+                "Write to '{relative}' is outside {owner} {setting} ({}). Leave this file unchanged; if the task cannot be done inside the scope, report that instead.",
                 self.patterns().collect::<Vec<_>>().join(", ")
             )),
             None => Some(format!(
-                "Write to '{}' is outside the project and the run's --scope.",
+                "Write to '{}' is outside the project and {owner} {setting}.",
                 path.display()
             )),
         }

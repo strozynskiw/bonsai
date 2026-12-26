@@ -360,5 +360,6 @@ async fn project_info_tools(registry: &ToolRegistry) -> Vec<String> {
 
 mod batch;
 mod catalog;
+mod checkouts;
 mod runner;
 mod tool;

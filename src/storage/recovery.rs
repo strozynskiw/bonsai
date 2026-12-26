@@ -90,29 +90,36 @@ pub(crate) struct NewRecoveryPoint<'a> {
     pub source_index_tree: &'a str,
 }
 
+pub(super) async fn insert_point(
+    executor: impl sqlx::Executor<'_, Database = Sqlite>,
+    point: NewRecoveryPoint<'_>,
+) -> Result<()> {
+    let now = now_ms();
+    sqlx::query(
+        r#"
+        INSERT INTO recovery_points (
+          id, project_path, repository_path, worktree_path, baseline_ref,
+          source_index_tree, state, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        "#,
+    )
+    .bind(point.id.as_str())
+    .bind(path_for_storage(point.project_path))
+    .bind(path_for_storage(point.repository_path))
+    .bind(path_for_storage(point.worktree_path))
+    .bind(point.baseline_ref)
+    .bind(point.source_index_tree)
+    .bind(now)
+    .bind(now)
+    .execute(executor)
+    .await
+    .context("Failed to insert recovery point")?;
+    Ok(())
+}
+
 impl Storage {
     pub(crate) async fn insert_recovery_point(&self, point: NewRecoveryPoint<'_>) -> Result<()> {
-        let now = now_ms();
-        sqlx::query(
-            r#"
-            INSERT INTO recovery_points (
-              id, project_path, repository_path, worktree_path, baseline_ref,
-              source_index_tree, state, created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
-            "#,
-        )
-        .bind(point.id.as_str())
-        .bind(path_for_storage(point.project_path))
-        .bind(path_for_storage(point.repository_path))
-        .bind(path_for_storage(point.worktree_path))
-        .bind(point.baseline_ref)
-        .bind(point.source_index_tree)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .context("Failed to insert recovery point")?;
-        Ok(())
+        insert_point(&self.pool, point).await
     }
 
     pub(crate) async fn attach_recovery_session(
@@ -286,6 +293,26 @@ impl Storage {
         .bind(serde_json::to_string(sessions)?)
         .fetch_all(&self.pool)
         .await?;
+        rows.iter().map(recovery_point_from_row).collect()
+    }
+
+    /// Every point that still waits for a decision, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a recovery record cannot be read or decoded.
+    pub(crate) async fn open_recovery_points(&self) -> Result<Vec<RecoveryPoint>> {
+        let rows = sqlx::query(
+            "SELECT id, session_id, project_path, repository_path, worktree_path,
+                    baseline_ref, result_ref, source_index_tree, state, branch_name,
+                    error, updated_at_ms
+             FROM recovery_points
+             WHERE state IN ('active', 'ready', 'failed')
+             ORDER BY created_at_ms, id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("Failed to list open recovery points")?;
         rows.iter().map(recovery_point_from_row).collect()
     }
 

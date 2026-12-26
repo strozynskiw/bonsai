@@ -35,6 +35,11 @@ pub(crate) struct ConfigFile {
     #[serde(default)]
     pub verification: VerificationSection,
     #[serde(default)]
+    pub worktree: super::worktree::WorktreeSection,
+    /// Why `[worktree]` could not be read, if so.
+    #[serde(skip)]
+    pub worktree_problem: Option<String>,
+    #[serde(default)]
     pub update: UpdateSection,
     #[serde(default)]
     pub composer: ComposerSection,

@@ -32,6 +32,7 @@ mod linux;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -222,22 +223,80 @@ const DOCUMENTATION_HOSTS: &[&str] = &[
 /// `deny_network` is visible to every holder immediately.
 #[derive(Clone, Debug)]
 pub(crate) struct CommandSandbox {
-    inner: Arc<Inner>,
+    /// The switches, shared with every checkout of the session.
+    live: Arc<Live>,
+    /// What this handle covers.
+    place: Arc<Place>,
 }
 
 #[derive(Debug)]
-struct Inner {
+struct Live {
     backend: SandboxBackend,
     revision: AtomicU64,
     enabled: AtomicBool,
     network: AtomicU8,
     auto_https_hosts: Option<Vec<String>>,
+}
+
+#[derive(Debug)]
+struct Place {
+    root: PathBuf,
     /// Owned for the sandbox lifetime so concurrent sessions never share temp
     /// scratch space. Dropping the last sandbox handle removes the directory.
     private_temp: Option<tempfile::TempDir>,
     /// Resolved once at construction (project root + private temp + configured extras);
     /// stable for the session, so per-spawn policy lookups don't re-hit the FS.
     writable_roots: Vec<PathBuf>,
+    /// The `[sandbox] writable_roots` among them, which hold for any checkout.
+    configured_roots: Vec<PathBuf>,
+    /// Set for every command, on top of the inherited environment.
+    environment: BTreeMap<String, String>,
+}
+
+fn private_temp() -> Option<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("bonsai-session-")
+        .tempdir()
+        .map_err(|err| {
+            tracing::warn!(error = %err, "failed to create private sandbox temp directory");
+            err
+        })
+        .ok()
+}
+
+impl Place {
+    fn new(root: &Path, configured_roots: Vec<PathBuf>) -> Self {
+        let private_temp = private_temp();
+        let temp_root = private_temp
+            .as_ref()
+            .map(tempfile::TempDir::path)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let mut writable_roots = policy::writable_roots(root, &temp_root);
+        for root in &configured_roots {
+            if !writable_roots.contains(root) {
+                writable_roots.push(root.clone());
+            }
+        }
+        Self {
+            root: root.canonicalize().unwrap_or_else(|_| root.to_owned()),
+            private_temp,
+            writable_roots,
+            configured_roots,
+            environment: BTreeMap::new(),
+        }
+    }
+
+    /// The place of a sandbox that never confines, so no roots are resolved.
+    fn unconfined() -> Self {
+        Self {
+            root: PathBuf::new(),
+            private_temp: None,
+            writable_roots: Vec::new(),
+            configured_roots: Vec::new(),
+            environment: BTreeMap::new(),
+        }
+    }
 }
 
 impl CommandSandbox {
@@ -276,36 +335,51 @@ impl CommandSandbox {
             Some(false) => NetworkMode::Allow,
             None => NetworkMode::Auto,
         };
-        let private_temp = tempfile::Builder::new()
-            .prefix("bonsai-session-")
-            .tempdir()
-            .map_err(|err| {
-                tracing::warn!(error = %err, "failed to create private sandbox temp directory");
-                err
-            })
-            .ok();
-        let temp_root = private_temp
-            .as_ref()
-            .map(tempfile::TempDir::path)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir);
-        let mut writable_roots = policy::writable_roots(project_root, &temp_root);
-        for root in &config.writable_roots {
-            let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
-            if !writable_roots.contains(&canonical) {
-                writable_roots.push(canonical);
-            }
-        }
+        let configured_roots = config
+            .writable_roots
+            .iter()
+            .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
+            .collect();
         Self {
-            inner: Arc::new(Inner {
+            live: Arc::new(Live {
                 backend,
                 revision: AtomicU64::new(0),
                 enabled: AtomicBool::new(want_enabled && backend_available),
                 network: AtomicU8::new(network as u8),
                 auto_https_hosts: config.auto_https_hosts.clone(),
-                private_temp,
-                writable_roots,
             }),
+            place: Arc::new(Place::new(project_root, configured_roots)),
+        }
+    }
+
+    /// The same sandbox for commands that work in `root`, another checkout of
+    /// the project. It follows every change to the session's switches, but
+    /// commands may write to `root` and `extra` instead of the project, get a
+    /// temp directory of their own and see `environment`.
+    pub(crate) fn for_checkout(
+        &self,
+        root: &Path,
+        extra: Option<&Path>,
+        environment: BTreeMap<String, String>,
+    ) -> Self {
+        let mut place = if self.live.backend.is_available() {
+            // An extra root that overlaps the project would open it again.
+            let configured = self.place.configured_roots.iter().filter(|root| {
+                !root.starts_with(&self.place.root) && !self.place.root.starts_with(root)
+            });
+            let mut place = Place::new(root, configured.cloned().collect());
+            if let Some(extra) = extra {
+                let extra = extra.canonicalize().unwrap_or_else(|_| extra.to_owned());
+                place.writable_roots.push(extra);
+            }
+            place
+        } else {
+            Place::unconfined()
+        };
+        place.environment = environment;
+        Self {
+            live: self.live.clone(),
+            place: Arc::new(place),
         }
     }
 
@@ -318,34 +392,33 @@ impl CommandSandbox {
     /// rather than `new(Unavailable, "")` so it reads no env and resolves no roots.
     pub(crate) fn disabled() -> Self {
         Self {
-            inner: Arc::new(Inner {
+            live: Arc::new(Live {
                 backend: SandboxBackend::Unavailable,
                 revision: AtomicU64::new(0),
                 enabled: AtomicBool::new(false),
                 network: AtomicU8::new(NetworkMode::Allow as u8),
                 auto_https_hosts: None,
-                private_temp: None,
-                writable_roots: Vec::new(),
             }),
+            place: Arc::new(Place::unconfined()),
         }
     }
 
     pub(crate) fn backend(&self) -> SandboxBackend {
-        self.inner.backend.clone()
+        self.live.backend.clone()
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
-        self.inner.enabled.load(Ordering::Relaxed)
+        self.live.enabled.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_enabled(&self, on: bool) {
-        if self.inner.enabled.swap(on, Ordering::AcqRel) != on {
-            self.inner.revision.fetch_add(1, Ordering::Release);
+        if self.live.enabled.swap(on, Ordering::AcqRel) != on {
+            self.live.revision.fetch_add(1, Ordering::Release);
         }
     }
 
     pub(crate) fn network_mode(&self) -> NetworkMode {
-        match self.inner.network.load(Ordering::Acquire) {
+        match self.live.network.load(Ordering::Acquire) {
             n if n == NetworkMode::Allow as u8 => NetworkMode::Allow,
             n if n == NetworkMode::Auto as u8 => NetworkMode::Auto,
             _ => NetworkMode::Deny,
@@ -366,8 +439,8 @@ impl CommandSandbox {
     }
 
     pub(crate) fn set_network_mode(&self, mode: NetworkMode) {
-        if self.inner.network.swap(mode as u8, Ordering::AcqRel) != mode as u8 {
-            self.inner.revision.fetch_add(1, Ordering::Release);
+        if self.live.network.swap(mode as u8, Ordering::AcqRel) != mode as u8 {
+            self.live.revision.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -378,7 +451,7 @@ impl CommandSandbox {
     pub(crate) fn auto_https_available(&self) -> bool {
         self.process_network_denied()
             && self
-                .inner
+                .live
                 .auto_https_hosts
                 .as_ref()
                 .is_none_or(|hosts| !hosts.is_empty())
@@ -388,7 +461,7 @@ impl CommandSandbox {
     /// request shape, caller, autonomy and both sets of permission rules.
     pub(crate) fn auto_https_host(&self, host: &str) -> bool {
         self.auto_https_enabled()
-            && match &self.inner.auto_https_hosts {
+            && match &self.live.auto_https_hosts {
                 None => DOCUMENTATION_HOSTS.contains(&host),
                 Some(hosts) => hosts.iter().any(|entry| entry.eq_ignore_ascii_case(host)),
             }
@@ -406,16 +479,16 @@ impl CommandSandbox {
                     | "github.com"
                     | "gitlab.com"
             )
-            && (self.inner.auto_https_hosts.is_none() || self.auto_https_host(host))
+            && (self.live.auto_https_hosts.is_none() || self.auto_https_host(host))
     }
 
     /// Invalidate temporary exceptions even when a toggle is switched back.
     pub(crate) fn revision(&self) -> u64 {
-        self.inner.revision.load(Ordering::Acquire)
+        self.live.revision.load(Ordering::Acquire)
     }
 
     pub(crate) fn process_network_denied(&self) -> bool {
-        self.is_active() && self.deny_network() && self.inner.backend.supports_network_deny()
+        self.is_active() && self.deny_network() && self.live.backend.supports_network_deny()
     }
 
     pub(crate) fn network_summary(&self) -> &'static str {
@@ -427,7 +500,7 @@ impl CommandSandbox {
             } else {
                 "process and built-in network blocked"
             }
-        } else if self.is_active() && self.deny_network() && self.inner.backend.blocks_tcp() {
+        } else if self.is_active() && self.deny_network() && self.live.backend.blocks_tcp() {
             "process TCP blocked, other traffic not, built-in network blocked"
         } else if self.is_active() && self.deny_network() {
             "process block unenforced, built-in network blocked"
@@ -444,7 +517,7 @@ impl CommandSandbox {
     /// `yolo` once enabled. Leaving it is explicit (`/sandbox off`) rather than an
     /// implicit side-effect of how much the agent auto-approves.
     pub(crate) fn is_active(&self) -> bool {
-        self.is_enabled() && self.inner.backend.is_available()
+        self.is_enabled() && self.live.backend.is_available()
     }
 
     /// The level that applies to bash. High-risk commands run unasked only
@@ -453,7 +526,7 @@ impl CommandSandbox {
         &self,
         level: crate::tool::ApprovalLevel,
     ) -> crate::tool::ApprovalLevel {
-        level.for_bash(self.is_active() && self.inner.backend.confines_fully())
+        level.for_bash(self.is_active() && self.live.backend.confines_fully())
     }
 
     /// The policy that would be enforced right now: writes confined to the
@@ -461,15 +534,25 @@ impl CommandSandbox {
     /// live network posture.
     pub(crate) fn policy(&self) -> SandboxPolicy {
         SandboxPolicy {
-            writable_roots: self.inner.writable_roots.clone(),
+            writable_roots: self.place.writable_roots.clone(),
             deny_network: self.deny_network(),
         }
+    }
+
+    /// Whether commands could change files under `path`. A path without a
+    /// canonical form counts as reachable.
+    pub(crate) fn may_write(&self, path: &Path) -> bool {
+        !self.is_active()
+            || path.canonicalize().map_or(true, |path| {
+                let roots = &self.place.writable_roots;
+                roots.iter().any(|root| path.starts_with(root))
+            })
     }
 
     /// Private scratch directory exported to child commands. Disabled test/eval
     /// sandboxes return `None` and inherit the caller's environment unchanged.
     pub(crate) fn temp_dir(&self) -> Option<&Path> {
-        self.inner
+        self.place
             .private_temp
             .as_ref()
             .map(tempfile::TempDir::path)
@@ -510,10 +593,10 @@ impl CommandSandbox {
         } else {
             (
                 plain_command(shell, script, cwd),
-                SpawnDecision::unconfined(self.inner.backend.clone()),
+                SpawnDecision::unconfined(self.live.backend.clone()),
             )
         };
-        self.configure_temp_environment(&mut command);
+        self.configure_environment(&mut command);
         (command, decision)
     }
 
@@ -569,26 +652,28 @@ impl CommandSandbox {
         cwd: &Path,
     ) -> (Command, SpawnDecision) {
         let mut command = plain_command(shell, script, cwd);
-        self.configure_temp_environment(&mut command);
-        (command, SpawnDecision::escaped(self.inner.backend.clone()))
+        self.configure_environment(&mut command);
+        (command, SpawnDecision::escaped(self.live.backend.clone()))
     }
 
     /// Steer temp/cache writes into the per-session private root. Advisory,
     /// not sufficient on its own: macOS BSD tools (mktemp(1) and friends)
     /// resolve temp via confstr and ignore these variables, which is why the
     /// policy also allowlists the OS temp directories (`policy::writable_roots`).
-    fn configure_temp_environment(&self, command: &mut Command) {
-        let Some(temp_dir) = self.temp_dir() else {
-            return;
-        };
-        command
-            .env("TMPDIR", temp_dir)
-            .env("TMP", temp_dir)
-            .env("TEMP", temp_dir)
-            .env("npm_config_cache", temp_dir.join("cache/npm"))
-            .env("XDG_CACHE_HOME", temp_dir.join("cache/xdg"))
-            .env("PIP_CACHE_DIR", temp_dir.join("cache/pip"))
-            .env("GOCACHE", temp_dir.join("cache/go-build"));
+    ///
+    /// What the checkout sets for itself comes last and wins.
+    fn configure_environment(&self, command: &mut Command) {
+        if let Some(temp_dir) = self.temp_dir() {
+            command
+                .env("TMPDIR", temp_dir)
+                .env("TMP", temp_dir)
+                .env("TEMP", temp_dir)
+                .env("npm_config_cache", temp_dir.join("cache/npm"))
+                .env("XDG_CACHE_HOME", temp_dir.join("cache/xdg"))
+                .env("PIP_CACHE_DIR", temp_dir.join("cache/pip"))
+                .env("GOCACHE", temp_dir.join("cache/go-build"));
+        }
+        command.envs(&self.place.environment);
     }
 
     #[cfg(target_os = "macos")]
@@ -599,12 +684,12 @@ impl CommandSandbox {
         cwd: &Path,
         policy: &SandboxPolicy,
     ) -> Option<(Command, SpawnDecision)> {
-        match self.inner.backend {
+        match self.live.backend {
             SandboxBackend::SeatbeltExec { .. } => Some(macos::wrap(
                 shell,
                 script,
                 cwd,
-                self.inner.backend.clone(),
+                self.live.backend.clone(),
                 policy,
             )),
             _ => None,
@@ -619,19 +704,19 @@ impl CommandSandbox {
         cwd: &Path,
         policy: &SandboxPolicy,
     ) -> Option<(Command, SpawnDecision)> {
-        match self.inner.backend {
+        match self.live.backend {
             SandboxBackend::Bubblewrap { .. } => Some(linux::wrap(
                 shell,
                 script,
                 cwd,
-                self.inner.backend.clone(),
+                self.live.backend.clone(),
                 policy,
             )),
             SandboxBackend::Landlock { .. } => Some(landlock::wrap(
                 shell,
                 script,
                 cwd,
-                self.inner.backend.clone(),
+                self.live.backend.clone(),
                 policy,
             )),
             _ => None,

@@ -445,6 +445,7 @@ impl RuntimeBuilder {
             crate::episode::episodes_enabled().then(crate::episode::SharedEpisodeStore::default);
         let deps = crate::tool::registry_assembly::ToolRegistryDeps {
             project_root: project_root.clone(),
+            config: Some(config.clone()),
             read_tracker: read_tracker.clone(),
             path_evidence: path_evidence.clone(),
             project_info_runtime: project_info_runtime.clone(),

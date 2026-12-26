@@ -645,7 +645,11 @@ fn observe_rewind_effect(tool: &dyn crate::tool::Tool, args: &serde_json::Value)
         _ => match tool.effect_policy() {
             ToolEffectPolicy::ReadOnly | ToolEffectPolicy::LocalState => false,
             ToolEffectPolicy::SelfAuthorized => true,
-            ToolEffectPolicy::Delegated => tool.delegation_is_read_only(args) != Some(true),
+            // Tasks of a batch write in checkouts of their own.
+            ToolEffectPolicy::Delegated => {
+                !crate::tool::declares_batch(args)
+                    && tool.delegation_is_read_only(args) != Some(true)
+            }
         },
     };
     if untracked {
@@ -656,14 +660,14 @@ fn observe_rewind_effect(tool: &dyn crate::tool::Tool, args: &serde_json::Value)
     }
 }
 
-/// Whether one planned call is a delegation (`agent`/`task`).
-///
-/// Timing and checkpointing use the same declared effect policy.
 /// Whether a delegation call declares several tasks at once.
 pub(super) fn is_batch_call(tool_call: &ToolCall) -> bool {
     serde_json::from_str(&tool_call.arguments).is_ok_and(|args| crate::tool::declares_batch(&args))
 }
 
+/// Whether one planned call is a delegation (`agent`/`task`).
+///
+/// Timing and checkpointing use the same declared effect policy.
 pub(super) fn is_delegation_call(tool_registry: &ToolRegistry, tool_call: &ToolCall) -> bool {
     tool_registry
         .get(&tool_call.name)

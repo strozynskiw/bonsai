@@ -252,6 +252,16 @@ test = ["cargo test --locked"]
 build = ["cargo build --locked"]
 after_edit = "off"
 
+[worktree]
+setup = ["npm ci"]
+
+[worktree.env]
+DATABASE_URL = "postgres://localhost/app_{slot}"
+PORT = "{port}"
+
+[worktree.exclusive]
+simulator = ["npm run test:ios*"]
+
 [sandbox]
 writable_roots = ["/opt/shared-cache"]
 deny_network = false
@@ -259,6 +269,9 @@ deny_network = false
 
 - Verification lists are ordered. An empty list disables the lane; omission
   enables manifest auto-detection. `after_edit` is `off`, `ask`, or `on`.
+- `[worktree]` applies to subagents that write in parallel, each in a worktree
+  of its own. `env` values take `{slot}`, `{port}` to `{port+9}`, `{build}` and
+  `{root}`. Commands matching one `exclusive` entry run one at a time.
 - Workspace reads are optimistic. Mutations serialize across Bonsai sessions
   and reject stale file content so the agent can re-read and retry.
 - Sandbox roots extend the allowlist; do not broaden them without the user's

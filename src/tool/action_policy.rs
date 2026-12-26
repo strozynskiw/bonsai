@@ -18,6 +18,7 @@ use crate::output::SharedSink;
 use crate::permissions::{Permission, PermissionManager, PermissionMatch, PermissionMatchSource};
 use crate::sandbox::CommandSandbox;
 use crate::storage::{NewAuthorizationDecision, Storage};
+use crate::tool::write_scope::WriteScope;
 use crate::tool::{ApprovalLevel, RiskTier, SharedActiveSessionId};
 use crate::yolo::YoloMode;
 
@@ -102,6 +103,8 @@ pub(crate) struct ActionPlan {
     /// Set when a target is outside the run's `--scope`; such a plan is
     /// rejected before any permission lookup, including under Yolo.
     scope_violation: Option<String>,
+    /// The files a mutation writes, as policy sees them.
+    targets: Vec<PathBuf>,
 }
 
 /// A file-mutation target with separate operator-facing and authorization
@@ -149,6 +152,7 @@ impl ActionPlan {
             effects,
             risk_tier: None,
             scope_violation: None,
+            targets: Vec::new(),
         }
     }
 
@@ -208,6 +212,7 @@ impl ActionPlan {
             format!("{tool_name}: {listed_paths} [{labels}]"),
             effects,
         );
+        plan.targets = paths.iter().map(|path| path.to_path_buf()).collect();
         plan.file_scope = Some(exact_files_scope(tool_name, paths, &labels));
         plan.resolved_aliases = aliases;
         plan.scope_violation = scope_violation;
@@ -616,6 +621,8 @@ pub(crate) struct ActionPolicy {
     interaction: Arc<InteractionService>,
     yolo_mode: YoloMode,
     ledger: AuthorizationLedger,
+    /// The only files one task may write.
+    paths: Option<Arc<WriteScope>>,
 }
 
 impl ActionPolicy {
@@ -644,7 +651,15 @@ impl ActionPolicy {
             interaction,
             yolo_mode,
             ledger,
+            paths: None,
         }
+    }
+
+    /// Refuse every file mutation outside `paths`, whatever else allows it.
+    #[must_use]
+    pub(crate) fn with_paths(mut self, paths: Option<Arc<WriteScope>>) -> Self {
+        self.paths = paths;
+        self
     }
 
     /// Authorize the whole plan before its caller mutates state.
@@ -658,6 +673,13 @@ impl ActionPolicy {
         diff: Option<&crate::diff::FileDiff>,
     ) -> Result<()> {
         if let Some(violation) = plan.scope_violation.as_deref() {
+            anyhow::bail!("{violation}");
+        }
+        if let Some(violation) = self
+            .paths
+            .as_ref()
+            .and_then(|paths| plan.targets.iter().find_map(|path| paths.violation(path)))
+        {
             anyhow::bail!("{violation}");
         }
         let _guard = self

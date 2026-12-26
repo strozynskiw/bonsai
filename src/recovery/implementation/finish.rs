@@ -290,6 +290,11 @@ pub(crate) async fn commit_worktree(
         WorktreeAfter::KeepWorking => storage.recovery_point(id).await?,
     };
     ensure_actionable(&point)?;
+    if matches!(after, WorktreeAfter::Remove) {
+        ensure_nothing_waits_inside(storage, &point)
+            .await
+            .map_err(|error| FinishError::Invalid(error.to_string()))?;
+    }
     let result_ref = match after {
         WorktreeAfter::Remove => point
             .result_ref

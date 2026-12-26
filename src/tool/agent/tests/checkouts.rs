@@ -1,0 +1,837 @@
+//! Batches whose tasks write, run with the tools a real session has.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use async_openai::types::chat::{
+    ChatCompletionRequestToolMessageContent, ChatCompletionRequestUserMessageContent,
+};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use super::*;
+use crate::output::ToolExecutionStatus;
+use crate::provider::ToolCall;
+use crate::recovery::{discard, merge, recovery_fixture};
+use crate::storage::test_utils::TestStorage;
+use crate::storage::{CheckoutOutcome, RecoveryId, RecoveryState, SessionId, SetupState};
+use crate::tool::ToolWorkspaceEffect;
+use crate::tool::registry_assembly::{ToolRegistryDeps, build_tool_registries, tests::fixture};
+use crate::verification::FinalResult;
+
+const WRITER: &str = "---\nname: writer\ndescription: Write\n\
+    tools: [read, write, edit, grep, glob, git, bash]\n---\nWrite.";
+const CHECKER: &str = "---\nname: checker\ndescription: Check\ntools: [read, bash]\n---\nCheck.";
+const OUTSIDER: &str =
+    "---\nname: outsider\ndescription: Ask outside\ntools: [read, write, bash]\n---\nAsk.";
+
+/// Plays each task's steps, which its prompt lists as JSON: tool calls, and
+/// `@signal`, `@wait`, `@stall` and `@break` between them.
+#[derive(Default)]
+struct Script {
+    position: Mutex<HashMap<String, usize>>,
+    /// The latest tool results each task was sent.
+    results: Mutex<HashMap<String, Vec<String>>>,
+    signals: Mutex<HashSet<String>>,
+    signalled: Notify,
+}
+
+impl Script {
+    fn signal(&self, name: &str) {
+        self.signals.lock().unwrap().insert(name.to_owned());
+        self.signalled.notify_waiters();
+    }
+
+    async fn wait(&self, name: &str) {
+        loop {
+            let next = self.signalled.notified();
+            tokio::pin!(next);
+            next.as_mut().enable();
+            if self.signals.lock().unwrap().contains(name) {
+                return;
+            }
+            next.await;
+        }
+    }
+
+    fn results(&self, task: &str) -> Vec<String> {
+        self.results
+            .lock()
+            .unwrap()
+            .get(task)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn play(&self, messages: &[ChatCompletionRequestMessage]) -> StreamedResponse {
+        let prompt = messages
+            .iter()
+            .find_map(|message| match message {
+                ChatCompletionRequestMessage::User(user) => match &user.content {
+                    ChatCompletionRequestUserMessageContent::Text(text) => {
+                        text.contains("STEPS ").then(|| text.clone())
+                    }
+                    ChatCompletionRequestUserMessageContent::Array(_) => None,
+                },
+                _ => None,
+            })
+            .expect("every task lists its steps");
+        let (task, steps) = prompt.split_once(" STEPS ").unwrap();
+        let task = task.lines().last().unwrap().to_owned();
+        let steps = steps.lines().next().unwrap();
+        let steps: Vec<(String, Value)> = serde_json::from_str(steps).unwrap();
+        let results = messages
+            .iter()
+            .filter_map(|message| match message {
+                ChatCompletionRequestMessage::Tool(tool) => match &tool.content {
+                    ChatCompletionRequestToolMessageContent::Text(text) => Some(text.clone()),
+                    ChatCompletionRequestToolMessageContent::Array(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+        self.results.lock().unwrap().insert(task.clone(), results);
+        let usage = Some(TokenUsage {
+            prompt_tokens: 10,
+            completion_tokens: 2,
+            input_cache: None,
+        });
+        loop {
+            let at = {
+                let mut position = self.position.lock().unwrap();
+                let at = position.entry(task.clone()).or_default();
+                *at += 1;
+                *at - 1
+            };
+            let Some((step, args)) = steps.get(at) else {
+                return StreamedResponse {
+                    content: format!("answer of {task}"),
+                    usage,
+                    ..StreamedResponse::default()
+                };
+            };
+            match step.as_str() {
+                "@signal" => self.signal(args.as_str().unwrap()),
+                "@wait" => self.wait(args.as_str().unwrap()).await,
+                "@stall" => std::future::pending().await,
+                _ => {
+                    return StreamedResponse {
+                        tool_calls: vec![ToolCall {
+                            id: format!("{task}-{at}"),
+                            name: step.clone(),
+                            arguments: args.to_string(),
+                        }],
+                        usage,
+                        ..StreamedResponse::default()
+                    };
+                }
+            }
+        }
+    }
+}
+
+struct ScriptProvider(Arc<Script>);
+
+#[async_trait]
+impl crate::provider::test_utils::ScriptedProvider for ScriptProvider {
+    async fn stream(
+        &self,
+        messages: &[ChatCompletionRequestMessage],
+        _: &[ChatCompletionTool],
+        _: CancellationToken,
+        _: SharedSink,
+    ) -> crate::provider::ProviderResult<StreamedResponse> {
+        Ok(self.0.play(messages).await)
+    }
+}
+
+/// A saved session in a repository with uncommitted changes.
+struct Project {
+    db: TestStorage,
+    root: PathBuf,
+    session: SessionId,
+    script: Arc<Script>,
+    agent: Arc<dyn Tool>,
+    subagents: Arc<SubagentRegistry>,
+    notices: Arc<Notices>,
+}
+
+/// What the user was told while tasks ran.
+#[derive(Default)]
+struct Notices(Mutex<Vec<String>>);
+
+impl crate::output::OutputSink for Notices {
+    fn status(&self, text: &str) {
+        self.0.lock().unwrap().push(text.to_owned());
+    }
+}
+
+struct Report {
+    text: String,
+    status: ToolExecutionStatus,
+    effect: ToolWorkspaceEffect,
+}
+
+impl Report {
+    /// The recovery id the report gives for `task`.
+    fn id(&self, task: &str) -> RecoveryId {
+        let section = self.section(task);
+        let id = section
+            .split_once("Recovery ")
+            .and_then(|(_, rest)| rest.split(':').next())
+            .unwrap_or_else(|| panic!("no recovery id in {section}"));
+        RecoveryId::parse(id).unwrap()
+    }
+
+    fn section(&self, task: &str) -> &str {
+        let (_, rest) = self
+            .text
+            .split_once(&format!("## {task} ·"))
+            .unwrap_or_else(|| panic!("no {task} in {}", self.text));
+        rest.split("\n\n## ").next().unwrap()
+    }
+}
+
+fn step(name: &str, args: Value) -> Value {
+    json!([name, args])
+}
+
+fn bash(command: &str) -> Value {
+    step("bash", json!({ "command": command }))
+}
+
+fn write(path: &str, content: &str) -> Value {
+    step("write", json!({"path": path, "content": content}))
+}
+
+fn read(path: &str) -> Value {
+    step("read", json!({ "path": path }))
+}
+
+fn signal(name: &str) -> Value {
+    step("@signal", json!(name))
+}
+
+fn wait(name: &str) -> Value {
+    step("@wait", json!(name))
+}
+
+fn task(id: &str, agent: &str, after: &[&str], steps: Vec<Value>) -> Value {
+    json!({
+        "id": id,
+        "agent": agent,
+        "prompt": format!("{id} STEPS {}", Value::from(steps)),
+        "after": after,
+    })
+}
+
+impl Project {
+    async fn new(settings: &str) -> Self {
+        Self::with(settings, |deps| deps).await
+    }
+
+    async fn with(
+        settings: &str,
+        change: impl FnOnce(ToolRegistryDeps) -> ToolRegistryDeps,
+    ) -> Self {
+        let (temp_dir, storage, root) = recovery_fixture().await;
+        let db = TestStorage { temp_dir, storage };
+        let session = db
+            .storage
+            .start_session(&root, "test", "model", ReasoningSelection::default())
+            .await
+            .unwrap();
+        let folder = db.temp_dir.path().join("settings");
+        std::fs::create_dir_all(folder.join(".bonsai")).unwrap();
+        std::fs::write(folder.join(".bonsai/config.toml"), settings).unwrap();
+        let config = crate::config::load(&folder, &folder.join("home"));
+        let script = Arc::new(Script::default());
+        let provider: SubagentProviderFactory = {
+            let script = script.clone();
+            Arc::new(move |_, _| {
+                let script = script.clone();
+                Box::pin(async move {
+                    SubagentProviderConfig::new(
+                        Box::new(ScriptProvider(script)),
+                        DEFAULT_CONTEXT_WINDOW_TOKENS as usize,
+                        PromptEstimator::heuristic(),
+                        "test-model".to_string(),
+                    )
+                })
+            })
+        };
+        let base = fixture(&db);
+        let deps = change(ToolRegistryDeps {
+            project_root: root.clone(),
+            config: Some(Arc::new(config)),
+            path_evidence: crate::tool::PathEvidence::new(&root).unwrap(),
+            workspace_locks: crate::tool::WorkspaceLockContext::disabled(root.clone()),
+            yolo_mode: crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Yolo),
+            session_title: crate::tool::registry_assembly::SessionTitleToolDeps {
+                storage: db.storage.clone(),
+                active_session_id: Arc::new(tokio::sync::Mutex::new(Some(session))),
+            },
+            subagent_provider_factory: Some(provider),
+            custom_agents: crate::resource::agent::shared_registry(custom_registry(&[
+                ("writer", WRITER),
+                ("checker", CHECKER),
+                ("outsider", OUTSIDER),
+            ])),
+            ..base
+        });
+        let subagents = deps.subagents.clone();
+        let (coding, ..) = build_tool_registries(deps);
+        Self {
+            root,
+            session,
+            script,
+            agent: coding.get("agent").unwrap(),
+            subagents,
+            notices: Arc::default(),
+            db,
+        }
+    }
+
+    async fn try_run(&self, tasks: Vec<Value>, stop: CancellationToken) -> Result<Report> {
+        let context =
+            crate::tool::ToolExecutionContext::new("call-1".to_string(), self.notices.clone())
+                .with_cancellation_token(stop);
+        let output = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.agent
+                .execute_with_context(json!({ "tasks": tasks }), context),
+        )
+        .await
+        .expect("the batch must finish")?;
+        let ToolOutput::TextWithUsage {
+            text,
+            status,
+            workspace_effect: effect,
+            ..
+        } = output
+        else {
+            panic!("a batch reports its text and usage");
+        };
+        Ok(Report {
+            text,
+            status,
+            effect,
+        })
+    }
+
+    async fn run(&self, tasks: Vec<Value>) -> Report {
+        self.try_run(tasks, CancellationToken::new()).await.unwrap()
+    }
+
+    fn file(&self, name: &str) -> String {
+        std::fs::read_to_string(self.root.join(name)).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(&self.root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Everything a task could disturb in the project.
+    fn state(&self) -> [String; 4] {
+        [
+            self.file("tracked.txt"),
+            self.file("untracked.txt"),
+            self.git(&["status", "--porcelain=v2", "--branch"]),
+            self.git(&["diff", "--cached"]),
+        ]
+    }
+
+    async fn checkout(&self, id: &RecoveryId) -> crate::storage::SubagentCheckout {
+        self.db
+            .storage
+            .subagent_checkout(id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Wait until the user was told something that contains `part`.
+    async fn told(&self, part: &str) {
+        for _ in 0..200 {
+            let notices = self.notices.0.lock().unwrap().join("\n");
+            if notices.contains(part) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("nobody was told about {part}");
+    }
+
+    /// The checkouts that are settled but not applied, once there are `count`.
+    async fn settled(&self, count: usize) -> Vec<crate::storage::SubagentCheckout> {
+        for _ in 0..600 {
+            let open = self
+                .db
+                .storage
+                .open_subagent_checkouts(self.session)
+                .await
+                .unwrap();
+            let mut ready = 0;
+            for checkout in &open {
+                let id = &checkout.recovery_id;
+                let point = self.db.storage.recovery_point(id).await.unwrap();
+                ready += usize::from(point.state == RecoveryState::Ready);
+            }
+            if open.len() == count && ready == count {
+                return open;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the checkouts were not settled");
+    }
+}
+
+/// Write `text` to the shared file, then look at it through both the reader
+/// and a command once the other task has written too.
+fn own_version(me: &str, other: &str, text: &str) -> Vec<Value> {
+    vec![
+        read("tracked.txt"),
+        write("tracked.txt", text),
+        signal(me),
+        wait(other),
+        step("read", json!({"path": "tracked.txt", "recheck": true})),
+        bash("cat tracked.txt; echo lines=$(wc -l < tracked.txt)"),
+    ]
+}
+
+#[tokio::test]
+async fn writers_of_one_file_only_see_their_own_version() {
+    let project = Project::new("").await;
+    let before = project.state();
+
+    let mut left = own_version("left", "right", "left 1\nleft 2\n");
+    left.extend([
+        signal("left looked"),
+        // Outlives the other one, then looks again.
+        wait("right stopped"),
+        step("read", json!({"path": "tracked.txt", "recheck": true})),
+        bash("cat tracked.txt; echo lines=$(wc -l < tracked.txt)"),
+    ]);
+    let mut right = own_version("right", "left", "right 1\nright 2\nright 3\n");
+    right.extend([wait("left looked"), step("@stall", json!(null))]);
+    let mut right = task("right", "writer", &[], right);
+    right["limits"] = json!({"seconds": 3});
+    let tasks = vec![task("left", "writer", &[], left), right];
+
+    let watch = async {
+        loop {
+            let runs = project.subagents.list();
+            if runs.len() == 2 && runs.iter().any(|run| run.status != SubagentStatus::Running) {
+                return project.script.signal("right stopped");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (report, ()) = tokio::join!(project.run(tasks), watch);
+
+    let left = project.script.results("left");
+    assert_eq!(left.len(), 6, "{left:#?}");
+    for seen in &left[2..] {
+        assert!(!seen.contains("right"), "{seen}");
+    }
+    for command in [&left[3], &left[5]] {
+        assert!(command.contains("left 1\nleft 2\nlines=2"), "{command}");
+    }
+    let right = project.script.results("right");
+    assert!(
+        right[3].contains("right 1\nright 2\nright 3\nlines=3"),
+        "{right:#?}"
+    );
+    assert!(
+        right.iter().all(|seen| !seen.contains("left")),
+        "{right:#?}"
+    );
+
+    // The project is as it was, and both results can be looked at.
+    assert_eq!(project.state(), before);
+    let id = report.id("left");
+    assert!(
+        report.section("left").contains("1 file changed (+2 -1)"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .contains("Nothing is applied to the project yet.")
+    );
+    let point = project.db.storage.recovery_point(&id).await.unwrap();
+    assert_eq!(point.state, RecoveryState::Ready);
+    let stopped = project.checkout(&report.id("right")).await;
+    assert_ne!(stopped.outcome, None);
+
+    merge(&project.db.storage, &id).await.unwrap();
+    assert_eq!(project.file("tracked.txt"), "left 1\nleft 2\n");
+    assert!(merge(&project.db.storage, &id).await.is_err());
+}
+
+#[tokio::test]
+async fn conflicts_show_before_anything_is_applied() {
+    let project = Project::new("").await;
+    let tasks = vec![
+        task("one", "writer", &[], own_version("one", "two", "one\n")),
+        task("two", "writer", &[], own_version("two", "one", "two\n")),
+        task("other", "writer", &[], vec![write("new.txt", "new\n")]),
+    ];
+    let report = project.run(tasks).await;
+
+    assert_eq!(report.status, ToolExecutionStatus::Succeeded);
+    assert!(
+        report
+            .text
+            .contains("'two' conflicts with the ones before it in `tracked.txt`."),
+        "{}",
+        report.text
+    );
+    assert_eq!(report.effect, ToolWorkspaceEffect::AwaitsMerge);
+    merge(&project.db.storage, &report.id("one")).await.unwrap();
+    let before = project.state();
+    let error = merge(&project.db.storage, &report.id("two"))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("tracked.txt"), "{error:#}");
+    assert_eq!(project.state(), before);
+    merge(&project.db.storage, &report.id("other"))
+        .await
+        .unwrap();
+    assert_eq!(project.file("new.txt"), "new\n");
+}
+
+#[tokio::test]
+async fn a_task_works_on_what_it_builds_on() {
+    let project = Project::new("[verification]\ntest = [\"grep -q better tracked.txt\"]\n").await;
+    let tasks = vec![
+        task(
+            "write",
+            "writer",
+            &[],
+            vec![read("tracked.txt"), write("tracked.txt", "good\n")],
+        ),
+        // Only reads, but must see the change.
+        task("review", "explore", &["write"], vec![read("tracked.txt")]),
+        task(
+            "improve",
+            "writer",
+            &["write", "review"],
+            vec![
+                read("tracked.txt"),
+                write("tracked.txt", "better\n"),
+                bash("grep -q better tracked.txt"),
+            ],
+        ),
+    ];
+    let report = project.run(tasks).await;
+
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    assert!(project.script.results("review")[0].contains("good"));
+    assert!(project.script.results("improve")[0].contains("good"));
+    assert!(
+        report.section("review").contains("It changed no files."),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .section("improve")
+            .contains("Checks: `grep -q better tracked.txt` passed."),
+        "{}",
+        report.text
+    );
+    let (first, second) = (report.id("write"), report.id("improve"));
+    let recorded = project.checkout(&second).await;
+    assert_eq!(recorded.needs, std::slice::from_ref(&first));
+    assert_eq!(recorded.checks[0].result, FinalResult::Passed);
+    let usage = recorded.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (40, 8));
+
+    // The later result waits for the one it contains.
+    assert!(merge(&project.db.storage, &second).await.is_err());
+    merge(&project.db.storage, &first).await.unwrap();
+    merge(&project.db.storage, &second).await.unwrap();
+    assert_eq!(project.file("tracked.txt"), "better\n");
+}
+
+#[tokio::test]
+async fn stopping_the_parent_keeps_unfinished_files() {
+    let project = Project::new("").await;
+    let before = project.state();
+    let steps = |name: &str| {
+        vec![
+            read("tracked.txt"),
+            write("tracked.txt", &format!("{name}\n")),
+            signal(name),
+            step("@stall", json!(null)),
+        ]
+    };
+    let tasks = vec![
+        task("one", "writer", &[], steps("one")),
+        task("two", "writer", &[], steps("two")),
+        task("later", "writer", &["one"], vec![write("x.txt", "x\n")]),
+    ];
+    let stop = CancellationToken::new();
+    {
+        let run = project.try_run(tasks, stop.clone());
+        tokio::pin!(run);
+        let written = async {
+            project.script.wait("one").await;
+            project.script.wait("two").await;
+        };
+        tokio::select! {
+            _ = &mut run => panic!("nothing can finish"),
+            () = written => {}
+        }
+        stop.cancel();
+        // What the agent does with a cancelled call: one more look, then gone.
+        let _ = futures::FutureExt::now_or_never(&mut run);
+    }
+
+    let open = project.settled(2).await;
+    assert_eq!(project.state(), before);
+    let mut kept = Vec::new();
+    for checkout in &open {
+        assert_eq!(checkout.outcome, Some(CheckoutOutcome::Cancelled));
+        let id = checkout.recovery_id.clone();
+        project.told(&format!("bonsai recovery inspect {id}")).await;
+        merge(&project.db.storage, &id).await.unwrap();
+        kept.push(project.file("tracked.txt"));
+        project.git(&["checkout", "--quiet", "--", "tracked.txt"]);
+        std::fs::write(project.root.join("tracked.txt"), "working\n").unwrap();
+        assert!(merge(&project.db.storage, &id).await.is_err());
+    }
+    kept.sort();
+    assert_eq!(kept, ["one\n", "two\n"]);
+}
+
+#[tokio::test]
+async fn every_worktree_gets_its_own_database_port_and_build_folder() {
+    let settings = r#"
+        [worktree]
+        setup = ["echo installed > installed.txt"]
+        first_port = 43000
+        [worktree.env]
+        DATABASE_URL = "postgres://localhost/app_{slot}"
+        PORT = "{port}"
+        BUILD_DIR = "{build}"
+    "#;
+    let project = Project::new(settings).await;
+    let steps = |me: &str, other: &str| {
+        vec![
+            bash("cat installed.txt; echo $DATABASE_URL $PORT; echo out > $BUILD_DIR/artifact"),
+            signal(me),
+            wait(other),
+            bash("ls $BUILD_DIR; echo $BUILD_DIR"),
+            write(&format!("{me}.txt"), "x\n"),
+        ]
+    };
+    let report = project
+        .run(vec![
+            task("one", "writer", &[], steps("one", "two")),
+            task("two", "writer", &[], steps("two", "one")),
+        ])
+        .await;
+
+    let mut seen: Vec<Vec<String>> = ["one", "two"]
+        .iter()
+        .map(|name| project.script.results(name))
+        .collect();
+    seen.sort();
+    for (results, slot) in seen.iter().zip([1, 2]) {
+        let port = 43000 + (slot - 1) * 10;
+        let expected = format!("installed\npostgres://localhost/app_{slot} {port}");
+        assert!(results[0].contains(&expected), "{results:#?}");
+        assert!(results[1].contains("artifact"), "{results:#?}");
+    }
+    assert_ne!(seen[0][1], seen[1][1]);
+    // Setup is where a task starts from, not part of its work.
+    for name in ["one", "two"] {
+        assert!(
+            report
+                .section(name)
+                .contains(&format!(": `{name}.txt` +1 -0.")),
+            "{}",
+            report.text
+        );
+        let checkout = project.checkout(&report.id(name)).await;
+        assert_eq!(checkout.setup, SetupState::Ready);
+    }
+    assert!(!project.root.join("installed.txt").exists());
+}
+
+#[tokio::test]
+async fn a_task_never_starts_in_a_worktree_that_is_not_set_up() {
+    let project =
+        Project::new("[worktree]\nsetup = [\"echo no registry >&2; exit 3\", \"touch never\"]\n")
+            .await;
+    let report = project
+        .run(vec![
+            task("one", "writer", &[], vec![write("one.txt", "x\n")]),
+            // Has no shell, so nothing here needs the setup.
+            task("two", "explore", &["three"], vec![read("three.txt")]),
+            {
+                let mut three = task("three", "writer", &[], vec![write("three.txt", "3\n")]);
+                three["tools"] = json!(["read", "write"]);
+                three
+            },
+        ])
+        .await;
+
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    assert!(
+        report
+            .section("one")
+            .contains("setting up its worktree failed")
+            && report.section("one").contains("no registry"),
+        "{}",
+        report.text
+    );
+    assert!(project.script.results("one").is_empty());
+    assert!(
+        report.section("two").contains("succeeded"),
+        "{}",
+        report.text
+    );
+    assert_eq!(
+        project.checkout(&report.id("three")).await.setup,
+        SetupState::None
+    );
+}
+
+#[tokio::test]
+async fn commands_that_need_one_resource_run_one_at_a_time() {
+    let overlap = |settings: &'static str| async move {
+        let project = Project::new(settings).await;
+        let lock = project.db.temp_dir.path().join("in-use");
+        let check = format!(
+            "integration_tests() {{ mkdir {0} || echo OVERLAP; sleep 0.5; rmdir {0} 2>/dev/null; }}; integration_tests",
+            lock.display()
+        );
+        let steps = |me: &str, other: &str| vec![signal(me), wait(other), bash(&check)];
+        project
+            .run(vec![
+                task("one", "writer", &[], steps("one", "two")),
+                task("two", "checker", &[], steps("two", "one")),
+            ])
+            .await;
+        ["one", "two"]
+            .iter()
+            .any(|name| project.script.results(name)[0].contains("OVERLAP"))
+    };
+    let (shared, exclusive) = tokio::join!(
+        overlap(""),
+        overlap("[worktree.exclusive]\ndatabase = [\"integration_tests*\"]\n")
+    );
+    assert!(shared, "without the setting they must meet");
+    assert!(!exclusive);
+}
+
+#[tokio::test]
+async fn a_task_stays_inside_its_paths() {
+    let project = Project::new("").await;
+    let mut tidy = task(
+        "tidy",
+        "writer",
+        &[],
+        vec![write("docs/a.md", "a\n"), write("src.txt", "no\n")],
+    );
+    tidy["paths"] = json!(["docs/**"]);
+    let mut sneaky = task(
+        "sneaky",
+        "writer",
+        &[],
+        vec![bash(
+            "mkdir -p docs && echo a > docs/a.md && echo b > new.txt && echo c > tracked.txt",
+        )],
+    );
+    sneaky["paths"] = json!(["docs"]);
+    let report = project.run(vec![tidy, sneaky]).await;
+
+    let refused = &project.script.results("tidy")[1];
+    assert!(refused.contains("outside this task's paths"), "{refused}");
+    assert!(
+        report.section("tidy").contains("· succeeded"),
+        "{}",
+        report.text
+    );
+    let sneaky = report.section("sneaky");
+    assert!(
+        sneaky.contains("· failed")
+            && sneaky.contains("It changed files outside its paths: `tracked.txt`."),
+        "{}",
+        report.text
+    );
+    assert!(sneaky.contains("`new.txt` +1 -0"), "{sneaky}");
+    // Its files are still there for the user to look at.
+    let id = report.id("sneaky");
+    assert_eq!(
+        project.checkout(&id).await.outcome,
+        Some(CheckoutOutcome::Failed)
+    );
+    discard(&project.db.storage, &id).await.unwrap();
+}
+
+#[tokio::test]
+async fn nothing_starts_when_worktrees_are_not_possible() {
+    let two = || {
+        vec![
+            task("one", "writer", &[], vec![write("one.txt", "x\n")]),
+            task("two", "explore", &[], vec![read("tracked.txt")]),
+        ]
+    };
+    let refused = async |project: &Project, reason: &str| {
+        let before = project.state();
+        let error = project
+            .try_run(two(), CancellationToken::new())
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{reason}: the batch ran"));
+        let error = format!("{error:#}");
+        assert!(error.contains("Nothing was started."), "{error}");
+        assert!(error.contains(reason), "{error}");
+        assert!(project.subagents.list().is_empty());
+        assert_eq!(project.state(), before);
+    };
+
+    let unsaved = Project::with("", |deps| ToolRegistryDeps {
+        session_title: crate::tool::registry_assembly::SessionTitleToolDeps {
+            active_session_id: Arc::new(tokio::sync::Mutex::new(None)),
+            ..deps.session_title
+        },
+        ..deps
+    })
+    .await;
+    refused(&unsaved, "this session is not saved").await;
+
+    let untrusted = Project::with("", |deps| ToolRegistryDeps {
+        project_info_runtime: Arc::new(ProjectInfoRuntime::restricted(None)),
+        ..deps
+    })
+    .await;
+    refused(&untrusted, "does not trust the project").await;
+
+    let misconfigured = Project::new("[worktree.env]\nPATH = \"/x\"\n").await;
+    refused(&misconfigured, "PATH").await;
+
+    let evals = Project::with("", |deps| ToolRegistryDeps {
+        config: None,
+        ..deps
+    })
+    .await;
+    refused(&evals, "cannot create them").await;
+}

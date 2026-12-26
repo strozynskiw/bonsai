@@ -250,7 +250,14 @@ async fn an_invalid_batch_launches_nothing() {
             "could never start: a.",
         ),
         (with("agent", json!("nobody")), "Unknown agent 'nobody'"),
-        (with("agent", json!("writer")), "not confirmed read-only"),
+        (
+            with("agent", json!("writer")),
+            "Tasks that write need worktrees of their own",
+        ),
+        (
+            with("paths", json!(["src/**"])),
+            "this one can only read. Leave it out",
+        ),
         (
             with("tools", json!(["write"])),
             "'write' is not one this agent has",

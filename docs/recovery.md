@@ -51,6 +51,11 @@ bonsai recovery keep <id> [branch]   # preserve as a branch
 bonsai recovery discard <id>    # drop it
 ```
 
+Subagents that [write in parallel](agents.md#tasks-that-write) leave one result
+each. `list` names the task and agent, and `inspect` adds how the task ended, its
+checks, its tokens and whether the worktree was set up completely. A result that
+builds on another can be merged once that one is merged, kept or discarded.
+
 ### Merge semantics
 
 `merge` applies the reviewed result to the source **working tree** without

@@ -9,8 +9,10 @@ use std::sync::Arc;
 use crate::background::BackgroundTaskRegistry;
 use crate::permissions::PermissionManager;
 use crate::storage::Storage;
+use crate::tool::agent::{CheckoutAccess, CheckoutHost, CheckoutTools};
 use crate::tool::apply_patch::ApplyPatchTool;
 use crate::tool::credential_reads::CredentialGate;
+use crate::tool::exclusive::ExclusiveResources;
 use crate::tool::git::GitTool;
 use crate::tool::glob::GlobTool;
 use crate::tool::grep::GrepTool;
@@ -30,6 +32,7 @@ use crate::tool::tasks::TasksTool;
 use crate::tool::terminal::TerminalTool;
 use crate::tool::todo_write::TodoWriteTool;
 use crate::tool::websearch::WebSearchTool;
+use crate::tool::write_scope::WriteScope;
 use crate::tool::{
     ActionPolicy, AgentTool, BashExecutionPolicy, BashRuntimeDeps, BashTool, EditTool,
     ProjectInfoRuntime, ProjectInfoTool, ReadRegionTool, ReadSymbolTool, ReadTool, ReadTracker,
@@ -39,6 +42,9 @@ use crate::tool::{
 
 pub(crate) struct ToolRegistryDeps {
     pub(crate) project_root: std::path::PathBuf,
+    /// The project's settings. `None` in evals: subagents get no worktrees
+    /// there and commands share no exclusive resources.
+    pub(crate) config: Option<Arc<crate::config::Config>>,
     pub(crate) read_tracker: ReadTracker,
     pub(crate) path_evidence: crate::tool::PathEvidence,
     pub(crate) project_info_runtime: Arc<ProjectInfoRuntime>,
@@ -314,6 +320,7 @@ pub(crate) fn build_tool_registries(
 ) {
     let ToolRegistryDeps {
         project_root,
+        config,
         read_tracker,
         path_evidence,
         project_info_runtime,
@@ -346,6 +353,16 @@ pub(crate) fn build_tool_registries(
         episode_store,
     } = deps;
 
+    let exclusive = config
+        .as_ref()
+        .map(|config| {
+            ExclusiveResources::new(
+                session_title.storage.home_dir(),
+                project_root.clone(),
+                &config.worktree,
+            )
+        })
+        .unwrap_or_default();
     let action_policy = ActionPolicy::with_ledger(
         permissions.clone(),
         interaction.clone(),
@@ -448,7 +465,8 @@ pub(crate) fn build_tool_registries(
                     hooks.clone(),
                     authorization_ledger.clone(),
                 )
-                .with_verification_scheduler(verification_scheduler.clone()),
+                .with_verification_scheduler(verification_scheduler.clone())
+                .with_exclusive(exclusive.clone()),
             ))),
         );
         full_sub_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
@@ -474,7 +492,9 @@ pub(crate) fn build_tool_registries(
         if let Some(deferred) = &deferred_mcp {
             full_sub_registry.set_deferred_tools(deferred.clone());
         }
-        let registry_factory = subagent_tool_registry_factory(SubagentToolRunDeps {
+        let run_deps = SubagentToolRunDeps {
+            place: Place::Project,
+            exclusive: exclusive.clone(),
             path_evidence: path_evidence.clone(),
             project_root: project_root.clone(),
             permissions: permissions.clone(),
@@ -487,7 +507,8 @@ pub(crate) fn build_tool_registries(
             workspace_locks: workspace_locks.clone(),
             authorization_ledger: authorization_ledger.clone(),
             memory: memory.clone(),
-        });
+        };
+        let registry_factory = subagent_tool_registry_factory(run_deps.clone());
         let runner = SubagentRunner::new_with_registry_factory(
             provider_factory,
             Arc::new(subagent_registry),
@@ -498,6 +519,15 @@ pub(crate) fn build_tool_registries(
             project_root.clone(),
         )
         .skills(skills.clone());
+        let runner = match config {
+            Some(config) => runner.with_checkouts(CheckoutHost::new(
+                session_title.storage.clone(),
+                session_title.active_session_id.clone(),
+                config,
+                Arc::new(move |access| run_deps.for_checkout(access)),
+            )),
+            None => runner,
+        };
         if subagent_background_wake {
             runner.with_background_wake()
         } else {
@@ -531,7 +561,8 @@ pub(crate) fn build_tool_registries(
                 hooks.clone(),
                 authorization_ledger.clone(),
             )
-            .with_verification_scheduler(verification_scheduler),
+            .with_verification_scheduler(verification_scheduler)
+            .with_exclusive(exclusive),
         ))
         .with_scoped_http(webfetch_tool.clone()),
     );
@@ -713,8 +744,25 @@ pub(crate) fn build_tool_registries(
     )
 }
 
+/// Whether a subagent's tool can be bound to another checkout of the project.
+/// External tools cannot: nobody knows which files they use.
+pub(crate) fn works_in_checkout(name: &str) -> bool {
+    super::profile::descriptor_for(ToolProfile::CustomSubagent, name).is_some()
+}
+
+/// Where a subagent's tools work.
+#[derive(Debug, Clone)]
+enum Place {
+    /// The project folder. Tools without state of their own are the parent's.
+    Project,
+    /// A checkout of its own, where only these files may be written.
+    Checkout { paths: Option<Arc<WriteScope>> },
+}
+
 #[derive(Clone)]
 struct SubagentToolRunDeps {
+    place: Place,
+    exclusive: ExclusiveResources,
     path_evidence: super::PathEvidence,
     project_root: PathBuf,
     permissions: PermissionManager,
@@ -730,6 +778,41 @@ struct SubagentToolRunDeps {
 }
 
 impl SubagentToolRunDeps {
+    /// The same tools for work in a checkout: nothing they start, read or
+    /// write is shared with the project folder.
+    fn for_checkout(&self, access: CheckoutAccess) -> CheckoutTools {
+        let CheckoutAccess {
+            root,
+            build,
+            environment,
+            paths,
+        } = access;
+        let sandbox = self
+            .sandbox
+            .for_checkout(&root, build.as_deref(), environment);
+        let background_tasks = Arc::new(BackgroundTaskRegistry::with_sandbox(sandbox.clone()));
+        let terminals = Arc::new(crate::terminal::TerminalRegistry::with_sandbox(
+            sandbox.clone(),
+        ));
+        let deps = Self {
+            place: Place::Checkout { paths },
+            hooks: Arc::new(self.hooks.for_checkout(root.clone(), sandbox.clone())),
+            workspace_locks: crate::tool::WorkspaceLockContext::disabled(root.clone()),
+            project_root: root,
+            background_tasks: background_tasks.clone(),
+            terminals: terminals.clone(),
+            sandbox: sandbox.clone(),
+            memory: None,
+            ..self.clone()
+        };
+        CheckoutTools {
+            registry_factory: subagent_tool_registry_factory(deps),
+            background_tasks,
+            terminals,
+            sandbox,
+        }
+    }
+
     fn registry_for_run(
         &self,
         source: &ToolRegistry,
@@ -743,12 +826,16 @@ impl SubagentToolRunDeps {
             &evidence,
             &self.action_policy(),
         );
+        let own = matches!(self.place, Place::Checkout { .. })
+            .then(|| self.checkout_tools(&evidence))
+            .unwrap_or_default();
         let mut isolated = ToolRegistry::new();
         isolated.set_authorization_ledger(self.authorization_ledger.clone());
         for name in source.names() {
             isolated.register(self.tool_for_run(
                 &name,
                 &reads,
+                &own,
                 source,
                 runtime.clone(),
                 read_tracker.clone(),
@@ -757,10 +844,44 @@ impl SubagentToolRunDeps {
         Ok(Arc::new(isolated))
     }
 
+    /// Tools the project's subagents take from the parent, bound to this
+    /// checkout.
+    fn checkout_tools(&self, evidence: &super::PathEvidence) -> ToolInstances {
+        let root = &self.project_root;
+        let git = if evidence.allows_git_inspection() {
+            GitTool::new(root.clone())
+        } else {
+            GitTool::restricted(root.clone())
+        };
+        let mut tools = ToolInstances::default();
+        tools.insert(
+            ToolFactoryKey::Glob,
+            Arc::new(GlobTool::new(root.clone()).with_path_evidence(evidence.clone())),
+        );
+        tools.insert(
+            ToolFactoryKey::SymbolSearch,
+            Arc::new(SymbolSearchTool::new(root.clone()).with_path_evidence(evidence.clone())),
+        );
+        tools.insert(
+            ToolFactoryKey::Git,
+            Arc::new(git.with_credential_gate(CredentialGate::new(self.action_policy()))),
+        );
+        tools.insert(
+            ToolFactoryKey::Terminal,
+            Arc::new(TerminalTool::new(
+                self.terminals.clone(),
+                self.action_policy(),
+                super::waits::WaitCapability::Inline,
+            )),
+        );
+        tools
+    }
+
     fn tool_for_run(
         &self,
         name: &str,
         reads: &TrackedReads,
+        own: &ToolInstances,
         source: &ToolRegistry,
         runtime: Arc<ProjectInfoRuntime>,
         read_tracker: ReadTracker,
@@ -821,13 +942,17 @@ impl SubagentToolRunDeps {
                     self.sandbox.clone(),
                     self.hooks.clone(),
                     self.authorization_ledger.clone(),
-                ),
-            ))),
-            _ => source.get(name).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "subagent registry entry '{name}' disappeared while preparing a run"
                 )
-            })?,
+                .with_exclusive(self.exclusive.clone()),
+            ))),
+            key => key
+                .and_then(|key| own.get(key))
+                .or_else(|| source.get(name))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "subagent registry entry '{name}' disappeared while preparing a run"
+                    )
+                })?,
         };
         Ok(tool)
     }
@@ -838,6 +963,10 @@ impl SubagentToolRunDeps {
             self.yolo_mode.clone(),
             self.authorization_ledger.clone(),
         )
+        .with_paths(match &self.place {
+            Place::Project => None,
+            Place::Checkout { paths } => paths.clone(),
+        })
     }
 }
 
@@ -873,6 +1002,7 @@ pub(super) mod tests {
         let (interaction, _rx) = crate::interaction::InteractionService::new();
         ToolRegistryDeps {
             project_root: project_root.clone(),
+            config: None,
             read_tracker: ReadTracker::new(),
             path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
             project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),

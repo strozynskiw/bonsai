@@ -253,6 +253,9 @@ impl Agent {
             };
             match completed_tool_workspace_effect(tool_call, result, typed_paths) {
                 crate::tool::ToolWorkspaceEffect::NoMutation => {}
+                crate::tool::ToolWorkspaceEffect::AwaitsMerge => {
+                    self.note_completion_changes_await_merge();
+                }
                 crate::tool::ToolWorkspaceEffect::ScopedMutation(paths) => {
                     self.note_typed_verification_worthy_mutation(paths);
                 }

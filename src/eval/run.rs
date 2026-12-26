@@ -1022,6 +1022,7 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
         crate::tool::registry_assembly::build_tool_registries(
             crate::tool::registry_assembly::ToolRegistryDeps {
                 project_root: config.worktree_path.to_path_buf(),
+                config: None,
                 read_tracker: read_tracker.clone(),
                 path_evidence,
                 project_info_runtime: project_info_runtime.clone(),

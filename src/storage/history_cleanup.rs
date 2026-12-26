@@ -84,6 +84,9 @@ impl Storage {
                  AND q.state IN ('queued', 'starting', 'held'))
                AND NOT EXISTS (SELECT 1 FROM recovery_points r WHERE r.session_id = s.id
                  AND r.state IN ('active', 'ready', 'failed'))
+               AND NOT EXISTS (SELECT 1 FROM subagent_checkouts c
+                 JOIN recovery_points r ON r.id = c.recovery_id
+                 WHERE c.session_id = s.id AND r.state IN ('active', 'ready', 'failed'))
              ORDER BY s.updated_at_ms LIMIT ?",
         )
         .bind(now_ms().saturating_sub(days * DAY_MS))

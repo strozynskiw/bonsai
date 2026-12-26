@@ -2152,6 +2152,23 @@ async fn resume_instructions_add_to_the_original_request() {
 }
 
 #[tokio::test]
+async fn changes_waiting_in_other_worktrees_answer_a_request_for_changes() {
+    let fixture = TestFixture::new();
+    let mut agent = resumable_agent(
+        &fixture,
+        vec![
+            Ok(StreamedResponse::interrupted()),
+            finished_response("Both parts are ready. Apply them when you like."),
+        ],
+    );
+    stop_during(&mut agent, "Fix the parser bug").await;
+    agent.note_completion_changes_await_merge();
+
+    let result = resume_with(&mut agent, RESUME_MESSAGE).await;
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+}
+
+#[tokio::test]
 async fn resume_keeps_earlier_effects_until_the_files_are_rewound() {
     let fixture = TestFixture::new();
     let mut agent = resumable_agent(

@@ -88,7 +88,7 @@ fn external_git_common_dir(project_root: &Path) -> Option<PathBuf> {
 /// and neither exposes a reliable read-only-base + writable-overlay contract.
 /// Keeping only these two stores writable preserves ordinary locked builds.
 /// Ephemeral npm, XDG, pip, and Go build caches are redirected into the private
-/// per-session temp root by `CommandSandbox::configure_temp_environment`; rustup
+/// per-session temp root by `CommandSandbox::configure_environment`; rustup
 /// is read-only under the sandbox and requires an explicit escape to update.
 fn shared_dependency_cache_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();

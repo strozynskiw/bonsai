@@ -340,13 +340,24 @@ pub(crate) struct VerificationRunRecord {
 }
 
 /// What the latest runs of a check say about the files a session ended with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FinalResult {
     Passed,
     Failed,
     /// It ran, but files changed afterwards.
     FilesChanged,
+}
+
+impl FinalResult {
+    /// What follows the command in "`cargo test` …".
+    pub(crate) const fn phrase(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::FilesChanged => "ran before the last change",
+        }
+    }
 }
 
 /// Each check command once, with what it says about the final files.

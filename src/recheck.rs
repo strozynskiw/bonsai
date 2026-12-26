@@ -21,6 +21,7 @@ use crate::sandbox::CommandSandbox;
 use crate::session_export::{ExportFormat, write_new_file};
 use crate::storage::{SessionBranch, SessionId, SessionSummary, Storage};
 use crate::terminal::TerminalRegistry;
+use crate::tool::exclusive::ExclusiveResources;
 use crate::tool::{
     ApprovalLevel, AuthorizationLedger, BashExecutionPolicy, BashRuntimeDeps, BashTool,
     ReadTracker, Tool, ToolOutput,
@@ -618,7 +619,12 @@ impl Delivery {
                 sandbox,
                 Arc::new(HookEngine::disabled()),
                 AuthorizationLedger::disabled(),
-            ),
+            )
+            .with_exclusive(ExclusiveResources::new(
+                self.storage.home_dir(),
+                self.repository.clone(),
+                &self.config.worktree,
+            )),
         ));
         for command in chosen {
             eprintln!("Running {}…", redact(command));

@@ -293,6 +293,16 @@ impl RewindJournal {
         ACTIVE_JOURNAL.scope(self.clone(), future).await
     }
 
+    /// Run `future` on files that are not the project's. A rewind must neither
+    /// restore nor compare what it writes.
+    pub(crate) async fn outside_project<T>(future: impl std::future::Future<Output = T>) -> T {
+        let elsewhere = Self::default();
+        if let Ok(mut journal) = elsewhere.0.lock() {
+            journal.unavailable = Some("these files are in another checkout".to_owned());
+        }
+        elsewhere.scope(future).await
+    }
+
     pub(crate) fn snapshot(&self) -> Result<WorkspaceJournal> {
         let journal = self
             .0

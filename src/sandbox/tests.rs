@@ -139,6 +139,58 @@ fn landlock_command_names_the_roots_and_reports_a_partial_block() {
 }
 
 #[test]
+fn a_checkout_has_its_own_roots_but_shares_the_switches() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| {
+        let path = folder.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path.canonicalize().unwrap()
+    };
+    let (project, checkout, build, cache) = (at("project"), at("own"), at("build"), at("cache"));
+    let config = crate::config::SandboxConfig {
+        writable_roots: vec![cache.clone(), project.join("dist"), at(".")],
+        ..Default::default()
+    };
+    let session =
+        CommandSandbox::from_config(SandboxBackend::test_bubblewrap(true), &project, &config);
+    let own = session.for_checkout(
+        &checkout,
+        Some(&build),
+        [("PORT".to_owned(), "4100".to_owned())].into(),
+    );
+
+    let roots = own.policy().writable_roots;
+    for root in [&checkout, &build, &cache] {
+        assert!(roots.contains(root), "{root:?} missing from {roots:?}");
+    }
+    // Neither the project nor an extra root that would open it again.
+    assert!(!roots.iter().any(|root| root.starts_with(&project)));
+    assert!(!roots.contains(&at(".")));
+    assert_ne!(own.temp_dir(), session.temp_dir());
+
+    assert!(own.may_write(&checkout));
+    assert!(!own.may_write(Path::new("/usr")));
+    session.set_enabled(false);
+    assert!(!own.is_active());
+    assert!(own.may_write(Path::new("/usr")));
+    session.set_enabled(true);
+    session.set_network_mode(NetworkMode::Allow);
+    assert_eq!(own.network_mode(), NetworkMode::Allow);
+    assert_eq!(own.revision(), session.revision());
+
+    let environment = |sandbox: &CommandSandbox| {
+        let (command, _) = sandbox.command_unconfined("sh", "true", &checkout);
+        command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "PORT")
+            .and_then(|(_, value)| value.map(|value| value.to_owned()))
+    };
+    assert_eq!(environment(&own), Some("4100".into()));
+    assert_eq!(environment(&session), None);
+}
+
+#[test]
 fn policy_includes_project_root() {
     let proj = tempfile::tempdir().unwrap();
     let sb = CommandSandbox::new(SandboxBackend::Unavailable, proj.path());

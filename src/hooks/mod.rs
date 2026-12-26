@@ -236,6 +236,21 @@ impl fmt::Debug for HookRuntimeDeps {
 }
 
 impl HookEngine {
+    /// The same hooks for work in `root`, another checkout of the project.
+    /// They run there, confined by that checkout's sandbox.
+    pub(crate) fn for_checkout(&self, root: PathBuf, sandbox: CommandSandbox) -> Self {
+        Self {
+            hooks: self.hooks.clone(),
+            extensions: self.extensions.clone(),
+            llm: self.llm.clone(),
+            project_root: root,
+            session_id: self.session_id.clone(),
+            sandbox,
+            authorization_ledger: self.authorization_ledger.clone(),
+            yolo_mode: self.yolo_mode.clone(),
+        }
+    }
+
     /// No-op engine: evals and any surface that never loads config. `fire`
     /// always returns `Continue` with no warnings and no hook ever runs.
     pub(crate) fn disabled() -> Self {

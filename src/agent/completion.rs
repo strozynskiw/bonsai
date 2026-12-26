@@ -636,6 +636,8 @@ pub(super) struct CompletionGuardState {
     review_baseline: usize,
     action_observed: bool,
     workspace_mutated: bool,
+    /// Subagents finished changes the user has yet to apply.
+    changes_await_merge: bool,
     pub(super) plan_mutated: bool,
     permission_denials: Vec<String>,
     /// Set only for mutations a configured or observed check can observe.
@@ -873,6 +875,13 @@ impl Agent {
         self.finalization.note_workspace_change();
     }
 
+    /// The requested change is made, but not in this workspace: there is
+    /// nothing here to check or review.
+    pub(super) fn note_completion_changes_await_merge(&mut self) {
+        self.completion.action_observed = true;
+        self.completion.changes_await_merge = true;
+    }
+
     pub(super) fn note_completion_pending_work_started(&mut self) {
         self.completion.action_observed = true;
         self.completion.pending_work_started = true;
@@ -1101,7 +1110,8 @@ impl Agent {
             action_observed: self.completion.action_observed,
             workspace_mutated: self.completion.workspace_mutated,
             plan_mutated: self.completion.plan_mutated,
-            mutation_declared_unnecessary: signals.mutation_unnecessary,
+            mutation_declared_unnecessary: signals.mutation_unnecessary
+                || self.completion.changes_await_merge,
             permission_denials: self.completion.permission_denials.clone(),
             pending_work_started: self.completion.pending_work_started,
             verification: self.completion_verification_evidence(),

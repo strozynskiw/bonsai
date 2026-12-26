@@ -19,6 +19,7 @@ pub(crate) mod edit;
 mod merge;
 pub(crate) mod schema;
 mod validate;
+pub(crate) mod worktree;
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,7 @@ pub(crate) use schema::{
 };
 
 use schema::ConfigFile;
+pub(crate) use worktree::WorktreeConfig;
 
 /// Schema version this build understands. A file declaring a higher version
 /// still loads (best-effort) with a diagnostic — future migrations match on
@@ -137,6 +139,7 @@ pub(crate) struct Config {
     pub hooks: HookList,
     pub sandbox: SandboxConfig,
     pub verification: VerificationConfig,
+    pub worktree: WorktreeConfig,
     pub update: UpdateConfig,
     /// Shortcuts of the terminal app, from the global file only.
     pub keys: crate::tui::keymap::bindings::KeyBindings,
@@ -234,6 +237,20 @@ fn load_with_env_override_and_project_trust(
 
     let (mcp_servers, hooks, mut sandbox, verification, update) =
         merge::merge(&global_file, &project_file, project_source);
+    let unreadable = [&global_file, &project_file]
+        .into_iter()
+        .find_map(|file| file.worktree_problem.clone());
+    let worktree = WorktreeConfig::merge(&global_file.worktree, &project_file.worktree, unreadable);
+    if let Some(problem) = &worktree.problem
+        && !diagnostics.iter().any(|known| known.scope == "worktree")
+    {
+        diagnostics.push(ConfigDiagnostic {
+            source: project_source,
+            path: project_path.clone(),
+            scope: "worktree".to_owned(),
+            message: problem.clone(),
+        });
+    }
     // A broken policy file must not turn a strict network block or a custom
     // list into the default automatic destinations. Keep manual approval.
     if !trust_project_config
@@ -249,6 +266,7 @@ fn load_with_env_override_and_project_trust(
         hooks,
         sandbox,
         verification,
+        worktree,
         update,
         keys: global_file.keys,
         vim_mode: global_file.composer.vim_mode,
@@ -296,6 +314,7 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "mcp",
     "hooks",
     "verification",
+    "worktree",
     "update",
     "keys",
     "composer",
@@ -414,6 +433,9 @@ fn parse_config_file(
     let mcp_servers = parse_mcp_servers(&root, source, path, &mut diagnostics);
     let hooks = parse_hooks(&root, source, path, &mut diagnostics);
     let verification = parse_section_lenient(&root, "verification", source, path, &mut diagnostics);
+    let read = diagnostics.len();
+    let worktree = parse_section_lenient(&root, "worktree", source, path, &mut diagnostics);
+    let worktree_problem = diagnostics.get(read).map(|problem| problem.message.clone());
     let update = parse_update(&root, source, path, &mut diagnostics);
     let keys = parse_keys(&root, source, path, &mut diagnostics);
     let mut composer = parse_section_lenient(&root, "composer", source, path, &mut diagnostics);
@@ -435,6 +457,8 @@ fn parse_config_file(
             },
             hooks,
             verification,
+            worktree,
+            worktree_problem,
             update,
             composer,
             keys,

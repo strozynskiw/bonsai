@@ -2,7 +2,7 @@
 //! recovery and finishing.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
@@ -44,6 +44,16 @@ pub(crate) async fn optional_git_stdout(
     } else {
         Ok(None)
     }
+}
+
+/// The folder all worktrees of the repository around `path` share, or `None`
+/// outside a repository.
+pub(crate) async fn common_dir(path: &Path) -> Option<PathBuf> {
+    let folder = run_git_stdout(path, &["rev-parse", "--git-common-dir"])
+        .await
+        .ok()?;
+    // Git answers relative to `path` inside the main checkout.
+    tokio::fs::canonicalize(path.join(folder)).await.ok()
 }
 
 pub(crate) async fn run_git_stdout(repository_path: &Path, args: &[&str]) -> Result<String> {

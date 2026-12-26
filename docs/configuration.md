@@ -35,6 +35,7 @@ Merge rules per section:
 | `[[hooks]]` | concatenated global-first then project, in fire order; a same-**named** project hook shadows the global one (so `enabled = false` in the project disables a global hook) |
 | `[sandbox]` | `writable_roots` union, `deny_network` scalar with higher layer winning, `auto_https_hosts` global only |
 | `[verification]` | `test`/`build` whole-list, higher layer wins; same for `after_edit` |
+| `[worktree]` | `setup` whole-list and `first_port`, higher layer wins; `env` and `exclusive` merge by name |
 
 ## Fault tolerance
 
@@ -63,6 +64,19 @@ writable_roots = []       # extra paths, unioned with BONSAI_SANDBOX_WRITABLE_RO
 test = ["cargo test --locked"]
 build = ["cargo build --release --locked"]
 after_edit = "off"        # off (default) | ask | on
+
+[worktree]                # for subagents that write in parallel; see below
+setup = ["npm ci"]        # run in each new worktree before its subagent starts
+first_port = 41000        # each worktree gets ten ports, counted from here
+
+[worktree.env]            # set for every command in that worktree
+DATABASE_URL = "postgres://localhost/app_{slot}"
+COMPOSE_PROJECT_NAME = "app{slot}"
+PORT = "{port}"
+CARGO_TARGET_DIR = "{build}"
+
+[worktree.exclusive]      # commands that must not run at the same time
+simulator = ["npm run test:ios*"]
 
 [update]                  # native self-update; see getting-started.md
 mode = "auto"             # auto (default) | notify | off
@@ -234,6 +248,36 @@ the assistant's final prose.
 These records describe evidence; they do not independently define the final
 task-success policy. Cross-session execution sharing is also outside this
 mechanism.
+
+### Worktrees of subagents
+
+Subagents that [write in parallel](agents.md#tasks-that-write) each work in a
+worktree of their own. `[worktree]` gives those worktrees what they can't share.
+Bonsai sets the names and ports; creating the database or starting the services
+is up to your `setup` commands or your tests.
+
+`setup` runs in order before a subagent with shell access starts, through the
+same permissions, sandbox and hooks as its other commands. If a command fails,
+that task doesn't start. Files the setup changes are not part of the task's
+result.
+
+Values in `[worktree.env]` can use:
+
+| Placeholder | Value |
+| --- | --- |
+| `{slot}` | a number no other open worktree has, starting at 1 |
+| `{port}`, `{port+1}` … `{port+9}` | ten ports of its own |
+| `{build}` | a writable folder outside the worktree, removed with it |
+| `{root}` | the project's folder in the worktree |
+
+Variables that decide how programs are found or run, such as `PATH`, `HOME`,
+`LD_*`, `GIT_*` and `BONSAI_*`, can't be set here. A mistake in this section
+stops parallel writing tasks from starting and is listed by `/config`.
+
+`[worktree.exclusive]` names something only one command may use at a time, with
+patterns like those of [permission rules](autonomy-and-permissions.md#permission-rules). A matching command
+waits until the resource is free, in every session and worktree of the project,
+yours included. Waiting doesn't count towards the command's time limit.
 
 ## `/config` commands
 

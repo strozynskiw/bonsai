@@ -14,8 +14,10 @@ use crate::util::git::{
 };
 use crate::util::time::now_ms;
 
+mod checkout;
 mod conflicts;
 mod finish;
+pub(crate) use checkout::{BatchBaseline, Checkout, CheckoutTask, SettledCheckout, StartingPoint};
 pub(crate) use conflicts::{
     Choice, Choices, Conflict, ConflictBody, ConflictSet, Part, Settled, Version, conflicts,
     settle_conflicts,
@@ -164,7 +166,7 @@ impl RecoveryWorkspace {
             }
             return Err(err);
         }
-        let execution_path = worktree_path.join(relative_project_path);
+        let execution_path = project_in(&worktree_path, relative_project_path);
         tokio::fs::create_dir_all(&execution_path)
             .await
             .with_context(|| {
@@ -410,7 +412,7 @@ impl RecoveryWorkspace {
         Ok(Self {
             storage,
             point,
-            execution_path: worktree_path.join(relative),
+            execution_path: project_in(&worktree_path, relative),
         })
     }
 
@@ -651,12 +653,17 @@ async fn list(storage: &Storage) -> Result<()> {
     println!("ID\tSTATE\tSESSION\tNEXT\tPROJECT");
     for point in points {
         let activity = recovery_activity(storage, &point).await?;
+        let subagent = storage.subagent_checkout(&point.id).await?;
         let session = point
             .session_id
+            .or(subagent.as_ref().map(|subagent| subagent.session_id))
             .map(|id| id.to_string())
             .unwrap_or_else(|| "-".to_string());
+        let task = subagent.map_or_else(String::new, |subagent| {
+            format!("\ttask {} ({})", subagent.task_id, subagent.agent)
+        });
         println!(
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}{task}",
             point.id,
             activity.label(),
             session,
@@ -665,6 +672,39 @@ async fn list(storage: &Storage) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// What to tell someone who comes back to `session` while results of its
+/// subagents still wait to be applied. Those of a run that was cut off are not
+/// in the conversation.
+///
+/// # Errors
+///
+/// Fails when storage cannot be read.
+pub(crate) async fn open_results_notice(
+    storage: &Storage,
+    session: crate::storage::SessionId,
+) -> Result<Option<String>> {
+    let open = storage.open_subagent_checkouts(session).await?;
+    let Some(first) = open.first() else {
+        return Ok(None);
+    };
+    let count = match open.len() {
+        1 => "A subagent's result is".to_owned(),
+        count => format!("{count} results of subagents are"),
+    };
+    let mut notice = format!(
+        "{count} not applied yet. See one with `bonsai recovery inspect {}`:\n",
+        first.recovery_id
+    );
+    for checkout in &open {
+        notice.push_str(&format!(
+            "\n- `{}` {}",
+            checkout.recovery_id,
+            checkout.headline()
+        ));
+    }
+    Ok(Some(notice))
 }
 
 async fn inspect(storage: &Storage, id: &RecoveryId) -> Result<()> {
@@ -686,13 +726,20 @@ async fn inspect(storage: &Storage, id: &RecoveryId) -> Result<()> {
     println!("Recovery: {}", point.id);
     println!("State: {}", point.state.as_db_str());
     println!("Project: {}", point.project_path.display());
+    let subagent = storage.subagent_checkout(id).await?;
     println!(
         "Session: {}",
         point
             .session_id
+            .or(subagent.as_ref().map(|subagent| subagent.session_id))
             .map(|value| value.to_string())
             .unwrap_or_else(|| "-".to_string())
     );
+    if let Some(subagent) = &subagent {
+        for line in subagent.describe() {
+            println!("{line}");
+        }
+    }
     if stat.is_empty() {
         println!("Changes: none");
     } else {
@@ -884,14 +931,20 @@ impl RecoveryActivity {
 
 async fn recovery_activity(storage: &Storage, point: &RecoveryPoint) -> Result<RecoveryActivity> {
     match point.state {
+        RecoveryState::Active if checkout::checkout_in_use(storage.home_dir(), &point.id) => {
+            Ok(RecoveryActivity::Live)
+        }
         RecoveryState::Active => {
             if let Some(session_id) = point.session_id
                 && storage.is_session_live(session_id).await?
             {
                 return Ok(RecoveryActivity::Live);
             }
+            // A subagent holds its lease from the start, so without one it is
+            // gone, however recent it is.
             if point.session_id.is_none()
                 && point.updated_at_ms >= now_ms().saturating_sub(RECOVERY_STARTUP_GRACE_MS)
+                && storage.subagent_checkout(&point.id).await?.is_none()
             {
                 Ok(RecoveryActivity::Starting)
             } else {
@@ -916,10 +969,12 @@ async fn recovery_activity(storage: &Storage, point: &RecoveryPoint) -> Result<R
 pub(crate) async fn merge(storage: &Storage, id: &RecoveryId) -> Result<String> {
     let point = ensure_result(storage, id).await?;
     ensure_actionable(&point)?;
+    ensure_prerequisites_settled(storage, id).await?;
     let result_ref = point
         .result_ref
         .as_deref()
         .context("Recovery point has no captured result")?;
+    ensure_nothing_waits_inside(storage, &point).await?;
     let open =
         conflicts::open_conflicts(&point.repository_path, &point.baseline_ref, result_ref).await?;
     anyhow::ensure!(open.is_empty(), conflicts::open_reason(&open));
@@ -965,6 +1020,7 @@ pub(crate) async fn merge(storage: &Storage, id: &RecoveryId) -> Result<String> 
     storage
         .mark_recovery_state(id, RecoveryState::Merged, None, None, true)
         .await?;
+    include_in_enclosing_result(storage, &point).await?;
     Ok(match source_match {
         SourceMatch::Moved { .. } => format!(
             "Merged recovery {id} into {} on top of changes made since it started.",
@@ -1021,7 +1077,7 @@ async fn merge_tree(
     result_tree: &str,
 ) -> Result<MergeTree> {
     let output = merge_tree_output(point, current_tree, result_tree, "--name-only").await?;
-    read_merge_tree(point, &output)
+    read_merge_tree(&format!("recovery {}", point.id), &output)
 }
 
 /// [`merge_tree`] as Git prints it in `format`.
@@ -1054,7 +1110,7 @@ async fn merge_tree_output(
 }
 
 /// Reads what `git merge-tree` printed and how it exited.
-fn read_merge_tree(point: &RecoveryPoint, output: &std::process::Output) -> Result<MergeTree> {
+fn read_merge_tree(what: &str, output: &std::process::Output) -> Result<MergeTree> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut lines = stdout.lines();
     let merged_tree = lines.next().unwrap_or_default().trim().to_string();
@@ -1069,7 +1125,7 @@ fn read_merge_tree(point: &RecoveryPoint, output: &std::process::Output) -> Resu
         )),
         _ => {
             ensure_git_success(output)?;
-            anyhow::bail!("git merge-tree returned no tree for recovery {}", point.id)
+            anyhow::bail!("git merge-tree returned no tree for {what}")
         }
     }
 }
@@ -1276,6 +1332,7 @@ pub(crate) async fn keep(
 ) -> Result<String> {
     let point = ensure_result(storage, id).await?;
     ensure_actionable(&point)?;
+    ensure_nothing_waits_inside(storage, &point).await?;
     let result_ref = point
         .result_ref
         .as_deref()
@@ -1314,6 +1371,7 @@ pub(crate) async fn discard(storage: &Storage, id: &RecoveryId) -> Result<String
     let point = storage.recovery_point(id).await?;
     ensure_actionable(&point)?;
     ensure_not_live(storage, &point).await?;
+    ensure_nothing_waits_inside(storage, &point).await?;
     cleanup_managed_recovery(&point).await?;
     storage
         .mark_recovery_state(id, RecoveryState::Discarded, None, None, true)
@@ -1331,6 +1389,74 @@ async fn ensure_result(storage: &Storage, id: &RecoveryId) -> Result<RecoveryPoi
         RecoveryState::Failed => capture_result(storage, &point).await,
         _ => Ok(point),
     }
+}
+
+/// A subagent that built on another's files has only its own changes in its
+/// result. Without the other's, they would land incomplete.
+async fn ensure_prerequisites_settled(storage: &Storage, id: &RecoveryId) -> Result<()> {
+    let Some(checkout) = storage.subagent_checkout(id).await? else {
+        return Ok(());
+    };
+    for need in &checkout.needs {
+        let state = storage.recovery_point(need).await?.state;
+        anyhow::ensure!(
+            matches!(
+                state,
+                RecoveryState::Merged | RecoveryState::Kept | RecoveryState::Discarded
+            ),
+            "Recovery {id} builds on {need}, which is not applied yet. Run `bonsai recovery merge {need}` first."
+        );
+    }
+    Ok(())
+}
+
+/// A run in a worktree can leave results of subagents that apply to that
+/// worktree. It must stay until each of them is settled.
+async fn ensure_nothing_waits_inside(storage: &Storage, point: &RecoveryPoint) -> Result<()> {
+    let Some(worktree) = point.worktree_path.as_deref() else {
+        return Ok(());
+    };
+    let open = storage.open_recovery_points().await?;
+    let ids: Vec<&str> = open
+        .iter()
+        .filter(|inside| same_folder(&inside.repository_path, worktree))
+        .map(|inside| inside.id.as_str())
+        .collect();
+    anyhow::ensure!(
+        ids.is_empty(),
+        "Subagents of recovery {} left results that are not applied to it yet: {}. Merge, keep or discard them first.",
+        point.id,
+        ids.join(", ")
+    );
+    Ok(())
+}
+
+/// After `point` was applied to the worktree of a run that has already ended,
+/// make it part of that run's result.
+async fn include_in_enclosing_result(storage: &Storage, point: &RecoveryPoint) -> Result<()> {
+    let open = storage.open_recovery_points().await?;
+    let enclosing = open.iter().find(|enclosing| {
+        enclosing
+            .worktree_path
+            .as_deref()
+            .is_some_and(|worktree| same_folder(&point.repository_path, worktree))
+    });
+    // A run that is still going captures its own result in the end.
+    if let Some(enclosing) = enclosing.filter(|point| point.state == RecoveryState::Ready) {
+        capture_result(storage, enclosing).await?;
+    }
+    Ok(())
+}
+
+/// The project's folder in a worktree. Without the trailing slash that joining
+/// an empty path leaves, which would show in messages and prompts.
+fn project_in(worktree: &Path, relative: &Path) -> PathBuf {
+    worktree.join(relative).components().collect()
+}
+
+fn same_folder(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
 }
 
 async fn ensure_not_live(storage: &Storage, point: &RecoveryPoint) -> Result<()> {
@@ -1424,6 +1550,7 @@ fn ensure_actionable(point: &RecoveryPoint) -> Result<()> {
 async fn cleanup_managed_recovery(point: &RecoveryPoint) -> Result<()> {
     if let Some(worktree_path) = point.worktree_path.as_deref() {
         remove_worktree(&point.repository_path, worktree_path).await?;
+        remove_folder_if_present(&checkout::build_folder(worktree_path)).await?;
     }
     if let Some(result_ref) = point.result_ref.as_deref() {
         delete_ref(&point.repository_path, result_ref).await?;
@@ -1484,6 +1611,7 @@ fn managed_index_path(home_dir: &Path, id: &RecoveryId, purpose: &str) -> PathBu
         .join(format!("{}-{purpose}.index", id.as_str()))
 }
 
+/// Commit every file of the working tree and point `reference` at it.
 async fn snapshot_commit(
     repository_path: &Path,
     index_path: &Path,
@@ -1491,15 +1619,7 @@ async fn snapshot_commit(
     reference: &str,
     message: &str,
 ) -> Result<String> {
-    let tree = snapshot_tree(repository_path, index_path).await?;
-    let mut args = vec![OsString::from("commit-tree"), OsString::from(tree)];
-    if let Some(parent) = parent {
-        args.push(OsString::from("-p"));
-        args.push(OsString::from(parent));
-    }
-    args.push(OsString::from("-m"));
-    args.push(OsString::from(message));
-    let commit = run_git_stdout_os(repository_path, args, &recovery_identity()).await?;
+    let commit = commit_snapshot(repository_path, index_path, parent, message).await?;
     run_git(
         repository_path,
         [
@@ -1511,6 +1631,24 @@ async fn snapshot_commit(
     )
     .await?;
     Ok(commit)
+}
+
+/// Commit every file of the working tree without a ref that names it.
+async fn commit_snapshot(
+    repository_path: &Path,
+    index_path: &Path,
+    parent: Option<&str>,
+    message: &str,
+) -> Result<String> {
+    let tree = snapshot_tree(repository_path, index_path).await?;
+    let mut args = vec![OsString::from("commit-tree"), OsString::from(tree)];
+    if let Some(parent) = parent {
+        args.push(OsString::from("-p"));
+        args.push(OsString::from(parent));
+    }
+    args.push(OsString::from("-m"));
+    args.push(OsString::from(message));
+    run_git_stdout_os(repository_path, args, &recovery_identity()).await
 }
 
 /// Who Bonsai's own bookkeeping commits are by, never the user's work.
@@ -1580,6 +1718,15 @@ async fn remove_file_if_present(path: &Path) -> Result<()> {
     }
 }
 
+async fn remove_folder_if_present(path: &Path) -> Result<()> {
+    match tokio::fs::remove_dir_all(path).await {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("Failed to remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn remove_worktree(repository_path: &Path, worktree_path: &Path) -> Result<()> {
     let remove_result = run_git(
         repository_path,
@@ -1625,7 +1772,7 @@ async fn delete_ref(repository_path: &Path, reference: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn git(repo: &Path, args: &[&str]) {
@@ -1646,7 +1793,7 @@ mod tests {
         );
     }
 
-    pub(super) async fn recovery_fixture() -> (tempfile::TempDir, Storage, PathBuf) {
+    pub(crate) async fn recovery_fixture() -> (tempfile::TempDir, Storage, PathBuf) {
         let root = tempfile::TempDir::new().expect("temp directory should open");
         let repository = root.path().join("project");
         std::fs::create_dir_all(&repository).expect("repository should be created");
@@ -2008,12 +2155,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_git_error_is_not_reported_as_a_conflict() {
-        let (_root, storage, repository) = recovery_fixture().await;
-        let id = isolated_run(&storage, &repository, &[("a.txt", "a\n")]).await;
-        let point = storage
-            .recovery_point(&id)
-            .await
-            .expect("point should load");
+        let (_root, _storage, repository) = recovery_fixture().await;
         // Git 2.43 rejects a side it cannot merge with exit 1, the conflict
         // status, and only stderr. An alias reproduces that on every version.
         let alias = "alias.reject=!echo 'main - not something we can merge' >&2; exit 1";
@@ -2027,7 +2169,7 @@ mod tests {
         .expect("git should run");
         assert_eq!(output.status.code(), Some(1));
 
-        let Err(error) = read_merge_tree(&point, &output) else {
+        let Err(error) = read_merge_tree("recovery test", &output) else {
             panic!("a Git error must not read as a merge outcome");
         };
 
