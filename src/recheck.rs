@@ -16,6 +16,7 @@ use crate::background::BackgroundTaskRegistry;
 use crate::hooks::HookEngine;
 use crate::interaction::InteractionService;
 use crate::permissions::PermissionManager;
+use crate::redact::redact;
 use crate::sandbox::CommandSandbox;
 use crate::session_export::{ExportFormat, write_new_file};
 use crate::storage::{SessionBranch, SessionId, SessionSummary, Storage};
@@ -234,7 +235,7 @@ impl RecheckCommand {
             Selection::Ask if is_terminal() => {
                 eprintln!("Checks of this project:");
                 for (index, check) in checks.iter().enumerate() {
-                    eprintln!("  {}  {}", index + 1, check.command);
+                    eprintln!("  {}  {}", index + 1, redact(&check.command));
                 }
                 let answer = ask(&format!(
                     "Run on a clean copy of {}? [numbers, all, Enter for none] ",
@@ -408,7 +409,7 @@ impl Delivery {
                 let known: Vec<_> = self
                     .checks
                     .iter()
-                    .map(|check| check.command.as_str())
+                    .map(|check| redact(&check.command))
                     .collect();
                 format!(
                     "`{name}` is not a check of this project. Its checks: {}",
@@ -620,7 +621,7 @@ impl Delivery {
             ),
         ));
         for command in chosen {
-            eprintln!("Running {command}…");
+            eprintln!("Running {}…", redact(command));
             let started = std::time::Instant::now();
             let (outcome, detail) = run_check(&tool, command, &folder).await;
             eprintln!(

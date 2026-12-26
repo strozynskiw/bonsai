@@ -262,6 +262,20 @@ async fn deny_rules_and_missing_trust_keep_checks_from_running() {
 }
 
 #[tokio::test]
+async fn a_key_in_a_command_is_not_repeated_in_an_error() {
+    let fixture = Fixture::new().await;
+    let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    fixture.write(
+        ".bonsai/config.toml",
+        &format!("[verification]\ntest = [\"KEY={key} sh test.sh\"]\n"),
+    );
+    let error = fixture.delivery().await.find("nope").unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("sh test.sh"), "{error}");
+    assert!(!error.contains(key), "{error}");
+}
+
+#[tokio::test]
 async fn a_session_without_a_commit_is_named() {
     let storage = TestStorage::new().await;
     let load = |session| Delivery::load(storage.storage.clone(), storage.project_path(), session);
