@@ -887,6 +887,10 @@ export function summarizeArgs(item) {
     const active = args.todos.find(t => t?.status === 'in_progress')?.content;
     return typeof active === 'string' && active.trim() ? active : plural(args.todos.length, 'task');
   }
+  if (item.name === 'agent') {
+    const ids = Array.isArray(args.tasks) ? args.tasks.map(t => t?.id).filter(id => typeof id === 'string') : [];
+    return ids.length ? `${plural(ids.length, 'task')}: ${ids.join(', ')}` : typeof args.agent === 'string' ? args.agent : '';
+  }
   const {path: root, pattern, query} = args;
   if (READ_ONLY[item.name] === SEARCH && typeof pattern === 'string') {
     const scope = typeof root === 'string' && root && root !== '.' ? ' in ' + root : '';

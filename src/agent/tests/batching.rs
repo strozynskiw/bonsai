@@ -282,6 +282,59 @@ fn read_only_agent_serializes_against_a_concurrent_write() {
     assert_eq!(batch_ids(&batches), vec![vec!["call-1"], vec!["call-2"]]);
 }
 
+#[tokio::test]
+async fn a_declared_batch_reads_the_tree_only_when_all_its_agents_do() {
+    let fixture = TestFixture::new();
+    let runner = crate::tool::SubagentRunner::new(
+        Arc::new(|_, _| unreachable!("classification must not start a subagent")),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        Arc::new(crate::tool::ProjectInfoRuntime::new(None)),
+        Arc::new(crate::subagent::SubagentRegistry::new()),
+        fixture.project_root.clone(),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::AgentTool::new(
+        runner,
+        crate::resource::agent::shared_registry(crate::resource::agent::AgentRegistry::empty()),
+    )));
+    registry.register(Arc::new(PolicyStub {
+        name: "write",
+        policy: crate::tool::ParallelPolicy::PathScoped,
+        read_only_agents: None,
+    }));
+    let registry = Arc::new(registry);
+    let tasks = |second: &str| {
+        format!(
+            r#"{{"tasks":[{{"id":"a","agent":"explore","prompt":"a"}},{{"id":"b","agent":"{second}","prompt":"b"}}]}}"#
+        )
+    };
+    let single = r#"{"agent":"explore","prompt":"c"}"#;
+    let plan = |calls: &[crate::provider::ToolCall]| {
+        super::tool_call_batches(calls, &registry, &fixture.project_root)
+    };
+
+    let reads = [
+        test_tool_call("group", "agent", &tasks("research")),
+        test_tool_call("single", "agent", single),
+        test_tool_call("edit", "write", r#"{"path":"src/main.rs","content":"x"}"#),
+    ];
+    assert_eq!(
+        batch_ids(&plan(&reads)),
+        vec![vec!["group", "single"], vec!["edit"]]
+    );
+    // An agent that cannot be resolved runs apart from everything.
+    let unknown = [
+        test_tool_call("group", "agent", &tasks("nobody")),
+        test_tool_call("single", "agent", single),
+    ];
+    assert_eq!(
+        batch_ids(&plan(&unknown)),
+        vec![vec!["group"], vec!["single"]]
+    );
+}
+
 #[test]
 fn agent_target_with_empty_read_only_list_serializes() {
     // An empty read-only list means every resolved target classifies as

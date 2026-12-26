@@ -428,6 +428,13 @@ impl SubagentRunner {
         active.len()
     }
 
+    /// Let [`Self::cancel_all_running`] stop a batch as a whole, including the
+    /// tasks that have not started. Lasts as long as the returned guard.
+    pub(super) fn track_group(&self, token: CancellationToken) -> ActiveSubagentRun {
+        let id = format!("batch-{}", uuid::Uuid::now_v7());
+        ActiveSubagentRun::insert(self.active_runs.clone(), id, token)
+    }
+
     /// True until the run futures have actually dropped, not merely until their
     /// display records were terminalized by cancellation.
     pub(crate) fn has_active_runs(&self) -> bool {

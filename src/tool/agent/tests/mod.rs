@@ -358,6 +358,7 @@ async fn project_info_tools(registry: &ToolRegistry) -> Vec<String> {
         .collect()
 }
 
+mod batch;
 mod catalog;
 mod runner;
 mod tool;

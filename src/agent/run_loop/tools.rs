@@ -283,13 +283,20 @@ impl Agent {
         #[cfg(unix)]
         observe_rewind_effect(tool.as_ref(), &args);
         let sink = context.sink().clone();
+        let settling = if tool.effect_policy() != crate::tool::ToolEffectPolicy::Delegated {
+            Settling::Nothing
+        } else if crate::tool::declares_batch(&args) {
+            Settling::Report
+        } else {
+            Settling::Usage
+        };
         let execution = tool.execute_with_context(args, context);
         match within_runtime_budget(
             execution,
             max_tool_duration,
             tool_cancellation,
             &tool_call.name,
-            tool.effect_policy() == crate::tool::ToolEffectPolicy::Delegated,
+            settling,
         )
         .await
         {
@@ -486,6 +493,16 @@ async fn run_pre_tool_hook(
     }
 }
 
+/// What a stopped call can still hand back once its cancellation is seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settling {
+    Nothing,
+    /// One child: what it spent. Its own text only says that it was stopped.
+    Usage,
+    /// A batch: also which tasks finished, and with what answers.
+    Report,
+}
+
 /// Await a tool's execution under its optional runtime budget. Past the
 /// budget the tool is cancelled and the call ends as interrupted.
 async fn within_runtime_budget(
@@ -493,7 +510,7 @@ async fn within_runtime_budget(
     max_tool_duration: Option<Duration>,
     tool_cancellation: &CancellationToken,
     tool_name: &str,
-    delegated: bool,
+    settling: Settling,
 ) -> std::result::Result<Result<ToolOutput>, CallStop> {
     if tool_cancellation.is_cancelled() {
         return Err(CallStop::interrupted());
@@ -524,12 +541,15 @@ async fn within_runtime_budget(
     };
     // A scoped runner can settle its already billed turns synchronously once
     // cancelled. Never wait for an uncooperative provider or re-poll a shell.
-    if delegated
+    if settling != Settling::Nothing
         && max_tool_duration != Some(Duration::ZERO)
         && let Some(Ok(mut output)) = execution.now_or_never()
         && let ToolOutput::TextWithUsage { text, status, .. } = &mut output
     {
-        *text = stop.message;
+        *text = match settling {
+            Settling::Report => format!("{}\n\n{text}", stop.message),
+            _ => stop.message,
+        };
         *status = stop.status;
         return Ok(Ok(output));
     }
@@ -639,6 +659,11 @@ fn observe_rewind_effect(tool: &dyn crate::tool::Tool, args: &serde_json::Value)
 /// Whether one planned call is a delegation (`agent`/`task`).
 ///
 /// Timing and checkpointing use the same declared effect policy.
+/// Whether a delegation call declares several tasks at once.
+pub(super) fn is_batch_call(tool_call: &ToolCall) -> bool {
+    serde_json::from_str(&tool_call.arguments).is_ok_and(|args| crate::tool::declares_batch(&args))
+}
+
 pub(super) fn is_delegation_call(tool_registry: &ToolRegistry, tool_call: &ToolCall) -> bool {
     tool_registry
         .get(&tool_call.name)

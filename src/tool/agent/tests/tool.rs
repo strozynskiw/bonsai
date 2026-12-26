@@ -32,12 +32,7 @@ fn agent_description_reflects_background_wake_capability() {
     assert!(background.description().contains("use background mode"));
     let sync_schema = synchronous.parameters_schema();
     let background_schema = background.parameters_schema();
-    assert!(
-        sync_schema["properties"]["run_in_background"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("unavailable")
-    );
+    assert!(sync_schema["properties"]["run_in_background"].is_null());
     assert!(
         background_schema["properties"]["run_in_background"]["description"]
             .as_str()

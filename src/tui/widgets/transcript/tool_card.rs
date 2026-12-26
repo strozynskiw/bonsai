@@ -1075,9 +1075,14 @@ pub(super) fn tool_activity_display_name(activity: &ToolActivity) -> String {
     // Surface which subagent a delegation runs, so `agent` rows read
     // `agent:explore` rather than a bare `agent`.
     if activity.name == "agent"
-        && let Some(subagent) = json_string_arg(&activity.arguments, "agent")
+        && let Ok(args) = serde_json::from_str::<serde_json::Value>(&activity.arguments)
     {
-        return format!("agent:{subagent}");
+        if let Some(count) = crate::tool::delegation_batch_len(&args) {
+            return format!("agent:{count} tasks");
+        }
+        if let Some(subagent) = args.get("agent").and_then(serde_json::Value::as_str) {
+            return format!("agent:{subagent}");
+        }
     }
     activity.name.clone()
 }
@@ -1086,14 +1091,6 @@ fn delegated_agent_model(activity: &ToolActivity) -> Option<&str> {
     (activity.name == "agent")
         .then(|| activity.delegated_model_name())
         .flatten()
-}
-
-/// Extract a string-valued argument from a tool call's JSON arguments.
-fn json_string_arg(arguments: &str, key: &str) -> Option<String> {
-    let serde_json::Value::Object(map) = serde_json::from_str(arguments).ok()? else {
-        return None;
-    };
-    map.get(key)?.as_str().map(str::to_string)
 }
 
 fn bash_command_from_args(arguments: &str) -> Option<String> {
@@ -1296,6 +1293,9 @@ pub(super) fn primary_arg_value(arguments: &str) -> Option<(String, String)> {
         }
         return Some(("raw".to_string(), compact));
     };
+    if let Some(names) = batch_task_names(&map) {
+        return Some(("tasks".to_string(), names));
+    }
     let key = PRIMARY_ARG_KEYS
         .iter()
         .find(|key| map.contains_key(**key))
@@ -1310,6 +1310,18 @@ pub(super) fn primary_arg_value(arguments: &str) -> Option<(String, String)> {
         return None;
     }
     Some((key, text))
+}
+
+/// The tasks one `agent` call declares together, by name.
+fn batch_task_names(arguments: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let names: Vec<&str> = arguments
+        .get("tasks")?
+        .as_array()?
+        .iter()
+        .filter(|task| task.get("agent").is_some())
+        .filter_map(|task| task.get("id")?.as_str())
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// Keys promoted to the prominent first position of a tool card, in order.

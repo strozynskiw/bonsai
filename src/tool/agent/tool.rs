@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+use super::batch::{TaskArgs, declares_batch, tasks_schema};
 use super::catalog::{
     SubagentRunLimits, builtin_agent, builtin_settings_model_chain, custom_subagent_limits,
     frontmatter_model_chain, grantable_agent_tool, merged_agent_entries, registry_grants_mutation,
@@ -14,7 +15,9 @@ use super::catalog::{
 use super::runner::{SubagentRunSpec, SubagentRunner};
 use crate::agent::ExecutionLaneKind;
 use crate::subagent::SubagentModelChain;
-use crate::tool::schema::{boolean_property, closed_object, parse_args, string_property};
+use crate::tool::schema::{
+    boolean_property, closed_object, parse_args, rejected_args, string_property,
+};
 use crate::tool::{ParallelPolicy, Tool, ToolExecutionContext, ToolOutput, ToolRegistry};
 
 pub struct AgentTool {
@@ -80,32 +83,36 @@ impl AgentTool {
         child_budget: crate::run_budget::ChildBudget,
         effect_observer: Option<crate::output::SharedSink>,
     ) -> Result<ToolOutput> {
+        let payload = args.to_string();
         let AgentToolArgs {
             agent,
             prompt,
             run_in_background,
+            tasks,
         } = parse_args(self.name, args)?;
-        if let Some(batch_agents) = &self.batch_agents {
-            let current = crate::resource::agent::snapshot(&self.custom_agents);
-            if !Arc::ptr_eq(batch_agents, &current)
-                && batch_agents.get(&agent) != current.get(&agent)
-            {
-                anyhow::bail!(
-                    "Subagent definitions changed after this batch was planned. Retry the delegation using the current definitions."
-                );
+        // Some models fill in every optional field, so blank means absent.
+        let given = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+        let tasks = tasks.filter(|tasks| !tasks.is_empty());
+        let (agent, prompt) = match (given(agent), given(prompt), tasks) {
+            (Some(agent), Some(prompt), None) => (agent, prompt),
+            (None, None, Some(_)) if run_in_background => anyhow::bail!(
+                "`tasks` always run in the foreground. Leave out `run_in_background`."
+            ),
+            (None, None, Some(tasks)) => {
+                return self
+                    .run_batch(tasks, cancellation, child_budget, effect_observer)
+                    .await;
             }
-        }
-        // Resolve and build the scoped registry before delegating, so a bad name
-        // or tool list fails fast.
-        let resolved = self.resolve(&agent)?;
+            _ => {
+                return Err(rejected_args(
+                    self.name,
+                    &payload,
+                    "give either `agent` and `prompt` for one task, or `tasks` for several",
+                ));
+            }
+        };
+        let resolved = self.resolve_for(&agent, &prompt)?;
         let grants_mutation = registry_grants_mutation(&resolved.registry);
-        if let Some(path) = outside_project_path_in_prompt(&prompt, &self.runner.project_root) {
-            anyhow::bail!(
-                "Subagent task references existing path '{}' outside the current project root '{}'. Subagents are confined to the current project and cannot inspect it. Launch Bonsai from that project instead of retrying this delegation or falling back to shell commands in the current scope.",
-                path.display(),
-                self.runner.project_root.display(),
-            );
-        }
         if run_in_background
             && !self.runner.has_background_wake()
             && let Some(sink) = effect_observer.as_ref()
@@ -146,6 +153,30 @@ impl AgentTool {
             },
         })
     }
+
+    /// Resolve an agent for one task, and check the task before anything is
+    /// launched, so a bad name, tool list or path fails fast.
+    pub(super) fn resolve_for(&self, agent: &str, prompt: &str) -> Result<ResolvedAgent> {
+        if let Some(batch_agents) = &self.batch_agents {
+            let current = crate::resource::agent::snapshot(&self.custom_agents);
+            if !Arc::ptr_eq(batch_agents, &current) && batch_agents.get(agent) != current.get(agent)
+            {
+                anyhow::bail!(
+                    "Subagent definitions changed after this batch was planned. Retry the delegation using the current definitions."
+                );
+            }
+        }
+        let resolved = self.resolve(agent)?;
+        if let Some(path) = outside_project_path_in_prompt(prompt, &self.runner.project_root) {
+            anyhow::bail!(
+                "Subagent task references existing path '{}' outside the current project root '{}'. Subagents are confined to the current project and cannot inspect it. Launch Bonsai from that project instead of retrying this delegation or falling back to shell commands in the current scope.",
+                path.display(),
+                self.runner.project_root.display(),
+            );
+        }
+        Ok(resolved)
+    }
+
     fn start_background(
         &self,
         resolved: ResolvedAgent,
@@ -406,13 +437,13 @@ pub(super) struct ResolvedAgent {
 }
 
 impl ResolvedAgent {
-    fn is_read_only(&self) -> Option<bool> {
+    pub(super) fn is_read_only(&self) -> Option<bool> {
         self.unresolved_grant
             .is_none()
             .then(|| registry_is_read_only(&self.registry))
     }
 
-    fn into_run_spec(self, task: String) -> SubagentRunSpec {
+    pub(super) fn into_run_spec(self, task: String) -> SubagentRunSpec {
         SubagentRunSpec {
             label: self.name,
             instructions: self.instructions,
@@ -427,10 +458,14 @@ impl ResolvedAgent {
 }
 #[derive(Debug, Deserialize)]
 struct AgentToolArgs {
-    agent: String,
-    prompt: String,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
     #[serde(default)]
     run_in_background: bool,
+    #[serde(default)]
+    tasks: Option<Vec<TaskArgs>>,
 }
 
 #[async_trait]
@@ -466,29 +501,22 @@ All paths must stay in-project."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        closed_object(
-            [
-                (
-                    "agent",
-                    string_property(
-                        "The subagent to run, by name (see the Subagents index in the system prompt).",
-                    ),
+        let mut properties = vec![
+            ("agent", string_property("The subagent's name.")),
+            ("prompt", string_property("The focused task or question.")),
+        ];
+        // Offer background mode only where it exists. A call that asks for it
+        // anyway still runs, in the foreground.
+        if self.runner.has_background_wake() {
+            properties.push((
+                "run_in_background",
+                boolean_property(
+                    "If true, start a read-only subagent in the background and return immediately.",
                 ),
-                (
-                    "prompt",
-                    string_property("The focused task or question for the subagent."),
-                ),
-                (
-                    "run_in_background",
-                    boolean_property(if self.runner.has_background_wake() {
-                        "If true, start a read-only subagent in the background and return immediately."
-                    } else {
-                        "Background mode is unavailable in this session. Calls run synchronously even if true."
-                    }),
-                ),
-            ],
-            &["agent", "prompt"],
-        )
+            ));
+        }
+        properties.push(("tasks", tasks_schema()));
+        closed_object(properties, &[])
     }
 
     fn parallel_policy(&self) -> ParallelPolicy {
@@ -499,10 +527,19 @@ All paths must stay in-project."
     }
 
     fn delegation_is_read_only(&self, args: &serde_json::Value) -> Option<bool> {
-        let name = args.get("agent").and_then(|value| value.as_str())?;
         // An unresolvable target yields `None`, so the batcher serializes it.
-        let resolved = self.resolve(name).ok()?;
-        resolved.is_read_only()
+        let read_only = |args: &serde_json::Value| {
+            let name = args.get("agent").and_then(|value| value.as_str())?;
+            self.resolve(name).ok()?.is_read_only()
+        };
+        if !declares_batch(args) {
+            return read_only(args);
+        }
+        let tasks = args.get("tasks")?.as_array()?;
+        tasks
+            .iter()
+            .map(read_only)
+            .try_fold(true, |all, one| Some(one? && all))
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {

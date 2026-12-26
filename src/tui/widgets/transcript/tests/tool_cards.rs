@@ -1883,6 +1883,44 @@ fn denied_permission_renders_as_failed_tool_row() {
 }
 
 #[test]
+fn a_batch_of_agents_shows_how_many_tasks_it_holds() {
+    let name = |arguments: &str| {
+        let activity = ToolActivity {
+            id: "call-1".into(),
+            name: "agent".into(),
+            arguments: arguments.into(),
+            delegated_model: None,
+            tool_result: None,
+            status: ToolStatus::Running,
+            result: None,
+            diff: None,
+            started_at: std::time::Instant::now(),
+            finished_at: None,
+            timing: Default::default(),
+        };
+        super::super::tool_card::tool_activity_display_name(&activity)
+    };
+    assert_eq!(
+        name(r#"{"tasks":[{"id":"a","agent":"explore"},{"id":"b","agent":"review"}]}"#),
+        "agent:2 tasks"
+    );
+    assert_eq!(
+        name(r#"{"agent":"explore","prompt":"x","tasks":[]}"#),
+        "agent:explore"
+    );
+    assert_eq!(name(r#"{"tasks":[{"id":"a"#), "agent");
+
+    // The row names the tasks instead of printing their JSON.
+    let subject = |arguments: &str| {
+        super::super::tool_card::primary_arg_value(arguments).map(|(_, value)| value)
+    };
+    let batch = r#"{"agent":"","prompt":"","tasks":[{"id":"left","agent":"explore"},{"id":"right","agent":"review"}]}"#;
+    assert_eq!(subject(batch).as_deref(), Some("left, right"));
+    let plan = r#"{"tasks":[{"id":"1","text":"Write it"}]}"#;
+    assert!(subject(plan).unwrap().contains("Write it"));
+}
+
+#[test]
 fn agent_tool_activity_shows_subagent_type() {
     let now = std::time::Instant::now();
     let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);

@@ -7,6 +7,15 @@
 
 use super::*;
 
+/// Add up what several children spent.
+pub(crate) fn combined_usage(parts: impl IntoIterator<Item = UsageTotals>) -> UsageTotals {
+    let mut usage = SessionUsage::default();
+    for part in parts {
+        usage.absorb_totals(part);
+    }
+    usage.totals()
+}
+
 impl UsageTurn {
     /// If this turn reported prompt tokens but no cache breakdown, treat it as
     /// fully-uncached input so `cache_measured_input_tokens` stays aligned with

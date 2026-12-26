@@ -101,6 +101,12 @@ fn compact_schema_hint_depth(schema: &Value, depth: usize) -> Option<String> {
 /// Echo a short payload as-is; truncate a long one on a char boundary with a
 /// marker noting how much was elided. The serde `Error` already names the
 /// offending field, so the full payload is rarely needed to act on the failure.
+/// Refuse arguments that parse but do not fit together.
+pub(crate) fn rejected_args(tool_name: &str, payload: &str, reason: &str) -> anyhow::Error {
+    let shown = truncate_payload(payload);
+    anyhow!("Failed to use {tool_name} arguments. Got: {shown}. Error: {reason}")
+}
+
 fn truncate_payload(payload: &str) -> std::borrow::Cow<'_, str> {
     match payload.char_indices().nth(MAX_BAD_PAYLOAD_CHARS) {
         Some((byte_idx, _)) => {

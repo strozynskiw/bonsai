@@ -566,18 +566,26 @@ impl SubagentRegistry {
     /// Cheap projection for the TUI: each run's launching `agent` tool call and
     /// the model the run uses, for runs where both are known. Unlike a full
     /// snapshot list this clones no activity/result payloads, so it is safe to
-    /// call on every subagent event burst.
+    /// call on every subagent event burst. A batch runs several subagents in
+    /// one call, which then lists each model once.
     pub(crate) fn tool_call_models(&self) -> Vec<(String, String)> {
         let inner = self.lock();
-        inner
-            .subagents
-            .values()
-            .filter_map(|record| {
-                Some((
-                    record.tool_call_id.as_ref()?.to_string(),
-                    record.model.as_ref()?.to_string(),
-                ))
-            })
+        let mut calls: Vec<(&str, Vec<&str>)> = Vec::new();
+        for record in inner.subagents.values() {
+            let (Some(call), Some(model)) =
+                (record.tool_call_id.as_deref(), record.model.as_deref())
+            else {
+                continue;
+            };
+            match calls.iter_mut().rfind(|(known, _)| *known == call) {
+                Some((_, models)) if models.contains(&model) => {}
+                Some((_, models)) => models.push(model),
+                None => calls.push((call, vec![model])),
+            }
+        }
+        calls
+            .into_iter()
+            .map(|(call, models)| (call.to_string(), models.join(", ")))
             .collect()
     }
 

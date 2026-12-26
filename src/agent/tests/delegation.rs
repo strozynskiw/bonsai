@@ -1,11 +1,12 @@
 use super::*;
 use crate::agent::ExecutionLane;
 use crate::output::ToolExecutionStatus;
-use crate::provider::{FinishReason, StreamTerminal, TokenUsage};
+use crate::provider::{FinishReason, StreamTerminal, TokenUsage, ToolCall};
 use crate::tool::{AgentTool, SubagentProviderConfig, SubagentRunner};
 use tokio::sync::Notify;
 
 mod access;
+mod batch;
 mod budget;
 mod supersession;
 
@@ -101,6 +102,24 @@ fn parent_with(
     scopes: &[&str],
     factory: crate::tool::SubagentProviderFactory,
 ) -> Agent {
+    let calls = scopes
+        .iter()
+        .map(|id| {
+            test_tool_call(
+                id,
+                "agent",
+                &format!(r#"{{"agent":"explore","prompt":"{id}-scope"}}"#),
+            )
+        })
+        .collect();
+    parent_calling(fixture, calls, factory)
+}
+
+fn parent_calling(
+    fixture: &TestFixture,
+    tool_calls: Vec<ToolCall>,
+    factory: crate::tool::SubagentProviderFactory,
+) -> Agent {
     let runner = SubagentRunner::new(
         factory,
         empty_registry(),
@@ -116,17 +135,7 @@ fn parent_with(
         crate::resource::agent::shared_registry(crate::resource::agent::AgentRegistry::empty()),
     )));
     let response = StreamedResponse {
-        tool_calls: scopes
-            .iter()
-            .copied()
-            .map(|id| {
-                test_tool_call(
-                    id,
-                    "agent",
-                    &format!(r#"{{"agent":"explore","prompt":"{id}-scope"}}"#),
-                )
-            })
-            .collect(),
+        tool_calls,
         terminal: StreamTerminal::Completed(FinishReason::Stop),
         usage: Some(TokenUsage {
             prompt_tokens: 5,

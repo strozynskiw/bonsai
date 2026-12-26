@@ -859,14 +859,16 @@ impl Agent {
                 .iter()
                 .enumerate()
                 .filter(|(_, call)| tools::is_delegation_call(batch_context.tool_registry, call));
-            let child_budget = if delegates.next().is_some() {
+            let child_budget = if let Some((_, first)) = delegates.next() {
                 let budget = self.remaining_child_budget();
-                let width = if budget.incomplete {
-                    1
-                } else {
-                    self.budget.max_parallel_subagents
-                };
-                if let Some((split, _)) = delegates.nth(width - 1) {
+                let width = budget.width.unwrap_or(1);
+                // A declared batch divides the width and the allowance among
+                // its own tasks, so no other delegation runs beside it.
+                let alone = tools::is_batch_call(first);
+                let next = delegates.enumerate().find(|(beside, (_, call))| {
+                    alone || beside + 1 >= width || tools::is_batch_call(call)
+                });
+                if let Some((_, (split, _))) = next {
                     batches.push_front(batch.split_off(split));
                 }
                 budget

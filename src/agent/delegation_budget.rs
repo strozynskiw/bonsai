@@ -17,7 +17,8 @@ tokio::task_local! {
     static WAVE: Wave;
 }
 
-pub(super) async fn run_wave<F: Future>(
+/// Meter `count` children together against one allowance.
+pub(crate) async fn run_wave<F: Future>(
     allowance: ChildBudget,
     count: usize,
     calls: F,
@@ -90,12 +91,18 @@ impl Agent {
                 .exact_session_cost_micros()
                 .map(|used| limit.saturating_sub(used))
         });
+        let incomplete = (self.budget.max_session_billed_tokens.is_some()
+            && billed_tokens.is_none())
+            || (self.budget.max_session_cost_micros.is_some() && cost_micros.is_none());
         crate::run_budget::ChildBudget {
             billed_tokens,
             cost_micros,
-            incomplete: (self.budget.max_session_billed_tokens.is_some()
-                && billed_tokens.is_none())
-                || (self.budget.max_session_cost_micros.is_some() && cost_micros.is_none()),
+            incomplete,
+            width: Some(if incomplete {
+                1
+            } else {
+                self.budget.max_parallel_subagents
+            }),
         }
     }
 }

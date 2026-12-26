@@ -82,5 +82,7 @@ assert.equal(formatCost(410000), '$0.41');
   const row = (name, args) => summarizeArgs({ kind: 'tool', name, args: JSON.stringify(args) });
   assert.equal(row('set_session_title', { title: 'Fix dates' }), 'Fix dates');
   assert.equal(row('plan_replace_draft', { title: 'Calendar', sections: [] }), 'Calendar');
+  assert.equal(row('agent', { agent: 'explore', prompt: 'Look' }), 'explore');
+  assert.equal(row('agent', { tasks: [{ id: 'left' }, { id: 'right' }] }), '2 tasks: left, right');
   assert.equal(row('mcp__docs__page', { title: 'Fix dates' }), '', 'other tools keep their own arguments');
 }

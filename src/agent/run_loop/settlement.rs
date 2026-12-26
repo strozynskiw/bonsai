@@ -9,6 +9,7 @@ use futures::future::join_all;
 /// inherits this channel.
 struct ChildProgress {
     call_id: String,
+    lane_id: String,
     totals: UsageTotals,
     turns: Vec<UsageTurn>,
     resume: tokio::sync::oneshot::Sender<()>,
@@ -37,6 +38,7 @@ pub(super) async fn checkpoint_child_progress(child: &Agent) {
     if sender
         .send(BatchEvent::Progress(ChildProgress {
             call_id,
+            lane_id: child.execution_lane.id.clone(),
             totals: child.usage_totals(),
             turns: child.usage_turns().to_vec(),
             resume,
@@ -47,22 +49,22 @@ pub(super) async fn checkpoint_child_progress(child: &Agent) {
     }
 }
 
+/// How much of each child's ledger the parent has already absorbed. A batch
+/// runs several children in one call, so a call can have more than one lane.
+type ChildLanes = HashMap<String, (usize, UsageTotals)>;
+
 #[derive(Default)]
 struct DelegationProgress {
     // The append-only ledger keeps its original sequence numbers across
     // sibling completions. Totals remain provisional until each call settles.
-    active: HashMap<String, (usize, UsageTotals)>,
+    active: HashMap<String, ChildLanes>,
     checkpointed: bool,
 }
 
 impl DelegationProgress {
     fn totals(&self, parent: UsageTotals) -> UsageTotals {
-        let mut usage = SessionUsage::default();
-        usage.absorb_totals(parent);
-        for (_, child) in self.active.values() {
-            usage.absorb_totals(*child);
-        }
-        usage.totals()
+        let children = self.active.values().flat_map(HashMap::values);
+        combined_usage(std::iter::once(parent).chain(children.map(|(_, usage)| *usage)))
     }
 }
 
@@ -173,12 +175,14 @@ impl Agent {
                     BatchEvent::Progress(update) => {
                         let ChildProgress {
                             call_id,
+                            lane_id,
                             totals,
                             turns,
                             resume,
                         } = update;
-                        let previous = ledger.active.insert(call_id.clone(), (turns.len(), totals));
-                        self.absorb_child_turns(&call_id, &turns, previous, launch_group_id);
+                        let lanes = ledger.active.entry(call_id.clone()).or_default();
+                        self.absorb_child_turns(&call_id, &turns, lanes, launch_group_id);
+                        lanes.insert(lane_id, (turns.len(), totals));
                         self.checkpoint_delegations(&settled, &mut ledger, sink, false)
                             .await;
                         let _ = resume.send(());
@@ -191,15 +195,15 @@ impl Agent {
                     output: result,
                     ..
                 } = &completed;
-                let previous = ledger.active.remove(&call.id);
-                if let Some(totals) = result
-                    .usage_totals()
-                    .or_else(|| previous.map(|(_, usage)| usage))
-                {
+                let lanes = ledger.active.remove(&call.id).unwrap_or_default();
+                if let Some(totals) = result.usage_totals().or_else(|| {
+                    (!lanes.is_empty())
+                        .then(|| combined_usage(lanes.values().map(|(_, usage)| *usage)))
+                }) {
                     self.absorb_usage_totals(totals);
                 }
                 if let Some(turns) = result.usage_turns() {
-                    self.absorb_child_turns(&call.id, turns, previous, launch_group_id);
+                    self.absorb_child_turns(&call.id, turns, &lanes, launch_group_id);
                 }
                 let checkpoint = durable
                     && is_delegation_call(&env.tool_registry, call)
@@ -347,12 +351,22 @@ impl Agent {
         &mut self,
         call_id: &str,
         turns: &[UsageTurn],
-        previous: Option<(usize, UsageTotals)>,
+        lanes: &ChildLanes,
         launch_group_id: Option<&str>,
     ) {
-        // A terminal result contains the complete child ledger again.
-        let consumed = previous.map_or(0, |(count, _)| count);
-        let mut attributed = turns.get(consumed..).unwrap_or_default().to_vec();
+        // Every update carries the complete child ledger again.
+        let mut seen = HashMap::<&str, usize>::new();
+        let mut attributed = turns
+            .iter()
+            .filter(|turn| {
+                let count = seen.entry(&turn.lane_id).or_default();
+                *count += 1;
+                lanes
+                    .get(&turn.lane_id)
+                    .is_none_or(|(absorbed, _)| *count > *absorbed)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         for turn in &mut attributed {
             turn.attach_parent_context(call_id, launch_group_id);
         }

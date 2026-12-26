@@ -203,15 +203,19 @@ fn review_agent_call(call: &ToolCall) -> bool {
     if call.name != "agent" {
         return false;
     }
-    serde_json::from_str::<serde_json::Value>(&call.arguments)
-        .ok()
-        .and_then(|arguments| {
-            arguments
-                .get("agent")
-                .and_then(serde_json::Value::as_str)
-                .and_then(crate::subagent::BuiltinSubagentId::parse)
-        })
-        .is_some_and(|agent| {
+    let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments) else {
+        return false;
+    };
+    let batched = arguments
+        .get("tasks")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten();
+    std::iter::once(&arguments)
+        .chain(batched)
+        .filter_map(|task| task.get("agent")?.as_str())
+        .filter_map(crate::subagent::BuiltinSubagentId::parse)
+        .any(|agent| {
             matches!(
                 agent,
                 crate::subagent::BuiltinSubagentId::Review
@@ -280,8 +284,18 @@ mod tests {
             arguments: r#"{"agent":"explore","prompt":"locate"}"#.to_string(),
         };
 
+        let batch = |second: &str| ToolCall {
+            id: "batch".to_string(),
+            name: "agent".to_string(),
+            arguments: format!(
+                r#"{{"tasks":[{{"id":"a","agent":"explore"}},{{"id":"b","agent":"{second}"}}]}}"#
+            ),
+        };
+
         assert!(review_agent_call(&review));
         assert!(!review_agent_call(&explore));
+        assert!(review_agent_call(&batch("security-review")));
+        assert!(!review_agent_call(&batch("research")));
     }
 
     #[test]

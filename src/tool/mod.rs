@@ -66,8 +66,9 @@ pub use agent::AgentTool;
 pub(crate) use agent::{
     GRANTABLE_AGENT_TOOLS, ReviewerRun, SelfReviewRunOptions, SubagentProviderConfig,
     SubagentProviderFactory, SubagentRunner, SubagentToolRegistryFactory,
-    agents_index_section_with_settings, builtin_agents, builtin_settings_model_chain,
-    canonical_agent_tool, grantable_agent_tool, is_builtin_agent,
+    agents_index_section_with_settings, batch_len as delegation_batch_len, builtin_agents,
+    builtin_settings_model_chain, canonical_agent_tool, declares_batch, grantable_agent_tool,
+    is_builtin_agent,
 };
 pub(crate) use apply_patch::{
     patch_target_paths, patch_target_paths_from_arguments, patched_paths_from_arguments,

@@ -123,6 +123,8 @@ pub(crate) struct ChildBudget {
     pub(crate) cost_micros: Option<u64>,
     /// A configured limit lacks exact usage or pricing. Keep such work serial.
     pub(crate) incomplete: bool,
+    /// How many children may run at once. `None` leaves the runner's ceiling.
+    pub(crate) width: Option<usize>,
 }
 
 impl ChildBudget {
@@ -500,7 +502,7 @@ mod tests {
         let available = ChildBudget {
             billed_tokens: Some(11),
             cost_micros: Some(2),
-            incomplete: false,
+            ..Default::default()
         };
         let shares = [0, 1, 2].map(|i| available.share(i, 3));
         assert_eq!(shares.map(|s| s.billed_tokens), [Some(4), Some(4), Some(3)]);

@@ -70,6 +70,26 @@ Mechanics:
   read-only delegation (`sub-N` in `/tasks`). The parent parks and wakes on
   completion in the TUI and server. Headless runs the delegation synchronously
   when background mode is requested and reports that fallback.
+- **Batches** — one `agent` call can declare 2–16 related tasks when some
+  need another's answer: two inspections run together, then a third task
+  compares them. Every task has an id, an agent and a prompt. It can also
+  list the tasks it waits for (`after`), what the answer must contain
+  (`expect`), a smaller set of the agent's tools, and its own limits for
+  turns, seconds, tokens and cost. Those limits only narrow what the agent
+  and the session already allow.
+  - Bonsai checks the whole batch first. A duplicate id, an unknown
+    prerequisite, a cycle, an unavailable tool or an agent that is not
+    confirmed read-only stops it before anything starts.
+  - Tasks start as soon as the ones they wait for succeed, up to the
+    `parallel agents` setting. The batch divides the remaining session
+    limits, and what a task leaves unused goes to the tasks still waiting.
+  - Answers reach the next task as data, shortened to 40,000 characters in
+    total.
+  - When a task fails, only the tasks behind it are skipped. Stopping the
+    call stops everything in it, and finished answers are kept.
+  - The result lists every task once, in the declared order, as succeeded,
+    failed, cancelled or skipped.
+  - Batches run in the foreground.
 - **Shared checkout** — `agent` and its alias `task` can run together only
   when Bonsai resolves both targets and confirms their tools are read-only.
   A parent write or a write-capable delegation waits for all earlier

@@ -2100,6 +2100,7 @@ mod compaction;
 mod completion;
 mod controls;
 mod delegation_budget;
+pub(crate) use delegation_budget::run_wave;
 mod episodes;
 mod finalization;
 mod goal;
@@ -2168,6 +2169,7 @@ pub(crate) use types::{
     CompletionSource, ContextMessageSnapshot, NativeReplaySnapshot, UntrustedReference,
 };
 use types::{context_message_seq, format_context_message_id};
+pub(crate) use usage_ledger::combined_usage;
 use usage_ledger::*;
 pub(crate) use usage_wait::UsageLimitWait;
 use verification::command_changes::{CommandBaseline, CommandChanges};
