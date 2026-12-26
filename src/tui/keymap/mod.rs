@@ -4257,6 +4257,57 @@ mod tests {
     }
 
     #[test]
+    fn a_question_without_options_takes_typed_text() {
+        let mut app = app();
+        let open = |app: &mut AppState, request_id: u64| {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+                    reveal_cursor: false,
+                    request_id,
+                    prompt: "Which branch?".to_string(),
+                    header: None,
+                    origin: None,
+                    options: Vec::new(),
+                    selected: Vec::new(),
+                    cursor: 0,
+                    multiple: false,
+                }),
+                crate::tui::app::ModalReturn::Input,
+            );
+        };
+        let press = |app: &mut AppState, code: KeyCode| {
+            let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
+            if let KeyIntent::Action(ref action) = intent {
+                app.reduce(action.clone());
+            }
+            intent
+        };
+        open(&mut app, 1);
+        // `q` and Space are text here, not cancel and toggle.
+        for ch in "quick fix".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.modal_ui.question_answer.1.text, "quick fix");
+        assert_eq!(app.input(), "", "the message box stays untouched");
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            KeyIntent::Action(AppAction::Modal(ModalAction::QuestionSubmit))
+        ));
+
+        // Hiding keeps the text for the same question only.
+        press(&mut app, KeyCode::Tab);
+        assert!(app.modal.is_none());
+        open(&mut app, 1);
+        assert_eq!(app.modal_ui.question_answer.1.text, "quick fix");
+        assert!(matches!(
+            press(&mut app, KeyCode::Esc),
+            KeyIntent::Action(AppAction::Modal(ModalAction::QuestionCancel))
+        ));
+        open(&mut app, 2);
+        assert_eq!(app.modal_ui.question_answer.1.text, "");
+    }
+
+    #[test]
     fn esc_cancels_question_prompt() {
         let mut app = app();
         app.modal = Some(ModalKind::Detail(

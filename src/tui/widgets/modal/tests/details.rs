@@ -1282,6 +1282,7 @@ fn question_prompt_last_option_visible_at_max_scroll() {
                     cursor: last,
                     selected: &selected,
                     typed: false,
+                    answer: ("", ""),
                 },
                 metrics.max_scroll,
             );
@@ -1363,7 +1364,7 @@ fn question_prompt_metrics_uses_the_drawn_header_geometry() {
     for origin in [None, Some("subagent explore (sub-1)")] {
         let metrics = question_prompt_metrics(area, "Pick one", origin, &options, false, 0);
         let header = question_prompt_header_lines("Pick one", origin, false);
-        let footer = question_prompt_footer_lines(false, false);
+        let footer = question_prompt_footer_lines(&options, false, false);
         let body = split_scrollable_modal_lines(area, &header, &footer).body;
         assert_eq!(metrics.body_height, body.height, "origin {origin:?}");
     }
@@ -1482,6 +1483,46 @@ fn render_full_modal(area: Rect, app: &AppState) -> ratatui::buffer::Buffer {
 }
 
 #[test]
+fn a_question_without_options_shows_a_field_and_its_keys() {
+    let area = Rect::new(0, 0, 80, 24);
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::QuestionPrompt {
+        request_id: 4,
+        prompt: "Which branch?".into(),
+        header: Some("github".into()),
+        options: Vec::new(),
+        multiple: false,
+        origin: None,
+        cursor: 0,
+        reveal_cursor: false,
+        selected: Vec::new(),
+    }));
+    for ch in "main".chars() {
+        app.reduce(crate::tui::event::AppAction::Modal(
+            crate::tui::event::ModalAction::QuestionEdit(crate::tui::filter::Edit::Insert(ch)),
+        ));
+    }
+    let backend = TestBackend::new(area.width, area.height);
+    let mut terminal = Terminal::new(backend).expect("test backend should initialize");
+    terminal
+        .draw(|frame| render(frame, area, &app))
+        .expect("question prompt should render");
+    let text = buffer_text(terminal.backend().buffer());
+    for expected in [
+        "github",
+        "Which branch?",
+        "> main▏",
+        "Enter answer",
+        "Esc cancel",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(
+        !text.contains("Up/Down"),
+        "there is nothing to move to: {text}"
+    );
+}
+
+#[test]
 fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
     let area = Rect::new(0, 0, 80, 10);
     let options = vec![
@@ -1514,6 +1555,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
                     cursor: 0,
                     selected: &selected,
                     typed: false,
+                    answer: ("", ""),
                 },
                 0,
             );

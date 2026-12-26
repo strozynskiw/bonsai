@@ -499,7 +499,9 @@ hook prompts use `{"kind":"permission","decision":"allow_once"}` or `deny`;
 other permission decisions are allowed only as advertised. Sandbox prompts use
 `{"kind":"sandbox","decision":"allow_once"}` or `deny`. Use `allow_for_session`
 only when advertised. It is omitted for a combined destructive confirmation.
-Questions use `{"kind":"question","choices":[0]}`; null cancels. There is no
+Questions use `{"kind":"question","choices":[0]}`; null cancels. A question with
+an empty `options` list asks for text: answer `{"kind":"question","text":"main"}`,
+at most 512 bytes. There is no
 HTTP approve-all. Unknown/stale/wrong-run/wrong-type answers cannot grant authority.
 
 A permission prompt can include `scope`. For `command_family`, display the

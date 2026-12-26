@@ -184,10 +184,6 @@ fn render_answer(
             }
             Ok(ToolOutput::Text(format!("Selected: {}", labels.join(", "))))
         }
-        #[cfg(test)]
-        Ok(InteractionOutcome::Question(Some(InteractionAnswer::Custom(text)))) => {
-            Ok(ToolOutput::Text(format!("Custom answer: {text}")))
-        }
         Ok(InteractionOutcome::Question(None)) => {
             anyhow::bail!("Question prompt cancelled by user");
         }
@@ -449,7 +445,7 @@ mod tests {
         tool.interaction
             .respond(
                 id,
-                InteractionOutcome::Question(Some(InteractionAnswer::Custom("yes".to_string()))),
+                InteractionOutcome::Question(Some(InteractionAnswer::Text("yes".to_string()))),
             )
             .await
             .unwrap();
@@ -457,7 +453,7 @@ mod tests {
         // Outcome is the InteractionOutcome from the service; verify the
         // payload is what we sent.
         match outcome {
-            InteractionOutcome::Question(Some(InteractionAnswer::Custom(text))) => {
+            InteractionOutcome::Question(Some(InteractionAnswer::Text(text))) => {
                 assert_eq!(text, "yes");
             }
             other => panic!("expected custom answer, got {other:?}"),

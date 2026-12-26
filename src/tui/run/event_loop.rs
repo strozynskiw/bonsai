@@ -740,6 +740,21 @@ fn handle_paste_event(
             ModalKind::Detail(DetailModal::CommandHelp) => {
                 app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
             }
+            ModalKind::Detail(DetailModal::QuestionPrompt { options, .. })
+                if options.is_empty() =>
+            {
+                // The answer may go to an outside program.
+                if let Some(kind) = crate::redact::first_secret(&text) {
+                    app.set_copy_notice(
+                        format!("Refused paste: looks like a live {}.", kind.label()),
+                        crate::tui::app::CopyNoticeKind::Error,
+                    );
+                } else {
+                    app.reduce(AppAction::Modal(ModalAction::QuestionEdit(Edit::Paste(
+                        text,
+                    ))));
+                }
+            }
             ModalKind::Picker(PickerModal::Finish(form)) if form.editing() => {
                 form.input(crate::tui::finish::FinishInput::Text(
                     crate::tui::finish::TextInput(Edit::Paste(text)),

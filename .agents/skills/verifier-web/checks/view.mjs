@@ -28,6 +28,7 @@ const perm = { kind: 'permission', request_id: 7, command: 'cargo test -p auth',
 assert.match(answeredLine(perm, { kind: 'permission', decision: 'allow_once' }, at), /^Allowed once · 12:04( PM)? · cargo test -p auth$/);
 const q = { kind: 'question', request_id: 8, header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] };
 assert.match(answeredLine(q, { kind: 'question', choices: [1] }, at), /^Answered B · 12:04( PM)?$/);
+assert.match(answeredLine({ ...q, options: [] }, { kind: 'question', text: 'main' }, at), /^Answered “main” · 12:04( PM)?$/);
 
 // Resolution before and after the HTTP answer both end in one line.
 for (const order of ['event-first', 'answer-first']) {

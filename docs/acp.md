@@ -187,7 +187,7 @@ a denial.
 | One-time confirmation | `allow_once`, `reject` | A forged `allow_session` is refused. |
 | Sandbox escalation | `allow_once`, optional `allow_session` and `allow_similar`, `reject` | `allow_session` covers an exact escape. `allow_similar` covers only the additional access named in that option, which can be network only. Combined destructive confirmations are one-time only. |
 | Single-select question | one `choice_<n>` per option (allow_once), plus `reject` | The chosen option, or no answer. |
-| Multi-select question | not sent | Declined by bonsai. ACP v1 has no multi-select prompt. |
+| Multi-select question, or one that asks for text | not sent | Declined by bonsai. ACP v1 has no prompt for them. |
 
 No ACP answer writes a persistent project rule (`allow for project` or `never for
 project`). Those stay TUI-only. A prompt attaches to the tool call that raised it
@@ -212,7 +212,7 @@ them.
   effort. (Model and autonomy can be switched; see above.)
 - **Usage, cost and budget display**, and the **completion report**.
 - **Persistent permission rules** (allow or deny for the project), and
-  **multi-select questions**.
+  **questions that take several choices or text**.
 - **Retraction of discarded attempts**: text already streamed from a failed
   provider attempt stays in the thread.
 - **Images and audio** in prompts, and unconfigured editor MCP servers.

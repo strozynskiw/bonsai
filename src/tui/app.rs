@@ -422,6 +422,16 @@ impl AppState {
         )
     }
 
+    /// Whether the open question asks for a typed answer.
+    pub(crate) fn typed_question_open(&self) -> bool {
+        matches!(
+            &self.modal,
+            Some(ModalKind::Detail(
+                crate::tui::event::DetailModal::QuestionPrompt { options, .. }
+            )) if options.is_empty()
+        )
+    }
+
     /// Opens `kind` as the active modal: resets the body scroll, records where focus returns on close, and moves focus into
     /// the modal.
     pub(crate) fn open_modal(&mut self, kind: ModalKind, return_to: ModalReturn) {
@@ -456,6 +466,11 @@ impl AppState {
         } else {
             return_to
         };
+        if let ModalKind::Detail(DetailModal::QuestionPrompt { request_id, .. }) = &kind
+            && self.modal_ui.question_answer.0 != *request_id
+        {
+            self.modal_ui.question_answer = (*request_id, Default::default());
+        }
         self.modal_ui.confirmation = None;
         self.modal_ui.picker_parent = None;
         self.modal_ui.help_filter = Default::default();

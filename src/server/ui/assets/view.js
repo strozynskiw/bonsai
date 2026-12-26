@@ -1385,6 +1385,7 @@ const DECISION_DONE = {
 export function answeredLine(request, value, now = new Date()) {
   const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   if (value.kind === 'question') {
+    if (value.text != null) return `Answered “${oneLine(value.text)}” · ${time}`;
     if (!value.choices) return `Dismissed “${oneLine(request.header || request.prompt || 'question')}” · ${time}`;
     const labels = value.choices.map((i) => request.options?.[i]?.label ?? `#${i + 1}`);
     return `Answered ${labels.join(', ')} · ${time}`;
@@ -1408,15 +1409,15 @@ export function renderPrompt(request, onAnswer, response = {}) {
   const actions = el('div', 'actions');
   const status = el('span', 'response-status');
   status.setAttribute('role', 'status');
-  /** @type {HTMLButtonElement[]} */
+  /** @type {(HTMLButtonElement|HTMLInputElement)[]} */
   const buttons = [];
-  let submit;
+  let submit, field;
   const sync = () => {
     const locked = !!response.sending || response.sent;
-    for (const b of buttons) b.disabled = !!locked || (b === submit && !response.picked.size);
+    for (const b of buttons) b.disabled = !!locked || (b === submit && !field && !response.picked.size);
     error.textContent = response.error ?? '';
     status.textContent = response.sending ? 'Sending…' : response.sent ? 'Sent'
-      : submit ? `${response.picked.size} selected` : '';
+      : submit && !field ? `${response.picked.size} selected` : '';
   };
   const answer = async value => {
     if (response.sending || response.sent) return;
@@ -1452,7 +1453,22 @@ export function renderPrompt(request, onAnswer, response = {}) {
     if (request.header && request.prompt) card.append(el('div', 'question', request.prompt));
     const options = request.options ?? [];
     const list = el('div', 'options');
-    if (request.multiple) {
+    if (!options.length) {
+      // No choices: the question asks for a typed answer.
+      const send = () => answer({ kind: 'question', text: field.value.trim() });
+      field = el('input');
+      field.ariaLabel = request.prompt || title;
+      field.maxLength = 512;
+      field.value = response.text ?? '';
+      field.oninput = () => { response.text = field.value; };
+      field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) send(); };
+      buttons.push(field);
+      const row = el('div', 'field');
+      row.append(field);
+      card.append(row);
+      submit = button('Answer', 'primary', send);
+      actions.append(submit);
+    } else if (request.multiple) {
       const picked = response.picked ??= new Set(options.flatMap((o, i) => (o.preselected ? [i] : [])));
       submit = button('Answer', 'primary', () => answer({ kind: 'question', choices: [...picked].sort((a, b) => a - b) }));
       options.forEach((option, index) => {

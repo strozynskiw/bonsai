@@ -115,6 +115,9 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
         }
         ModalAction::QuestionMove(delta) => question_move(app, delta),
         ModalAction::QuestionToggle => question_toggle(app),
+        ModalAction::QuestionEdit(edit) => {
+            app.modal_ui.question_answer.1.edit(edit);
+        }
         ModalAction::QuestionSubmit => {
             // Runtime effect: finalized by `tui::runtime_actions` with the
             // current request id.

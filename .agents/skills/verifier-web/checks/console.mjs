@@ -156,6 +156,25 @@ assert.deepEqual(replies, [[question, { kind: 'question', choices: [0] }, 5, 'fi
 renderPending(container, [question], reply, 5, 'next');
 assert.notEqual(container.children[0], second);
 assert.equal(container.all('button')[0]['aria-pressed'], 'false');
+{
+  // A question without options takes text, and a failed answer keeps it.
+  const typed = { ...question, options: [], multiple: false };
+  const response = {}, sent = [];
+  let offline = true;
+  const card = renderPrompt(typed, async (_, value) => { if (offline) throw new Error('offline'); sent.push(value); }, response);
+  const [field] = card.all('input'), [answer] = card.all('button');
+  field.value = ' main ';
+  field.oninput();
+  assert.equal(answer.disabled, false);
+  await answer.click();
+  assert.equal(field.disabled, false);
+  const again = renderPrompt(typed, async (_, value) => { sent.push(value); }, response);
+  assert.equal(again.all('input')[0].value, ' main ');
+  offline = false;
+  await answer.click();
+  assert.deepEqual(sent, [{ kind: 'question', text: 'main' }]);
+  assert.equal(field.disabled, true);
+}
 const retry = renderPrompt(question, async () => { throw new Error('offline'); });
 const [, emptySubmit, dismiss] = retry.all('button');
 await dismiss.click();

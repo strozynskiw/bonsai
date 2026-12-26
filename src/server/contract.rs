@@ -136,9 +136,19 @@ pub(crate) fn interaction(request: &R) -> Value {
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Answer {
-    Permission { decision: String },
-    Sandbox { decision: String },
-    Question { choices: Option<Vec<usize>> },
+    Permission {
+        decision: String,
+    },
+    Sandbox {
+        decision: String,
+    },
+    Question {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choices: Option<Vec<usize>>,
+        /// The answer to a question without options.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 impl Answer {
     pub(crate) fn outcome(self) -> anyhow::Result<O> {
@@ -159,7 +169,15 @@ impl Answer {
                 "deny" => E::Deny,
                 _ => anyhow::bail!("Invalid decision"),
             }),
-            Self::Question { choices } => O::Question(choices.map(InteractionAnswer::Choices)),
+            Self::Question {
+                choices: Some(_),
+                text: Some(_),
+            } => anyhow::bail!("Send either choices or text"),
+            Self::Question { choices, text } => O::Question(
+                choices
+                    .map(InteractionAnswer::Choices)
+                    .or(text.map(InteractionAnswer::Text)),
+            ),
         })
     }
 }
@@ -515,6 +533,13 @@ pub(crate) mod tests {
             assert_eq!(serde_json::to_value(&decoded).unwrap(), *answer);
             decoded.outcome().unwrap();
         }
+        let both = json!({"kind":"question","choices":[0],"text":"main"});
+        assert!(
+            serde_json::from_value::<Answer>(both)
+                .unwrap()
+                .outcome()
+                .is_err()
+        );
         let events = [
             SessionEvent::UserMessage("Hello".into()),
             SessionEvent::FollowUpMessage(followup(crate::protocol::FollowUpState::Queued)),

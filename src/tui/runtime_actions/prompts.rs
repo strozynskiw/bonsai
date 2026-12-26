@@ -191,7 +191,10 @@ pub(super) fn respond_to_question_submit(app: &mut AppState, interaction: Arc<In
     // Multi-select submits are faithful: an all-deselected submit delivers the
     // empty set instead of silently substituting the cursor row. Consumers
     // decide what empty means (/bug builds a minimal bundle).
-    let answer = if multiple {
+    let answer = if options.is_empty() {
+        let (_, answer) = std::mem::take(&mut app.modal_ui.question_answer);
+        InteractionAnswer::Text(answer.text.trim().to_owned())
+    } else if multiple {
         InteractionAnswer::Choices(
             selected
                 .iter()

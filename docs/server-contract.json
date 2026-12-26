@@ -68,7 +68,8 @@
   "answers": [
     {"kind": "permission", "decision": "allow_once"},
     {"kind": "sandbox", "decision": "deny"},
-    {"kind": "question", "choices": [0]}
+    {"kind": "question", "choices": [0]},
+    {"kind": "question", "text": "main"}
   ],
   "event_kinds": [
     "reset", "user_message", "followup_message", "message_delivery", "assistant_delta",

@@ -1035,6 +1035,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_typed_answer_is_delivered_once_and_then_forgotten() {
+        let (service, mut rx) = InteractionService::new();
+        let service = Arc::new(service);
+        let asker = service.clone();
+        let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+        let (outcome, ()) = tokio::join!(
+            asker.request(
+                |request_id| crate::interaction::InteractionRequest::Question {
+                    request_id,
+                    prompt: "Which branch?".into(),
+                    header: None,
+                    options: Vec::new(),
+                    multiple: false,
+                    origin: None,
+                }
+            ),
+            async {
+                let Some(crate::interaction::InteractionRequest::Question { request_id, .. }) =
+                    rx.recv().await
+                else {
+                    panic!("question reaches the UI");
+                };
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+                        reveal_cursor: false,
+                        request_id,
+                        prompt: "Which branch?".into(),
+                        header: None,
+                        options: Vec::new(),
+                        multiple: false,
+                        origin: None,
+                        cursor: 0,
+                        selected: Vec::new(),
+                    }),
+                    crate::tui::app::ModalReturn::Input,
+                );
+                app.reduce(AppAction::Modal(ModalAction::QuestionEdit(
+                    crate::tui::filter::Edit::Paste(" main ".into()),
+                )));
+                respond_to_question_submit(&mut app, service.clone());
+            }
+        );
+        assert!(matches!(
+            outcome,
+            Ok(InteractionOutcome::Question(Some(InteractionAnswer::Text(ref text))))
+                if text == "main"
+        ));
+        assert!(app.modal.is_none());
+        assert_eq!(app.modal_ui.question_answer.1.text, "");
+    }
+
+    #[tokio::test]
     async fn multi_select_enter_without_a_choice_keeps_the_question_open() {
         let (service, _rx) = InteractionService::new();
         let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);

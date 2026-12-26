@@ -482,6 +482,8 @@ pub(super) struct QuestionPromptView<'a> {
     pub(super) selected: &'a [bool],
     /// Text was typed at the question, so Enter does not answer it.
     pub(super) typed: bool,
+    /// The typed answer around its caret, for a question without options.
+    pub(super) answer: (&'a str, &'a str),
 }
 
 pub(super) fn render_question_prompt(
@@ -499,19 +501,25 @@ pub(super) fn render_question_prompt(
         cursor,
         selected,
         typed,
+        answer,
     } = question;
     let header_lines = question_prompt_header_lines(prompt, origin, multiple);
 
-    let body_lines = question_prompt_body(
-        options,
-        multiple,
-        cursor,
-        selected,
-        theme::frame(String::new(), true).inner(area).width,
-    )
-    .lines;
+    let width = theme::frame(String::new(), true).inner(area).width;
+    let body_lines = if options.is_empty() {
+        let room = usize::from(width).saturating_sub(ANSWER_MARKER.len());
+        vec![Line::from(vec![
+            Span::styled(ANSWER_MARKER, theme::label(theme::palette().tool)),
+            Span::styled(
+                crate::tui::widgets::text::filter_field(answer, room),
+                theme::body(theme::palette().text),
+            ),
+        ])]
+    } else {
+        question_prompt_body(options, multiple, cursor, selected, width).lines
+    };
 
-    let footer_lines = question_prompt_footer_lines(multiple, typed);
+    let footer_lines = question_prompt_footer_lines(options, multiple, typed);
 
     render_scrollable_modal(
         f,
@@ -533,8 +541,18 @@ pub(super) fn render_question_prompt(
     );
 }
 
-pub(super) fn question_prompt_footer_lines(multiple: bool, typed: bool) -> Vec<Line<'static>> {
-    vec![footer_hint_line(question_hints(multiple, typed))]
+/// Stands before a typed answer. The field takes exactly one row.
+const ANSWER_MARKER: &str = "> ";
+
+pub(super) fn question_prompt_footer_lines(
+    options: &[crate::interaction::QuestionOption],
+    multiple: bool,
+    typed: bool,
+) -> Vec<Line<'static>> {
+    vec![footer_hint_line(question_hints(
+        QuestionInput::of(options, multiple),
+        typed,
+    ))]
 }
 
 /// Builds the fixed header above a question's scrollable options: the one dim
@@ -590,7 +608,10 @@ pub(super) fn question_prompt_rows(
         wrap,
     ) as u16;
     let body = question_prompt_body_height(options, multiple, inner_width);
-    let footer = wrapped_lines_height(&question_prompt_footer_lines(multiple, false), wrap) as u16;
+    let footer = wrapped_lines_height(
+        &question_prompt_footer_lines(options, multiple, false),
+        wrap,
+    ) as u16;
     shell_modal_rows(header, body, footer)
 }
 
@@ -620,6 +641,9 @@ pub(super) fn question_prompt_body(
         .unwrap_or(0);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut option_offsets: Vec<usize> = Vec::with_capacity(options.len() + 1);
+    if options.is_empty() {
+        lines.push(Line::from(ANSWER_MARKER));
+    }
     for (idx, opt) in options.iter().enumerate() {
         if idx > 0 && width >= 65 {
             // One blank row between blocks: this is a decision to read, not a

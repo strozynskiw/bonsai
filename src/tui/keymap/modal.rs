@@ -155,6 +155,9 @@ pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> Ke
 }
 
 pub(super) fn map_question_prompt_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    if app.typed_question_open() {
+        return map_typed_question_key(key);
+    }
     // Someone who starts bonsai and types at once must not answer a question
     // they have not read, least of all whether to trust the project.
     if app.modal_ui.typed_at_question {
@@ -192,6 +195,25 @@ pub(super) fn map_question_prompt_key(key: KeyEvent, app: &AppState) -> KeyInten
         KeyCode::Char(ch) if types_text(key) => KeyIntent::Insert(ch),
         _ => KeyIntent::Noop,
     }
+}
+
+/// A question without options: printable keys write the answer.
+fn map_typed_question_key(key: KeyEvent) -> KeyIntent {
+    let action = match key.code {
+        KeyCode::Tab => ModalAction::CloseModal,
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            return KeyIntent::CancelOrQuit;
+        }
+        KeyCode::Esc => ModalAction::QuestionCancel,
+        KeyCode::Enter => ModalAction::QuestionSubmit,
+        KeyCode::Home => ModalAction::QuestionEdit(crate::tui::filter::Edit::Start),
+        KeyCode::End => ModalAction::QuestionEdit(crate::tui::filter::Edit::End),
+        _ => match crate::tui::filter::Edit::from_key(key) {
+            Some(edit) => ModalAction::QuestionEdit(edit),
+            None => return KeyIntent::Noop,
+        },
+    };
+    KeyIntent::Action(AppAction::Modal(action))
 }
 
 fn types_text(key: KeyEvent) -> bool {

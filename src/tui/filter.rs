@@ -3,7 +3,7 @@ use crate::tui::text_bounds;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
-const MAX_BYTES: usize = 512;
+const MAX_BYTES: usize = crate::interaction::MAX_TEXT_ANSWER_BYTES;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Edit {

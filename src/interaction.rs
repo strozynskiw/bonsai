@@ -114,6 +114,8 @@ pub enum InteractionRequest {
         request_id: u64,
         prompt: String,
         header: Option<String>,
+        /// The choices. A question without any asks for a typed answer
+        /// ([`InteractionAnswer::Text`]).
         options: Vec<QuestionOption>,
         multiple: bool,
         origin: Option<String>,
@@ -231,15 +233,18 @@ pub enum EscalationDecision {
     Deny,
 }
 
+/// Longest typed answer, in bytes. The same limit as the terminal's one-line
+/// editor, so every surface accepts the same answers.
+pub(crate) const MAX_TEXT_ANSWER_BYTES: usize = 512;
+
 #[derive(Debug, Clone)]
 pub enum InteractionAnswer {
     Choices(Vec<usize>),
     /// The question deadline elapsed; this is an assumption, not user consent.
     Recommended(usize),
-    /// Reserved: a free-text answer. Only constructed in tests today; the TUI
-    /// question modal doesn't yet collect custom input.
-    #[cfg(test)]
-    Custom(String),
+    /// The typed answer to a question without options. Empty when the user
+    /// confirmed an empty field; the asker decides what that means.
+    Text(String),
 }
 
 #[derive(Debug, Clone)]

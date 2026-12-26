@@ -1730,6 +1730,8 @@ pub enum ModalAction {
     },
     QuestionMove(i16),
     QuestionToggle,
+    /// Edit the typed answer to a question without options.
+    QuestionEdit(crate::tui::filter::Edit),
     QuestionSubmit,
     QuestionCancel,
     Controls(ModalControlAction),

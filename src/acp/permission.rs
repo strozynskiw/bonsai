@@ -453,5 +453,15 @@ mod tests {
         };
         assert!(options(&multi).is_none());
         assert!(is_denial(&outcome(&multi, Some(&select("choice_0")))));
+        let typed = InteractionRequest::Question {
+            request_id: 10,
+            prompt: "Which branch?".into(),
+            header: None,
+            options: Vec::new(),
+            multiple: false,
+            origin: None,
+        };
+        assert!(options(&typed).is_none(), "ACP v1 has no text field");
+        assert!(is_denial(&outcome(&typed, Some(&select("choice_0")))));
     }
 }

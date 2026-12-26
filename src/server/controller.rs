@@ -2215,6 +2215,10 @@ fn validate_answer(request: &InteractionRequest, answer: &InteractionOutcome) ->
                     .len()
                     == indices.len()
         }
+        (
+            InteractionRequest::Question { options, .. },
+            InteractionOutcome::Question(Some(crate::interaction::InteractionAnswer::Text(text))),
+        ) => options.is_empty() && text.len() <= crate::interaction::MAX_TEXT_ANSWER_BYTES,
         (InteractionRequest::Question { .. }, InteractionOutcome::Question(None)) => true,
         (InteractionRequest::Permission { scope, .. }, InteractionOutcome::Permission(answer)) => {
             scope.accepts(answer)
@@ -2393,4 +2397,35 @@ async fn finish_turn_state(
         run_id: Some(run),
         state: state.state.clone(),
     });
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+    use crate::interaction::{InteractionAnswer, QuestionOption};
+
+    #[test]
+    fn a_question_takes_only_the_kind_of_answer_it_asked_for() {
+        let question = |options| InteractionRequest::Question {
+            request_id: 1,
+            prompt: "Which branch?".into(),
+            header: None,
+            options,
+            multiple: false,
+            origin: None,
+        };
+        let text = |len: usize| {
+            InteractionOutcome::Question(Some(InteractionAnswer::Text("a".repeat(len))))
+        };
+        let choice = InteractionOutcome::Question(Some(InteractionAnswer::Choices(vec![0])));
+        let typed = question(Vec::new());
+        assert!(validate_answer(&typed, &text(0)).is_ok());
+        assert!(validate_answer(&typed, &text(512)).is_ok());
+        assert!(validate_answer(&typed, &text(513)).is_err());
+        assert!(validate_answer(&typed, &choice).is_err());
+        assert!(validate_answer(&typed, &InteractionOutcome::Question(None)).is_ok());
+        let choices = question(vec![QuestionOption::new("main", "")]);
+        assert!(validate_answer(&choices, &choice).is_ok());
+        assert!(validate_answer(&choices, &text(4)).is_err());
+    }
 }
