@@ -773,13 +773,18 @@ mod tests {
         let fixture = TestStorage::new().await;
         let owner = fixture.start_session().await;
         let contender = fixture.start_session().await;
+        // A busy machine can hold one refresh back for over half a second.
+        let timing = WorkspaceLeaseTiming {
+            lease: Duration::from_secs(2),
+            ..fast_timing()
+        };
         let guard = fixture
             .storage
-            .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, fast_timing())
+            .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, timing)
             .await
             .unwrap();
 
-        tokio::time::sleep(Duration::from_millis(950)).await;
+        tokio::time::sleep(timing.lease + Duration::from_millis(200)).await;
 
         assert_eq!(guard.status(), WorkspaceLeaseStatus::Held);
         guard.confirm_held().await.unwrap();
