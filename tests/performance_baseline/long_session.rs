@@ -186,14 +186,13 @@ async fn drive(binary: &Path, server: &MockServer) -> Result<MemorySample> {
     prepare_headless_fixture(home.path(), project.path())?;
     prepare_connections(home.path())?;
     let mut tui = Tui::spawn(binary, home.path(), project.path(), server)?;
-    // The provider comes from the environment, so the first start only asks
-    // about trust. The second answer keeps the project restricted.
+    // The provider and model come from the environment, so the first start only
+    // asks about trust. The second answer keeps the project restricted.
     tui.wait_for("> Trust this workspace")?;
     tui.send(b"\x1b[B")?;
     tui.wait_for("> Keep restricted")?;
     tui.send(b"\r")?;
     tui.wait_for("Describe a task to start")?;
-    tui.command("/model openai-compatible:performance-model")?;
     tui.wait_for("Coding · performance-model")?;
     tui.command("Complete the deterministic long-session bootstrap.")?;
     tui.wait_for(READY)?;
@@ -520,7 +519,7 @@ impl Tui {
                         "long-session TUI stalled and was killed before rendering marker {marker:?}"
                     );
                 }
-                bail!("long-session TUI did not render marker {marker:?}");
+                bail!("long-session TUI did not render marker {marker:?}:\n{visible}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
