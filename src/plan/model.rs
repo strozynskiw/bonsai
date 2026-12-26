@@ -85,6 +85,8 @@ pub struct PlanTask {
     pub text: String,
     pub status: PlanTaskStatus,
     pub id: Option<PlanTaskId>,
+    /// An opened repository. Paths in this task are relative to it.
+    pub folder: Option<String>,
     pub files: Vec<String>,
     pub depends_on: Vec<PlanTaskId>,
 }
@@ -122,6 +124,9 @@ impl Serialize for PlanTask {
         if let Some(id) = &self.id {
             map.serialize_entry("id", id)?;
         }
+        if let Some(folder) = &self.folder {
+            map.serialize_entry("folder", folder)?;
+        }
         if !self.files.is_empty() {
             map.serialize_entry("files", &self.files)?;
         }
@@ -140,6 +145,7 @@ impl<'de> Deserialize<'de> for PlanTask {
             done: Option<bool>,
             status: Option<PlanTaskStatus>,
             id: Option<PlanTaskId>,
+            folder: Option<String>,
             #[serde(default)]
             files: Vec<String>,
             #[serde(default)]
@@ -161,6 +167,7 @@ impl<'de> Deserialize<'de> for PlanTask {
             text: wire.text,
             status,
             id: wire.id,
+            folder: wire.folder.filter(|value| !value.trim().is_empty()),
             files: wire.files,
             depends_on: wire.depends_on,
         })

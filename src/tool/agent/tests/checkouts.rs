@@ -35,6 +35,7 @@ pub(super) struct Script {
     /// The latest tool results each task was sent.
     results: Mutex<HashMap<String, Vec<String>>>,
     /// The latest policy message each task was sent.
+    requests: Mutex<HashMap<String, String>>,
     policies: Mutex<HashMap<String, String>>,
     signals: Mutex<HashSet<String>>,
     signalled: Notify,
@@ -83,6 +84,10 @@ impl Script {
             .expect("every task lists its steps");
         let (task, steps) = prompt.split_once(" STEPS ").unwrap();
         let task = task.lines().last().unwrap().to_owned();
+        self.requests
+            .lock()
+            .unwrap()
+            .insert(task.clone(), serde_json::to_string(messages).unwrap());
         let steps = steps.lines().next().unwrap();
         let steps: Vec<(String, Value)> = serde_json::from_str(steps).unwrap();
         let results = messages
@@ -276,7 +281,15 @@ impl Project {
             })
         };
         let base = fixture(&db);
+        let project_id = db.storage.ensure_project(&root).await.unwrap();
+        let memory = crate::memory::MemoryService::load(
+            std::path::Path::new(""),
+            &root,
+            db.storage.clone(),
+            project_id,
+        );
         let deps = change(ToolRegistryDeps {
+            memory: Some(Arc::new(memory)),
             project_root: root.clone(),
             config: Some(Arc::new(config)),
             path_evidence: crate::tool::PathEvidence::new(&root).unwrap(),
@@ -888,6 +901,88 @@ async fn trust(project: &Project, folder: &std::path::Path) {
 fn within(folder: &str, mut task: Value) -> Value {
     task["folder"] = json!(folder);
     task
+}
+
+#[tokio::test]
+async fn worktrees_recall_only_their_own_project_memory() {
+    let (project, api) = project_and_api("").await;
+    trust(&project, &api).await;
+    for (root, fact) in [(&project.root, "app-only-fact"), (&api, "api-only-fact")] {
+        let dir = root.join(".bonsai/memory");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("price.md"),
+            format!("---\nname: price\ntype: project\ndescription: pricing\n---\n{fact}\n"),
+        )
+        .unwrap();
+    }
+    let report = project
+        .run(vec![
+            within("../api", task("pricing-api", "writer", &[], vec![])),
+            task("pricing-app", "writer", &[], vec![]),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    let requests = project.script.requests.lock().unwrap();
+    for (task, own, other) in [
+        ("pricing-api", "api-only-fact", "app-only-fact"),
+        ("pricing-app", "app-only-fact", "api-only-fact"),
+    ] {
+        assert!(requests[task].contains(own), "missing {own}");
+        assert!(!requests[task].contains(other), "leaked {other}");
+    }
+}
+
+#[tokio::test]
+async fn approved_batch_keeps_results_separate_between_repositories() {
+    let (project, api) = project_and_api("").await;
+    trust(&project, &api).await;
+    let report = project
+        .combine(vec![
+            within(
+                "../api",
+                task(
+                    "server",
+                    "batch",
+                    &[],
+                    vec![
+                        read(project.root.join("tracked.txt").to_str().unwrap()),
+                        write("answer.txt", "api\n"),
+                    ],
+                ),
+            ),
+            task(
+                "page",
+                "batch",
+                &["server"],
+                vec![write("answer.txt", "app\n")],
+            ),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    let results = project.script.results("server");
+    assert!(results[0].contains("outside project root"), "{results:#?}");
+    assert!(crate::tool::batch_summary(&report.text).contains("bonsai recovery inspect"));
+    assert!(!api.join("answer.txt").exists());
+    assert!(!project.root.join("answer.txt").exists());
+    for name in ["server", "page"] {
+        merge(&project.db.storage, &report.id(name)).await.unwrap();
+    }
+    assert_eq!(project.file("answer.txt"), "app\n");
+    assert_eq!(
+        std::fs::read_to_string(api.join("answer.txt")).unwrap(),
+        "api\n"
+    );
 }
 
 #[tokio::test]

@@ -109,6 +109,9 @@ fn push_task(out: &mut String, task: &super::PlanTask) {
     if let Some(id) = &task.id {
         out.push_str(&format!("  - ID: {}\n", id.as_str()));
     }
+    if let Some(folder) = &task.folder {
+        out.push_str(&format!("  - Repository: {folder}\n"));
+    }
     if !task.files.is_empty() {
         out.push_str(&format!("  - Files: {}\n", task.files.join(", ")));
     }

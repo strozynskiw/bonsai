@@ -186,8 +186,23 @@ from anywhere.
 - **It can read your project, not change it.** Tasks in your project that wait
   for it get its answer, not its files.
 
-Results from two repositories are never combined, and `/batch` plans stay in one
-project.
+For a plan across repositories, try `/batch Rename price in ../api and in the page`.
+Check the **Repository** line and the files under each task before typing `go`.
+A task without a repository belongs to the current project. Its `files` are
+relative to that repository. Opening a folder and trusting it are still separate
+steps. A closed or untrusted target stops the batch before any agent starts.
+
+Each writer recalls its own project's notes. Rust diagnostics use a separate
+language server inside the worktree sandbox when available. Plan agents
+receive the tasks for their repository, the shared goal and plan sections,
+and answers from prerequisites. Their file tools have no extra open folders.
+The command sandbox limits writes and networking. Shell commands can still
+read outside the worktree, so review their scope.
+
+A plan that targets another repository leaves each change for review separately.
+Run `bonsai recovery inspect <id>`, then `bonsai recovery merge <id>` for
+the changes you want, in dependency order. Review the checks for each change.
+There is no combined check or single commit across repositories.
 
 ### Split a goal with `/batch`
 

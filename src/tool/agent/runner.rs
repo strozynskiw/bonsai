@@ -187,6 +187,7 @@ enum Workplace {
     Checkout {
         config: Arc<crate::config::Config>,
         checks: ChildChecks,
+        memory: Option<Arc<crate::memory::MemoryService>>,
     },
 }
 
@@ -426,11 +427,16 @@ impl SubagentRunner {
         registry_factory: SubagentToolRegistryFactory,
         config: Arc<crate::config::Config>,
         checks: ChildChecks,
+        memory: Option<Arc<crate::memory::MemoryService>>,
     ) -> Self {
         Self {
             project_root: root,
             registry_factory,
-            workplace: Workplace::Checkout { config, checks },
+            workplace: Workplace::Checkout {
+                config,
+                checks,
+                memory,
+            },
             ..self.clone()
         }
     }
@@ -922,7 +928,22 @@ impl SubagentRunner {
             None => builder,
         };
         let builder = match &self.workplace {
-            Workplace::Checkout { config, .. } => builder.config(config.clone()),
+            Workplace::Checkout { config, memory, .. } => {
+                let mut builder = builder.config(config.clone());
+                if let Some(memory) = memory {
+                    builder = builder.memory(memory.clone());
+                }
+                if let Some(policy) = &self.policy
+                    && policy.sandbox.is_active()
+                {
+                    let hub = crate::lsp::LspHub::for_checkout(
+                        self.project_root.clone(),
+                        policy.sandbox.clone(),
+                    );
+                    builder = builder.lsp_hub(Arc::new(hub));
+                }
+                builder
+            }
             Workplace::Project => builder,
         };
         let builder = match self.policy.clone() {

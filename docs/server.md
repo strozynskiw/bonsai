@@ -299,12 +299,14 @@ visible using their saved id. Reading these fields never loads a runtime or
 rewrites history. `GET /models` resolves its default selection the same way.
 
 Plan task snapshots retain the existing `{text,done}` shape for ordinary
-checklists. Rich tasks may also carry `id`, `files`, `depends_on`, and
+checklists. Rich tasks may also carry `id`, `folder`, `files`, `depends_on`, and
 `status:"in_progress"`; completed/todo state is always represented by `done`.
 IDs are unique within a plan (1–64 ASCII letters, digits, hyphens or
 underscores); dependencies refer to those IDs and must form a DAG. Renaming
 and reordering retain IDs; deleting a task or phase removes incoming edges.
-`files` is descriptive metadata and grants no filesystem authority. The
+`folder` names a repository already opened and separately trusted by the user.
+It requires a task ID and a nonempty file list. Parallel tasks take their write
+scope from `files` within that repository. Neither field grants access to a new root. The
 planner can write string labels or structured tasks in `plan_replace_draft`,
 inspect IDs with `plan_tasks` `operation:"inspect"`, and change metadata with
 `operation:"configure"`. Board and Graph are projections of this same stored

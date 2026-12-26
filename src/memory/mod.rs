@@ -90,6 +90,25 @@ impl MemoryService {
         }
     }
 
+    /// Recall in a trusted worktree uses the owning project's notes and
+    /// search index. Each task has its own conversation and deduplication.
+    pub(crate) fn for_task(&self, root: &Path) -> Self {
+        self.for_project(root, self.project_id)
+    }
+
+    /// Keep the user's embedding model, with the selected project's index.
+    pub(crate) fn for_project(&self, root: &Path, project_id: i64) -> Self {
+        Self {
+            store: MemoryStore::load(self.storage.home_dir(), root),
+            retrieval: self.retrieval.for_project(project_id),
+            storage: self.storage.clone(),
+            project_id,
+            peer_bus: OnceLock::new(),
+            recalled: std::sync::Mutex::default(),
+            applied_refreshes: std::sync::Mutex::default(),
+        }
+    }
+
     /// The byte-stable diagnostics index; empty string for an empty store.
     pub(crate) fn index_section(&self) -> String {
         index::index_section(&self.store.enabled_entries())

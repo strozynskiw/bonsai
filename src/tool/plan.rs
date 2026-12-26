@@ -265,6 +265,7 @@ fn draft_task_schema() -> serde_json::Value {
         ("id", string_property("Stable unique task id: 1–64 ASCII letters, digits, hyphens or underscores")),
         ("text", string_property("Short verb-first action label")),
         ("status", string_enum_property("Task state", &["todo","in_progress","done"])),
+        ("folder", string_property("Another repository opened with /add-dir. Omit for this project.")),
         ("files", array_property("Files this task touches (descriptive, not access grants)",string_property("File path"))),
         ("depends_on",array_property("IDs of prerequisite tasks in this plan",string_property("Task id")))
     ], &["id","text"])]})
@@ -396,7 +397,7 @@ impl TasksArgs {
         } = self;
         let phase = non_blank(phase);
         match operation {
-            TaskOperationArg::Inspect => serde_json::to_string(&doc.all_tasks().map(|task| serde_json::json!({"id":task.id,"text":task.text,"status":task.status,"files":task.files,"depends_on":task.depends_on})).collect::<Vec<_>>()).map_err(Into::into),
+            TaskOperationArg::Inspect => serde_json::to_string(&doc.all_tasks().map(|task| serde_json::json!({"id":task.id,"text":task.text,"status":task.status,"folder":task.folder,"files":task.files,"depends_on":task.depends_on})).collect::<Vec<_>>()).map_err(Into::into),
             TaskOperationArg::Configure => doc.edit().configure_task(&require_operand(target, "target")?, configuration),
             TaskOperationArg::Insert => {
                 let text = require_operand(text, "text")?;
@@ -894,6 +895,7 @@ plan_tool!(
             ),
             ("id", string_property("Stable task id to assign; existing IDs cannot change")),
             ("status", string_enum_property("Task state for configure", &["todo","in_progress","done"])),
+            ("folder", string_property("Opened repository for this task, empty for this project")),
             ("files", array_property("Replace descriptive file scope; [] clears",string_property("File path"))),
             ("depends_on",array_property("Replace prerequisite task IDs; [] clears",string_property("Existing task id"))),
         ],

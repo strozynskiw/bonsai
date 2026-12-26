@@ -371,6 +371,9 @@ fn render_task_rows(tasks: &[PlanTask], width: usize) -> Vec<Line<'static>> {
             }
         }
         let mut detail = Vec::new();
+        if let Some(folder) = &task.folder {
+            detail.push(format!("Repository: {folder}"));
+        }
         if !task.files.is_empty() {
             detail.push(task.files.join(", "));
         }

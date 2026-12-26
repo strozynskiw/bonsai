@@ -118,6 +118,7 @@ function detailsNode(task, rows, container) {
   container.dataset.taskNumber = String(task.number);
   const details = taskDetails(task, rows);
   const node = el('div', 'plan-task-details');
+  if (task.folder) node.append(el('div', 'mono', 'Repository: ' + task.folder));
   if (details.files.length) node.append(el('div', 'mono', details.files.join(', ')));
   if (details.after.length) {
     const links = el('div', '', details.blocked ? 'Waiting on ' : 'After ');

@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[derive(Debug, Default, Deserialize)]
 pub struct PlanTaskConfiguration {
     pub id: Option<PlanTaskId>,
+    /// An empty value selects the current project.
+    pub folder: Option<String>,
     pub files: Option<Vec<String>>,
     pub depends_on: Option<Vec<PlanTaskId>>,
     pub status: Option<PlanTaskStatus>,
@@ -29,6 +31,18 @@ impl PlanDoc {
     pub fn validate_task_graph(&self) -> anyhow::Result<()> {
         let mut tasks = HashMap::new();
         for task in self.all_tasks() {
+            if let Some(folder) = &task.folder {
+                anyhow::ensure!(
+                    !folder.trim().is_empty()
+                        && folder.len() <= 4096
+                        && !folder.chars().any(char::is_control),
+                    "a task folder must be a single path of at most 4096 bytes"
+                );
+                anyhow::ensure!(
+                    task.id.is_some() && !task.files.is_empty(),
+                    "a task in another folder needs an id and its files"
+                );
+            }
             anyhow::ensure!(
                 task.files.len() <= 64
                     && task
@@ -162,6 +176,9 @@ impl PlanDoc {
                 "a task id cannot change once assigned"
             );
             task.id = Some(id);
+        }
+        if let Some(folder) = config.folder {
+            task.folder = (!folder.trim().is_empty()).then_some(folder);
         }
         if let Some(files) = config.files {
             task.files = files;

@@ -44,7 +44,7 @@ See [Architecture](architecture.md) and [Agents and modes](agents.md).
 **Parallel work.** Subagents that only read run side by side. Related tasks can
 run as one batch, and tasks that write each get a worktree of their own.
 `/batch` (experimental) splits a goal into such tasks and puts the results
-together after you approve the plan. See
+together after you approve the plan. Tasks across repositories leave separate changes for review. See
 [Agents and modes](agents.md#tasks-that-write).
 
 **From issue to pull request.** `bonsai work issue` starts from a GitHub issue,

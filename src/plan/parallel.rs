@@ -44,6 +44,8 @@ pub(crate) struct ParallelTask {
     pub(crate) id: PlanTaskId,
     /// Everything its agent needs to know.
     pub(crate) prompt: String,
+    /// The opened repository chosen by the user for this task.
+    pub(crate) folder: Option<String>,
     /// The only files it may write. `None` allows every file.
     pub(crate) paths: Option<Vec<String>>,
     /// The tasks that have to be done first.
@@ -51,6 +53,12 @@ pub(crate) struct ParallelTask {
 }
 
 impl PlanDoc {
+    /// Whether a pending task targets a repository outside the project.
+    pub(crate) fn has_folder_tasks(&self) -> bool {
+        self.all_tasks()
+            .any(|task| !task.is_done() && task.folder.is_some())
+    }
+
     /// The open tasks, each ready for an agent of its own.
     ///
     /// Without dependencies of its own, a task of a later phase waits for the
@@ -84,6 +92,9 @@ impl PlanDoc {
         if open > MAX_PARALLEL_TASKS {
             return Err(NotParallel::TooMany { open });
         }
+        let across = self.has_folder_tasks();
+        // A task receives only its own repository's file list. Cross-project
+        // prerequisites send their answer through the scheduler.
         let plan = self.to_markdown_for_handoff();
         let findings = self.findings_handoff_block();
         let mut tasks = Vec::with_capacity(open);
@@ -107,14 +118,26 @@ impl PlanDoc {
                     task.depends_on.iter().filter(open).cloned().collect()
                 };
                 here.push(id.clone());
+                let local;
+                let (plan, findings) = if across {
+                    local = self
+                        .for_folder(task.folder.as_deref())
+                        .to_markdown_for_handoff();
+                    (local.as_str(), "")
+                } else {
+                    (plan.as_str(), findings.as_str())
+                };
                 tasks.push(ParallelTask {
+                    folder: task.folder.clone(),
                     prompt: prompt(
                         task,
                         &id,
-                        focus.and_then(|focus| focus.advice(&task.files)),
+                        focus
+                            .filter(|_| !across)
+                            .and_then(|focus| focus.advice(&task.files)),
                         request,
-                        &plan,
-                        &findings,
+                        plan,
+                        findings,
                     ),
                     paths: paths(task),
                     id,
@@ -128,6 +151,17 @@ impl PlanDoc {
         Ok(tasks)
     }
 
+    fn for_folder(&self, folder: Option<&str>) -> Self {
+        let mut plan = self.clone();
+        let here = |task: &PlanTask| task.folder.as_deref() == folder;
+        plan.tasks.retain(here);
+        for phase in &mut plan.phases {
+            phase.tasks.retain(here);
+        }
+        plan.phases.retain(|phase| !phase.tasks.is_empty());
+        plan
+    }
+
     /// The files that the open tasks change, of `phase` or of the whole plan.
     /// `None` when a task does not name its files.
     pub(crate) fn open_task_files(&self, phase: Option<usize>) -> Option<Vec<String>> {
@@ -137,7 +171,7 @@ impl PlanDoc {
         };
         let mut files = Vec::new();
         for task in tasks.into_iter().filter(|task| !task.is_done()) {
-            if task.files.is_empty() {
+            if task.folder.is_some() || task.files.is_empty() {
                 return None;
             }
             files.extend(task.files.iter().cloned());
@@ -167,6 +201,8 @@ are the most. If `project_info` lists packages, split along them: a package that
 first.
 - Give every task an `id`, and in `files` every file and folder it may change, with its tests. Its \
 agent cannot write anywhere else.
+- For a task in another repository the user opened, give its `folder` and list `files` relative \
+to it. Omit `folder` for this project. Results across repositories wait separately for review.
 - Name in `depends_on` the tasks whose changes a task needs. If two tasks change the same file, \
 one of them depends on the other.
 - An agent knows the plan but not what the others are doing. Put the names, signatures and formats \
@@ -209,7 +245,7 @@ can and say what is missing.\n",
 plan decides otherwise, the plan counts.\n\n{request}\n"
         ));
     }
-    text.push_str("\nThe whole plan, so that you know what the others do:\n\n");
+    text.push_str("\nThe plan for this repository:\n\n");
     text.push_str(plan);
     if !findings.is_empty() {
         text.push_str("\n\n");
@@ -292,6 +328,29 @@ mod tests {
         assert_eq!(tasks[1].paths, None);
         assert!(tasks[0].prompt.contains("Your task is 'api': Do api"));
         assert!(tasks[0].prompt.contains("# Two parts"));
+    }
+
+    #[test]
+    fn repository_scopes_survive_save_and_filter_the_handoff() {
+        let mut api = task("server", &["wire.rs"], &[]);
+        api.folder = Some("../api".into());
+        let plan = PlanDoc {
+            tasks: vec![api, task("page", &["page.ts"], &["server"])],
+            ..PlanDoc::default()
+        };
+        let saved = serde_json::to_string(&plan).unwrap();
+        let restored: PlanDoc = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored, plan);
+        assert!(restored.to_markdown().contains("Repository: ../api"));
+        let tasks = restored.parallel_tasks().unwrap();
+        assert_eq!(tasks[0].folder.as_deref(), Some("../api"));
+        assert!(tasks[1].folder.is_none());
+        assert_eq!(after(&tasks, "page"), ["server"]);
+        assert!(!tasks[0].prompt.contains("page.ts"));
+        assert!(!tasks[1].prompt.contains("wire.rs"));
+        let mut invalid = restored;
+        invalid.tasks[0].files.clear();
+        assert!(invalid.validate_task_graph().is_err());
     }
 
     #[test]

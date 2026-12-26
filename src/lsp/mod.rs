@@ -53,7 +53,7 @@ trait LspSpawner: Debug + Send + Sync {
 }
 
 #[derive(Debug)]
-struct ProcessLspSpawner;
+struct ProcessLspSpawner(Option<crate::sandbox::CommandSandbox>);
 
 #[async_trait::async_trait]
 impl LspSpawner for ProcessLspSpawner {
@@ -63,7 +63,7 @@ impl LspSpawner for ProcessLspSpawner {
         root: PathBuf,
         generation: u64,
     ) -> Result<LspClient, LspError> {
-        LspClient::spawn(spec, root, generation).await
+        LspClient::spawn(spec, root, generation, self.0.as_ref()).await
     }
 }
 
@@ -83,7 +83,16 @@ impl LspHub {
     }
 
     pub(crate) fn with_registry(project_root: PathBuf, registry: LanguageServerRegistry) -> Self {
-        Self::with_spawner(project_root, registry, Arc::new(ProcessLspSpawner))
+        Self::with_spawner(project_root, registry, Arc::new(ProcessLspSpawner(None)))
+    }
+
+    /// Separate clients for each worktree, restricted to its command policy.
+    pub(crate) fn for_checkout(root: PathBuf, sandbox: crate::sandbox::CommandSandbox) -> Self {
+        Self::with_spawner(
+            root,
+            LanguageServerRegistry::builtin(),
+            Arc::new(ProcessLspSpawner(Some(sandbox))),
+        )
     }
 
     fn with_spawner(

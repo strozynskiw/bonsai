@@ -823,6 +823,7 @@ impl SubagentToolRunDeps {
     /// write is shared with the project folder.
     fn for_checkout(&self, access: CheckoutAccess) -> CheckoutTools {
         let CheckoutAccess {
+            reads,
             root,
             build,
             environment,
@@ -837,6 +838,10 @@ impl SubagentToolRunDeps {
         ));
         let deps = Self {
             place: Place::Checkout { paths },
+            read_folders: match reads {
+                super::agent::ReadScope::Session => self.read_folders.clone(),
+                super::agent::ReadScope::Checkout => super::ReadFolders::default(),
+            },
             hooks: Arc::new(self.hooks.for_checkout(root.clone(), sandbox.clone())),
             workspace_locks: crate::tool::WorkspaceLockContext::disabled(root.clone()),
             project_root: root,
@@ -847,6 +852,10 @@ impl SubagentToolRunDeps {
             ..self.clone()
         };
         CheckoutTools {
+            memory: self
+                .memory
+                .as_ref()
+                .map(|memory| Arc::new(memory.for_task(&self.project_root))),
             registry_factory: subagent_tool_registry_factory(deps),
             background_tasks,
             terminals,
@@ -877,6 +886,10 @@ impl SubagentToolRunDeps {
             read_folders: self.read_folders.seen_from(&root),
         };
         let deps = Self {
+            memory: self
+                .memory
+                .as_ref()
+                .map(|memory| Arc::new(memory.for_project(&root, project))),
             read_folders: context.read_folders.clone(),
             skills: Some(context.skills.clone()),
             permissions: PermissionManager::load(storage.clone(), project).await?,

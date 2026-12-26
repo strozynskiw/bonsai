@@ -449,6 +449,8 @@ pub(super) struct TaskWork {
 pub(super) enum Results {
     /// Each waits by itself.
     Separate,
+    /// An approved plan spanning repositories leaves one recovery per task.
+    AcrossRepositories,
     /// Those that fit together wait as one.
     Combined,
 }
@@ -494,11 +496,31 @@ impl AgentTool {
                     .with_context(|| format!("Nothing was started. Task '{id}'"))
             })
             .collect::<Result<Vec<_>>>()?;
-        ensure!(
-            results == Results::Separate || tasks.iter().all(|task| task.folder.is_none()),
-            "Results from several repositories cannot be combined."
-        );
-        let sites = self.prepare_checkouts(&mut tasks).await?;
+        let results =
+            if results == Results::Combined && tasks.iter().any(|task| task.folder.is_some()) {
+                Results::AcrossRepositories
+            } else {
+                results
+            };
+        let sites = self.prepare_checkouts(&mut tasks, results).await?;
+        if results == Results::AcrossRepositories {
+            // Resolve profiles only after every named repository passed trust.
+            for (folder, grounds) in &sites {
+                let Some(focus) =
+                    crate::verification::Focus::load(&grounds.root, grounds.host.verification())
+                        .await
+                else {
+                    continue;
+                };
+                for task in tasks.iter_mut().filter(|task| task.folder == *folder) {
+                    if let Some(advice) =
+                        task.paths.as_deref().and_then(|paths| focus.advice(paths))
+                    {
+                        let _ = write!(task.spec.task, "\n\n{advice}");
+                    }
+                }
+            }
+        }
         let count = tasks.len();
         let run = Box::pin(run_tasks(
             &self.runner,
@@ -603,7 +625,11 @@ impl AgentTool {
 
     /// Find the tasks that need a worktree and make sure they can get one.
     /// Empty when every task only reads the project.
-    async fn prepare_checkouts(&self, tasks: &mut [PlannedTask]) -> Result<Sites> {
+    async fn prepare_checkouts(
+        &self,
+        tasks: &mut [PlannedTask],
+        results: Results,
+    ) -> Result<Sites> {
         // What builds on a changed project must see those changes.
         loop {
             let follows: Vec<usize> = (0..tasks.len())
@@ -641,7 +667,7 @@ impl AgentTool {
                 continue;
             }
             let grounds = self.grounds(task.folder.as_deref()).await;
-            let grounds = grounds.with_context(|| match &task.folder {
+            let mut grounds = grounds.with_context(|| match &task.folder {
                 Some(folder) => format!(
                     "Nothing was started. Task '{}' cannot work in {}",
                     task.id,
@@ -649,6 +675,9 @@ impl AgentTool {
                 ),
                 None => NEEDS_WORKTREES.to_owned(),
             })?;
+            if results != Results::Separate {
+                Arc::make_mut(&mut grounds.host).reads = super::ReadScope::Checkout;
+            }
             sites.insert(task.folder.clone(), grounds);
         }
         Ok(sites)
@@ -1106,8 +1135,21 @@ async fn run_tasks(
     }
     let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
     let mut text = heading;
-    if results == Results::Combined {
+    if results != Results::Separate {
         text.push_str(&not_done(&labels, &outcomes));
+    }
+    if results == Results::AcrossRepositories {
+        text.push_str("\n\nReview each change separately. Nothing has been applied.");
+        for index in in_order(&after) {
+            if let Some(id) = work[index].as_ref().and_then(|w| w.settled.id.as_ref()) {
+                let name = sites[&homes[index]].name(runner);
+                let _ = write!(
+                    text,
+                    "\n- {} in {name} · `bonsai recovery inspect {id}`",
+                    labels[index].0
+                );
+            }
+        }
     }
     if let Some(combined) = combined {
         let _ = write!(text, "\n\n{}", combined.text);

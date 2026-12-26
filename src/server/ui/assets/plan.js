@@ -10,7 +10,7 @@ import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } 
 import { planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
 
 /** @typedef {{heading: string, body: string}} Section */
-/** @typedef {{text: string, done: boolean, status?: 'todo'|'in_progress'|'done', id?: string, files?: string[], depends_on?: string[]}} Task */
+/** @typedef {{text: string, done: boolean, status?: 'todo'|'in_progress'|'done', id?: string, folder?: string, files?: string[], depends_on?: string[]}} Task */
 /** @typedef {{title: string, sections: Section[], questions: string[], tasks: Task[], phases: {name: string, tasks: Task[]}[], findings: any[], revision: number}} Plan */
 
 /** True when the plan holds nothing a reader would see. @param {Plan|null|undefined} plan */
@@ -53,6 +53,7 @@ function taskLines(tasks) {
     const state = taskState(t);
     const lines = [`- [${state === 'in_progress' ? '-' : state === 'done' ? 'x' : ' '}] ${t.text}`];
     if (t.id) lines.push(`  - ID: ${t.id}`);
+    if (t.folder) lines.push('  - Repository: ' + t.folder);
     if (t.files?.length) lines.push(`  - Files: ${t.files.join(', ')}`);
     if (t.depends_on?.length) lines.push(`  - After: ${t.depends_on.join(', ')}`);
     return lines.join('\n');

@@ -131,6 +131,16 @@ get a `bonsai recovery merge <id>` command that applies it there.
 [Reading](../docs/tools.md#folders-outside-the-project),
 [changing](../docs/agents.md#tasks-in-another-repository)
 
+### Split work across repositories
+
+After `/add-dir ../api`, try `/batch Rename price to amount in ../api and this page`.
+Check the repository and files for each task before `go`. Each writer recalls
+that project's notes and gets its own sandboxed Rust diagnostics when available.
+
+**Test** with two trusted repositories. Inspect each result with
+`bonsai recovery inspect <id>`. Merge one and check that only its repository
+changes. [Details](../docs/agents.md#tasks-in-another-repository)
+
 ### Tests of the affected packages first
 
 In a Cargo workspace, the agent learns after its first edit which packages use the
@@ -239,8 +249,7 @@ text.
 - **Approval reviewer:** an optional model that answers routine permission
   questions. Built, not merged yet
   ([#300](https://github.com/strozynskiw/bonsai/issues/300)).
-- **Several repositories, next steps:** memories and language servers for each
-  one, and `/batch` across them
+- **Package isolation** for work within one large Cargo workspace
   ([#39](https://github.com/strozynskiw/bonsai/issues/39)).
 - **More measurements with real models** for `/batch`, pull request reviews and
   repairs ([#29](https://github.com/strozynskiw/bonsai/issues/29),

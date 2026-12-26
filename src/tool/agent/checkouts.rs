@@ -45,9 +45,17 @@ const TAIL_LINES: usize = 40;
 /// How long background commands of a finished subagent get to stop.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// Only ordinary delegation inherits the folders opened in the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadScope {
+    Session,
+    Checkout,
+}
+
 /// What the tools in a checkout may use.
 #[derive(Debug)]
 pub(crate) struct CheckoutAccess {
+    pub(crate) reads: ReadScope,
     pub(crate) root: PathBuf,
     /// A writable folder outside the worktree.
     pub(crate) build: Option<PathBuf>,
@@ -58,6 +66,7 @@ pub(crate) struct CheckoutAccess {
 
 /// Tools bound to one checkout, and the processes they start.
 pub(crate) struct CheckoutTools {
+    pub(crate) memory: Option<Arc<crate::memory::MemoryService>>,
     pub(crate) registry_factory: SubagentToolRegistryFactory,
     pub(crate) background_tasks: Arc<BackgroundTaskRegistry>,
     pub(crate) terminals: Arc<TerminalRegistry>,
@@ -85,7 +94,9 @@ pub(crate) type ElsewhereLoader =
     Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<Elsewhere>> + Send + Sync>;
 
 /// Gives tasks their worktrees in one session.
+#[derive(Clone)]
 pub(crate) struct CheckoutHost {
+    pub(super) reads: ReadScope,
     storage: Storage,
     session: SharedActiveSessionId,
     config: Arc<Config>,
@@ -165,6 +176,7 @@ impl CheckoutHost {
         Self {
             storage,
             session,
+            reads: ReadScope::Session,
             child_config: Arc::new(child_config(&config)),
             config,
             tools,
@@ -198,6 +210,7 @@ impl CheckoutHost {
             config,
             tools,
             elsewhere: self.elsewhere.clone(),
+            reads: self.reads,
             context: Some(context),
         })
     }
@@ -266,6 +279,8 @@ fn child_config(config: &Config) -> Config {
 /// One subagent's worktree, with its tools. Whatever ends the run, the files
 /// are captured: also when this is dropped.
 pub(super) struct Workspace {
+    reads: ReadScope,
+    memory: Option<Arc<crate::memory::MemoryService>>,
     root: PathBuf,
     id: RecoveryId,
     registry_factory: SubagentToolRegistryFactory,
@@ -414,10 +429,12 @@ impl Workspace {
                 .map(|paths| task_paths(checkout.root(), &paths))
                 .transpose()?
                 .map(Arc::new);
-            let tools = (host.tools)(access(&checkout, paths.clone()));
+            let tools = (host.tools)(access(&checkout, paths.clone(), host.reads));
             Ok(Self {
                 root: checkout.root().to_owned(),
                 id: checkout.id().clone(),
+                reads: host.reads,
+                memory: tools.memory,
                 registry_factory: tools.registry_factory,
                 config: host.child_config.clone(),
                 context: host.context.clone(),
@@ -471,13 +488,18 @@ impl Workspace {
             self.registry_factory.clone(),
             self.config.clone(),
             self.checks.clone(),
+            self.memory.clone(),
         );
         let runner = runner.confined_by(self.sandbox.clone());
-        match self.context.clone() {
+        let runner = match self.context.clone() {
             Some(context) => runner
                 .skills(context.skills)
                 .read_folders(context.read_folders),
             None => runner,
+        };
+        match self.reads {
+            ReadScope::Session => runner,
+            ReadScope::Checkout => runner.read_folders(ReadFolders::default()),
         }
     }
 
@@ -536,7 +558,7 @@ impl Workspace {
             work.background_tasks.stop_all_running(STOP_GRACE),
             work.terminals.stop_all_running(STOP_GRACE),
         );
-        let tools = (host.tools)(access(&work.checkout, paths));
+        let tools = (host.tools)(access(&work.checkout, paths, host.reads));
         self.registry_factory = tools.registry_factory;
         self.sandbox = tools.sandbox;
         work.background_tasks = tools.background_tasks;
@@ -658,8 +680,9 @@ impl Drop for Workspace {
 }
 
 /// What the tools in `checkout` may use, writing only `paths` there.
-fn access(checkout: &Checkout, paths: Option<Arc<WriteScope>>) -> CheckoutAccess {
+fn access(checkout: &Checkout, paths: Option<Arc<WriteScope>>, reads: ReadScope) -> CheckoutAccess {
     CheckoutAccess {
+        reads,
         root: checkout.root().to_owned(),
         build: checkout.build().map(Path::to_owned),
         environment: checkout.environment().clone(),

@@ -25,8 +25,12 @@ impl Agent {
         cancellation: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        let focus =
-            crate::verification::Focus::load(&self.project_root, &self.config.verification).await;
+        let across = plan.has_folder_tasks();
+        let focus = if across {
+            None
+        } else {
+            crate::verification::Focus::load(&self.project_root, &self.config.verification).await
+        };
         let request = self.request_to_split();
         let tasks = plan.parallel_tasks_in(focus.as_ref(), request.as_deref())?;
         let _ = self.set_mode(AgentMode::Coding);
@@ -37,9 +41,14 @@ impl Agent {
             // The board of the batch replaces the checklist.
             todos.lock().await.clear();
         }
-        let prompt = format!("{STARTED}\n\n{}", plan.to_markdown_for_handoff());
+        let started = if across {
+            "Carry out the approved tasks in their own repositories. Review each result separately."
+        } else {
+            STARTED
+        };
+        let prompt = format!("{started}\n\n{}", plan.to_markdown_for_handoff());
         self.push_user_message_raw(&prompt);
-        self.open_episode_for_seeded_message(STARTED);
+        self.open_episode_for_seeded_message(started);
         self.last_retryable_turn = false;
 
         let call = ToolCall {
@@ -191,6 +200,9 @@ fn batch_arguments(tasks: &[ParallelTask]) -> serde_json::Value {
                 "prompt": task.prompt,
                 "after": ids(&task.after),
             });
+            if let Some(folder) = &task.folder {
+                value["folder"] = serde_json::json!(folder);
+            }
             if let Some(paths) = &task.paths {
                 value["paths"] = serde_json::json!(paths);
             }

@@ -65,6 +65,11 @@ impl MemoryRetrieval {
         }
     }
 
+    /// Reuse the embedding model while tracking each store independently.
+    pub(super) fn for_project(&self, project_id: i64) -> Self {
+        Self::new(self.storage.clone(), project_id, self.embedder.clone())
+    }
+
     /// Reconcile fs → DB shadow. Runs at the top of each user turn; the
     /// metadata scan below keeps the common no-change case at readdir cost
     /// (the same turn already runs a git subprocess for volatile state).

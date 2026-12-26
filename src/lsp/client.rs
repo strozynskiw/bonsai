@@ -147,9 +147,21 @@ impl LspClient {
         spec: LanguageServerSpec,
         root: PathBuf,
         generation: u64,
+        sandbox: Option<&crate::sandbox::CommandSandbox>,
     ) -> Result<Self, LspError> {
         let command = spec.command();
-        let mut process = Command::new(&command);
+        let mut process = if let Some(sandbox) = sandbox {
+            let (mut child, decision) = sandbox.command("/bin/sh", r#"exec "$@""#, &root);
+            if !decision.confined {
+                return Err(LspError::Protocol(
+                    "Worktree language server requires a sandbox".into(),
+                ));
+            }
+            child.arg("--").arg(&command);
+            child
+        } else {
+            Command::new(&command)
+        };
         process.args(&spec.args).current_dir(&root);
         for (key, value) in &spec.env {
             process.env(key, value);
@@ -1043,6 +1055,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worktree_server_never_falls_back_to_an_unconfined_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let sandbox = crate::sandbox::CommandSandbox::disabled();
+        let result = LspClient::spawn(
+            LanguageServerSpec::rust(),
+            temp.path().to_owned(),
+            0,
+            Some(&sandbox),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(LspError::Protocol(reason)) if reason.contains("requires a sandbox"))
+        );
+    }
+
+    #[tokio::test]
     async fn unavailable_server_error_includes_install_and_fallback_hint() {
         let temp = tempfile::TempDir::new().unwrap();
         let mut spec = LanguageServerSpec::python();
@@ -1052,7 +1080,7 @@ mod tests {
             .display()
             .to_string();
 
-        let error = LspClient::spawn(spec, temp.path().to_path_buf(), 0)
+        let error = LspClient::spawn(spec, temp.path().to_path_buf(), 0, None)
             .await
             .unwrap_err();
         let message = error.to_string();
