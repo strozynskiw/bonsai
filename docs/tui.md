@@ -363,7 +363,8 @@ Files changed this way are yours: they do not start checks or self-review, and
 
 ## Keybindings
 
-Keybindings are fixed (no user keymap file). The essentials:
+These are the defaults. You can change most of them in
+[`[keys]`](configuration.md#keyboard-shortcuts). The essentials:
 
 | Key | Action |
 | --- | --- |

@@ -1,5 +1,6 @@
 use super::markdown::*;
 use super::*;
+use crate::tui::keymap::bindings::{KeyAction, KeyBindings};
 
 pub(crate) fn tool_result_body(text: &str) -> String {
     if let Some(body) = tool_result_preview(text) {
@@ -55,7 +56,7 @@ pub(super) fn fill(text: &str, width: usize) -> String {
 pub(super) fn empty_state(app: &AppState) -> Vec<Line<'static>> {
     match app.view {
         View::Agent if !app.choices.has_authorized_provider => no_provider_welcome(),
-        View::Agent => agent_welcome(),
+        View::Agent => agent_welcome(&app.resources.keys),
         View::Plan => plan_welcome(),
     }
 }
@@ -97,7 +98,7 @@ fn no_provider_welcome() -> Vec<Line<'static>> {
     lines
 }
 
-fn agent_welcome() -> Vec<Line<'static>> {
+fn agent_welcome(keys: &KeyBindings) -> Vec<Line<'static>> {
     let mut lines = welcome_heading(
         "Welcome to bonsai",
         "A fast, token-efficient coding agent in a single Rust binary.",
@@ -127,8 +128,14 @@ fn agent_welcome() -> Vec<Line<'static>> {
         &[
             ("/mode", "set approval level (ask … yolo)"),
             ("/sandbox", "toggle OS-level command confinement"),
-            ("/work", "F9 · tasks, edits and results"),
-            ("/find", "F7 · search this session"),
+            (
+                "/work",
+                &format!("{} · tasks, edits and results", keys.label(KeyAction::Work)),
+            ),
+            (
+                "/find",
+                &format!("{} · search this session", keys.label(KeyAction::Find)),
+            ),
             ("/changes", "Code first · review recorded edits"),
             ("/review", "ask the agent to review pending changes"),
         ],

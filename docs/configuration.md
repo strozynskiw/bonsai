@@ -69,6 +69,9 @@ mode = "auto"             # auto (default) | notify | off
 # pin = "0.2.0"           # hold a deliberate downgrade: newer releases are
                           # surfaced but never auto-installed
 
+[keys]                    # terminal shortcuts, global file only; see below
+find = "ctrl+r"
+
 [mcp.servers.<name>]      # see docs/mcp.md for the full field reference
 transport = "stdio"       # or "http"
 command = "npx"           # stdio: command/args/env/cwd
@@ -89,6 +92,61 @@ blocking = false
 on_failure = "warn"       # or "block" (fail-closed, blocking pre-events only)
 enabled = true
 ```
+
+### Keyboard shortcuts
+
+In the **global** `~/.bonsai/config.toml`, `[keys]` changes the shortcuts of
+the terminal app. Name an action and give it one shortcut or a list. The
+default then stops working for that action. Restart bonsai to apply a change.
+
+```toml
+[keys]
+find = "ctrl+r"
+cursor_left = ["alt+b", "f11"]
+```
+
+Write a shortcut as `ctrl+x`, `alt+x`, `alt+enter`, `shift+tab` or `f1` to
+`f24`. `/keys` and the hints on screen show the shortcuts in use.
+
+- `/config validate` reports unknown actions, shortcuts that cannot be used and
+  two actions on one shortcut. Such an entry keeps its default.
+- `Ctrl+C` always stops the run, and quits when pressed twice.
+- `Enter`, `Esc`, `Tab`, `Backspace` and the arrow keys keep their meaning.
+- Approval prompts and other dialogs keep their own keys.
+- A project's `[keys]` section is ignored.
+
+| Action | Default | Does |
+| --- | --- | --- |
+| `quit` | `Ctrl+Q` | quit |
+| `find` | `F7` | find text in this session |
+| `work` | `F9` | open the session's tasks, edits and results |
+| `next_step` | `F8` | draft the next task |
+| `tasks` | `Alt+T` | background tasks |
+| `subagents` | `Alt+S` | subagent tasks |
+| `approval_level` | `Alt+M` | next approval level |
+| `switch_agent` | `Shift+Tab` | next agent |
+| `implement_plan` | `Alt+I` | implement the plan |
+| `cycle_focus` | `Ctrl+T` | next pane |
+| `latest_message` | `Ctrl+End` | jump to the latest message |
+| `copy_mode` | `Ctrl+G` | let the terminal select text |
+| `select_all` | `Ctrl+A` | select everything in the composer or chat |
+| `newline` | `Alt+Enter`, `Shift+Enter` | new line |
+| `previous_prompt` | `Ctrl+P`, `Alt+Up` | previous prompt |
+| `next_prompt` | `Ctrl+N`, `Alt+Down` | next prompt |
+| `paste` | `Ctrl+V` | paste text or an image |
+| `preview_paste` | `F2` | preview pasted text and attachments |
+| `restore_message` | `F3` | restore the last message that was not delivered |
+| `edit_rejected` | `F4` | edit a rejected prompt |
+| `choose_model` | `F5` | choose another model after a rejected prompt |
+| `undo` | `Ctrl+Z` | undo |
+| `redo` | `Ctrl+Y` | redo |
+| `cursor_left` | `Ctrl+B` | move left |
+| `cursor_right` | `Ctrl+F` | move right |
+| `line_end` | `Ctrl+E` | end of the line |
+| `delete_char` | `Ctrl+D` | delete the next character |
+| `delete_word` | `Ctrl+W` | delete the previous word |
+| `delete_to_start` | `Ctrl+U` | delete to the start of the line |
+| `delete_to_end` | `Ctrl+K` | delete to the end of the line |
 
 ### Automatic HTTPS hosts
 

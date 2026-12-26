@@ -104,9 +104,13 @@ fn toggle_mouse_capture(app: &mut AppState) {
     // confirms the switch and reminds how to reverse it.
     app.modes.mouse_capture = !app.modes.mouse_capture;
     let text = if app.modes.mouse_capture {
-        "Mouse capture on — in-app scroll & click restored"
+        "Mouse capture on — in-app scroll & click restored".to_string()
     } else {
-        "Mouse capture off — drag to select text; Ctrl+G or /select to re-enable"
+        let key = app
+            .resources
+            .keys
+            .label(crate::tui::keymap::bindings::KeyAction::CopyMode);
+        format!("Mouse capture off — drag to select text; {key} or /select to re-enable")
     };
     app.set_copy_notice(text, crate::tui::app::CopyNoticeKind::Status);
 }

@@ -13,6 +13,7 @@ use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
 use crate::tui::event::{AppAction, Focus, InputAction, ScrollAction};
 use crate::tui::inspect::{Section, Start};
+use crate::tui::keymap::bindings::KeyAction;
 use crate::tui::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -681,16 +682,23 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
                 .map(|text| (body(text), Open(Start::Section(Section::Checks)))),
         );
     }
-    let shortcut = |key: &'static str, action: &'static str| {
+    let keys = &app.resources.keys;
+    let shortcut = |key: String, action: &'static str| {
         Line::from(vec![
             Span::styled(key, theme::body(theme::palette().command)),
             Span::styled(action, theme::muted()),
         ])
     };
     if offer_draft {
-        lines.push((shortcut("F8", " · Draft next step"), Link::DraftNextStep));
+        lines.push((
+            shortcut(keys.label(KeyAction::NextStep), " · Draft next step"),
+            Link::DraftNextStep,
+        ));
     }
-    lines.push((shortcut("F9", " · Work"), Open(Start::Work)));
+    lines.push((
+        shortcut(keys.label(KeyAction::Work), " · Work"),
+        Open(Start::Work),
+    ));
     if !changed.is_empty() {
         // Budget the file list after the live status and Work link. A short
         // panel may drop Code first if that fits the entire file list.
@@ -736,7 +744,10 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
         }
         files.append(&mut lines);
         if show_changes {
-            files.push((shortcut("/changes", " · Code first"), Open(Start::Changes)));
+            files.push((
+                shortcut("/changes".to_string(), " · Code first"),
+                Open(Start::Changes),
+            ));
         }
         lines = files;
     }

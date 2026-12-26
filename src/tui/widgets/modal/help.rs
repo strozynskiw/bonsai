@@ -1,6 +1,7 @@
 use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::picker_common::*;
 use super::*;
+use crate::tui::keymap::bindings::{KeyAction, KeyBindings};
 
 /// One row of the `/help` board: the label column and its description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,104 +272,161 @@ pub(super) fn command_help_label(command: &crate::commands::CommandMetadata) -> 
     }
 }
 
+/// The key column of one row in the reference.
+#[derive(Debug, Clone, Copy)]
+enum Keys {
+    /// Not in `[keys]`, or not a key at all.
+    Fixed(&'static str),
+    /// Every shortcut of one action.
+    All(KeyAction),
+    /// The main shortcuts of two actions that belong together.
+    Pair(KeyAction, KeyAction),
+}
+
+impl Keys {
+    fn label(self, bindings: &KeyBindings) -> String {
+        match self {
+            Self::Fixed(label) => label.to_owned(),
+            Self::All(action) => bindings.labels(action),
+            Self::Pair(first, second) => {
+                format!("{} / {}", bindings.label(first), bindings.label(second))
+            }
+        }
+    }
+}
+
+use KeyAction as A;
+use Keys::{All, Fixed, Pair};
+
 /// Keyboard reference, grouped and aligned as one key/action table.
-const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
+const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
     (
         "Run",
         &[
-            ("Enter", "send; queue while a run is active"),
+            (Fixed("Enter"), "send; queue while a run is active"),
             (
-                "! at the start",
+                Fixed("! at the start"),
                 "run the draft as a shell command; Esc stops it",
             ),
             (
-                "Esc",
+                Fixed("Esc"),
                 "return from sidebar or plan, steer queued messages in chat",
             ),
-            ("Shift+Tab", "switch agent"),
-            ("Tab", "complete / cycle focus"),
+            (All(A::SwitchAgent), "switch agent"),
+            (Fixed("Tab"), "complete / cycle focus"),
         ],
     ),
     (
         "Editing",
         &[
-            ("Alt+Enter", "newline (also Shift+Enter)"),
-            ("Ctrl+P / Ctrl+N", "input history"),
-            ("F2", "preview pasted text and attachment sizes"),
-            ("F7", "find messages, edits and tool output"),
-            ("F9", "inspect session work and recorded changes"),
+            (All(A::Newline), "newline"),
+            (Pair(A::PreviousPrompt, A::NextPrompt), "input history"),
             (
-                "F5 in Work or Find",
+                All(A::PreviewPaste),
+                "preview pasted text and attachment sizes",
+            ),
+            (All(A::Find), "find messages, edits and tool output"),
+            (All(A::Work), "inspect session work and recorded changes"),
+            (
+                Fixed("F5 in Work or Find"),
                 "refresh the list and keep the selection",
             ),
-            ("F3", "restore the last undelivered follow-up"),
             (
-                "F8",
+                All(A::RestoreMessage),
+                "restore the last undelivered follow-up",
+            ),
+            (
+                All(A::NextStep),
                 "draft the next task or preview it over existing input",
             ),
-            ("F4 / F5", "edit rejected prompt / choose model"),
-            ("F6", "use Coding model in Planning /model"),
-            ("Ctrl+B / Ctrl+F", "move cursor"),
-            ("Ctrl+E", "end of line"),
-            ("Ctrl+D", "delete character"),
-            ("Ctrl+A", "select all"),
-            ("Shift+←/→", "extend selection"),
+            (
+                Pair(A::EditRejected, A::ChooseModel),
+                "edit rejected prompt / choose model",
+            ),
+            (Fixed("F6"), "use Coding model in Planning /model"),
+            (Pair(A::CursorLeft, A::CursorRight), "move cursor"),
+            (All(A::LineEnd), "end of line"),
+            (All(A::DeleteChar), "delete character"),
+            (All(A::SelectAll), "select all"),
+            (All(A::Paste), "paste text or an image"),
+            (Pair(A::Undo, A::Redo), "undo / redo"),
+            (All(A::DeleteWord), "delete the word before the cursor"),
+            (
+                Pair(A::DeleteToStart, A::DeleteToEnd),
+                "delete to the start / end of the line",
+            ),
+            (Fixed("Shift+←/→"), "extend selection"),
         ],
     ),
     (
         "Navigation",
         &[
-            ("↑ / ↓", "move or scroll where available"),
+            (Fixed("↑ / ↓"), "move or scroll where available"),
             (
-                "Enter in sidebar",
+                Fixed("Enter in sidebar"),
                 "open a link or return to an offscreen task",
             ),
-            ("PgUp / PgDn", "page the chat, a long draft, or a view"),
-            ("Type anywhere", "text goes to the composer"),
-            ("Click outside", "dismiss with that modal's Esc action"),
-            ("Click / Drag", "select; double-click copies a word"),
+            (
+                Fixed("PgUp / PgDn"),
+                "page the chat, a long draft, or a view",
+            ),
+            (Fixed("Type anywhere"), "text goes to the composer"),
+            (
+                Fixed("Click outside"),
+                "dismiss with that modal's Esc action",
+            ),
+            (Fixed("Click / Drag"), "select; double-click copies a word"),
         ],
     ),
     (
         "Commands",
         &[
-            ("/help", "command board"),
-            ("/keys", "this reference"),
-            ("/model", "model picker"),
-            ("/mode", "runtime posture (autonomy, sandbox)"),
-            ("/copy", "copy the selected row"),
-            ("/save  /export", "save or export the plan"),
-            ("/start", "implement the plan"),
+            (Fixed("/help"), "command board"),
+            (Fixed("/keys"), "this reference"),
+            (Fixed("/model"), "model picker"),
+            (Fixed("/mode"), "runtime posture (autonomy, sandbox)"),
+            (Fixed("/copy"), "copy the selected row"),
+            (Fixed("/save  /export"), "save or export the plan"),
+            (Fixed("/start"), "implement the plan"),
         ],
     ),
 ];
 
 /// `KEY_GROUPS` with a "Global" group read straight from the keymap's chord
 /// table, so every global shortcut `/keys` lists is one the keymap binds.
-fn key_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+fn key_groups(bindings: &KeyBindings) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
     let mut groups: Vec<_> = KEY_GROUPS
         .iter()
-        .map(|(group, rows)| (*group, rows.to_vec()))
+        .map(|(group, rows)| {
+            let rows = rows
+                .iter()
+                .map(|(keys, help)| (keys.label(bindings), *help))
+                .collect();
+            (*group, rows)
+        })
         .collect();
     let global = crate::tui::keymap::GLOBAL_CHORDS
         .iter()
-        .map(|chord| (chord.label, chord.help))
+        .map(|chord| {
+            let keys = chord.action.map_or(Fixed(chord.label), All);
+            (keys.label(bindings), chord.help)
+        })
         .collect();
     groups.push(("Global", global));
     groups
 }
 
 /// The `/keys` reference as plain text, for `bonsai -p /keys`.
-pub(crate) fn shortcuts_text() -> String {
-    shortcut_lines()
+pub(crate) fn shortcuts_text(bindings: &KeyBindings) -> String {
+    shortcut_lines(bindings)
         .iter()
         .map(|line| line.to_string().trim_end().to_owned())
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn shortcut_lines() -> Vec<Line<'static>> {
-    let groups = key_groups();
+fn shortcut_lines(bindings: &KeyBindings) -> Vec<Line<'static>> {
+    let groups = key_groups(bindings);
     let key_width = groups
         .iter()
         .flat_map(|(_, rows)| rows.iter())
@@ -377,21 +435,21 @@ fn shortcut_lines() -> Vec<Line<'static>> {
         .unwrap_or(10)
         + 2;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, (group, rows)) in groups.iter().enumerate() {
+    for (index, (group, rows)) in groups.into_iter().enumerate() {
         if index > 0 {
             lines.push(Line::from(""));
         }
         lines.push(Line::from(Span::styled(
-            (*group).to_string(),
+            group,
             theme::label(theme::palette().tool),
         )));
         for (key, action) in rows {
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("  {}", pad_ascii(key, key_width)),
+                    format!("  {}", pad_ascii(&key, key_width)),
                     theme::body(theme::palette().text),
                 ),
-                Span::styled((*action).to_string(), theme::dim()),
+                Span::styled(action, theme::dim()),
             ]));
         }
     }
@@ -399,17 +457,17 @@ fn shortcut_lines() -> Vec<Line<'static>> {
     lines
 }
 
-pub(super) fn shortcut_max_scroll(area: Rect) -> u16 {
+pub(super) fn shortcut_max_scroll(area: Rect, bindings: &KeyBindings) -> u16 {
     scrollable_modal_max_scroll(
         area,
         &[],
         &[footer_hint_line(HELP_KEYS_HINTS)],
-        &shortcut_lines(),
+        &shortcut_lines(bindings),
     )
 }
 
 pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
-    let lines = shortcut_lines();
+    let lines = shortcut_lines(&app.resources.keys);
     // Render through the shared scrollable-modal path so the shortcut text is
     // mouse-selectable like every other reading surface (and the scroll is
     // clamped to the content).

@@ -538,6 +538,15 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
     append_model_meta(&mut left, app);
     append_mode_meta(&mut left, app, width);
     let mut right = meta_hints(app);
+    let shortcuts = {
+        use crate::tui::keymap::bindings::KeyAction;
+        let keys = &app.resources.keys;
+        format!(
+            "{} find   {} work   ",
+            keys.label(KeyAction::Find),
+            keys.label(KeyAction::Work)
+        )
+    };
     if app.modal.is_none()
         && !app.task_state.is_busy()
         && app.notices.update.is_none()
@@ -545,11 +554,11 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
         && !app.has_copyable_selection()
         && app.composer.chips.is_empty()
         && app.activity.rejected.is_none()
-        && spans_width(&left) + spans_width(&right) + 24 <= width
+        && spans_width(&left) + spans_width(&right) + shortcuts.width() + 6 <= width
     {
         right.insert(
             0,
-            Span::styled("F7 find   F9 work   ", theme::body(theme::palette().path)),
+            Span::styled(shortcuts, theme::body(theme::palette().path)),
         );
     }
     let right_used = spans_width(&right);

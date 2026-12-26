@@ -11,8 +11,10 @@ use crate::tui::event::{
 
 /// Modal/picker key mappers, routed to by `map_key`. Glob-re-exported so the
 /// dispatcher and tests call them by bare name exactly as before the split.
+pub(crate) mod bindings;
 mod completion;
 mod modal;
+use bindings::KeyAction;
 use completion::*;
 use modal::*;
 
@@ -165,7 +167,10 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 
     match app.modal.as_ref() {
         Some(modal) => map_modal_key(modal, key, app),
-        None => map_primary_key(key, app),
+        None => match app.resources.keys.translate(key, app) {
+            Some(key) => map_primary_key(key, app),
+            None => KeyIntent::Noop,
+        },
     }
 }
 
@@ -307,8 +312,10 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
 pub(crate) struct GlobalChord {
     codes: &'static [KeyCode],
     modifiers: KeyModifiers,
-    /// Key label shown in `/keys`.
+    /// Default key label.
     pub(crate) label: &'static str,
+    /// Its entry in `[keys]`. `None` for the one chord that cannot change.
+    pub(crate) action: Option<KeyAction>,
     /// Action description shown in `/keys`.
     pub(crate) help: &'static str,
     intent: fn(&AppState) -> KeyIntent,
@@ -329,6 +336,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('c'), KeyCode::Char('C')],
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+C",
+        action: None,
         help: "cancel run; again to exit",
         intent: |_| KeyIntent::CancelOrQuit,
     },
@@ -336,6 +344,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('q')],
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+Q",
+        action: Some(KeyAction::Quit),
         help: "quit",
         intent: |_| KeyIntent::Quit,
     },
@@ -343,6 +352,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('i')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+I",
+        action: Some(KeyAction::ImplementPlan),
         help: "implement the plan",
         intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::ImplementPlan)),
     },
@@ -350,6 +360,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('t'), KeyCode::Char('T')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+T",
+        action: Some(KeyAction::Tasks),
         help: "background tasks",
         intent: |_| KeyIntent::Action(AppAction::Modal(ModalAction::OpenTaskList)),
     },
@@ -357,6 +368,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('s'), KeyCode::Char('S')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+S",
+        action: Some(KeyAction::Subagents),
         help: "subagent tasks",
         intent: |_| KeyIntent::Action(AppAction::Modal(ModalAction::OpenSubtaskList)),
     },
@@ -364,6 +376,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('m'), KeyCode::Char('M')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+M",
+        action: Some(KeyAction::ApprovalLevel),
         help: "cycle approval level",
         intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::CycleApprovalLevel)),
     },
@@ -376,6 +389,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('g'), KeyCode::Char('G')],
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+G",
+        action: Some(KeyAction::CopyMode),
         help: "copy mode: native terminal selection (or /select)",
         intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::ToggleMouseCapture)),
     },
@@ -383,6 +397,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::Char('t')],
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+T",
+        action: Some(KeyAction::CycleFocus),
         help: "cycle focus",
         intent: |app| KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(next_focus(app)))),
     },
@@ -393,6 +408,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         codes: &[KeyCode::End],
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+End",
+        action: Some(KeyAction::LatestMessage),
         help: "jump to the latest message",
         intent: |_| KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom)),
     },

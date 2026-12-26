@@ -138,6 +138,8 @@ pub(crate) struct Config {
     pub sandbox: SandboxConfig,
     pub verification: VerificationConfig,
     pub update: UpdateConfig,
+    /// Shortcuts of the terminal app, from the global file only.
+    pub keys: crate::tui::keymap::bindings::KeyBindings,
     pub diagnostics: Vec<ConfigDiagnostic>,
     pub layers: ConfigLayers,
 }
@@ -246,6 +248,7 @@ fn load_with_env_override_and_project_trust(
         sandbox,
         verification,
         update,
+        keys: global_file.keys,
         diagnostics,
         layers: ConfigLayers {
             include_project: trust_project_config,
@@ -291,6 +294,7 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "hooks",
     "verification",
     "update",
+    "keys",
 ];
 const RESERVED_TOP_LEVEL_KEYS: &[&str] = &["skills", "commands", "providers"];
 
@@ -407,6 +411,7 @@ fn parse_config_file(
     let hooks = parse_hooks(&root, source, path, &mut diagnostics);
     let verification = parse_section_lenient(&root, "verification", source, path, &mut diagnostics);
     let update = parse_update(&root, source, path, &mut diagnostics);
+    let keys = parse_keys(&root, source, path, &mut diagnostics);
 
     (
         ConfigFile {
@@ -417,9 +422,46 @@ fn parse_config_file(
             hooks,
             verification,
             update,
+            keys,
         },
         diagnostics,
     )
+}
+
+/// `[keys]`: a bad entry keeps its default shortcut.
+fn parse_keys(
+    root: &toml::Table,
+    source: ConfigSource,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) -> crate::tui::keymap::bindings::KeyBindings {
+    let Some(section) = root.get("keys") else {
+        return Default::default();
+    };
+    let mut report = |scope: String, message: String| {
+        diagnostics.push(ConfigDiagnostic {
+            source,
+            path: path.to_path_buf(),
+            scope,
+            message,
+        });
+    };
+    if source != ConfigSource::Global {
+        report(
+            "[keys]".into(),
+            "shortcuts are global only, ignoring this section".into(),
+        );
+        return Default::default();
+    }
+    let Some(table) = section.as_table() else {
+        report("[keys]".into(), "expected a table, ignoring it".into());
+        return Default::default();
+    };
+    let (keys, problems) = crate::tui::keymap::bindings::KeyBindings::from_config(table);
+    for (name, message) in problems {
+        report(format!("keys.{name}"), message);
+    }
+    keys
 }
 
 /// `[update]` with semver validation of `pin` at parse time, so the merge can

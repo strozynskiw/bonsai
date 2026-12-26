@@ -16,6 +16,7 @@ use crate::resource::frontmatter::{AgentFrontmatter, SkillFrontmatter, parse_fro
 
 const README: &str = include_str!("../../README.md");
 const GETTING_STARTED: &str = include_str!("../../docs/getting-started.md");
+const CONFIGURATION_DOCS: &str = include_str!("../../docs/configuration.md");
 const HEADLESS_DOCS: &str = include_str!("../../docs/headless.md");
 const SLASH_COMMAND_DOCS: &str = include_str!("../../docs/slash-commands.md");
 const SETTINGS_SOURCE: &str = include_str!("../tui/settings.rs");
@@ -524,6 +525,32 @@ fn slash_command_docs_headless_column_matches_the_registry() {
             command.name
         );
     }
+}
+
+#[test]
+fn documented_shortcuts_match_the_keymap() {
+    let documented: Vec<(String, Vec<String>)> = CONFIGURATION_DOCS
+        .lines()
+        .skip_while(|line| *line != "| Action | Default | Does |")
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| {
+            let mut cells = line.trim_matches('|').split(" | ").map(str::trim);
+            let name = cells.next().unwrap_or_default().trim_matches('`');
+            let defaults = cells.next().unwrap_or_default().split(", ");
+            (
+                name.to_owned(),
+                defaults
+                    .map(|key| key.trim_matches('`').to_owned())
+                    .collect(),
+            )
+        })
+        .collect();
+    let actual: Vec<_> = crate::tui::keymap::bindings::KEY_ACTIONS
+        .iter()
+        .map(|spec| (spec.name.to_owned(), spec.default_labels()))
+        .collect();
+    assert_eq!(documented, actual);
 }
 
 #[test]

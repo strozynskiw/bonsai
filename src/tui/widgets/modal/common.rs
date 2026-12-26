@@ -457,7 +457,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
             Some(max_block_detail_scroll(modal, app, *item_index))
         }
         DetailModal::PlanFindingDetail { index } => Some(max_finding_scroll(modal, app, *index)),
-        DetailModal::Help => Some(super::help::shortcut_max_scroll(modal)),
+        DetailModal::Help => Some(super::help::shortcut_max_scroll(modal, &app.resources.keys)),
         DetailModal::ApiKeyPrompt { .. } | DetailModal::BusyCommand { .. } => None,
         DetailModal::QuestionPrompt { .. }
         | DetailModal::PermissionPrompt { .. }

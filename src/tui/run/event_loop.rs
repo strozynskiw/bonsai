@@ -2573,6 +2573,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         // their rows build from these instead of locking the agent.
         app.resources.skills = agent.skills_handle();
         app.resources.custom_commands = commands;
+        app.resources.keys = agent.config().keys.clone();
         app.resources.builtin_subagents = agent.builtin_subagent_settings_handle();
         app
     };

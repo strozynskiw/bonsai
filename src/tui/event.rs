@@ -951,7 +951,9 @@ impl AgentRunOutcome {
                     if let Some(count) = crate::agent::CompletionGap::open_task_count(&failure.gaps)
                     {
                         let noun = if count == 1 { "task" } else { "tasks" };
-                        return Some(format!("Stopped with {count} open {noun} · F9 Work"));
+                        return Some(format!(
+                            "Stopped with {count} open {noun} · /work lists them"
+                        ));
                     }
                     match failure.gaps.iter().find_map(|gap| match gap {
                         crate::agent::CompletionGap::ImplementationStall(turns) => Some(*turns),
@@ -2111,7 +2113,7 @@ mod tests {
             )
             .status_line()
             .as_deref(),
-            Some("Stopped with 1 open task · F9 Work")
+            Some("Stopped with 1 open task · /work lists them")
         );
         assert_eq!(
             incomplete(
@@ -2123,7 +2125,7 @@ mod tests {
             )
             .status_line()
             .as_deref(),
-            Some("Stopped with 3 open tasks · F9 Work")
+            Some("Stopped with 3 open tasks · /work lists them")
         );
         // An empty gap list must not degrade into an empty line.
         assert_eq!(

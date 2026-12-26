@@ -948,7 +948,7 @@ fn combined_command_and_sandbox_prompt_shows_one_explicit_warning() {
 #[test]
 fn help_modal_advertises_start_and_save() {
     // Tall enough for the whole reference: the modal scrolls on shorter screens.
-    let area = Rect::new(0, 0, 100, 60);
+    let area = Rect::new(0, 0, 100, 70);
     let buffer = render_help_to_buffer(area);
     let text = (0..area.height)
         .map(|y| row_text(&buffer, y))
@@ -963,6 +963,8 @@ fn help_modal_advertises_start_and_save() {
         assert!(text.contains(chord.label), "/keys omits {}", chord.label);
     }
     assert!(text.contains("F4 / F5"));
+    assert!(text.contains("Ctrl+P / Ctrl+N"));
+    assert!(text.contains("Alt+Enter / Shift+Enter"));
     assert!(text.contains("edit rejected prompt / choose model"));
     assert!(!text.contains("Ctrl+O"));
 }

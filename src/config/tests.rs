@@ -667,3 +667,21 @@ auto_https_hosts = ["127.0.0.1"]"#,
         assert_eq!(layers.load().sandbox.auto_https_hosts, Some(vec![]));
     }
 }
+
+#[test]
+fn shortcuts_come_from_the_global_file_only() {
+    use crate::tui::keymap::bindings::{KeyAction, KeyBindings};
+    let layers = Layers::new();
+    layers.write_project("[keys]\nquit = \"f12\"");
+    let load = layers.load();
+    assert_eq!(load.keys, KeyBindings::default());
+    assert!(load.diagnostics.iter().any(|d| d.scope == "[keys]"));
+
+    layers.write_project("");
+    layers.write_global("[keys]\nfind = \"ctrl+r\"\nwork = \"nope\"");
+    let load = layers.load();
+    assert_eq!(load.keys.label(KeyAction::Find), "Ctrl+R");
+    assert_eq!(load.keys.label(KeyAction::Work), "F9");
+    let scopes: Vec<_> = load.diagnostics.iter().map(|d| d.scope.as_str()).collect();
+    assert_eq!(scopes, ["keys.work"]);
+}

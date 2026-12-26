@@ -235,7 +235,11 @@ async fn run(
             return Ok(CommandReport::new(name, vec![status(help_text(&custom))]));
         }
         "/keys" => {
-            let keys = crate::tui::widgets::modal::shortcuts_text();
+            let config = crate::config::load_without_project_config(
+                &environment.project_root,
+                environment.storage.home_dir(),
+            );
+            let keys = crate::tui::widgets::modal::shortcuts_text(&config.keys);
             return Ok(CommandReport::new(name, vec![status(keys)]));
         }
         _ => {}

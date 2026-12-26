@@ -301,6 +301,8 @@ pub(crate) struct AgentResources {
     /// Custom slash commands (`.bonsai/commands/*.md`). Re-scanned on every
     /// slash submit and `/help`, so edited files apply without a restart.
     pub(crate) custom_commands: crate::resource::command::SharedCommandRegistry,
+    /// Shortcuts of the main view, with the changes from the global config.
+    pub(crate) keys: crate::tui::keymap::bindings::KeyBindings,
     /// Shared built-in subagent settings, so `/agents` browser rows build
     /// without the agent lock (same hot-swap handle the resolver reads).
     pub(crate) builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings,
@@ -431,6 +433,7 @@ impl Default for AgentResources {
                 crate::resource::skill::SkillRegistry::empty(),
             ),
             custom_commands: crate::resource::command::SharedCommandRegistry::empty(),
+            keys: Default::default(),
             builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings::default(),
             loaded_skills: std::collections::BTreeSet::new(),
             skills_index_refresh_pending: false,

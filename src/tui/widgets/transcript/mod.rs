@@ -163,10 +163,14 @@ pub(crate) fn jump_to_bottom_pill(app: &AppState, area: Rect) -> Option<(Rect, S
     }
 
     let count = app.unseen_message_count();
+    let key = app
+        .resources
+        .keys
+        .label(crate::tui::keymap::bindings::KeyAction::LatestMessage);
     let full = match count {
-        0 => "↓ Jump to latest (Ctrl+End)".to_string(),
-        1 => "↓ 1 new message (Ctrl+End)".to_string(),
-        n => format!("↓ {n} new messages (Ctrl+End)"),
+        0 => format!("↓ Jump to latest ({key})"),
+        1 => format!("↓ 1 new message ({key})"),
+        n => format!("↓ {n} new messages ({key})"),
     };
     if let Some(rect) = pill_rect(area, &full) {
         return Some((rect, full));

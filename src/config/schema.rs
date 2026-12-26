@@ -36,6 +36,9 @@ pub(crate) struct ConfigFile {
     pub verification: VerificationSection,
     #[serde(default)]
     pub update: UpdateSection,
+    /// `[keys]`, already checked. Global only: a project cannot change them.
+    #[serde(skip)]
+    pub keys: crate::tui::keymap::bindings::KeyBindings,
 }
 
 /// `[update]` — native self-update policy. `mode` stays `Option` so the merge
