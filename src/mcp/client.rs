@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientConfig, ProtocolVersion, Tool as RmcpTool,
+    ClientConfig, ElicitRequestParams, ElicitResult, ElicitationCapability,
+    FormElicitationCapability, JsonObject, ProtocolVersion, TASKS_EXTENSION_ID, Tool as RmcpTool,
 };
-use rmcp::service::NotificationContext;
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::service::{NotificationContext, RequestContext, RoleClient, RunningService};
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
@@ -24,6 +24,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Notify;
 
 use super::auth::McpOAuthStore;
+use super::question::ServerQuestions;
 use crate::sandbox::CommandSandbox;
 
 /// How many trailing stderr lines of one server are retained for failure
@@ -51,54 +52,94 @@ impl CatalogEvents {
         self.notify.notify_one();
     }
 }
-#[derive(Default)]
-pub(super) struct McpClient(pub Arc<CatalogEvents>);
+
+/// Bonsai's side of one connection: catalog changes and server questions.
+pub(super) struct McpClient {
+    events: Arc<CatalogEvents>,
+    questions: Arc<ServerQuestions>,
+}
+
+impl McpClient {
+    pub(super) fn new(questions: Arc<ServerQuestions>) -> Self {
+        Self {
+            events: Arc::default(),
+            questions,
+        }
+    }
+}
+
 impl ClientHandler for McpClient {
     /// Pin the client handshake to the newest protocol version that still uses
     /// `initialize` + `notifications/initialized`. `rmcp` defaults to
     /// `2026-07-28`; servers such as GitHub's MCP endpoint negotiate that down
     /// to `2025-11-25` but then reject the session id they issued, so the
     /// handshake must advertise `2025-11-25` up front.
+    ///
+    /// Questions are offered only where someone can answer them, so a server
+    /// can take another path in a script. Web links, sampling and roots are
+    /// never offered.
     fn get_info(&self) -> ClientConfig {
-        ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25)
+        let mut config =
+            ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25);
+        config.capabilities.elicitation = self
+            .questions
+            .offered()
+            .then(|| ElicitationCapability::new().with_form(FormElicitationCapability::default()));
+        config
+            .capabilities
+            .extensions
+            .get_or_insert_default()
+            .insert(TASKS_EXTENSION_ID.to_owned(), JsonObject::new());
+        config
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, rmcp::ErrorData> {
+        Ok(self.questions.answer(request, &context.ct).await)
     }
 
     async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
-        self.0.changed();
+        self.events.changed();
     }
     async fn on_resource_list_changed(&self, _: NotificationContext<RoleClient>) {
-        self.0.changed();
+        self.events.changed();
     }
     async fn on_prompt_list_changed(&self, _: NotificationContext<RoleClient>) {
-        self.0.changed();
+        self.events.changed();
     }
 }
 
-/// One connection's peer and catalog notifications. Sampling, roots and
-/// elicitation retain the SDK's unsupported defaults.
+/// One connection's peer, catalog notifications and questions. Sampling and
+/// roots retain the SDK's unsupported defaults.
 pub(crate) struct McpConnection {
-    peer: RunningService<RoleClient, McpClient>,
+    pub(super) peer: RunningService<RoleClient, McpClient>,
     pub(super) events: Arc<CatalogEvents>,
+    pub(super) questions: Arc<ServerQuestions>,
 }
 
 impl McpConnection {
-    /// Wrap an already-handshaked peer. The real constructors are
-    /// [`Self::connect_stdio`]/[`Self::connect_http`]; this is the seam
-    /// `src/mcp/tests.rs` uses to drive the client against an in-process fake
-    /// server instead of a real stdio/HTTP transport.
-    #[cfg(test)]
+    /// Wrap an already-handshaked peer. Tests also use this to drive the client
+    /// against an in-process fake server instead of a real transport.
     pub(super) fn from_peer(peer: RunningService<RoleClient, McpClient>) -> Self {
-        let events = peer.service().0.clone();
-        Self { peer, events }
+        let client = peer.service();
+        Self {
+            events: client.events.clone(),
+            questions: client.questions.clone(),
+            peer,
+        }
     }
 
-    pub(crate) async fn connect_stdio(
+    pub(super) async fn connect_stdio(
         command: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
         cwd: Option<&Path>,
         sandbox: &CommandSandbox,
         project_root: &Path,
+        questions: Arc<ServerQuestions>,
     ) -> Result<Self> {
         let cwd = cwd.unwrap_or(project_root);
         let mut cmd = if sandbox.is_active() {
@@ -124,8 +165,7 @@ impl McpConnection {
             .context("failed to spawn the MCP server process")?;
         let tail = StderrTail::default();
         let drain = stderr.map(|stderr| drain_stderr(stderr, command.to_string(), tail.clone()));
-        let events = Arc::new(CatalogEvents::default());
-        let peer = match McpClient(events.clone()).serve(transport).await {
+        let peer = match McpClient::new(questions).serve(transport).await {
             Ok(peer) => peer,
             Err(err) => {
                 // The child is gone (its stdout hit EOF), so the drain finishes
@@ -140,28 +180,29 @@ impl McpConnection {
                 return Err(anyhow::Error::new(err).context(context));
             }
         };
-        Ok(Self { peer, events })
+        Ok(Self::from_peer(peer))
     }
 
-    pub(crate) async fn connect_http(
+    pub(super) async fn connect_http(
         url: &str,
         headers: &BTreeMap<String, String>,
+        questions: Arc<ServerQuestions>,
     ) -> Result<Self> {
         let config = http_transport_config(url, headers)?;
         let transport =
             StreamableHttpClientTransport::with_client(crate::provider::http_client(), config);
-        let events = Arc::new(CatalogEvents::default());
-        let peer = McpClient(events.clone())
+        let peer = McpClient::new(questions)
             .serve(transport)
             .await
             .context("MCP HTTP handshake failed")?;
-        Ok(Self { peer, events })
+        Ok(Self::from_peer(peer))
     }
 
     pub(super) async fn connect_http_authorized(
         url: &str,
         headers: &BTreeMap<String, String>,
         store: &McpOAuthStore,
+        questions: Arc<ServerQuestions>,
     ) -> Result<Self> {
         let manager = super::auth::stored_authorization_manager(url, store)
             .await?
@@ -172,11 +213,10 @@ impl McpConnection {
         let client = AuthClient::new(http_client, manager);
         let config = http_transport_config(url, headers)?;
         let transport = StreamableHttpClientTransport::with_client(client, config);
-        let events = Arc::new(CatalogEvents::default());
-        let peer = McpClient(events.clone()).serve(transport).await.context(
+        let peer = McpClient::new(questions).serve(transport).await.context(
             "MCP OAuth handshake failed; the login may be expired or revoked — authorize again",
         )?;
-        Ok(Self { peer, events })
+        Ok(Self::from_peer(peer))
     }
 
     pub(crate) async fn list_tools(&self) -> Result<Vec<RmcpTool>> {
@@ -287,31 +327,6 @@ impl McpConnection {
         }
         let filter = filter.build();
         Ok(Some(self.peer.listen(filter).await?))
-    }
-
-    pub(crate) async fn call_tool(
-        &self,
-        remote_name: &str,
-        arguments: serde_json::Value,
-        timeout: Duration,
-    ) -> Result<CallToolResult> {
-        let arguments = match arguments {
-            serde_json::Value::Object(map) => Some(map),
-            serde_json::Value::Null => None,
-            other => {
-                let mut map = serde_json::Map::new();
-                map.insert("value".to_string(), other);
-                Some(map)
-            }
-        };
-        let mut params = CallToolRequestParams::new(remote_name.to_string());
-        if let Some(arguments) = arguments {
-            params = params.with_arguments(arguments);
-        }
-        tokio::time::timeout(timeout, self.peer.call_tool(params))
-            .await
-            .with_context(|| format!("MCP call to '{remote_name}' timed out after {timeout:?}"))?
-            .with_context(|| format!("MCP call to '{remote_name}' failed"))
     }
 }
 
@@ -427,7 +442,7 @@ mod tests {
 
     #[test]
     fn client_handshake_pins_classic_protocol_version() {
-        let info = McpClient::default().get_info();
+        let info = McpClient::new(Arc::new(ServerQuestions::unavailable())).get_info();
         assert_eq!(info.protocol_version, ProtocolVersion::V_2025_11_25);
     }
 
@@ -465,6 +480,7 @@ mod tests {
                 None,
                 &CommandSandbox::disabled(),
                 &std::env::temp_dir(),
+                Arc::new(ServerQuestions::unavailable()),
             ),
         )
         .await

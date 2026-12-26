@@ -5,9 +5,13 @@
 
 mod auth;
 mod cache;
+mod call;
+#[cfg(test)]
+mod call_tests;
 mod client;
 pub(crate) mod disabled;
 pub(crate) mod import;
+mod question;
 mod surface;
 #[cfg(test)]
 pub(crate) mod surface_tests;
@@ -75,6 +79,7 @@ pub(crate) struct McpServerHandle {
     missing_browser: std::sync::Mutex<Option<&'static str>>,
     cached_inventory: OnceLock<cache::Inventory>,
     oauth_store: Arc<McpOAuthStore>,
+    questions: Arc<question::ServerQuestions>,
     pending_authorization: Mutex<Option<PendingAuthorization>>,
     authorization_generation: AtomicU64,
     authorization_cancellation: Mutex<CancellationToken>,
@@ -113,7 +118,12 @@ impl McpServerHandle {
         oauth_store: Arc<McpOAuthStore>,
         connection: Option<McpConnection>,
     ) -> Self {
+        let questions = Arc::new(question::ServerQuestions::new(
+            mcp_server_name(&extension_id),
+            runtime.gate.interaction().clone(),
+        ));
         Self {
+            questions,
             config,
             source,
             gate: runtime.gate.clone(),
@@ -155,6 +165,7 @@ impl McpServerHandle {
             &self.sandbox,
             &self.project_root,
             &self.oauth_store,
+            &self.questions,
         )
         .await?;
         let _ = tools;
@@ -513,6 +524,7 @@ impl McpHub {
                             &handle.sandbox,
                             &handle.project_root,
                             &handle.oauth_store,
+                            &handle.questions,
                         ),
                     )
                     .await
@@ -556,6 +568,7 @@ impl McpHub {
                 &handle.sandbox,
                 &handle.project_root,
                 &handle.oauth_store,
+                &handle.questions,
             ),
         )
         .await
@@ -787,7 +800,13 @@ pub(crate) async fn probe_configured_reachability(
             async move {
                 let reachable = tokio::time::timeout(
                     STARTUP_TIMEOUT,
-                    connect_and_list(&server, sandbox, project_root, &oauth_store),
+                    connect_and_list(
+                        &server,
+                        sandbox,
+                        project_root,
+                        &oauth_store,
+                        &Arc::new(question::ServerQuestions::unavailable()),
+                    ),
                 )
                 .await
                 .is_ok_and(|result| result.is_ok());
@@ -817,15 +836,21 @@ pub(crate) async fn check_server(
         mcp_credential_resource(server),
         credential_persistence,
     );
-    connect_and_list(server, sandbox, project_root, &oauth_store)
-        .await
-        .map(|(_connection, tools)| {
-            tools
-                .into_iter()
-                .map(|tool| tool.name.into_owned())
-                .collect()
-        })
-        .map_err(|error| connection_failure_message(name, server, &error))
+    connect_and_list(
+        server,
+        sandbox,
+        project_root,
+        &oauth_store,
+        &Arc::new(question::ServerQuestions::unavailable()),
+    )
+    .await
+    .map(|(_connection, tools)| {
+        tools
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect()
+    })
+    .map_err(|error| connection_failure_message(name, server, &error))
 }
 
 fn reachability_report(attempts: Vec<(String, bool)>) -> McpReachabilityReport {
@@ -926,6 +951,7 @@ impl McpServerHandle {
                 &self.sandbox,
                 &self.project_root,
                 &self.oauth_store,
+                &self.questions,
             ),
         )
         .await
@@ -1401,6 +1427,7 @@ async fn discover_in_background(
             &handle.sandbox,
             &handle.project_root,
             &handle.oauth_store,
+            &handle.questions,
         )
         .await?;
         let tools = allowed_tools(&handle.config, tools);
@@ -1456,7 +1483,9 @@ async fn connect_and_list(
     sandbox: &CommandSandbox,
     project_root: &Path,
     oauth_store: &McpOAuthStore,
+    questions: &Arc<question::ServerQuestions>,
 ) -> Result<(McpConnection, Vec<rmcp::model::Tool>)> {
+    let questions = questions.clone();
     let connection = match &config.transport {
         McpTransportConfig::Stdio {
             command,
@@ -1465,8 +1494,16 @@ async fn connect_and_list(
             cwd,
         } => {
             let args = playwright_browser_defaults(command, args, env);
-            McpConnection::connect_stdio(command, &args, env, cwd.as_deref(), sandbox, project_root)
-                .await?
+            McpConnection::connect_stdio(
+                command,
+                &args,
+                env,
+                cwd.as_deref(),
+                sandbox,
+                project_root,
+                questions,
+            )
+            .await?
         }
         McpTransportConfig::Http { url, headers, .. } => {
             if sandbox.is_active() && sandbox.deny_network() {
@@ -1475,9 +1512,9 @@ async fn connect_and_list(
                 );
             }
             if has_authorization_header(headers) || !oauth_store.has_credentials().await? {
-                McpConnection::connect_http(url, headers).await?
+                McpConnection::connect_http(url, headers, questions).await?
             } else {
-                McpConnection::connect_http_authorized(url, headers, oauth_store).await?
+                McpConnection::connect_http_authorized(url, headers, oauth_store, questions).await?
             }
         }
     };

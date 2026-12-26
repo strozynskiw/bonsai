@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
+const { previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTool, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
 const { PromptResponses, entryKey } = await import(`${dir}/responses.js`);
 const { InboxView } = await import(`${dir}/inbox.js`);
 
@@ -44,6 +44,13 @@ const labels = nodes => nodes.map(n => n.textContent);
   const bash = { name: 'bash', status: 'running', args: '{"command":"npm test"}' };
   assert.equal(waitsFor(bash, { kind: 'permission', command: 'npm test' }), true);
   assert.equal(waitsFor(bash, { kind: 'question', command: 'npm test' }), false);
+}
+{
+  // A long MCP task shows the server's latest step until it ends.
+  const step = tool => renderTool({ kind: 'tool', key: 't', args: '{}', ...tool }).all('span').find(n => n.className === 'command-tail')?.textContent;
+  const build = { name: 'mcp__ci__build', status: 'running', output: 'Compiling 60%' };
+  assert.equal(step(build), 'Compiling 60%');
+  assert.equal(step({ ...build, status: 'succeeded' }), undefined);
 }
 const request = {
   kind: 'permission', command: 'cargo test', request_id: 7,

@@ -425,7 +425,8 @@ export function applyEvent(session, ev) {
       // The sink publishes the current bounded preview, including its rolling
       // head/tail window. It is a replacement, not another stdout delta.
       const output = ev.text.slice(0, OUTPUT_LIMIT);
-      if (item && item.output !== output) {
+      // Audit lines say why a call was allowed. They are not its output.
+      if (item && item.output !== output && !output.startsWith('[auth')) {
         item.output = output;
         touch(session, item);
       }

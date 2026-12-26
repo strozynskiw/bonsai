@@ -130,7 +130,8 @@ async fn setup(legacy: bool) -> (Arc<McpHub>, Server, rmcp::service::Peer<rmcp::
     };
     let running = tokio::time::timeout(
         Duration::from_secs(5),
-        client::McpClient::default().serve_with_lifecycle(client_io, lifecycle),
+        client::McpClient::new(test_support::no_questions())
+            .serve_with_lifecycle(client_io, lifecycle),
     )
     .await
     .unwrap()

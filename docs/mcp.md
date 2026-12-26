@@ -56,7 +56,7 @@ enabled = false
 | `allow_tools` | no | tool-name allowlist; empty exposes every discovered tool |
 | `capabilities` | no | any of `read`, `write`, `network`, `shell`, `irreversible`, `untrusted_output` — see below |
 | `batching` | no | `"serialized"` (default) or `"path_scoped"` |
-| `timeout_secs` | no | per-call timeout, default 30 |
+| `timeout_secs` | no | per-call timeout, default 30; see [long-running tasks](#long-running-tasks) |
 
 ## Namespacing and identity
 
@@ -109,6 +109,42 @@ enabled = false
 - Permission rules for MCP use `kind = mcp` and match dotted ids
   (`mcp.filesystem.*`) — a separate namespace from bash and domain rules.
 - Stdio servers spawn inside the [sandbox](sandbox.md) wrapper when active.
+
+## Questions from a server
+
+A server can ask you something while one of its tools runs, such as which
+environment to deploy to (MCP form elicitation). Bonsai shows each field of the
+form as a question that names the server, in the terminal, the browser and the
+desktop app. Over ACP only a question with one choice can be shown.
+
+- The answer goes to the server, not to the model. `Don't answer` declines the
+  form, and closing the question cancels it. The server decides what happens
+  next.
+- A form that wants a password, token, key or one-time code in a text field is
+  refused without asking, and Bonsai tells you so. Put such values in the
+  server's configuration. Typed text that looks like a live key is not sent.
+- A server can only ask while one of its tools is running. Its question goes
+  away when that call ends or is interrupted.
+- The time you take does not count towards `timeout_secs`. In a
+  [goal](slash-commands.md#persistent-goals) an unanswered question is cancelled after the goal's question
+  time; Bonsai never makes up an answer.
+- `bonsai -p` cannot ask, so servers are told that questions are unavailable.
+
+Bonsai does not open web links for a server (URL elicitation), and does not
+offer it your models (sampling) or folders (roots).
+
+## Long-running tasks
+
+A server that supports the MCP tasks extension can turn a long call into a task,
+such as a CI run. Bonsai follows it to its result, and the tool card shows the
+server's progress message.
+
+- `timeout_secs` then limits each request to the server, not the whole task. A
+  task is stopped after 6 hours.
+- Interrupting the turn also asks the server to stop the task.
+- A task can ask questions, with the same rules as above.
+- Three failed status requests in a row count as a lost task, and the call fails.
+- Tasks do not continue after Bonsai closes.
 
 ## Resources and prompt templates
 
@@ -257,6 +293,8 @@ from `/mcp` entirely, while a listed server stays visible as
 | Persisted disable list | `src/mcp/disabled.rs` |
 | Resources, prompts and live catalog refresh | `src/mcp/surface.rs` |
 | Transport clients | `src/mcp/client.rs` |
+| Tool calls, input rounds and tasks | `src/mcp/call.rs` |
+| Questions from servers | `src/mcp/question.rs` |
 | The dynamic tool wrapper | `src/mcp/tool.rs` |
 | OAuth | `src/mcp/auth.rs` |
 | Capabilities → policy | `src/extension/capabilities.rs` |

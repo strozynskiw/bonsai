@@ -141,8 +141,15 @@ impl McpTool {
                 &self.remote_name,
                 args,
                 std::time::Duration::from_secs(self.handle.config.timeout_secs),
+                context,
             )
-            .await?;
+            .await;
+        if let Some(context) = context {
+            for notice in connection.questions.take_notices() {
+                context.sink().status(&notice);
+            }
+        }
+        let result = result?;
         let rendered = render_call_result(&result);
         let status = if result.is_error == Some(true) {
             if browser_tool && let Some(engine) = missing_playwright_browser(&rendered) {

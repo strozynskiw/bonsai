@@ -114,6 +114,11 @@ impl ServerHandler for FakeServer {
     }
 }
 
+/// A connection on which nobody can answer a server's questions.
+pub(super) fn no_questions() -> Arc<super::question::ServerQuestions> {
+    Arc::new(super::question::ServerQuestions::unavailable())
+}
+
 /// Spin up the fake server over an in-process duplex pair and hand back a
 /// connected [`McpConnection`].
 pub(crate) async fn spawn_fake_server() -> McpConnection {
@@ -133,7 +138,7 @@ async fn spawn_fixture_server(browser: bool) -> McpConnection {
         let _ = running.waiting().await;
     });
     let peer: RunningService<RoleClient, super::client::McpClient> =
-        super::client::McpClient::default()
+        super::client::McpClient::new(no_questions())
             .serve(client_io)
             .await
             .expect("fake client handshake");

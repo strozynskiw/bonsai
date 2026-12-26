@@ -642,7 +642,15 @@ fn append_tool_timing(
             "  · awaiting permission".to_string(),
             Style::default().fg(theme::palette().dim),
         ));
-    } else if let Some(duration) = meaningful_duration(activity.duration()) {
+        return;
+    }
+    if let Some(progress) = server_progress(activity) {
+        spans.push(Span::styled(
+            format!("  · {progress}"),
+            Style::default().fg(theme::palette().muted),
+        ));
+    }
+    if let Some(duration) = meaningful_duration(activity.duration()) {
         // Sub-100ms local tools (plan edits, todowrite) finish faster than a
         // human notices; their `<1ms` stamp is pure noise, so only slow calls
         // earn a duration. The signal becomes "this one took a moment".
@@ -651,6 +659,15 @@ fn append_tool_timing(
             Style::default().fg(theme::palette().dim),
         ));
     }
+}
+
+/// What an MCP server last said about a task it is still working on.
+fn server_progress(activity: &ToolActivity) -> Option<String> {
+    if activity.status != ToolStatus::Running || !activity.name.starts_with("mcp__") {
+        return None;
+    }
+    let (mut last, _) = console_tail(activity.result.as_deref()?, 1);
+    Some(excerpt(&last.pop()?, 0, 60))
 }
 
 fn shell_rows(
@@ -1586,6 +1603,26 @@ mod edit_row_tests {
     #[test]
     fn long_paths_keep_their_file_name() {
         assert_eq!(shorten_path_left("src/very/deep/file.rs", 10), "…p/file.rs");
+    }
+
+    #[test]
+    fn a_running_server_task_shows_its_latest_step() {
+        let row = |name: &str, status, output: &str| {
+            let started = std::time::Instant::now();
+            let mut activity = ToolActivity::new("1".into(), name.into(), "{}".into(), started);
+            activity.status = status;
+            activity.result = Some(output.into());
+            tool_activity_summary_spans(&activity, None, 0, 100, None)
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        let running = ToolStatus::Running;
+        assert!(row("mcp__ci__build", running, "Compiling 60%").contains("  · Compiling 60%"));
+        let allowed = "[authorization] allow · high · x";
+        assert!(!row("mcp__ci__build", running, allowed).contains("allow"));
+        assert!(!row("mcp__ci__build", ToolStatus::Succeeded, "passed").contains("passed"));
+        assert!(!row("agent", running, "reading").contains("reading"));
     }
 
     #[test]

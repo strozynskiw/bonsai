@@ -10,6 +10,8 @@ const commandDetails = item => ({
 // The live sink emits replacement previews, including its rolling head/tail.
 const live = emptySession(4);
 applyEvent(live, { kind: 'tool_started', id: 'terminal', name: 'bash', arguments: '{}' });
+applyEvent(live, { kind: 'tool_output', id: 'terminal', text: '[authorization] allow · low' });
+assert.equal(live.items[0].output ?? '', '', 'an audit line is not output');
 applyEvent(live, { kind: 'tool_output', id: 'terminal', text: 'one\n' });
 applyEvent(live, { kind: 'tool_output', id: 'terminal', text: 'one\ntwo\n' });
 assert.equal(live.items[0].output, 'one\ntwo\n');

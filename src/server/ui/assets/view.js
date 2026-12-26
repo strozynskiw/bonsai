@@ -630,15 +630,16 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
     taskNotice(item) || summarizeArgs(item), waiting ? 'Waiting for you' : TOOL_STATUS[item.status] ?? item.status,
     commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
+  const live = item.status === 'running';
+  // Keep the latest output, such as an MCP task's last step, visible without
+  // auto-opening a disclosure.
+  if (live && text?.trim()) {
+    const tail = text.trimEnd().split(/\r?\n/).slice(-4)
+      .map(line => line.split('\r').at(-1).slice(0, 320)).join('\n');
+    summary.append(el('span', 'command-tail', tail));
+  }
   if (command) {
     const {command: script} = toolArgs(item);
-    const live = item.status === 'running';
-    if (live && text?.trim()) {
-      // Keep the latest output visible without auto-opening a disclosure.
-      const tail = text.trimEnd().split(/\r?\n/).slice(-4)
-        .map(line => line.split('\r').at(-1).slice(0, 320)).join('\n');
-      summary.append(el('span', 'command-tail', tail));
-    }
     if (typeof script === 'string' && script) details.append(el('pre', 'command-line', '$ ' + script));
     const result = recorded ? item.content : {stdout:text};
     if (result.stdout || result.stderr) appendCommandOutput(details, result, recordedEnding(result));
@@ -1625,7 +1626,7 @@ function promptDetail(request) {
       parts.push(`${request.event} · ${request.action_kind}`);
       break;
     case 'question':
-      parts.push(request.multiple ? 'Select one or more, then Answer' : 'Choose one to reply');
+      if (request.options.length) parts.push(request.multiple ? 'Select one or more, then Answer' : 'Choose one to reply');
       break;
     default: {
       if (request.scope === 'command_family') { parts.push('Similar in this directory', request.family); break; }

@@ -169,7 +169,8 @@ the active objective. A restored session waits for explicit `/goal resume`.
 Goal questions can remain pending while the agent does independent work.
 **Tab** hides the question so you can type; `/questions` brings it back.
 The recommended choice is assumed after 60 seconds unless the question declares
-another timeout. **Enter** answers and **Esc** cancels. See
+another timeout; a question [from an MCP server](mcp.md#questions-from-a-server)
+is cancelled instead. **Enter** answers and **Esc** cancels. See
 [persistent goals](slash-commands.md#persistent-goals) for lifecycle and limits.
 
 Item types: user messages, queued user messages, assistant text (markdown

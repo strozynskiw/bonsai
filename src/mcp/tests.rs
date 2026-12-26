@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::test_support::{fake_server_config, gate_with, gate_with_level, register_fake_server};
+use super::test_support::{
+    fake_server_config, gate_with, gate_with_level, no_questions, register_fake_server,
+};
 use super::*;
 use crate::config::schema::{BatchingPolicy, Capability, DeclaredCapabilities};
 use crate::config::{ConfigSource, McpServerConfig, McpTransportConfig};
@@ -253,7 +255,13 @@ async fn server_spawn_failure_degrades_visibly() {
             credential_persistence: CredentialPersistence::File,
         },
         oauth_store.clone(),
-        connect_and_list(&bogus, &sandbox, std::path::Path::new("/"), &oauth_store),
+        connect_and_list(
+            &bogus,
+            &sandbox,
+            std::path::Path::new("/"),
+            &oauth_store,
+            &no_questions(),
+        ),
     )
     .await;
 
@@ -358,7 +366,13 @@ async fn assert_oauth_reauthorization(recorded_issuer: bool) {
             credential_persistence: CredentialPersistence::File,
         },
         oauth_store.clone(),
-        connect_and_list(&server, &sandbox, std::path::Path::new("/"), &oauth_store),
+        connect_and_list(
+            &server,
+            &sandbox,
+            std::path::Path::new("/"),
+            &oauth_store,
+            &no_questions(),
+        ),
     )
     .await;
 

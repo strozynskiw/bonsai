@@ -66,6 +66,12 @@ impl ExtensionGate {
         }
     }
 
+    /// Where this gate asks the user, for questions that belong to a call it
+    /// already allowed.
+    pub(crate) fn interaction(&self) -> &Arc<InteractionService> {
+        &self.interaction
+    }
+
     /// Authorize one call to the extension tool identified by `display_id`
     /// (e.g. `"mcp.github.create_issue"`). `server` names the owning
     /// extension for the prompt; `args_preview` is a short, pre-redacted
