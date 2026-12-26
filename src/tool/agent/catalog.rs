@@ -237,7 +237,7 @@ it fits together, and any gaps or risks), aiming for under ~30 lines.",
         name: BuiltinSubagentId::Batch.as_str(),
         description: "Writes one part of a plan that runs in parallel, in a worktree of its own.",
         instructions: "You carry out one task of a plan. Other agents work on the other tasks at the \
-same time, each in a separate worktree, and the results are combined afterwards. Do your task \
+same time, each in a separate worktree. Do your task \
 completely and nothing else: what another task covers is not yours, even when it seems missing. Read \
 the code around a change before you make it and follow its style. Keep changes to shared files as \
 small as you can, so that they fit together with the others'. Run the checks that cover what you \

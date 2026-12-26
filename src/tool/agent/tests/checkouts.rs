@@ -970,6 +970,13 @@ async fn approved_batch_keeps_results_separate_between_repositories() {
         "{}",
         report.text
     );
+    {
+        let requests = project.script.requests.lock().unwrap();
+        for writer in ["server", "page"] {
+            assert!(!requests[writer].contains("the results are combined afterwards"));
+            assert!(requests[writer].contains("reviewed separately"));
+        }
+    }
     let results = project.script.results("server");
     assert!(results[0].contains("outside project root"), "{results:#?}");
     assert!(crate::tool::batch_summary(&report.text).contains("bonsai recovery inspect"));

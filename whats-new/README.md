@@ -109,7 +109,8 @@ that usually change along. There is nothing to turn on.
 ### Split a goal with `/batch` (experimental)
 
 Drafts a plan of separate tasks. After your approval, each agent works in its own
-copy, and Bonsai combines and checks the results. Each agent also reads your goal
+copy. Bonsai combines and checks the results for a single project. Across
+repositories you review each change separately. Each agent also reads your goal
 in your own words. In a first small test it was about as fast as one agent and
 cost about twice as much, so it stays experimental.
 

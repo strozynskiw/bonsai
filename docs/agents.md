@@ -225,8 +225,9 @@ parallel** in the plan.
 - **Only the packages it touches.** In a Cargo workspace, each agent learns
   which packages its files belong to, which others use them, and the
   `cargo test -p …` command that covers just those.
-- **One result.** Bonsai puts the results together in one more worktree, in the
-  order of their dependencies. After each one, it runs the checks again that
+- **One result for a single project.** [Plans across repositories](#tasks-in-another-repository)
+  keep the results separate. In a single project, Bonsai puts them together
+  in dependency order in one more worktree. After each one, it repeats the checks that
   passed for the tasks so far, and at the end your project's own
   [checks](configuration.md#verification) on everything.
 - **What doesn't fit goes back.** When a result conflicts with the others or

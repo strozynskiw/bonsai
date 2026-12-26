@@ -56,10 +56,15 @@ each. `list` names the task and agent, and `inspect` adds how the task ended, it
 checks, its tokens and whether the worktree was set up completely. A result that
 builds on another can be merged once that one is merged, kept or discarded.
 
-[`/batch`](agents.md#split-a-goal-with-batch) combines its tasks into one more
-result. That is the one to merge, keep or discard: the tasks in it are listed as
-merged and stay readable with `inspect` and `diff` until you decide. No agent
-works in a combined result any more, so you settle its conflicts yourself.
+For [`/batch`](agents.md#split-a-goal-with-batch), check which repositories
+the plan targets before choosing a recovery ID.
+
+- **One project.** Merge, keep or discard the combined result. Its tasks
+  are listed as merged and stay readable with `inspect` and `diff` until you
+  decide. You settle any conflicts with your project.
+- **Several repositories.** Each task has a [separate result](agents.md#tasks-in-another-repository).
+  Check its repository and diff, apply prerequisites first and run any
+  checks that need the changes together.
 
 ### Merge semantics
 

@@ -504,6 +504,12 @@ impl AgentTool {
             };
         let sites = self.prepare_checkouts(&mut tasks, results).await?;
         if results == Results::AcrossRepositories {
+            for task in &mut tasks {
+                task.spec.task.push_str(
+                    "\n\nThis plan spans repositories. Each change is reviewed separately. \
+Run the checks for your own change and report any cross-repository checks still needed.",
+                );
+            }
             // Resolve profiles only after every named repository passed trust.
             for (folder, grounds) in &sites {
                 let Some(focus) =
