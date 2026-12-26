@@ -20,7 +20,7 @@ pub(crate) use catalog::{
 pub(crate) use checkouts::{CheckoutAccess, CheckoutHost, CheckoutTools, Elsewhere, FolderContext};
 pub(crate) use runner::{
     ReviewerRun, SelfReviewRunOptions, SubagentProviderConfig, SubagentProviderFactory,
-    SubagentRunner, SubagentToolRegistryFactory,
+    SubagentRunner, SubagentToolRegistryFactory, ToolPolicy,
 };
 pub use tool::AgentTool;
 

@@ -632,6 +632,9 @@ pub struct Agent {
     /// Close-time eviction is required by deterministic lifecycle harnesses.
     eager_episode_eviction: bool,
     yolo_mode: YoloMode,
+    /// What asks the user for a subagent's tools. Its own `interaction` stays
+    /// empty: it must not wait for questions that others asked.
+    tool_prompts: Option<Arc<InteractionService>>,
     sandbox: CommandSandbox,
     workspace_trust: crate::workspace_trust::WorkspaceTrust,
     read_folders: crate::tool::ReadFolders,
@@ -1378,7 +1381,7 @@ impl Agent {
             &self.yolo_mode,
             &self.sandbox,
             self.workspace_trust,
-            self.interaction.as_deref(),
+            self.interaction.as_deref().or(self.tool_prompts.as_deref()),
             policy_snapshot::OpenFolders {
                 folders: &self.read_folders.list(),
                 changes: if self.mode == AgentMode::Coding

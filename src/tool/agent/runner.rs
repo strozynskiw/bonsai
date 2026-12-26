@@ -162,10 +162,20 @@ pub(crate) struct SubagentRunner {
     skills: SharedSkillRegistry,
     /// Folders outside the project the session may read, so its helpers may too.
     read_folders: crate::tool::ReadFolders,
+    policy: Option<ToolPolicy>,
     /// Gives tasks of a batch a worktree of their own. `None` where sessions
     /// are not saved, as in evals.
     checkouts: Option<Arc<CheckoutHost>>,
     workplace: Workplace,
+}
+
+/// What decides about the tool calls of a subagent. The tools enforce it, and
+/// the subagent is told.
+#[derive(Clone)]
+pub(crate) struct ToolPolicy {
+    pub(crate) yolo_mode: crate::yolo::YoloMode,
+    pub(crate) sandbox: crate::sandbox::CommandSandbox,
+    pub(crate) interaction: Arc<crate::interaction::InteractionService>,
 }
 
 /// Where the runs of a [`SubagentRunner`] work.
@@ -388,6 +398,7 @@ impl SubagentRunner {
             background_wake_enabled: false,
             skills: shared_registry(SkillRegistry::empty()),
             read_folders: crate::tool::ReadFolders::default(),
+            policy: None,
             checkouts: None,
             workplace: Workplace::Project,
         }
@@ -433,6 +444,20 @@ impl SubagentRunner {
     #[must_use]
     pub(crate) fn read_folders(mut self, folders: crate::tool::ReadFolders) -> Self {
         self.read_folders = folders;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn policy(mut self, policy: ToolPolicy) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
+    /// The same runner for tools whose commands `sandbox` confines.
+    pub(super) fn confined_by(mut self, sandbox: crate::sandbox::CommandSandbox) -> Self {
+        if let Some(policy) = &mut self.policy {
+            policy.sandbox = sandbox;
+        }
         self
     }
 
@@ -899,6 +924,13 @@ impl SubagentRunner {
         let builder = match &self.workplace {
             Workplace::Checkout { config, .. } => builder.config(config.clone()),
             Workplace::Project => builder,
+        };
+        let builder = match self.policy.clone() {
+            Some(policy) => builder
+                .yolo_mode(policy.yolo_mode)
+                .sandbox(policy.sandbox)
+                .tool_prompts(policy.interaction),
+            None => builder,
         };
         let mut subagent = builder.build()?;
         subagent.set_prompt_estimator(prompt_estimator);

@@ -328,6 +328,7 @@ impl Agent {
             episode_eviction_count: 0,
             eager_episode_eviction: builder.eager_episode_eviction,
             yolo_mode: builder.yolo_mode,
+            tool_prompts: builder.tool_prompts,
             sandbox: builder.sandbox,
             workspace_trust: builder.workspace_trust,
             read_folders: builder.read_folders,
@@ -391,6 +392,7 @@ pub(crate) struct AgentBuilder {
     pub(super) alert_session_active_seconds: Option<u64>,
     pub(super) alert_session_cost_micros: Option<u64>,
     pub(super) yolo_mode: YoloMode,
+    pub(super) tool_prompts: Option<Arc<InteractionService>>,
     pub(super) sandbox: CommandSandbox,
     pub(super) workspace_trust: crate::workspace_trust::WorkspaceTrust,
     pub(super) read_folders: crate::tool::ReadFolders,
@@ -456,6 +458,7 @@ impl AgentBuilder {
             alert_session_active_seconds: None,
             alert_session_cost_micros: None,
             yolo_mode: YoloMode::new(),
+            tool_prompts: None,
             sandbox: CommandSandbox::disabled(),
             workspace_trust: crate::workspace_trust::WorkspaceTrust::Trusted,
             read_folders: crate::tool::ReadFolders::default(),
@@ -576,6 +579,12 @@ impl AgentBuilder {
 
     pub(crate) fn yolo_mode(mut self, yolo_mode: YoloMode) -> Self {
         self.yolo_mode = yolo_mode;
+        self
+    }
+
+    /// See [`Agent::tool_prompts`].
+    pub(crate) fn tool_prompts(mut self, interaction: Arc<InteractionService>) -> Self {
+        self.tool_prompts = Some(interaction);
         self
     }
 

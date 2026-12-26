@@ -472,6 +472,7 @@ impl Workspace {
             self.config.clone(),
             self.checks.clone(),
         );
+        let runner = runner.confined_by(self.sandbox.clone());
         match self.context.clone() {
             Some(context) => runner
                 .skills(context.skills)

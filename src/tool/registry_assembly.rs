@@ -9,7 +9,9 @@ use std::sync::Arc;
 use crate::background::BackgroundTaskRegistry;
 use crate::permissions::PermissionManager;
 use crate::storage::Storage;
-use crate::tool::agent::{CheckoutAccess, CheckoutHost, CheckoutTools, Elsewhere, FolderContext};
+use crate::tool::agent::{
+    CheckoutAccess, CheckoutHost, CheckoutTools, Elsewhere, FolderContext, ToolPolicy,
+};
 use crate::tool::apply_patch::ApplyPatchTool;
 use crate::tool::credential_reads::CredentialGate;
 use crate::tool::exclusive::ExclusiveResources;
@@ -539,7 +541,12 @@ pub(crate) fn build_tool_registries(
             project_root.clone(),
         )
         .skills(skills.clone())
-        .read_folders(read_folders.clone());
+        .read_folders(read_folders.clone())
+        .policy(ToolPolicy {
+            yolo_mode: yolo_mode.clone(),
+            sandbox: sandbox.clone(),
+            interaction: interaction.clone(),
+        });
         let runner = match config {
             Some(config) => runner.with_checkouts(CheckoutHost::new(
                 session_title.storage.clone(),

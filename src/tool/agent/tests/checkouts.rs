@@ -34,6 +34,8 @@ pub(super) struct Script {
     position: Mutex<HashMap<String, usize>>,
     /// The latest tool results each task was sent.
     results: Mutex<HashMap<String, Vec<String>>>,
+    /// The latest policy message each task was sent.
+    policies: Mutex<HashMap<String, String>>,
     signals: Mutex<HashSet<String>>,
     signalled: Notify,
 }
@@ -93,6 +95,13 @@ impl Script {
             })
             .collect();
         self.results.lock().unwrap().insert(task.clone(), results);
+        if let Some(policy) = messages
+            .iter()
+            .filter_map(|message| serde_json::to_string(message).ok())
+            .rfind(|text| text.contains("[Execution policy snapshot"))
+        {
+            self.policies.lock().unwrap().insert(task.clone(), policy);
+        }
         let usage = Some(TokenUsage {
             prompt_tokens: 10,
             completion_tokens: 2,
@@ -959,6 +968,24 @@ async fn a_task_can_change_another_repository_that_the_user_opened_and_trusts() 
         .unwrap();
     assert_eq!(project.file("page.txt"), "3\n");
     assert!(!api.join("page.txt").exists());
+}
+
+#[tokio::test]
+async fn a_subagent_is_told_the_policy_that_its_tools_follow() {
+    let project = Project::new("").await;
+    let report = project
+        .run(vec![
+            task("look", "explore", &[], vec![read("tracked.txt")]),
+            task("write", "writer", &[], vec![write("one.txt", "x\n")]),
+        ])
+        .await;
+    assert_eq!(report.status, ToolExecutionStatus::Succeeded);
+    let policies = project.script.policies.lock().unwrap();
+    for name in ["look", "write"] {
+        let policy = &policies[name];
+        assert!(policy.contains("- autonomy: yolo"), "{policy}");
+        assert!(policy.contains("prompts: available"), "{policy}");
+    }
 }
 
 #[tokio::test]
