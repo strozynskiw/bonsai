@@ -582,6 +582,7 @@ struct Message {
     max_autonomy: Option<String>,
     retry: Option<RetryMessage>,
     queued_after: Option<String>,
+    into_run: Option<String>,
     #[serde(default)]
     images: Vec<super::images::ImageUpload>,
 }
@@ -1028,16 +1029,16 @@ async fn submit_message(
     input: Message,
     images: Vec<crate::storage::SessionImage>,
 ) -> anyhow::Result<crate::storage::ServerCommand> {
-    if let Some(run) = &input.queued_after {
+    let targeted = match (&input.queued_after, &input.into_run) {
+        (Some(_), Some(_)) => anyhow::bail!("Choose one delivery mode"),
+        (Some(run), None) => Some(super::controller::MessageIntent::QueuedAfter(run)),
+        (None, Some(run)) => Some(super::controller::MessageIntent::IntoRun(run)),
+        (None, None) => None,
+    };
+    if let Some(intent) = targeted {
         anyhow::ensure!(input.retry.is_none(), "Choose one delivery mode");
         return controller
-            .admit_message(
-                sid,
-                &input.request_id,
-                &input.text,
-                super::controller::MessageIntent::QueuedAfter(run),
-                images,
-            )
+            .admit_message(sid, &input.request_id, &input.text, intent, images)
             .await;
     }
     let intent = input

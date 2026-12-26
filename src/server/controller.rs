@@ -92,6 +92,8 @@ pub(crate) enum MessageIntent<'a> {
     },
     RetryAfter(Option<&'a str>),
     QueuedAfter(&'a str),
+    /// Join exactly this run at its next model call. Never starts another run.
+    IntoRun(&'a str),
 }
 
 struct ReviewReply {
@@ -312,6 +314,17 @@ enum TurnInput {
     Checks(crate::verification::VerificationWorkflow),
 }
 
+impl TurnInput {
+    /// Whether an open-ended message can join this turn. Review replies, plan
+    /// comments and check runs have a fixed scope the message would not fit.
+    fn takes_messages(&self) -> bool {
+        match self {
+            Self::Prompt | Self::Resume(_) | Self::Images(_) | Self::Plan { .. } => true,
+            Self::Review { .. } | Self::PlanComment { .. } | Self::Checks(_) => false,
+        }
+    }
+}
+
 /// How a plan start request ended.
 #[derive(Debug)]
 pub(crate) enum StartPlan {
@@ -432,7 +445,8 @@ struct Loaded {
 
 struct ServerFollowups {
     run: String,
-    goal_id: String,
+    /// The goal this run serves. Its messages must not outlive it.
+    goal_id: Option<String>,
     next_id: u64,
     sender: mpsc::UnboundedSender<crate::agent::QueuedUserMessageCommand>,
     wake: Arc<tokio::sync::Notify>,
@@ -981,6 +995,20 @@ impl Controller {
         }
         let review = match intent {
             MessageIntent::Prompt | MessageIntent::IdleOnly => None,
+            MessageIntent::IntoRun(run) => {
+                anyhow::ensure!(
+                    loaded
+                        .followups
+                        .as_ref()
+                        .is_some_and(|queue| queue.run == run)
+                        && loaded
+                            .worker
+                            .as_ref()
+                            .is_some_and(|worker| !worker.is_finished()),
+                    "The run already ended"
+                );
+                None
+            }
             MessageIntent::QueuedAfter(run) => {
                 let control = loaded.control.lock().await;
                 anyhow::ensure!(
@@ -1021,10 +1049,24 @@ impl Controller {
             if matches!(intent, MessageIntent::IdleOnly) {
                 return Err(SessionBusy.into());
             }
+            // Without an explicit target, only a goal takes messages mid-run.
+            anyhow::ensure!(
+                matches!(intent, MessageIntent::IntoRun(_))
+                    || loaded
+                        .followups
+                        .as_ref()
+                        .is_some_and(|queue| queue.goal_id.is_some()),
+                "Session is busy"
+            );
             return self
                 .admit_followup(loaded, request, prompt, &images, &references)
                 .await;
         }
+        // The run can end between the check above and here.
+        anyhow::ensure!(
+            !matches!(intent, MessageIntent::IntoRun(_)),
+            "The run already ended"
+        );
         self.spawn_run(
             loaded,
             id,
@@ -1193,12 +1235,14 @@ impl Controller {
         let queue = loaded.followups.as_mut().context("Session is busy")?;
         anyhow::ensure!(
             !loaded.cancellation.is_cancelled()
-                && active.as_ref().is_some_and(
-                    |g| g.state == crate::goal::GoalState::Active && g.id == queue.goal_id
-                ),
+                && queue.goal_id.as_ref().is_none_or(|goal_id| {
+                    active.as_ref().is_some_and(|goal| {
+                        goal.state == crate::goal::GoalState::Active && goal.id == *goal_id
+                    })
+                }),
             "Session is busy"
         );
-        anyhow::ensure!(queue.next_id < 64, "Goal follow-up queue is full");
+        anyhow::ensure!(queue.next_id < 64, "Follow-up queue is full");
         if loaded.sink.queued_image_bytes()
             + references.iter().map(|image| image.byte_len).sum::<usize>()
             > super::images::MAX_QUEUED_IMAGE_BYTES
@@ -1594,11 +1638,11 @@ impl Controller {
         });
         let (sender, receiver) = mpsc::unbounded_channel();
         let wake = Arc::new(tokio::sync::Notify::new());
-        loaded.followups = goal.as_ref().map(|goal| {
+        loaded.followups = (goal.is_some() || input.takes_messages()).then(|| {
             loaded.sink.begin_followups(&run);
             ServerFollowups {
                 run: run.clone(),
-                goal_id: goal.record.id.clone(),
+                goal_id: goal.as_ref().map(|goal| goal.record.id.clone()),
                 next_id: 0,
                 sender,
                 wake: wake.clone(),

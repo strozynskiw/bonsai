@@ -353,7 +353,7 @@ export class Api {
     }
     try {
       const result = await this.#call('POST', `/sessions/${id}/messages`, {request_id:pending.request,text,
-        ...(delivery ? {queued_after:delivery.after} : {}),
+        ...(delivery?.into ? {into_run:delivery.into} : delivery ? {queued_after:delivery.after} : {}),
         ...(images.length ? {images:images.map(image => ({name:image.name,mime_type:image.mimeType,data_base64:image.data}))} : {}),
         ...(maxAutonomy == null ? {} : {max_autonomy:maxAutonomy})});
       if (this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);

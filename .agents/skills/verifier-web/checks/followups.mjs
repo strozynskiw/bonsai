@@ -64,5 +64,10 @@ try {
   await assert.rejects(api.message(1,'Old draft'));
   await api.message(1,'Edited draft');
   assert.notEqual(requests[3].body.request_id,requests[4].body.request_id,'editing the draft does not replay the older message');
+  await api.message(1,'Join',null,[],{into:'run-1',request:'join'});
+  await api.message(1,'After',null,[],{after:'run-1',request:'after'});
+  const [joining,after]=requests.slice(-2).map(request=>request.body);
+  assert.deepEqual([joining.request_id,joining.into_run,joining.queued_after],['join','run-1',undefined]);
+  assert.deepEqual([after.request_id,after.into_run,after.queued_after],['after',undefined,'run-1']);
 } finally {globalThis.fetch=originalFetch;}
 console.log('follow-up identity, delivery, paging and receipt checks passed');

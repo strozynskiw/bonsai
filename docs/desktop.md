@@ -122,9 +122,12 @@ The browser saves this preference locally for the same origin.
 events, Bonsai shows the quiet interval. Long tools can still be working.
 
 While a chat is running, edit, move or remove replies above the composer.
-**Stop & send** asks before interrupting work. **Send now** sends an idle
-reply. If a response was lost, **Check delivery** uses the original request
-ID. Active goals still receive steering at a model boundary.
+They wait for the next turn. **Send now** adds a reply to the running turn
+instead: the agent reads it at its next step, after the tools that already
+run. If the turn ends first, the reply opens the next one, or waits if the
+turn failed. **Stop & send** asks before interrupting work. If a response was
+lost, **Check delivery** uses the original request ID. Active goals receive
+every reply at the agent's next step.
 After an interruption, check the recap in chat and select **Resume** to
 continue with existing changes.
 

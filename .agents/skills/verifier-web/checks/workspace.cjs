@@ -549,6 +549,18 @@ async function check() {
       await click('#resume-turn button');
       assert.ok((await resume).postDataJSON().retry.after_run_id);
       await page.waitForFunction(() => document.querySelector('#resume-turn').hidden && document.querySelector('#stop').hidden);
+      // Send now joins the running turn: one run, no stop, no second copy.
+      await reply('slow');
+      await visible('#stop');
+      await reply('join this turn');
+      const joining = page.waitForResponse(r => r.url().endsWith('/messages') && r.request().postDataJSON().into_run);
+      await page.getByRole('button', {name:'Send now · reply 1'}).click();
+      const joined = await joining;
+      assert.equal(joined.status(), 202);
+      assert.equal((await joined.json()).run_id, joined.request().postDataJSON().into_run);
+      await page.locator('.assistant').filter({hasText:'Mock reply: join this turn'}).last().waitFor();
+      await page.waitForFunction(() => !document.querySelector('#replies').childElementCount && document.querySelector('#stop').hidden);
+      assert.equal(sent.filter(text => text === 'join this turn').length, 1);
       await reply('slow');
       await visible('#stop');
       await reply('Send this first');

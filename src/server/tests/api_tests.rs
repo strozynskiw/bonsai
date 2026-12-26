@@ -14,6 +14,7 @@ mod finish_tests;
 #[cfg(unix)]
 mod fork_tests;
 mod image_tests;
+mod join_tests;
 mod library_tests;
 mod mention_tests;
 mod model_alias_tests;

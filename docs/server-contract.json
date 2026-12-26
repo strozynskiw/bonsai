@@ -14,6 +14,7 @@
     "rewind": {"request_id":"restore-1","checkpoint_id":1,"revision":"runtime-1:42","mode":"both"},
     "mutation": {"request_id": "request-1"},
     "message": {"request_id": "request-2", "text": "Hello"},
+    "joining_message": {"request_id": "request-5", "text": "Use tabs", "into_run": "run-1"},
     "review_questions": {"request_id":"review-1","questions":[{"location":"calc.py:2","text":"Why add here?","code":"    return a + b"}]},
     "review_fixes": {"request_id":"review-2","comments":[{"intent":"fix","path":"calc.py","range":"2","text":"Simplify return","code":"    result = a + b"},{"intent":"ask","path":"test.py","range":"","text":"What is covered?","code":""}]},
     "image_message": {"request_id":"image-request","text":"Inspect this","images":[{"name":"screen.png","mime_type":"image/png","data_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQcDT6DwACywGb1LvSSQAAAABJRU5ErkJggg=="}]},

@@ -77,6 +77,37 @@ for (const [status, goes] of [['completed',1],['unverified',1],['blocked',1],['f
   drafts.replies.clear();
   state.sending.clear();
 }
+// A reply that joined a turn goes out again only when the turn never read it,
+// and by itself only after a normal end. A lost answer never sends it twice.
+for (const [status, answer, turns, paused] of [
+  ['completed','finished',0,undefined], ['completed','interrupted',1,false], ['failed','interrupted',0,true]]) {
+  const calls = [];
+  const item = {text:'Use tabs',images:[],delivery:{into:'start',request:'join'}};
+  const later = {text:'Later',images:[]};
+  const joined = {items:[later], joined:[item], run:'start', paused:false};
+  drafts.replies.set(1, joined);
+  const settling = {session:null, sending:new Set(), api:{async message(...args) {
+    calls.push(args);
+    return args[4].into ? {run_id:'start',state:answer} : {run_id:'after',state:'accepted'};
+  }}};
+  const queueOf = replyQueue({state:settling, drafts, blocked:()=>false, schedule(){}});
+  const live = {id:1,working:true,last_finished:null}, over = {id:1,last_finished:{run_id:'start',status}};
+  queueOf.flush([live]);
+  assert.equal(calls.length, 0, 'the running turn still owns the reply');
+  queueOf.flush([over]); queueOf.flush([over]);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 1, 'one receipt check');
+  assert.equal(calls[0][4].request, 'join');
+  assert.deepEqual(joined.items.map(i => i.text), answer === 'finished' ? ['Later'] : ['Use tabs','Later'], 'order is kept');
+  if (status === 'failed' || turns) {
+    queueOf.flush([over]);
+    await new Promise(setImmediate);
+    assert.equal(calls.length - 1, turns, status + ' ' + answer);
+    assert.equal(!!joined.paused, paused);
+    if (turns) assert.deepEqual([calls[1][1], calls[1][4].after, calls[1][4].into], ['Use tabs','start',undefined]);
+  }
+  drafts.replies.clear();
+}
 console.log('Inbox scope, activity, peer search and reply delivery checks passed');
 
 const { resultFacts, resultDetails } = await import(dir + '/outcomes.js');

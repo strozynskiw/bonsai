@@ -29,7 +29,7 @@ impl Storage {
         index: u64,
         images: &[SessionImage],
     ) -> Result<()> {
-        anyhow::ensure!(index < 64, "Goal follow-up queue is full");
+        anyhow::ensure!(index < 64, "Follow-up queue is full");
         let references = images
             .iter()
             .map(|image| &image.reference)

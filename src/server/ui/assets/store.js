@@ -273,7 +273,7 @@ function findTool(session, id) {
   return session.tools.get(id) ?? null;
 }
 
-function followupKey(run, request) { return JSON.stringify([run, request]); }
+export function followupKey(run, request) { return JSON.stringify([run, request]); }
 
 function recordFollowup(session, message) {
   const key = followupKey(message.run_id, message.request_id);
