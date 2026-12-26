@@ -174,6 +174,8 @@ expect_input "draft intact" "My draft"
 expect "completed" "Checks complete."
 forbid "successful command collapses" "Waiting for smoke tests"
 tui_keys F9
+# The files the script waited for are listed before the calls.
+tui_keys Down Down
 expect "Work preview" "Selected call"
 # The formatting check is now the most recent call.
 tui_keys End Enter

@@ -34,7 +34,7 @@ expect_input "the task stays in the composer" "First task"
 tui_keys C-u
 tui_quit || e2e_done
 
-# One provider is connected now, but another one's model is still selected.
+# One provider is connected now, so its model is used without asking.
 E2E_NO_PROVIDER=
 tui_start 120 34 "Welcome to Bonsai" keep || e2e_done
 expect "a connected provider leaves one screen" "Choose what this project may do"
@@ -48,11 +48,6 @@ expect "its Enter chooses nothing" "Choose what this project may do"
 tui_keys Home Down Enter
 expect_meta "setup closes" "Coding ·"
 expect_input "the message is ready to send" "Second task"
-tui_keys Enter
-expect "the model list opens" "Filter models:"
-if [ -s "$requests" ]; then _fail "a request left before a model was chosen"
-else _pass "nothing is sent before a model is chosen"; fi
-tui_keys "mock-model"
 tui_keys Enter
 expect "the held task is sent" "deterministic request-1 complete."
 expect_meta "the connected model is in use" "Coding · mock-model"

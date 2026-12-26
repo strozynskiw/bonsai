@@ -46,11 +46,8 @@ tui_keys v y
 expect "rewind result is visible" "Rewound the conversation"
 expect "earlier answer stays visible" "First fixture answer"
 forbid "second answer was removed" "Second fixture answer"
+expect "the removed prompt is back for editing" "> Rewind the second prompt"
 
-tx send-keys -t "$E2E_SESSION" "/quit" Enter
-for _ in {1..60}; do
-  tui_alive || break
-  sleep 0.1
-done
-tui_alive && _fail "TUI did not exit"
+tui_keys C-u
+tui_quit
 e2e_done

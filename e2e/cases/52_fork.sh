@@ -59,6 +59,9 @@ expect "fork picker again" "Fork from before a prompt"
 tui_keys Enter
 expect "Bonsai reopens in the fork" "Fork of session #1. /resume 1 goes back."
 expect "earlier answer is kept" "Model reply 1."
+expect_input "the selected prompt is back for editing" "Plant a birch"
+expect "a new fork is not called interrupted" "#2 completed"
+tui_keys C-u
 forbid "the selected prompt is left out" "Plant a birch"
 
 tui_keys "!cat draft.txt; touch only-in-fork" Enter
