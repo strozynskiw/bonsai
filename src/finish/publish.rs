@@ -6,20 +6,19 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::time::Duration;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::{FinishError, revision_of};
+use crate::util::gh::Gh;
 use crate::util::git::{
     ensure_git_success, git_output_within, optional_git_stdout, run_git_bytes, run_git_stdout,
 };
 
 /// Pre-push hooks may run a test suite.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
-const GH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LISTED_COMMITS: usize = 20;
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_BODY_BYTES: usize = 60 * 1024;
@@ -95,7 +94,7 @@ pub(crate) struct PublishReceipt {
 #[derive(Debug)]
 pub(crate) struct Publisher {
     repository: PathBuf,
-    gh: OsString,
+    gh: Gh,
 }
 
 /// Where the pull request goes, from what `gh` knows about the remote.
@@ -204,7 +203,7 @@ impl Publisher {
     pub(crate) fn new(repository: &Path) -> Self {
         Self {
             repository: repository.to_path_buf(),
-            gh: OsString::from("gh"),
+            gh: Gh::new(repository),
         }
     }
 
@@ -212,7 +211,7 @@ impl Publisher {
     fn with_gh(repository: &Path, gh: &Path) -> Self {
         Self {
             repository: repository.to_path_buf(),
-            gh: gh.into(),
+            gh: Gh::with_program(repository, gh),
         }
     }
 
@@ -365,7 +364,8 @@ impl Publisher {
     /// Fails when `gh` cannot read it.
     pub(crate) async fn status(&self, url: &str) -> anyhow::Result<PullRequest> {
         let view: PullRequestView = self
-            .gh_json(&["pr", "view", url, "--json", PULL_REQUEST_FIELDS])
+            .gh
+            .json(&["pr", "view", url, "--json", PULL_REQUEST_FIELDS])
             .await?;
         Ok(view.into())
     }
@@ -384,7 +384,8 @@ impl Publisher {
             branch.to_string()
         };
         let output = self
-            .gh(
+            .gh
+            .run(
                 &[
                     "pr",
                     "create",
@@ -447,7 +448,8 @@ impl Publisher {
     async fn target(&self, url: &str) -> anyhow::Result<Target> {
         const FIELDS: &str = "nameWithOwner,url,isFork,parent,defaultBranchRef";
         let pushed: RepositoryView = self
-            .gh_json(&["repo", "view", url, "--json", FIELDS])
+            .gh
+            .json(&["repo", "view", url, "--json", FIELDS])
             .await?;
         let head_owner = pushed
             .name_with_owner
@@ -464,7 +466,8 @@ impl Publisher {
                     .context("gh returned an unexpected repository address")?;
                 let url = format!("{host}{}/{}", parent.owner.login, parent.name);
                 let view: RepositoryView = self
-                    .gh_json(&["repo", "view", &url, "--json", FIELDS])
+                    .gh
+                    .json(&["repo", "view", &url, "--json", FIELDS])
                     .await?;
                 (view, true)
             }
@@ -489,7 +492,8 @@ impl Publisher {
         branch: &str,
     ) -> anyhow::Result<Option<PullRequest>> {
         let found: Vec<PullRequestView> = self
-            .gh_json(&[
+            .gh
+            .json(&[
                 "pr",
                 "list",
                 "--repo",
@@ -557,54 +561,6 @@ impl Publisher {
             run_git_stdout(&self.repository, &["log", "-n1", "--format=%b", commit]).await?
         };
         Ok((title, body))
-    }
-
-    async fn gh_json<T: serde::de::DeserializeOwned>(&self, args: &[&str]) -> anyhow::Result<T> {
-        let output = self.gh(args, None).await?;
-        serde_json::from_slice(&output.stdout)
-            .with_context(|| format!("gh {} returned unexpected output", args[..2].join(" ")))
-    }
-
-    async fn gh(&self, args: &[&str], input: Option<&[u8]>) -> anyhow::Result<Output> {
-        use tokio::io::AsyncWriteExt;
-        let mut command = tokio::process::Command::new(&self.gh);
-        command
-            .args(args)
-            .current_dir(&self.repository)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("NO_COLOR", "1")
-            .kill_on_drop(true)
-            .stdin(if input.is_some() {
-                std::process::Stdio::piped()
-            } else {
-                std::process::Stdio::null()
-            })
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                anyhow::bail!("Install the GitHub CLI (gh) to open pull requests from bonsai.")
-            }
-            Err(error) => return Err(error).context("Failed to start gh"),
-        };
-        if let Some(input) = input {
-            let mut stdin = child.stdin.take().context("Failed to open gh stdin")?;
-            stdin
-                .write_all(input)
-                .await
-                .context("Failed to write to gh")?;
-        }
-        let output = tokio::time::timeout(GH_TIMEOUT, child.wait_with_output())
-            .await
-            .context("GitHub did not answer in time")?
-            .context("Failed to wait for gh")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("gh {}: {}", args[..2].join(" "), stderr.trim());
-        }
-        Ok(output)
     }
 }
 
