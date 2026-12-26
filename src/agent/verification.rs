@@ -526,6 +526,14 @@ impl Agent {
         let Some(workflow) = self.after_edit_workflow(stale_kind, sink) else {
             return false;
         };
+        // Every later edit makes a pass stale, so these saw the current files.
+        if workflow
+            .checks
+            .iter()
+            .all(|check| self.has_fresh_pass(&check.command))
+        {
+            return false;
+        }
         let kind = workflow.kind;
         if policy == VerifyAfterEdit::Ask
             && stale_kind.is_none()
@@ -552,6 +560,19 @@ impl Agent {
             workflow.prompt
         ));
         true
+    }
+
+    fn has_fresh_pass(&self, command: &str) -> bool {
+        let command = normalize_verification_command(command);
+        self.verification
+            .verification_runs
+            .iter()
+            .filter(|run| run.status == VerificationRunStatus::Passed)
+            .flat_map(|run| &run.checks)
+            .any(|check| {
+                check.status == VerificationCheckStatus::Passed
+                    && normalize_verification_command(&check.command) == command
+            })
     }
 
     fn after_edit_workflow(

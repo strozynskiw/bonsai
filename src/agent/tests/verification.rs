@@ -2325,6 +2325,46 @@ async fn post_edit_on_injects_one_test_workflow_and_does_not_recurse() {
 }
 
 #[tokio::test]
+async fn post_edit_gate_does_not_repeat_checks_that_passed_after_the_last_edit() {
+    let fixture = TestFixture::new();
+    std::fs::write(
+        fixture.project_root.join("Cargo.toml"),
+        "[package]\nname='verify'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    let sink: SharedSink = Arc::new(StdoutSink);
+    for (command, exit_code, edited_after, asks) in [
+        ("cargo test", 0, false, false),
+        ("cargo test", 0, true, true),
+        ("cargo test", 1, false, true),
+        ("cargo build", 0, false, true),
+    ] {
+        let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);
+        agent.reset_after_edit_verification();
+        agent.note_typed_verification_worthy_mutation(vec!["src.rs".to_string()]);
+        let call = test_tool_call("check", "bash", &format!(r#"{{"command":"{command}"}}"#));
+        agent
+            .record_verification_tool_result(
+                &call,
+                &command_result(exit_code),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )
+            .await;
+        if edited_after {
+            agent.note_typed_verification_worthy_mutation(vec!["src.rs".to_string()]);
+        }
+
+        assert_eq!(
+            agent
+                .maybe_verify_after_edit(&sink, CancellationToken::new())
+                .await,
+            asks,
+            "{command}, exit {exit_code}, edited after: {edited_after}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn post_edit_ask_skips_without_an_interactive_surface() {
     let fixture = TestFixture::new();
     std::fs::write(
