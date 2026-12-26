@@ -95,7 +95,7 @@ async fn a_check_counts_for_the_edits_its_own_command_made() {
     for (after, expected, fresh) in [
         (None, VerificationRunStatus::Passed, true),
         (
-            Some("sed -i s/one/two/ test_a.py"),
+            Some("perl -pi -e s/one/two/ test_a.py"),
             VerificationRunStatus::Stale,
             false,
         ),
@@ -117,7 +117,7 @@ async fn a_check_counts_for_the_edits_its_own_command_made() {
             fixture.interaction.clone(),
         )));
         let commands = [
-            Some("sed -i s/old/one/ test_a.py\necho checking\npython3 -m unittest -v"),
+            Some("perl -pi -e s/old/one/ test_a.py\necho checking\npython3 -m unittest -v"),
             after,
         ];
         let mut responses = commands
@@ -189,7 +189,7 @@ async fn shell_edits_are_reported_before_the_project_is_trusted() {
             tool_calls: vec![test_tool_call(
                 "call-1",
                 "bash",
-                r#"{"command":"sed -i s/old/new/ edited.py"}"#,
+                r#"{"command":"perl -pi -e s/old/new/ edited.py"}"#,
             )],
             ..StreamedResponse::default()
         }),
