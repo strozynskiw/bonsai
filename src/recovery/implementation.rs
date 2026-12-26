@@ -442,6 +442,29 @@ impl RecoveryWorkspace {
         })
     }
 
+    /// What to do with the worktree after the terminal closes.
+    async fn farewell(&self) -> String {
+        let point = &self.point;
+        let unchanged = match &point.result_ref {
+            Some(result) => {
+                changed_files_between(&point.repository_path, &point.baseline_ref, Some(result))
+                    .await
+                    .is_ok_and(|files| files.is_empty())
+            }
+            None => false,
+        };
+        if unchanged {
+            return format!(
+                "This session worked in a separate copy. Nothing in it is left to apply. Remove it: bonsai recovery discard {}",
+                self.id()
+            );
+        }
+        format!(
+            "This session worked in a separate copy. Review and apply its changes: bonsai recovery inspect {}",
+            self.id()
+        )
+    }
+
     pub(crate) async fn finalize(&mut self) -> Result<()> {
         match capture_result(&self.storage, &self.point).await {
             Ok(point) => {
@@ -546,10 +569,7 @@ async fn finish_interactive_recovery<T>(
             }
             tracing::warn!(error = %finalize_err, "failed to finalize interactive recovery point after TUI failure");
         } else {
-            eprintln!(
-                "This session worked in a separate copy. Review and apply its changes: bonsai recovery inspect {}",
-                workspace.id()
-            );
+            eprintln!("{}", workspace.farewell().await);
         }
     }
     run_result
@@ -1718,9 +1738,16 @@ mod tests {
             .attach_recovery_session(first.id(), session_id)
             .await
             .expect("session should attach");
+        let review = format!("bonsai recovery inspect {}", first.id());
+        assert!(first.farewell().await.ends_with(&review), "not captured");
+        first.finalize().await.expect("result should capture");
+        let nothing_left = format!("bonsai recovery discard {}", first.id());
+        assert!(first.farewell().await.ends_with(&nothing_left));
+
         std::fs::write(first.execution_path().join("created.txt"), "first run\n")
             .expect("isolated file should be created");
         first.finalize().await.expect("result should capture");
+        assert!(first.farewell().await.ends_with(&review));
         let summary = first.diff_summary().await.expect("diff should summarize");
         assert!(
             summary
