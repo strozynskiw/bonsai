@@ -38,9 +38,8 @@ impl Agent {
                     .ok()
             })
             .collect::<Vec<_>>();
-        if existing.is_empty() {
-            return Ok(crate::lsp::DiagnosticSnapshot::default());
-        }
+        // An empty set here means the edit creates files. A shell command
+        // with no known targets has no measured baseline at all.
         Ok(hub.error_snapshot_for_files(&existing).await?)
     }
 

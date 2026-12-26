@@ -733,7 +733,9 @@ fn filter_diagnostics(
 pub(crate) struct DiagnosticSnapshot {
     diagnostics: Vec<LspDiagnostic>,
     keys: HashSet<DiagnosticKey>,
-    generations: HashSet<u64>,
+    /// None means no baseline was captured. An empty set means that
+    /// none of the files existed yet, so no client had to be started.
+    generations: Option<HashSet<u64>>,
 }
 
 impl DiagnosticSnapshot {
@@ -749,12 +751,15 @@ impl DiagnosticSnapshot {
         Self {
             diagnostics,
             keys,
-            generations,
+            generations: Some(generations),
         }
     }
 
     pub(crate) fn new_errors_since(&self, previous: &Self) -> Vec<LspDiagnostic> {
-        if self.generations != previous.generations {
+        let (Some(current), Some(before)) = (&self.generations, &previous.generations) else {
+            return Vec::new();
+        };
+        if !before.is_empty() && current != before {
             return Vec::new();
         }
         self.diagnostics
@@ -969,12 +974,30 @@ mod recovery_tests {
         assert!(matches!(second, Err(LspError::ReusedMissingPath { .. })));
     }
 
-    #[test]
-    fn diagnostic_generation_change_resets_baseline() {
+    #[tokio::test]
+    async fn diagnostics_for_a_new_file_are_new_but_restarts_do_not_replay_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = LspHub::new(root.path().to_owned());
+        let before_creation = hub.error_snapshot_for_files(&[]).await.unwrap();
+        let errors = protocol::parse_document_diagnostic_report(
+            &root.path().join("new.rs"),
+            serde_json::json!({"kind":"full","items":[{
+                "severity":1, "message":"unknown type",
+                "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}
+            }]}),
+        )
+        .unwrap();
+        let fresh = DiagnosticSnapshot::from_diagnostics(errors.clone(), HashSet::from([2]));
         let previous = DiagnosticSnapshot::from_diagnostics(Vec::new(), HashSet::from([1]));
-        let fresh = DiagnosticSnapshot::from_diagnostics(Vec::new(), HashSet::from([2]));
 
+        assert_eq!(fresh.new_errors_since(&before_creation), errors);
         assert!(fresh.new_errors_since(&previous).is_empty());
+        assert!(
+            fresh
+                .new_errors_since(&DiagnosticSnapshot::default())
+                .is_empty()
+        );
+        assert!(fresh.new_errors_since(&fresh).is_empty());
     }
 
     #[test]
