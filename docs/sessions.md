@@ -86,7 +86,8 @@ Add `--model MODEL` to use another model once.
    files stay as they are.
 2. **Review.** One reviewer reads the changes. Large ones, and those that touch
    things like sign-in, permissions, payments, migrations or CI, get three:
-   logic, security and tests.
+   logic, security and tests. They also get a list of
+   [what else the change may affect](agents.md#what-else-a-change-may-affect).
 3. **Check.** Findings that quote code that isn't there are dropped. A fresh
    reviewer then compares the rest with the code, merges repeats and drops what
    it can't confirm or what the discussion already says.

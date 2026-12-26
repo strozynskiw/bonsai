@@ -591,7 +591,7 @@ impl Agent {
             return false;
         }
         let diff: CapturedDiff = match capture_diff(&self.project_root, scope).await {
-            Some(diff) => diff,
+            Some(diff) => diff.with_reach(&self.project_root).await,
             None => return false,
         };
         let _ = self.set_mode(AgentMode::Review);

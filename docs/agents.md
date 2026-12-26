@@ -287,6 +287,26 @@ exhaustion. Built-in read-only lanes cap reasoning effort at `medium`
 `/agents new` opens a composer wizard (details → tools → prompt → review,
 with `Ctrl+G` prompt generation); `/agents init` writes an example file.
 
+## What else a change may affect
+
+A diff doesn't show what breaks elsewhere. Every review, from `/review` to the
+self-review and `bonsai review --pr`, starts with a short list of places to
+check, and says why each one is on it:
+
+- **Items that are gone or look different** to their users, with the files that
+  still mention them. Items that only moved or gained something are left out.
+  Works for Rust, TypeScript, JavaScript, Python and Go.
+- **Packages** of a Cargo workspace that use a changed one.
+- **Files that need more care than their size suggests:** migrations, API and
+  data formats such as OpenAPI or Protobuf, lock files, and files that a program
+  generates.
+- **Files that usually change along,** but didn't: documentation, a test or a
+  style sheet that was part of at least 70% of the latest commits to a changed
+  file.
+
+Bonsai finds these in your code and Git history without a model, usually in
+under two seconds. They are hints. A reviewer reports only what it can confirm.
+
 ## Self-review
 
 Before the coding agent reports a task done, it can run a **self-review
@@ -328,4 +348,5 @@ under `/self-review`, next to its mode toggle.
 | Subagent registry & live view | `src/subagent/` |
 | Delegation tool, catalog, runner | `src/tool/agent/` |
 | Custom definitions | `src/resource/agent.rs` (discovery: `src/resource/discovery.rs`) |
+| What else a change may affect | `src/review/reach.rs` |
 | Self-review | `src/self_review.rs`, `src/agent/self_review.rs` |

@@ -150,7 +150,7 @@ async fn verified_findings(
         );
     }
     let focuses = Focus::for_diff(diff);
-    let task = review_task(pull_request, diff);
+    let task = review_task(pull_request, diff, &checkout.reach);
     eprintln!(
         "Reviewing with {}…",
         match focuses {
@@ -195,7 +195,7 @@ async fn verified_findings(
     let check = ReviewerRun {
         label: "check".to_string(),
         instructions: CHECKER_INSTRUCTIONS.to_string(),
-        task: check_task(pull_request, diff, &candidates.findings),
+        task: check_task(pull_request, diff, &checkout.reach, &candidates.findings),
     };
     let answer = agent
         .run_reviewers(vec![check], cancellation)

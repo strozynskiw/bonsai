@@ -409,7 +409,7 @@ impl Agent {
             return None;
         }
 
-        Some((diff, attribution))
+        Some((diff.with_reach(&self.project_root).await, attribution))
     }
 
     /// Run the reviewer subagent (fresh, read-only) and inject its critique as a

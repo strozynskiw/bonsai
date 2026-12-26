@@ -8,6 +8,8 @@ use std::path::Path;
 
 use tokio::process::Command;
 
+use super::reach::{self, Place, Sensitive};
+
 const MAX_REVIEW_DIFF_BYTES: usize = 50 * 1024;
 /// Cap the original-request text embedded in the reviewer subagent's prompt. A
 /// plan handoff passes the whole plan markdown + todo scaffolding as the
@@ -23,6 +25,10 @@ pub(crate) struct CapturedDiff {
     diff_body: String,
     untracked: Vec<String>,
     truncated: bool,
+    /// Every changed tracked file, also those that `diff_body` has no room for.
+    files: Vec<DiffFile>,
+    /// What else the change may affect, see [`Self::with_reach`].
+    reach: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +56,24 @@ impl CapturedDiff {
         for path in &mut self.untracked {
             crate::redact::redact_in_place(path);
         }
+    }
+
+    /// The same diff with hints for its reviewer on what else it may affect.
+    pub(crate) async fn with_reach(mut self, root: &Path) -> Self {
+        self.reach = reach::hints(Place::checkout(root), &self.changed_files()).await;
+        self
+    }
+
+    fn changed_files(&self) -> Vec<DiffFile> {
+        let untracked = self.untracked.iter().map(|path| {
+            let deleted = path.strip_suffix(" (deleted)");
+            DiffFile {
+                is_new: deleted.is_none(),
+                is_deleted: deleted.is_some(),
+                ..DiffFile::at(deleted.unwrap_or(path))
+            }
+        });
+        self.files.iter().cloned().chain(untracked).collect()
     }
 
     /// Changed lines (added or removed) in the patch body — the size signal for
@@ -89,7 +113,7 @@ impl CapturedDiff {
     }
 
     fn is_documentation_only(&self) -> bool {
-        let tracked_files = self.tracked_files();
+        let tracked_files = &self.files;
         (!tracked_files.is_empty() || !self.untracked.is_empty())
             && tracked_files
                 .iter()
@@ -99,45 +123,78 @@ impl CapturedDiff {
     }
 
     fn has_tracked_new_non_documentation_file(&self) -> bool {
-        self.tracked_files()
+        self.files
             .iter()
             .any(|file| file.is_new && !is_documentation_path(&file.path))
     }
 
-    fn tracked_files(&self) -> Vec<DiffFile> {
-        let mut files = Vec::new();
-        let mut current = None;
-        for line in self.diff_body.lines() {
-            if let Some(header) = line.strip_prefix("diff --git ") {
-                if let Some(file) = current.take() {
-                    files.push(file);
-                }
-                current = diff_git_file(header);
-            } else if line.starts_with("new file mode ")
-                && let Some(file) = current.as_mut()
-            {
-                file.is_new = true;
-            }
-        }
-        if let Some(file) = current {
-            files.push(file);
-        }
-        files
-    }
-
     fn touches_auto_review_risk_path(&self) -> bool {
-        self.tracked_files()
-            .iter()
-            .map(|file| file.path.as_str())
-            .chain(self.untracked.iter().map(String::as_str))
-            .any(is_auto_review_risk_path)
+        self.changed_files().iter().any(|file| {
+            is_auto_review_risk_path(&file.path)
+                || Sensitive::of(file).is_some_and(Sensitive::needs_review)
+        })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DiffFile {
-    path: String,
-    is_new: bool,
+pub(super) struct DiffFile {
+    pub(super) path: String,
+    pub(super) is_new: bool,
+    pub(super) is_deleted: bool,
+    /// The content in Git before and after. Git has no `new_blob` yet for a
+    /// file that is not committed.
+    pub(super) old_blob: Option<String>,
+    pub(super) new_blob: Option<String>,
+}
+
+impl DiffFile {
+    pub(super) fn at(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            is_new: false,
+            is_deleted: false,
+            old_blob: None,
+            new_blob: None,
+        }
+    }
+}
+
+/// The files of a Git diff.
+pub(super) fn diff_files(diff: &str) -> Vec<DiffFile> {
+    let mut files: Vec<DiffFile> = Vec::new();
+    // The header of a file ends where its first hunk starts.
+    let mut in_header = false;
+    for line in diff.lines() {
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            let file = diff_git_path(header).map(|path| DiffFile::at(&path));
+            in_header = file.is_some();
+            files.extend(file);
+        } else if line.starts_with("@@ ") {
+            in_header = false;
+        } else if in_header && let Some(file) = files.last_mut() {
+            if line.starts_with("new file mode ") {
+                file.is_new = true;
+            } else if line.starts_with("deleted file mode ") {
+                file.is_deleted = true;
+            } else if let Some(path) = line.strip_prefix("+++ b/") {
+                // Git ends a path that holds spaces with a tab.
+                file.path = path.trim_end_matches('\t').to_owned();
+            } else if let Some((old, new)) = line
+                .strip_prefix("index ")
+                .and_then(|blobs| blobs.split(' ').next()?.split_once(".."))
+            {
+                file.old_blob = existing_blob(old);
+                file.new_blob = existing_blob(new);
+            }
+        }
+    }
+    files
+}
+
+/// Git writes zeros where a side of the diff has no file.
+fn existing_blob(name: &str) -> Option<String> {
+    let real = name.bytes().all(|byte| byte.is_ascii_hexdigit()) && name.bytes().any(|b| b != b'0');
+    real.then(|| name.to_owned())
 }
 
 fn is_auto_review_risk_path(path: &str) -> bool {
@@ -151,14 +208,12 @@ fn is_auto_review_risk_path(path: &str) -> bool {
         || normalized.starts_with("src/storage/migrations/")
 }
 
-fn diff_git_file(line: &str) -> Option<DiffFile> {
-    let mut parts = diff_git_parts(line);
-    let _old = parts.next()?;
-    let path = parts.next()?.strip_prefix("b/")?.to_string();
-    Some(DiffFile {
-        path,
-        is_new: false,
-    })
+fn diff_git_path(header: &str) -> Option<String> {
+    if !header.contains('"') {
+        return Some(header.split_once(" b/")?.1.to_owned());
+    }
+    let path = diff_git_parts(header).nth(1)?;
+    Some(path.strip_prefix("b/")?.to_owned())
 }
 
 fn diff_git_parts(line: &str) -> impl Iterator<Item = String> + '_ {
@@ -466,6 +521,7 @@ fn capture_from_parts(
     if stat.is_empty() && diff.is_empty() && untracked.is_empty() {
         return None;
     }
+    let files = diff_files(&diff);
     let (diff_body, truncated) = truncate_diff(&diff, prompt_budget(&stat, &untracked));
     let mut captured = CapturedDiff {
         command,
@@ -473,6 +529,8 @@ fn capture_from_parts(
         diff_body,
         untracked,
         truncated,
+        files,
+        reach: Vec::new(),
     };
     captured.redact_secrets();
     Some(captured)
@@ -482,13 +540,14 @@ pub(crate) fn review_prompt(scope: ReviewScope, diff: &CapturedDiff) -> String {
     let sections = diff_prompt_sections(diff, "\n\nDiff body was truncated.");
 
     format!(
-        "Review the pending changes ({scope_label}: {command}).\n\nChanged files:\n{stat}\n\nFull diff ({command}):\n{diff_body}{truncation_note}{untracked}\n\nOwn this review directly: systematically inspect every changed file in the captured scope, its relevant surrounding code, callers or consumers, contracts, and tests before judging. For untracked files listed below the diff, read them in full. Do not delegate to subagents.\nIf the diff was truncated, use the changed-file list plus read/grep/symbol_search to inspect only the affected files and their relevant dependencies; do not run commands or widen to unrelated working-tree changes.\nBefore listing findings, state the shared invariant changed by the diff, or state that the change is local-only. For persistence, state-machine, lifecycle, or shared-contract work, identify every relevant producer and consumer you inspected and audit them in one pass. Group sibling symptoms under their common violated invariant instead of reporting them as sequential edge cases.\nBase findings on evidence in the diff or surrounding code; avoid speculation.\nReport findings ordered by severity: Blocker (must fix before merge), Major (likely bug/regression), Minor (edge case/maintainability), Nit (small polish).\nFor each finding, include file, location, what's wrong, why it matters, and a suggested fix.\nEnd with a brief overall assessment. Do not modify files.",
+        "Review the pending changes ({scope_label}: {command}).\n\nChanged files:\n{stat}\n\nFull diff ({command}):\n{diff_body}{truncation_note}{untracked}{reach}\n\nOwn this review directly: systematically inspect every changed file in the captured scope, its relevant surrounding code, callers or consumers, contracts, and tests before judging. For untracked files listed below the diff, read them in full. Do not delegate to subagents.\nIf the diff was truncated, use the changed-file list plus read/grep/symbol_search to inspect only the affected files and their relevant dependencies; do not run commands or widen to unrelated working-tree changes.\nBefore listing findings, state the shared invariant changed by the diff, or state that the change is local-only. For persistence, state-machine, lifecycle, or shared-contract work, identify every relevant producer and consumer you inspected and audit them in one pass. Group sibling symptoms under their common violated invariant instead of reporting them as sequential edge cases.\nBase findings on evidence in the diff or surrounding code; avoid speculation.\nReport findings ordered by severity: Blocker (must fix before merge), Major (likely bug/regression), Minor (edge case/maintainability), Nit (small polish).\nFor each finding, include file, location, what's wrong, why it matters, and a suggested fix.\nEnd with a brief overall assessment. Do not modify files.",
         scope_label = scope.label(),
         command = diff.command,
         stat = sections.stat,
         diff_body = sections.diff_body,
         truncation_note = sections.truncation_note,
         untracked = sections.untracked,
+        reach = sections.reach,
     )
 }
 
@@ -505,13 +564,14 @@ pub(crate) fn security_review_prompt(scope: ReviewScope, diff: &CapturedDiff) ->
     );
 
     format!(
-        "{SECURITY_REVIEW_SUBAGENT_INSTRUCTIONS}\n\nReview the pending changes ({scope_label}: {command}). The exact captured diff is below; do not widen the review to unrelated working-tree changes and do not run shell commands.\n\nChanged files:\n{stat}\n\nDiff ({command}):\n{diff_body}{truncation_note}{untracked}\n\nRead every changed file and its relevant callers or consumers before reaching a conclusion. For untracked files listed below the diff, read them in full. Pay particular attention to changed dependency manifests/locks and to code that creates or authorizes effects, crosses an auth or untrusted-data boundary, persists secrets or security evidence, invokes processes or networks, mutates paths, or performs migrations/rollback.",
+        "{SECURITY_REVIEW_SUBAGENT_INSTRUCTIONS}\n\nReview the pending changes ({scope_label}: {command}). The exact captured diff is below; do not widen the review to unrelated working-tree changes and do not run shell commands.\n\nChanged files:\n{stat}\n\nDiff ({command}):\n{diff_body}{truncation_note}{untracked}{reach}\n\nRead every changed file and its relevant callers or consumers before reaching a conclusion. For untracked files listed below the diff, read them in full. Pay particular attention to changed dependency manifests/locks and to code that creates or authorizes effects, crosses an auth or untrusted-data boundary, persists secrets or security evidence, invokes processes or networks, mutates paths, or performs migrations/rollback.",
         scope_label = scope.label(),
         command = diff.command,
         stat = sections.stat,
         diff_body = sections.diff_body,
         truncation_note = sections.truncation_note,
         untracked = sections.untracked,
+        reach = sections.reach,
     )
 }
 
@@ -543,7 +603,7 @@ pub(crate) fn self_review_prompt(
         self_review_attribution_section(typed_paths, bash_window_paths, unscoped_mutation);
 
     format!(
-        "Self-review before finishing. Below is a baseline-scoped diff ({command}).\n\n{request_section}{attribution_section}Changed files:\n{stat}\n\nDiff ({command}):\n{diff_body}{truncation_note}{untracked}\n\nCritically review only changes that plausibly belong to the user's original request earlier in this conversation:\n- Does that work fully satisfy what was asked, or is anything missing, half-finished, or out of scope?\n- Did it introduce a bug, regression, or broken edge case?\n- Is there leftover debugging output, dead code, or an unresolved TODO you meant to handle?\n- What shared invariant does the change preserve? For persistence, state-machine, lifecycle, or shared-contract work, inspect all relevant producers and consumers in one pass and fix the common cause rather than one edge case at a time.\n\nDo not alter or revert concurrent or unrelated edits. If you find a problem in the requested work, fix it now with the edit/write tools and re-run any relevant check. Do not re-do work that is already correct. If the changes correctly and completely satisfy the request, reply with a one-line confirmation and stop.",
+        "Self-review before finishing. Below is a baseline-scoped diff ({command}).\n\n{request_section}{attribution_section}Changed files:\n{stat}\n\nDiff ({command}):\n{diff_body}{truncation_note}{untracked}{reach}\n\nCritically review only changes that plausibly belong to the user's original request earlier in this conversation:\n- Does that work fully satisfy what was asked, or is anything missing, half-finished, or out of scope?\n- Did it introduce a bug, regression, or broken edge case?\n- Is there leftover debugging output, dead code, or an unresolved TODO you meant to handle?\n- What shared invariant does the change preserve? For persistence, state-machine, lifecycle, or shared-contract work, inspect all relevant producers and consumers in one pass and fix the common cause rather than one edge case at a time.\n\nDo not alter or revert concurrent or unrelated edits. If you find a problem in the requested work, fix it now with the edit/write tools and re-run any relevant check. Do not re-do work that is already correct. If the changes correctly and completely satisfy the request, reply with a one-line confirmation and stop.",
         command = diff.command,
         request_section = request_section,
         attribution_section = attribution_section,
@@ -551,6 +611,7 @@ pub(crate) fn self_review_prompt(
         diff_body = sections.diff_body,
         truncation_note = sections.truncation_note,
         untracked = sections.untracked,
+        reach = sections.reach,
     )
 }
 
@@ -611,12 +672,13 @@ pub(crate) fn review_subagent_prompt(
     let checks_section = self_review_checks_section(checks_run);
 
     format!(
-        "{request_section}{attribution_section}{checks_section}Review the baseline-scoped changes ({command}).\n\nChanged files:\n{stat}\n\nDiff ({command}):\n{diff_body}{truncation_note}{untracked}\n\nBegin with `Invariant:` naming the shared rule the change must preserve, or `Invariant: local-only`. For persistence, state-machine, lifecycle, or shared-contract changes, follow it with `Producers/consumers audited:` and the complete relevant set you inspected. Report concrete issues as `file:line` ordered by severity (Blocker/Major/Minor/Nit), grouping common-cause violations together, with a short rationale and a suggested fix for each. If the changes correctly and completely satisfy the request, reply with the invariant audit plus a one-line confirmation that they look correct.",
+        "{request_section}{attribution_section}{checks_section}Review the baseline-scoped changes ({command}).\n\nChanged files:\n{stat}\n\nDiff ({command}):\n{diff_body}{truncation_note}{untracked}{reach}\n\nBegin with `Invariant:` naming the shared rule the change must preserve, or `Invariant: local-only`. For persistence, state-machine, lifecycle, or shared-contract changes, follow it with `Producers/consumers audited:` and the complete relevant set you inspected. Report concrete issues as `file:line` ordered by severity (Blocker/Major/Minor/Nit), grouping common-cause violations together, with a short rationale and a suggested fix for each. If the changes correctly and completely satisfy the request, reply with the invariant audit plus a one-line confirmation that they look correct.",
         command = diff.command,
         stat = sections.stat,
         diff_body = sections.diff_body,
         truncation_note = sections.truncation_note,
         untracked = sections.untracked,
+        reach = sections.reach,
     )
 }
 
@@ -681,6 +743,7 @@ struct DiffPromptSections<'a> {
     diff_body: Cow<'a, str>,
     truncation_note: &'static str,
     untracked: String,
+    reach: String,
 }
 
 fn diff_prompt_sections<'a>(
@@ -722,7 +785,19 @@ fn diff_prompt_sections<'a>(
         diff_body,
         truncation_note,
         untracked,
+        reach: reach_section(&diff.reach),
     }
+}
+
+/// The hints of [`CapturedDiff::with_reach`] as a part of a prompt.
+pub(super) fn reach_section(hints: &[String]) -> String {
+    if hints.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nWhat else this change may affect, found by a program in the code and in Git's history. These are places to check, not findings:\n- {}",
+        hints.join("\n- ")
+    )
 }
 
 async fn git_ref_exists(root: &Path, reference: &str) -> bool {
@@ -884,6 +959,10 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    fn captured(stat: String, diff: String, untracked: Vec<String>) -> CapturedDiff {
+        capture_from_parts("git diff HEAD".to_string(), stat, diff, untracked).unwrap()
+    }
+
     fn init_repo(root: &Path) {
         run_git(root, &["init", "--quiet"]);
         run_git(root, &["config", "user.email", "test@example.com"]);
@@ -915,6 +994,8 @@ mod tests {
             diff_body: format!("+api_key = \"{token}\""),
             untracked: vec![format!("scratch-{token}.txt")],
             truncated: false,
+            files: Vec::new(),
+            reach: Vec::new(),
         };
 
         diff.redact_secrets();
@@ -926,13 +1007,11 @@ mod tests {
 
     #[test]
     fn security_review_prompt_is_focused_evidenced_and_read_only() {
-        let diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " Cargo.lock | 2 +-\n src/auth.rs | 4 ++--".to_string(),
-            diff_body: "+Command::new(user_input);".to_string(),
-            untracked: vec!["src/new_boundary.rs".to_string()],
-            truncated: false,
-        };
+        let diff = captured(
+            " Cargo.lock | 2 +-\n src/auth.rs | 4 ++--".to_string(),
+            "+Command::new(user_input);".to_string(),
+            vec!["src/new_boundary.rs".to_string()],
+        );
 
         let prompt = security_review_prompt(ReviewScope::Uncommitted, &diff);
 
@@ -948,13 +1027,11 @@ mod tests {
 
     #[test]
     fn self_review_prompt_embeds_diff_and_invites_fixes() {
-        let diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/lib.rs | 2 +-".to_string(),
-            diff_body: "-let x = 1;\n+let x = 2;".to_string(),
-            untracked: vec!["scratch.txt".to_string()],
-            truncated: false,
-        };
+        let diff = captured(
+            " src/lib.rs | 2 +-".to_string(),
+            "-let x = 1;\n+let x = 2;".to_string(),
+            vec!["scratch.txt".to_string()],
+        );
 
         let prompt = self_review_prompt(&diff, None, &[], &[], false);
 
@@ -967,13 +1044,83 @@ mod tests {
     }
 
     #[test]
+    fn every_review_prompt_lists_what_else_a_change_may_affect() {
+        let mut diff = captured(String::new(), "+let x = 2;".to_string(), Vec::new());
+        let prompts = |diff: &CapturedDiff| {
+            [
+                review_prompt(ReviewScope::Uncommitted, diff),
+                security_review_prompt(ReviewScope::Uncommitted, diff),
+                self_review_prompt(diff, None, &[], &[], false),
+                review_subagent_prompt(diff, None, &[], &[], &[], false),
+            ]
+        };
+        for prompt in prompts(&diff) {
+            assert!(!prompt.contains("may affect"), "{prompt}");
+        }
+        diff.reach = vec!["`x` is gone.".to_string(), "Look at y.".to_string()];
+        for prompt in prompts(&diff) {
+            let hints = "These are places to check, not findings:\n- `x` is gone.\n- Look at y.\n";
+            assert!(prompt.contains(hints), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_diff_come_with_their_contents_in_git() {
+        let diff = "diff --git a/a.rs b/a.rs\nindex 1a2b3c4..5d6e7f8 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-index 1..2\n+x\ndiff --git a/n.rs b/n.rs\nnew file mode 100644\nindex 0000000..e69de29\ndiff --git a/o.rs b/o.rs\ndeleted file mode 100644\nindex e69de29..0000000\n";
+        let blob = |name: &str| Some(name.to_string());
+        assert_eq!(
+            diff_files(diff),
+            [
+                DiffFile {
+                    old_blob: blob("1a2b3c4"),
+                    new_blob: blob("5d6e7f8"),
+                    ..DiffFile::at("a.rs")
+                },
+                DiffFile {
+                    is_new: true,
+                    new_blob: blob("e69de29"),
+                    ..DiffFile::at("n.rs")
+                },
+                DiffFile {
+                    is_deleted: true,
+                    old_blob: blob("e69de29"),
+                    ..DiffFile::at("o.rs")
+                },
+            ]
+        );
+        for header in [
+            "a/my file.rs b/my file.rs",
+            "\"a/my file.rs\" \"b/my file.rs\"",
+            "a/old.rs b/my file.rs",
+        ] {
+            let files = diff_files(&format!("diff --git {header}\n"));
+            assert_eq!(files, [DiffFile::at("my file.rs")], "{header}");
+        }
+    }
+
+    #[test]
+    fn a_small_change_to_a_migration_or_a_contract_is_reviewed_in_auto_mode() {
+        let small = |path: &str| {
+            let lines = "+x\n".repeat(SELF_REVIEW_MIN_CHANGED_LINES);
+            let diff = format!("diff --git a/{path} b/{path}\n@@ -1 +1 @@\n{lines}");
+            captured(String::new(), diff, Vec::new()).is_below_auto_review_threshold()
+        };
+        assert!(small("src/view.ts"));
+        assert!(!small("db/migrate/1_users.rb"));
+        assert!(!small("api/user.proto"));
+        // Past the part of the diff that fits into a prompt.
+        let big = "+x\n".repeat(3);
+        let diff = format!(
+            "diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n {}\n{big}diff --git a/user.proto b/user.proto\n",
+            "y".repeat(MAX_REVIEW_DIFF_BYTES)
+        );
+        assert!(!captured(String::new(), diff, Vec::new()).is_below_auto_review_threshold());
+    }
+
+    #[test]
     fn review_threshold_skips_tiny_diffs_but_not_larger_or_code_files() {
-        let base = |diff_body: &str, untracked: Vec<String>| CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: String::new(),
-            diff_body: diff_body.to_string(),
-            untracked,
-            truncated: false,
+        let base = |diff_body: &str, untracked: Vec<String>| {
+            captured(String::new(), diff_body.to_string(), untracked)
         };
 
         // A one-line edit — patch headers (`---`/`+++`) and hunk markers (`@@`)
@@ -998,83 +1145,53 @@ mod tests {
 
     #[test]
     fn review_threshold_skips_documentation_only_diffs() {
-        let tracked_docs = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " README.md | 24 ++++++++++++++++++++++++".to_string(),
-            diff_body: "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n # Bonsai\n+Report notes".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let tracked_docs = captured(" README.md | 24 ++++++++++++++++++++++++".to_string(), "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n # Bonsai\n+Report notes".to_string(), Vec::new());
         assert!(tracked_docs.is_below_review_threshold());
 
-        let untracked_report = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: String::new(),
-            diff_body: String::new(),
-            untracked: vec!["docs/report.md".to_string()],
-            truncated: false,
-        };
+        let untracked_report = captured(
+            String::new(),
+            String::new(),
+            vec!["docs/report.md".to_string()],
+        );
         assert!(untracked_report.is_below_review_threshold());
 
-        let quoted_doc_path = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " docs/report draft.md | 24 ++++++++++++++++++++++++".to_string(),
-            diff_body: "diff --git a/docs/report.md \"b/docs/report draft.md\"\n--- a/docs/report.md\n+++ \"b/docs/report draft.md\"\n@@ -1 +1,2 @@\n # Report\n+Draft notes".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let quoted_doc_path = captured(" docs/report draft.md | 24 ++++++++++++++++++++++++".to_string(), "diff --git a/docs/report.md \"b/docs/report draft.md\"\n--- a/docs/report.md\n+++ \"b/docs/report draft.md\"\n@@ -1 +1,2 @@\n # Report\n+Draft notes".to_string(), Vec::new());
         assert!(quoted_doc_path.is_below_review_threshold());
 
-        let new_code_file = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/new.rs | 1 +".to_string(),
-            diff_body: "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+fn new_file() {}".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let new_code_file = captured(" src/new.rs | 1 +".to_string(), "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+fn new_file() {}".to_string(), Vec::new());
         assert!(!new_code_file.is_below_review_threshold());
 
         let code_changes = (0..SELF_REVIEW_MIN_CHANGED_LINES)
             .map(|i| format!("+fn changed_{i}() {{}}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let mixed = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " README.md | 1 +\n src/lib.rs | 12 ++++++++++++".to_string(),
-            diff_body: format!(
+        let mixed = captured(
+            " README.md | 1 +\n src/lib.rs | 12 ++++++++++++".to_string(),
+            format!(
                 "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n # Bonsai\n+Report notes\ndiff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1,13 @@\n fn main() {{}}\n{code_changes}"
             ),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+            Vec::new(),
+        );
         assert!(!mixed.is_below_review_threshold());
     }
 
     #[test]
     fn auto_review_uses_large_diff_or_risk_path_gate() {
-        let routine = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/tui/view.rs | 20 ++++++++++----------".to_string(),
-            diff_body: format!(
+        let routine = captured(
+            " src/tui/view.rs | 20 ++++++++++----------".to_string(),
+            format!(
                 "diff --git a/src/tui/view.rs b/src/tui/view.rs\n--- a/src/tui/view.rs\n+++ b/src/tui/view.rs\n{}",
                 (0..20)
                     .map(|index| format!("+routine_{index}"))
                     .collect::<Vec<_>>()
                     .join("\n")
             ),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+            Vec::new(),
+        );
         assert!(!routine.is_below_review_threshold());
         assert!(routine.is_below_auto_review_threshold());
 
-        let risky = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/permissions.rs | 12 ++++++".to_string(),
-            diff_body: "diff --git a/src/permissions.rs b/src/permissions.rs\n--- a/src/permissions.rs\n+++ b/src/permissions.rs\n+small but risky".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let risky = captured(" src/permissions.rs | 12 ++++++".to_string(), "diff --git a/src/permissions.rs b/src/permissions.rs\n--- a/src/permissions.rs\n+++ b/src/permissions.rs\n+small but risky".to_string(), Vec::new());
         assert!(!risky.is_below_auto_review_threshold());
 
         let large = CapturedDiff {
@@ -1089,13 +1206,11 @@ mod tests {
 
     #[test]
     fn review_subagent_prompt_embeds_request_and_omits_fix_instruction() {
-        let diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/lib.rs | 2 +-".to_string(),
-            diff_body: "-let x = 1;\n+let x = 2;".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let diff = captured(
+            " src/lib.rs | 2 +-".to_string(),
+            "-let x = 1;\n+let x = 2;".to_string(),
+            Vec::new(),
+        );
 
         let with_request =
             review_subagent_prompt(&diff, Some("make x equal 2"), &[], &[], &[], false);
@@ -1127,13 +1242,11 @@ mod tests {
 
     #[test]
     fn review_subagent_prompt_separates_typed_and_bash_window_attribution() {
-        let diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/lib.rs | 2 +-".to_string(),
-            diff_body: "-let x = 1;\n+let x = 2;".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let diff = captured(
+            " src/lib.rs | 2 +-".to_string(),
+            "-let x = 1;\n+let x = 2;".to_string(),
+            Vec::new(),
+        );
 
         let typed = vec!["src/lib.rs".to_string()];
         let bash = vec!["USAGE.md".to_string()];
@@ -1176,13 +1289,11 @@ mod tests {
 
     #[test]
     fn review_subagent_prompt_reports_observed_checks_or_their_absence() {
-        let diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/lib.rs | 2 +-".to_string(),
-            diff_body: "+let x = 2;".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let diff = captured(
+            " src/lib.rs | 2 +-".to_string(),
+            "+let x = 2;".to_string(),
+            Vec::new(),
+        );
         let prompt = review_subagent_prompt(
             &diff,
             None,
@@ -1224,13 +1335,7 @@ mod tests {
     #[test]
     fn self_review_prompt_redacts_secrets() {
         let token = format!("sk-{}", "ABCdef0123456789".repeat(2));
-        let mut diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: String::new(),
-            diff_body: format!("+api_key = \"{token}\""),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let mut diff = captured(String::new(), format!("+api_key = \"{token}\""), Vec::new());
         diff.redact_secrets();
 
         let prompt = self_review_prompt(&diff, None, &[], &[], false);
@@ -1241,13 +1346,11 @@ mod tests {
 
     #[test]
     fn self_review_prompt_preserves_bash_and_unscoped_attribution_caveats() {
-        let diff = CapturedDiff {
-            command: "git diff HEAD".to_string(),
-            stat: " src/lib.rs | 1 +".to_string(),
-            diff_body: "+fn changed() {}".to_string(),
-            untracked: Vec::new(),
-            truncated: false,
-        };
+        let diff = captured(
+            " src/lib.rs | 1 +".to_string(),
+            "+fn changed() {}".to_string(),
+            Vec::new(),
+        );
         let bash = vec!["src/concurrent.rs".to_string()];
 
         let bash_prompt = self_review_prompt(&diff, None, &[], &bash, false);

@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 
+use super::diff_files;
 use super::pull_request::PullRequestDiff;
+use super::reach::{self, Place};
 use crate::forge::pull_request::PullRequest;
 use crate::util::git::{
     ensure_git_success, git_output_within, optional_git_stdout, run_git, run_git_bytes,
@@ -24,6 +26,8 @@ pub(crate) struct PullRequestCheckout {
     /// The reviewed commit.
     pub commit: String,
     pub diff: PullRequestDiff,
+    /// Hints on what else the pull request may affect.
+    pub reach: Vec<String>,
 }
 
 impl PullRequestCheckout {
@@ -109,7 +113,8 @@ impl PullRequestCheckout {
             &[],
         )
         .await?;
-        let diff = PullRequestDiff::parse(&String::from_utf8_lossy(&diff));
+        let text = String::from_utf8_lossy(&diff);
+        let diff = PullRequestDiff::parse(&text);
         anyhow::ensure!(
             !diff.is_empty(),
             "{} changes nothing that is not in {} already.",
@@ -141,11 +146,18 @@ impl PullRequestCheckout {
             prefix,
         ];
         run_git(repository, copy, &env).await?;
+        let place = Place {
+            repository,
+            history: base,
+            files: &files,
+        };
+        let reach = reach::hints(place, &diff_files(&text)).await;
         Ok(Self {
             _folder: folder,
             files,
             commit,
             diff,
+            reach,
         })
     }
 }
@@ -247,6 +259,31 @@ mod tests {
         assert_eq!(git(&clone, &["for-each-ref", "refs/bonsai"]), "");
         drop(checkout);
         assert!(!files.exists());
+    }
+
+    #[tokio::test]
+    async fn what_a_pull_request_reaches_is_found_in_its_own_version() {
+        let root = tempfile::tempdir().unwrap();
+        let before = "def save():\n    pass\n";
+        let clone = clone_with_pull_request(root.path(), before, "def save(dry):\n    pass\n");
+        std::fs::write(clone.join("use.py"), "save()\n").unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "--quiet", "-m", "use it"]);
+        git(&clone, &["push", "--quiet", "upstream", "main"]);
+        std::fs::write(clone.join("run.py"), "def save(dry):\n    pass\n").unwrap();
+        git(&clone, &["commit", "--quiet", "-am", "change"]);
+        let head = ["push", "-qf", "upstream", "HEAD:refs/pull/12/head"];
+        git(&clone, &head);
+        // The user's own files may be of another version.
+        git(&clone, &["reset", "--quiet", "--hard", "HEAD~2"]);
+
+        let checkout = PullRequestCheckout::fetch(&clone, &test_pull_request())
+            .await
+            .unwrap();
+        assert_eq!(
+            checkout.reach,
+            ["`save` changed for its users. Mentioned in use.py."]
+        );
     }
 
     #[tokio::test]
