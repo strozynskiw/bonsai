@@ -2163,7 +2163,9 @@ pub use types::{
     ProviderAttemptOutcome, ProviderAttemptReport, QueuedUserMessage, QueuedUserMessageCommand,
     UsageTotals, UsageTurn, UsageTurnStatus, UserInput,
 };
-pub(crate) use types::{CompletionSource, ContextMessageSnapshot, NativeReplaySnapshot};
+pub(crate) use types::{
+    CompletionSource, ContextMessageSnapshot, NativeReplaySnapshot, UntrustedReference,
+};
 use types::{context_message_seq, format_context_message_id};
 use usage_ledger::*;
 pub(crate) use usage_wait::UsageLimitWait;

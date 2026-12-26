@@ -336,3 +336,104 @@ fn shown_addresses_hold_no_credentials() {
         "ssh://git@github.com/ada/project"
     );
 }
+
+#[tokio::test]
+async fn the_description_names_the_issue_and_the_checks_of_the_session() {
+    use crate::storage::test_utils::TestStorage;
+    let fixture = Fixture::new();
+    let sessions = TestStorage::new().await;
+    let id = sessions.start_session().await;
+    let issue = crate::forge::IssueAddress::parse("https://github.com/ada/project/issues/3");
+    sessions
+        .storage
+        .record_session_issue(id, &issue.unwrap())
+        .await
+        .unwrap();
+    let mut preview = fixture.publisher().preview("feat/x").await.unwrap();
+
+    // Another issue whose number only starts the same.
+    preview.body = "Closes #30\n".into();
+    preview
+        .describe_session(&sessions.storage, id)
+        .await
+        .unwrap();
+    assert_eq!(preview.body, "Closes #30\n\nCloses #3\n");
+    preview
+        .describe_session(&sessions.storage, id)
+        .await
+        .unwrap();
+    assert_eq!(preview.body, "Closes #30\n\nCloses #3\n");
+
+    // Too long already: it is left as it is.
+    preview.body = "x".repeat(MAX_BODY_BYTES);
+    preview
+        .describe_session(&sessions.storage, id)
+        .await
+        .unwrap();
+    assert_eq!(preview.body.len(), MAX_BODY_BYTES);
+
+    // The issue is in the parent of a fork, or somewhere else.
+    preview.repository = "bob/project".into();
+    preview.body.clear();
+    preview
+        .describe_session(&sessions.storage, id)
+        .await
+        .unwrap();
+    assert_eq!(preview.body, "Closes ada/project#3\n");
+
+    // Results on the final files are named, in the order they came.
+    let runs = [
+        run("cargo doc", "passed", "old", "old"),
+        run("cargo test", "failed", "old", "old"),
+        run("cargo  test", "passed", "new", "new"),
+        run("cargo build", "passed", "old", "new"),
+        run("echo `date`", "passed", "new", "new"),
+        run("cargo clippy", "failed", "new", "new"),
+    ];
+    sessions
+        .storage
+        .replace_verification_runs_snapshot(id, &runs)
+        .await
+        .unwrap();
+    preview.body = "Why".into();
+    preview
+        .describe_session(&sessions.storage, id)
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.body,
+        "Why\n\nCloses ada/project#3\n\nChecks when bonsai finished:\n\n- `cargo test`: passed\n- `` echo `date` ``: passed\n- `cargo clippy`: failed\n"
+    );
+}
+
+/// One check that saw the files `seen`, in a run that ended with `delivered`.
+fn run(command: &str, status: &str, seen: &str, delivered: &str) -> VerificationRunRecord {
+    let binding = |files: &str| {
+        serde_json::json!({
+            "state": "bound",
+            "digest": format!("{command} {files}"),
+            "identity": {
+                "repository_root": "/repo/.git", "worktree_root": "/repo",
+                "project_root": "/repo", "head_oid": "c1", "index_digest": "i",
+                "tracked_worktree_digest": files, "untracked_inputs": {},
+                "command_cwd": "/repo", "command_fingerprint": command,
+                "toolchain_environment_fingerprint": "t"
+            }
+        })
+    };
+    serde_json::from_value(serde_json::json!({
+        "kind": "test", "status": status,
+        "checks": [{
+            "name": command, "command": command, "status": status, "tool_call_id": null,
+            "exit_code": i32::from(status != "passed"), "completed_at_ms": 1,
+            "attempt_count": 1, "last_failure_signature": null, "binding": binding(seen),
+            "delivered_binding": binding(delivered), "attempt_timestamps_ms": [1],
+            "failure_signatures": [], "terminal_reason_kind": null, "shared_job_key": null
+        }],
+        "started_at_ms": 1, "finished_at_ms": 2, "observed_final_workspace": true,
+        "workspace_changes_after_last_check": [], "repair_attempts": 0,
+        "reasoning_escalations": [], "terminal_reason": null, "terminal_reason_kind": null,
+        "delivered_workspace_binding": binding(delivered), "shared_job_key": null
+    }))
+    .unwrap()
+}

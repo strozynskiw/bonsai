@@ -136,7 +136,7 @@ their explicit approval requirements.
 | `/security-review` | — | read-only security audit of uncommitted changes | no |
 | `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes, as an agent run |
 | `/finish`, `/commit` | — | commit finished work: the session's files are ticked and your own edits are not; pick the message and branch, `Enter` commits, `p` also continues to a pull request. Runs Git itself with your name, hooks and signing, without a model call | no |
-| `/pr` | — | show where the session's branch would be pushed, then push it and open a draft pull request (or update the open one) only after `y`. Needs the [GitHub CLI](https://cli.github.com) signed in | no |
+| `/pr` | — | show where the session's branch would be pushed, then push it and open a draft pull request (or update the open one) only after `y`. A session started with [`bonsai work issue`](sessions.md#work-on-an-issue) adds `Closes #<number>`. Needs the [GitHub CLI](https://cli.github.com) signed in | no |
 | `/pure` | `[on\|off\|status]` | zero-tool conversational persona: the model gets no tools until you turn it off | no |
 
 ## Agents, tasks, peers

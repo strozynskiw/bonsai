@@ -518,11 +518,17 @@ pub(crate) async fn run_tui(
     resume: Option<crate::cli::ResumeTarget>,
     mode: RecoveryMode,
     accessibility: crate::tui::accessibility::TuiAccessibility,
+    issue: Option<crate::forge::IssueTarget>,
 ) -> Result<Option<crate::storage::SessionId>> {
     let mut startup = crate::startup::StartupTimer::new("interactive");
+    let source_path = std::env::current_dir().context("Failed to determine current directory")?;
+    // Before a worktree is made for it.
+    let issue = match issue {
+        Some(target) => Some(read_issue(&source_path, &target).await?),
+        None => None,
+    };
     let storage = Storage::open().await?;
     startup.record("storage");
-    let source_path = std::env::current_dir().context("Failed to determine current directory")?;
     let autonomy = storage
         .approval_level()
         .await?
@@ -542,8 +548,9 @@ pub(crate) async fn run_tui(
             workspace.id()
         );
     }
-    let context =
-        context.unwrap_or_else(|| crate::bootstrap::TuiRunContext::for_project(source_path));
+    let context = context
+        .unwrap_or_else(|| crate::bootstrap::TuiRunContext::for_project(source_path))
+        .with_issue(issue);
     let run_result =
         crate::bootstrap::run_tui(resume, context, storage.clone(), autonomy, accessibility).await;
     let result = finish_interactive_recovery(recovery.as_mut(), run_result).await;
@@ -556,6 +563,20 @@ pub(crate) async fn run_tui(
         "TUI storage pool closed"
     );
     result
+}
+
+async fn read_issue(
+    project: &Path,
+    target: &crate::forge::IssueTarget,
+) -> Result<crate::forge::Issue> {
+    use crate::forge::{Issue, IssueState};
+    let issue = Issue::read(&crate::util::gh::Gh::new(project), target).await?;
+    let state = match issue.state {
+        IssueState::Open => "",
+        IssueState::Closed => " (closed)",
+    };
+    eprintln!("{}{state}\n{}", issue.address.url(), issue.title);
+    Ok(issue)
 }
 
 async fn finish_interactive_recovery<T>(

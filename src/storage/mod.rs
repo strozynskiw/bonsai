@@ -67,6 +67,7 @@ mod self_review;
 pub(crate) mod server_api;
 mod server_commands;
 mod session_branches;
+mod session_issues;
 mod session_kind;
 mod session_owner;
 mod session_search;

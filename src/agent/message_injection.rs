@@ -58,6 +58,16 @@ impl Agent {
                 "MCP resources are unavailable in this session"
             );
         }
+        for reference in &input.references {
+            let body = crate::redact::redact(&reference.body);
+            expansion.text.push_str("\n\n");
+            expansion
+                .text
+                .push_str(&crate::tool::wrap_untrusted_content(
+                    &reference.source,
+                    &body,
+                ));
+        }
         let target_dirs = expansion
             .read_evidence
             .iter()

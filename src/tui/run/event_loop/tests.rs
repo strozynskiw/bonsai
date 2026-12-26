@@ -11841,6 +11841,35 @@ impl FirstTask {
 }
 
 #[tokio::test]
+async fn an_issue_request_waits_for_setup_and_is_then_sent_whole() {
+    let mut first = FirstTask::new().await;
+    let issue = crate::forge::test_issue();
+    draft_issue_request(&mut first.app, &issue);
+    first.app.onboarding.send_when_connected = true;
+    first.app.modal = Some(ModalKind::Wizard(
+        crate::tui::event::WizardModal::Onboarding {
+            step: crate::onboarding::FirstRunStep::Safety,
+            cursor: 0,
+        },
+    ));
+    first.connect().await;
+    assert!(!first.sends(), "a question is still open");
+
+    first.app.modal = None;
+    assert!(first.sends());
+    let submission = resolve_composer_submit(&mut first.app).unwrap();
+    assert!(
+        submission
+            .content
+            .input
+            .text
+            .starts_with("Work on [Issue #30]. ")
+    );
+    assert_eq!(submission.content.input.references, [issue.reference()]);
+    assert!(!first.sends(), "it is sent once");
+}
+
+#[tokio::test]
 async fn a_message_typed_on_the_trust_screen_is_kept_and_trusts_nothing() {
     let mut first = FirstTask::new().await;
     let screen = ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding {

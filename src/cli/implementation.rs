@@ -30,6 +30,12 @@ pub(crate) enum CliMode {
         isolation: RecoveryMode,
         accessibility: crate::tui::accessibility::TuiAccessibility,
     },
+    /// `bonsai work issue` — a session of its own for one issue.
+    WorkIssue {
+        issue: crate::forge::IssueTarget,
+        isolation: RecoveryMode,
+        accessibility: crate::tui::accessibility::TuiAccessibility,
+    },
     Print {
         config: HeadlessConfig,
     },
@@ -93,6 +99,9 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                 "usage: bonsai review external [reviewer-id] [--scope changes|staged|last] [--approve CODE] [--question TEXT]"
             ),
         };
+    }
+    if args.get(1).is_some_and(|arg| arg == "work") {
+        return parse_work_args(&args[2..]);
     }
     if args.get(1).is_some_and(|arg| arg == "acp") {
         return match &args[2..] {
@@ -249,6 +258,32 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     }
 
     super::run_flags::parse(args.get(1..).unwrap_or_default())
+}
+
+fn parse_work_args(args: &[String]) -> anyhow::Result<CliMode> {
+    let [kind, issue, options @ ..] = args else {
+        anyhow::bail!("Usage: bonsai work issue <number|url>");
+    };
+    anyhow::ensure!(kind == "issue", "Usage: bonsai work issue <number|url>");
+    let issue = crate::forge::IssueTarget::parse(issue)?;
+    match super::run_flags::parse(options)? {
+        CliMode::Run {
+            resume: None,
+            isolation,
+            accessibility,
+        } => Ok(CliMode::WorkIssue {
+            issue,
+            // Its own worktree unless the user asks for the checkout.
+            isolation: match isolation {
+                RecoveryMode::Off => RecoveryMode::Off,
+                _ => RecoveryMode::Worktree,
+            },
+            accessibility,
+        }),
+        _ => anyhow::bail!(
+            "`bonsai work issue` starts a new terminal session and takes only --isolation, --reduced-motion and --screen-reader."
+        ),
+    }
 }
 
 fn parse_recovery_args(args: &[String]) -> anyhow::Result<RecoveryCommand> {
@@ -514,6 +549,7 @@ Usage:
   bonsai [--help | --version | --continue [id] | -c [id]] [--isolation auto|worktree|off] [--reduced-motion] [--screen-reader]
   bonsai [-c [id]] -p [\"<prompt>\"|-] [headless options]
   bonsai [-c [id]] --print \"<prompt>\" [headless options]
+  bonsai work issue <number|url>   start on a GitHub issue in a worktree of its own (needs gh)
   bonsai eval [--suite <path>] [--mode mock|live|replay] [--record-provider-streams <dir>] [--replay-dir <dir>] [--provider <id>] [--model <id>] [--effort <level>] [--task <id>] [--seed <u64>] [--out <dir>] [--baseline <path>] [--json] [--fail-on-task-failure]
   bonsai eval adapter run --request <path> [--out <dir>] [--force] [--json]
   bonsai eval adapter import-harbor --result <path> --out <path> [--json]
@@ -722,6 +758,38 @@ mod tests {
             isolation: RecoveryMode::Auto,
             managed: crate::headless::ManagedRunOptions::default(),
         }
+    }
+
+    #[test]
+    fn work_issue_takes_one_issue_and_starts_in_a_worktree() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = ["bonsai", "work"]
+                .iter()
+                .chain(args)
+                .map(ToString::to_string)
+                .collect();
+            parse_cli_args(&args)
+        };
+        let isolation_of = |args: &[&str]| match parse(args).unwrap() {
+            CliMode::WorkIssue {
+                issue, isolation, ..
+            } => {
+                assert_eq!(issue, crate::forge::IssueTarget::Number(30));
+                isolation
+            }
+            other => panic!("unexpected mode: {other:?}"),
+        };
+        assert_eq!(isolation_of(&["issue", "#30"]), RecoveryMode::Worktree);
+        assert_eq!(
+            isolation_of(&["issue", "30", "--isolation", "off"]),
+            RecoveryMode::Off
+        );
+        let error = |args: &[&str]| parse(args).unwrap_err().to_string();
+        for incomplete in [&[][..], &["issue"], &["pr", "30"]] {
+            assert_eq!(error(incomplete), "Usage: bonsai work issue <number|url>");
+        }
+        assert!(error(&["issue", "30", "-c"]).contains("starts a new terminal session"));
+        assert!(error(&["issue", "30", "-p", "x"]).contains("starts a new terminal session"));
     }
 
     #[test]

@@ -100,7 +100,11 @@ impl Work {
     async fn destination(&self) {
         let result = async {
             let branch = self.branch().await?;
-            Ok(Publisher::new(&self.root).preview(&branch).await?)
+            let mut preview = Publisher::new(&self.root).preview(&branch).await?;
+            preview
+                .describe_session(&self.storage, self.session)
+                .await?;
+            Ok(preview)
         }
         .await
         .map(PublishTarget)

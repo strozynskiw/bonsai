@@ -4,6 +4,7 @@
 //! [`Publisher::publish`] is the one function that sends anything. It takes
 //! the preview's revision, so what is sent is what the user said yes to.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,9 +13,13 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::{FinishError, revision_of};
+use crate::storage::{SessionId, Storage};
 use crate::util::gh::Gh;
 use crate::util::git::{
     ensure_git_success, git_output_within, optional_git_stdout, run_git_bytes, run_git_stdout,
+};
+use crate::verification::{
+    VerificationCheckRecord, VerificationCheckStatus, VerificationRunRecord,
 };
 
 /// Pre-push hooks may run a test suite.
@@ -22,6 +27,7 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_LISTED_COMMITS: usize = 20;
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_BODY_BYTES: usize = 60 * 1024;
+const MAX_CHECK_CHARS: usize = 200;
 
 /// Results of the checks that ran on a pull request's latest commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -69,6 +75,89 @@ pub(crate) struct PublishPreview {
     pub body: String,
     /// Why this branch cannot be published.
     pub blocked: Option<String>,
+}
+
+impl PublishPreview {
+    /// Adds what the session knows to the drafted description: the issue it
+    /// was started for and the results of the checks.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be read.
+    pub(crate) async fn describe_session(
+        &mut self,
+        storage: &Storage,
+        session: SessionId,
+    ) -> anyhow::Result<()> {
+        if self.pull_request.is_some() {
+            return Ok(());
+        }
+        if let Some(issue) = storage.session_issue(session).await? {
+            let closing = issue.closing_line(&self.repository);
+            if !self.body.lines().any(|line| line.trim() == closing) {
+                self.append(&closing);
+            }
+        }
+        self.append(&checks_text(
+            &storage.load_verification_runs(session).await?,
+        ));
+        Ok(())
+    }
+
+    fn append(&mut self, paragraph: &str) {
+        // An addition must not make the description too long to send.
+        if paragraph.is_empty() || self.body.len() + paragraph.len() + 3 > MAX_BODY_BYTES {
+            return;
+        }
+        let body = self.body.trim_end();
+        let gap = if body.is_empty() { "" } else { "\n\n" };
+        self.body = format!("{body}{gap}{paragraph}\n");
+    }
+}
+
+/// The latest result of each check that saw the files as the last run left
+/// them. Older ones say nothing about the result.
+fn checks_text(runs: &[VerificationRunRecord]) -> String {
+    let final_files = runs
+        .last()
+        .and_then(|run| run.checks.last())
+        .and_then(VerificationCheckRecord::delivered_identity);
+    let Some(final_files) = final_files else {
+        return String::new();
+    };
+    let mut commands = HashSet::new();
+    let mut lines: Vec<String> = Vec::new();
+    for check in runs.iter().flat_map(|run| &run.checks).rev() {
+        let command: Vec<&str> = check.command.split_whitespace().collect();
+        let command = command.join(" ");
+        let seen = check
+            .delivered_identity()
+            .is_some_and(|identity| identity.same_files(final_files));
+        let result = match check.status {
+            VerificationCheckStatus::Passed if seen => "passed",
+            status if seen && status.is_failure() => "failed",
+            _ => continue,
+        };
+        let shown = crate::redact::redact(&command);
+        let shown = match shown.char_indices().nth(MAX_CHECK_CHARS) {
+            Some((end, _)) => format!("{}…", &shown[..end]),
+            None => shown.to_string(),
+        };
+        if !commands.insert(command) {
+            continue;
+        }
+        // A code span may hold backticks when its own marks are longer.
+        lines.push(if shown.contains('`') {
+            format!("- `` {shown} ``: {result}")
+        } else {
+            format!("- `{shown}`: {result}")
+        });
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("Checks when bonsai finished:\n\n{}", lines.join("\n"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

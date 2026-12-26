@@ -693,9 +693,11 @@ impl AgentPool {
             self.storage.session_branch(id).await?.ok_or_else(|| {
                 crate::finish::FinishError::Invalid("Commit this work first.".into())
             })?;
-        Ok(crate::finish::Publisher::new(&self.root)
+        let mut preview = crate::finish::Publisher::new(&self.root)
             .preview(&saved.branch)
-            .await?)
+            .await?;
+        preview.describe_session(&self.storage, id).await?;
+        Ok(preview)
     }
 
     /// Pushes what the user agreed to and opens a draft pull request.

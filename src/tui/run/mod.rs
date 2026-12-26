@@ -100,6 +100,7 @@ pub(crate) struct TuiRunContext {
     workspace_root: PathBuf,
     session_project_root: PathBuf,
     recovery_id: Option<crate::storage::RecoveryId>,
+    issue: Option<crate::forge::Issue>,
 }
 
 impl TuiRunContext {
@@ -109,7 +110,14 @@ impl TuiRunContext {
             workspace_root: project_root.clone(),
             session_project_root: project_root,
             recovery_id: None,
+            issue: None,
         }
+    }
+
+    /// Start with a request to work on `issue`.
+    pub(crate) fn with_issue(mut self, issue: Option<crate::forge::Issue>) -> Self {
+        self.issue = issue;
+        self
     }
 
     /// Build an isolated recovery context backed by its source project.
@@ -122,6 +130,7 @@ impl TuiRunContext {
             workspace_root,
             session_project_root,
             recovery_id: Some(recovery_id),
+            issue: None,
         }
     }
 
@@ -164,6 +173,7 @@ pub(crate) struct TuiRuntime {
     project_root: PathBuf,
     session_project_root: PathBuf,
     recovery_id: Option<crate::storage::RecoveryId>,
+    issue: Option<crate::forge::Issue>,
     accessibility: crate::tui::accessibility::TuiAccessibility,
 }
 
@@ -203,6 +213,7 @@ impl TuiRuntime {
             workspace_root: project_root,
             session_project_root,
             recovery_id,
+            issue,
         } = run_context;
         Self {
             agent,
@@ -231,6 +242,7 @@ impl TuiRuntime {
             project_root,
             session_project_root,
             recovery_id,
+            issue,
             accessibility,
         }
     }

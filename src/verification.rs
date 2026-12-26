@@ -105,6 +105,15 @@ impl VerificationWorkspaceIdentity {
         let encoded = serde_json::to_vec(self)?;
         Ok(blake3::hash(&encoded).to_hex().to_string())
     }
+
+    /// Whether two checks saw the same files, whatever their commands were.
+    pub(crate) fn same_files(&self, other: &Self) -> bool {
+        self.worktree_root == other.worktree_root
+            && self.head_oid == other.head_oid
+            && self.index_digest == other.index_digest
+            && self.tracked_worktree_digest == other.tracked_worktree_digest
+            && self.untracked_inputs == other.untracked_inputs
+    }
 }
 
 /// Typed outcome of capturing the workspace inputs for a verification attempt.

@@ -41,12 +41,13 @@ const BASH: &str = r#"_bonsai() {
     --isolation) COMPREPLY=( $(compgen -W "auto worktree off" -- "$cur") ); return ;;
     --mode) COMPREPLY=( $(compgen -W "mock live" -- "$cur") ); return ;;
     review) COMPREPLY=( $(compgen -W "external" -- "$cur") ); return ;;
+    work) COMPREPLY=( $(compgen -W "issue" -- "$cur") ); return ;;
     --effort) COMPREPLY=( $(compgen -W "none low medium high xhigh" -- "$cur") ); return ;;
     completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ); return ;;
   esac
 
   if (( COMP_CWORD == 1 )); then
-    COMPREPLY=( $(compgen -W "sessions export web ui eval model-catalog doctor update recovery completions serve acp review bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
+    COMPREPLY=( $(compgen -W "sessions export web ui eval model-catalog doctor update recovery completions serve acp review work bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
     return
   fi
 
@@ -121,6 +122,7 @@ _bonsai() {
       'serve:run the local HTTP + SSE server (preview)'
       'acp:run as an Agent Client Protocol agent for editors'
       'review:preview an external ACP review'
+      'work:start on a GitHub issue'
       'bug:build a local support bundle'
       '-h:show help'
       '--help:show help'
@@ -138,6 +140,7 @@ _bonsai() {
     update) _values 'update option' --check -h --help; return ;;
     recovery) _values 'recovery command' list inspect merge keep discard; return ;;
     review) _values 'review command' external; return ;;
+    work) _values 'work command' issue; return ;;
     model-catalog) _values 'model catalog command' check refresh; return ;;
     completions) _values 'shell' bash zsh fish; return ;;
     eval) _values 'eval option' adapter --suite --mode --provider --model --effort --task --seed --out --baseline --json --fail-on-task-failure; return ;;
@@ -175,6 +178,8 @@ complete -c bonsai -n __fish_bonsai_needs_command -a serve -d 'Run the local HTT
 complete -c bonsai -n __fish_bonsai_needs_command -a acp -d 'Run as an Agent Client Protocol agent for editors'
 complete -c bonsai -n __fish_bonsai_needs_command -a review -d 'Preview an external ACP review'
 complete -c bonsai -n '__fish_seen_subcommand_from review' -a external
+complete -c bonsai -n __fish_bonsai_needs_command -a work -d 'Start on a GitHub issue'
+complete -c bonsai -n '__fish_seen_subcommand_from work' -a issue
 complete -c bonsai -n __fish_bonsai_needs_command -a bug -d 'Build a local support bundle'
 complete -c bonsai -s h -l help -d 'Show help'
 complete -c bonsai -s V -l version -d 'Show version'
@@ -208,6 +213,7 @@ mod tests {
             let script = render(shell);
             for token in [
                 "sessions",
+                "work",
                 "export",
                 "web",
                 "ui",

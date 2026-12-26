@@ -19,6 +19,14 @@ pub struct ImageAttachment {
     pub byte_len: usize,
 }
 
+/// Other people's text that a user attached to a turn, such as an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UntrustedReference {
+    /// What it is and where it came from.
+    pub(crate) source: String,
+    pub(crate) body: String,
+}
+
 /// Where the completion contract of a user turn comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum CompletionSource {
@@ -39,6 +47,8 @@ pub(crate) enum CompletionSource {
 pub struct UserInput {
     pub text: String,
     pub images: Vec<ImageAttachment>,
+    /// Kept out of `text`, which is read as the user's own words.
+    pub(crate) references: Vec<UntrustedReference>,
     pub(crate) external_dirs: Vec<std::path::PathBuf>,
     pub(crate) checkpoint_position: Option<usize>,
     pub(crate) completion: CompletionSource,
@@ -51,6 +61,7 @@ impl UserInput {
             external_dirs: crate::mention::external_directory_mentions(&text),
             text,
             images: Vec::new(),
+            references: Vec::new(),
             checkpoint_position: None,
             completion: CompletionSource::Prompt,
         }

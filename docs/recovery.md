@@ -22,6 +22,8 @@ back, keep it as a branch, or discard it.
   and `--isolation off` opts out. Reload an isolated session from the
   original project using `bonsai -c <id>`. Session history, permissions, and
   peer identity stay attached to that project.
+  [`bonsai work issue`](sessions.md#work-on-an-issue) creates one unless you
+  pass `--isolation off`.
 - **Web and server** — within one `bonsai serve`, a new session opens in a
   worktree while another of its sessions works in the checkout. Other Bonsai
   processes are not coordinated with: they share the checkout.

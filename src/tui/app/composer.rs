@@ -1,6 +1,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::agent::{ImageAttachment, UserInput};
+use crate::agent::{ImageAttachment, UntrustedReference, UserInput};
 use crate::tui::image_paste::{ENCODED_IMAGE_MIME, EncodedImage};
 use crate::tui::text_bounds;
 
@@ -41,6 +41,11 @@ pub enum ChipPayload {
         byte_len: usize,
         width: u32,
         height: u32,
+    },
+    /// An issue. Only its label joins the message; the text goes beside it.
+    Issue {
+        title: String,
+        reference: UntrustedReference,
     },
 }
 
@@ -854,6 +859,7 @@ impl Composer {
             match chip.payload {
                 ChipPayload::Text(_) => self.next_text_seq = self.next_text_seq.max(number),
                 ChipPayload::Image { .. } => self.next_image_seq = self.next_image_seq.max(number),
+                ChipPayload::Issue { .. } => {}
             }
         }
         self.chips = content.chips;
@@ -909,6 +915,19 @@ impl Composer {
         self.insert_chip(ComposerChip {
             label: numbered_label(&payload, self.next_image_seq),
             payload,
+        });
+        self.record_edit(before);
+    }
+
+    /// Insert an `[Issue #N]` chip.
+    pub(crate) fn insert_issue_chip(&mut self, issue: &crate::forge::Issue) {
+        let before = self.edit_state();
+        self.insert_chip(ComposerChip {
+            label: format!("[Issue #{}]", issue.address.number),
+            payload: ChipPayload::Issue {
+                title: issue.title.clone(),
+                reference: issue.reference(),
+            },
         });
         self.record_edit(before);
     }
@@ -1089,6 +1108,9 @@ impl ComposerContent {
                         + match &chip.payload {
                             ChipPayload::Text(text) => text.len(),
                             ChipPayload::Image { base64, .. } => base64.len(),
+                            ChipPayload::Issue { title, reference } => {
+                                title.len() + reference.body.len()
+                            }
                         }
                 })
                 .sum::<usize>()
@@ -1116,6 +1138,7 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
     let mut transcript_text = String::with_capacity(text.len());
     let mut model_text = String::with_capacity(text.len());
     let mut images = Vec::new();
+    let mut references = Vec::new();
     let mut chips = chips.iter();
 
     for ch in text.chars() {
@@ -1149,6 +1172,12 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
                     byte_len: *byte_len,
                 });
             }
+            ChipPayload::Issue { title, reference } => {
+                // The title is not the user's text either, so only people see it here.
+                transcript_text.push_str(&format!("{} {title}", chip.label));
+                model_text.push_str(&chip.label);
+                references.push(reference.clone());
+            }
         }
     }
 
@@ -1160,6 +1189,7 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
             completion: Default::default(),
             text: model_text,
             images,
+            references,
             external_dirs: crate::mention::external_directory_mentions(text),
         },
     }
@@ -1172,6 +1202,7 @@ fn numbered_label(payload: &ChipPayload, number: u32) -> String {
             lines => format!("[Text {number}: {lines} lines]"),
         },
         ChipPayload::Image { .. } => format!("[Image {number}]"),
+        ChipPayload::Issue { .. } => format!("[Issue #{number}]"),
     }
 }
 
@@ -1811,6 +1842,26 @@ mod tests {
         assert_eq!(sub.input.images.len(), 1);
         assert_eq!(sub.input.images[0].mime, "image/png");
         assert_eq!(sub.input.images[0].base64, "QUJD");
+    }
+
+    #[test]
+    fn an_issue_goes_beside_the_message() {
+        let mut c = Composer::default();
+        c.insert_text("Work on ");
+        let issue = crate::forge::test_issue();
+        c.insert_issue_chip(&issue);
+        c.insert_text(".");
+
+        let sub = c.submission();
+        assert_eq!(sub.display_text, "Work on [Issue #30].");
+        assert_eq!(sub.transcript_text, "Work on [Issue #30] Add a dry run.");
+        // Neither its title nor its text counts as the user's words.
+        assert_eq!(sub.input.text, "Work on [Issue #30].");
+        assert_eq!(sub.input.references, [issue.reference()]);
+        // A restored draft still carries it.
+        let mut restored = Composer::default();
+        restored.restore_content(c.content());
+        assert_eq!(restored.submission().input, sub.input);
     }
 
     #[test]

@@ -18,6 +18,7 @@ mod episode;
 mod eval;
 mod extension;
 mod finish;
+mod forge;
 mod goal;
 mod headless;
 mod hooks;
@@ -133,7 +134,28 @@ fn main() -> anyhow::Result<()> {
             accessibility,
         } => {
             logging::init_tui_tracing();
-            match block_on_with_shutdown(recovery::run_tui(resume, isolation, accessibility))?? {
+            match block_on_with_shutdown(recovery::run_tui(
+                resume,
+                isolation,
+                accessibility,
+                None,
+            ))?? {
+                Some(session) => tui::reopen::reopen(session, accessibility),
+                None => Ok(()),
+            }
+        }
+        CliMode::WorkIssue {
+            issue,
+            isolation,
+            accessibility,
+        } => {
+            logging::init_tui_tracing();
+            match block_on_with_shutdown(recovery::run_tui(
+                None,
+                isolation,
+                accessibility,
+                Some(issue),
+            ))?? {
                 Some(session) => tui::reopen::reopen(session, accessibility),
                 None => Ok(()),
             }

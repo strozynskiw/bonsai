@@ -1526,11 +1526,10 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .land-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .review-finish { display: flex; flex-direction: column; gap: 10px; }
 .review-finish > * { margin: 0; }
-.finish-field { display: flex; flex-direction: column; gap: 4px; }
 .review-finish :is(textarea, input[type=text]) { width: 100%; min-width: 0; border: 1px solid var(--control-border); border-radius: 6px; background: var(--bg); color: var(--text); padding: 7px 10px; }
 .review-finish textarea { resize: vertical; }
 .review-finish input[type=text] { font: var(--type-meta) var(--mono); }
-.finish-files, .finish-target { display: flex; flex-direction: column; gap: 4px; min-width: 0; border: 0; padding: 0; }
+.finish-field, .finish-files, .finish-target { display: flex; flex-direction: column; gap: 4px; min-width: 0; border: 0; padding: 0; }
 .finish-files { max-height: 240px; overflow-y: auto; }
 .finish-file { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: var(--type-small); cursor: pointer; }
 .finish-file input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
@@ -1539,7 +1538,7 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
 .finish-push { display: flex; flex-direction: column; gap: 10px; }
 .finish-push > * { margin: 0; }
 .finish-to { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; }
-.finish-to dd { margin: 0; overflow-wrap: anywhere; font: var(--type-meta) var(--mono); }
+.finish-to dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; font: var(--type-meta) var(--mono); }
 .finish-more > summary { min-height: 26px; color: var(--muted); font-size: var(--type-small); cursor: pointer; }
 /* Keep all three review panes reachable even at phone widths. */
 @media (max-width: 960px) {

@@ -27,6 +27,32 @@ left running.
 Secrets never enter the database — credentials are stored by
 [reference only](security.md#credentials).
 
+## Work on an issue
+
+`bonsai work issue <number|url>` starts a session for one GitHub issue. It
+reads the issue and its comments with the [GitHub CLI](https://cli.github.com),
+opens a [worktree](recovery.md) and sends the first message for you:
+`Work on [Issue #30]. …`. A number means the repository of the current folder.
+Pass `--isolation off` to work in the checkout itself.
+
+- **The issue is other people's text.** The model gets it as untrusted data
+  beside your message. It gives no permission, attaches no files, and does not
+  count as something you asked for.
+- **Long discussions are shortened.** The newest comments are kept, and the
+  message says how many were left out.
+- **The issue is only read.** Nothing is posted, pushed or closed until you
+  confirm it.
+
+When the work is done, `/finish` commits it and `/pr` opens a draft pull
+request. The commit message and branch start from the issue's title. The
+description ends with `Closes #30` and the results of the checks that ran on
+the final files. The form shows the text before anything is sent. The issue
+closes when the pull request is merged into the default branch.
+
+A worktree needs a trusted project. If the project is new to Bonsai, start
+`bonsai` there once and answer the trust question first. Without a connected
+provider the request waits in the message box.
+
 ## Rewind a prompt
 
 On macOS and Linux, `/rewind` lists up to ten recent prompts submitted while the current session was idle.

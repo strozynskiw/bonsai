@@ -291,7 +291,10 @@ export class FinishPanel {
     fact('Push', `${to.branch} to ${to.remote}`);
     fact('Address', to.url);
     if (to.pull_request) fact('Updates', `#${to.pull_request.number} ${to.pull_request.title}`);
-    else fact('Opens', `Draft pull request in ${to.repository}, into ${to.base}`);
+    else {
+      fact('Opens', `Draft pull request in ${to.repository}, into ${to.base}`);
+      if (to.body) fact('Text', to.body);
+    }
     fact('Commits', `${to.commit_count}: ${to.commits.join('; ')}`);
     box.append(facts);
     const yes = actionButton(push.busy || (to.pull_request ? 'Push' : 'Push and open draft PR'), () => this.#push(id, entry), 'button primary');

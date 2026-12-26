@@ -699,12 +699,13 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
 
 const MENTION_CONTEXT_HEADING: &str = "\n\n# @-mention context\n";
 
-/// The text the user typed, without the file and MCP resource contents that
-/// mention expansion appended to the model-facing message.
+/// The text the user typed, without the files, MCP resources and issues that
+/// were appended to the model-facing message.
 pub(crate) fn typed_text(message: &str) -> &str {
     [
         MENTION_CONTEXT_HEADING,
         "\n\n<<<untrusted-content source=\"mcp-resource:",
+        "\n\n<<<untrusted-content source=\"issue:",
     ]
     .iter()
     .filter_map(|marker| message.find(marker))
@@ -764,6 +765,11 @@ mod mcp_mention_tests {
         assert_eq!(
             typed_text(&format!("Read @docs:data://x\n\n{resource}")),
             "Read @docs:data://x"
+        );
+        let issue = crate::tool::wrap_untrusted_content("issue:https://x/30", "Do this");
+        assert_eq!(
+            typed_text(&format!("Work on [Issue #30].\n\n{issue}")),
+            "Work on [Issue #30]."
         );
         assert_eq!(
             typed_text("Explain it.\n\n# Notes"),

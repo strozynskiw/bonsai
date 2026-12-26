@@ -535,7 +535,7 @@ fn composer_chip_meta_spans(app: &AppState) -> Vec<Span<'static>> {
             spans.push(Span::styled(" ".to_string(), theme::composer_meta()));
         }
         let detail = match &chip.payload {
-            ChipPayload::Text(_) => chip.label.clone(),
+            ChipPayload::Text(_) | ChipPayload::Issue { .. } => chip.label.clone(),
             ChipPayload::Image { byte_len, .. } => {
                 format!("{} {}KB", chip.label, byte_len.div_ceil(1024).max(1))
             }

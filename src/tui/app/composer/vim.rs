@@ -458,6 +458,8 @@ impl Composer {
         let last = match chip.payload {
             ChipPayload::Text(_) => &mut self.next_text_seq,
             ChipPayload::Image { .. } => &mut self.next_image_seq,
+            // Named by the issue's own number.
+            ChipPayload::Issue { .. } => return,
         };
         if taken {
             *last += 1;

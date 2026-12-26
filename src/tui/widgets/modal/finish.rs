@@ -8,6 +8,7 @@ use crate::tui::widgets::text::{filter_field, path_suffix};
 /// Files shown at once; the list follows the cursor.
 const MAX_FILE_ROWS: usize = 10;
 const LABEL_WIDTH: usize = 10;
+const MAX_DESCRIPTION_ROWS: usize = 6;
 const MIN_PATH_WIDTH: usize = 12;
 
 const COMMIT_HINTS: &[(&str, &str)] = &[
@@ -256,6 +257,7 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
                 "Title",
                 field_text(&draft.title, draft.editing, width),
             ));
+            lines.extend(description_lines(&preview.body, width));
         }
     }
     lines.push(Line::from(""));
@@ -273,6 +275,30 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
     if let Some(problem) = draft.problem() {
         lines.push(Line::from(""));
         lines.push(warning_line(problem.to_string()));
+    }
+    lines
+}
+
+/// The start of a pull request's description, without its empty lines.
+fn description_lines(body: &str, width: usize) -> Vec<Line<'static>> {
+    let clean = crate::util::ansi::strip_terminal_controls(body);
+    let text: Vec<&str> = clean
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let room = width.saturating_sub(LABEL_WIDTH);
+    let mut lines: Vec<_> = text
+        .iter()
+        .take(MAX_DESCRIPTION_ROWS)
+        .enumerate()
+        .map(|(row, line)| {
+            let label = if row == 0 { "Text" } else { "" };
+            field_line(label, truncate_ascii(line, room))
+        })
+        .collect();
+    if let Some(more) = text.len().checked_sub(MAX_DESCRIPTION_ROWS + 1) {
+        let ending = if more == 0 { "" } else { "s" };
+        lines.push(field_line("", format!("… {} more line{ending}", more + 1)));
     }
     lines
 }
@@ -314,8 +340,30 @@ pub(super) fn render_finish(f: &mut Frame, area: Rect, app: &AppState, form: &Fi
 
 #[cfg(test)]
 mod tests {
-    use super::checks_text;
+    use super::{checks_text, description_lines};
     use crate::finish::Checks;
+
+    #[test]
+    fn a_description_is_shown_before_it_is_sent() {
+        let shown = |body: &str| -> Vec<String> {
+            description_lines(body, 40)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert!(shown("").is_empty());
+        assert_eq!(
+            shown("Closes #30\n\nChecks:\n\n- `cargo test`: passed\n"),
+            [
+                "Text      Closes #30",
+                "          Checks:",
+                "          - `cargo test`: passed"
+            ]
+        );
+        let long = shown(&"line\n".repeat(9));
+        assert_eq!(long.len(), 7);
+        assert_eq!(long[6], "          … 3 more lines");
+    }
 
     #[test]
     fn cancelled_checks_are_not_called_failed() {

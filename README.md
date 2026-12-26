@@ -740,6 +740,13 @@ bonsai sessions
 bonsai -c 52
 ```
 
+Start on a GitHub issue in a worktree of its own (needs the
+[GitHub CLI](https://cli.github.com) signed in):
+
+```sh
+bonsai work issue 30
+```
+
 Delegate a task from another agent and get one small JSON object back
 (`bonsai --help` has a "For agents" section):
 

@@ -1253,6 +1253,17 @@ async fn hold_until_connected(
     true
 }
 
+/// Writes the request to work on `issue` into the composer.
+fn draft_issue_request(app: &mut AppState, issue: &crate::forge::Issue) {
+    app.composer.insert_text("Work on ");
+    app.composer.insert_issue_chip(issue);
+    app.composer.insert_text(
+        ". Make the change it asks for and run the project's checks. \
+         Then tell me what changed and what is still open. \
+         If it leaves a real choice open, ask me first.",
+    );
+}
+
 /// Once nothing is open or running, a held task is either ready to send or
 /// goes back to being a draft. Returns whether to submit the composer.
 fn send_held_task(
@@ -2487,6 +2498,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         project_root,
         session_project_root,
         recovery_id,
+        issue,
         accessibility,
     } = runtime;
     let tty_hangup_watch = TtyHangupWatch::open();
@@ -2680,6 +2692,18 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
             Vec::new()
         }
     };
+    if let Some(issue) = &issue {
+        storage
+            .record_session_issue(current_session_id, &issue.address)
+            .await?;
+        storage
+            .seed_session_summary(current_session_id, &issue.title)
+            .await?;
+        draft_issue_request(&mut app, issue);
+        // After a trust question, sending is the user's next step.
+        app.onboarding.send_when_connected =
+            app.onboarding.first_run_step.is_some() || !workspace_trust.needs_prompt();
+    }
     set_session_identity_or_default(
         &mut app,
         &storage,

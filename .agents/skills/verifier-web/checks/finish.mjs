@@ -156,6 +156,7 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   assert.equal(sent.length, 0, 'a commit never pushes');
   assert.match(render().text(), /https:\/\/github\.com\/ada\/project\.git/);
   assert.match(render().text(), /Draft pull request in ada\/project, into main/);
+  assert.match(render().text(), /Text\s*Why/, 'its text is shown before it is sent');
   const title = render().field('finish:title');
   title.value = 'feat: my title';
   title.dispatchEvent(new Event('input'));
