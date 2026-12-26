@@ -48,13 +48,28 @@ impl Work {
             .unwrap_or_default();
         let runs = self.storage.load_verification_runs(self.session).await?;
         let checks = crate::tui::app::checks_label(runs.last());
+        let session_branch = self
+            .storage
+            .session_branch(self.session)
+            .await?
+            .map(|saved| saved.branch);
         let preview = if let Some(point) = self.point().await? {
-            crate::recovery::preview_worktree(&self.storage, &point.id, &title).await?
+            crate::recovery::preview_worktree(
+                &self.storage,
+                &point.id,
+                &title,
+                session_branch.as_deref(),
+            )
+            .await?
         } else {
             owned.extend(self.storage.session_changed_paths(self.session).await?);
             crate::finish::preview(self.storage.home_dir(), &self.root, &owned, &title).await?
         };
-        Ok(FinishFiles { preview, checks })
+        Ok(FinishFiles {
+            preview,
+            checks,
+            session_branch,
+        })
     }
 
     async fn commit(

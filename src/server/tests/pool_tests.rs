@@ -639,7 +639,7 @@ async fn finishing_commits_the_sessions_files_once_the_checkout_is_idle() {
         revision: shown.revision,
         files: vec!["agent.txt".into()],
         message: shown.message,
-        destination: Destination::NewBranch(shown.suggested_branch),
+        destination: Destination::New(shown.suggested_branch),
     };
     assert!(matches!(
         f.pool.finish(main, &request).await,
@@ -659,7 +659,7 @@ async fn finishing_commits_the_sessions_files_once_the_checkout_is_idle() {
         "my own edit\n"
     );
     // The same decision cannot be carried out twice.
-    request.destination = Destination::CurrentBranch;
+    request.destination = Destination::Current;
     assert!(matches!(
         f.pool.finish(main, &request).await,
         Err(PoolError::Finish(FinishError::Changed))

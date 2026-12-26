@@ -87,14 +87,30 @@ pub(crate) struct FinishPreview {
     /// Files the worktree changed that already held the user's uncommitted
     /// edits when it started. Those edits stay out of the commit.
     pub builds_on: Vec<String>,
+    /// The branch a worktree committed to before, when it is not the one
+    /// checked out here.
+    #[serde(skip)]
+    pub continues: Option<Continuation>,
 }
 
-/// Where the commit goes.
+/// Another commit on a branch the session made earlier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Continuation {
+    pub branch: String,
+    /// As [`FinishPreview::revision`], for a commit to this branch.
+    pub revision: String,
+    /// Why this branch cannot take the change.
+    pub blocked: Option<String>,
+}
+
+/// The branch the commit goes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Destination {
-    CurrentBranch,
+    Current,
     /// Create this branch here and commit to it.
-    NewBranch(String),
+    New(String),
+    /// Add a worktree's change to this branch, which is not checked out.
+    Existing(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +402,7 @@ pub(crate) async fn preview(
         source: FinishSource::Checkout,
         blocked: checkout.blocked().await?,
         builds_on: Vec::new(),
+        continues: None,
         revision: checkout.revision,
         branch: checkout.branch,
         files,
@@ -416,6 +433,9 @@ pub(crate) async fn commit(
     if let Some(reason) = checkout.blocked().await? {
         return Err(FinishError::Invalid(reason));
     }
+    if let Destination::Existing(name) = &request.destination {
+        return Err(FinishError::Invalid(format!("Check out {name} first.")));
+    }
     let available: BTreeSet<String> = checkout
         .files(&BTreeSet::new())
         .await?
@@ -431,7 +451,7 @@ pub(crate) async fn commit(
     }
     let branch = destination_branch(&checkout, &request.destination).await?;
 
-    let created = matches!(request.destination, Destination::NewBranch(_));
+    let created = matches!(request.destination, Destination::New(_));
     if created && let Err(error) = checkout.start_branch(&branch).await {
         return Err(FinishError::Git(error));
     }
@@ -474,19 +494,25 @@ pub(crate) fn checked_message(message: &str) -> Result<&str, FinishError> {
 ///
 /// # Errors
 ///
-/// [`FinishError::Invalid`] when the name cannot be used, or without a
-/// checked-out branch to commit to.
+/// [`FinishError::Invalid`] when the name cannot be used, without a
+/// checked-out branch to commit to, or when an existing branch is gone.
 pub(crate) async fn destination_branch(
     checkout: &Checkout,
     destination: &Destination,
 ) -> Result<String, FinishError> {
     let name = match destination {
-        Destination::CurrentBranch => {
+        Destination::Current => {
             return checkout.branch.clone().ok_or_else(|| {
                 FinishError::Invalid("No branch is checked out. Choose a new branch.".into())
             });
         }
-        Destination::NewBranch(name) => name.trim(),
+        Destination::Existing(name) if checkout.branch_exists(name).await? => {
+            return Ok(name.clone());
+        }
+        Destination::Existing(name) => {
+            return Err(FinishError::Invalid(format!("There is no branch {name}.")));
+        }
+        Destination::New(name) => name.trim(),
     };
     // `--branch` also expands `@{-1}` to a branch name; a new name never
     // needs that, so only an unchanged echo counts as valid.

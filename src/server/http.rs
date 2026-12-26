@@ -1779,6 +1779,7 @@ mod contract_tests {
             source: crate::finish::FinishSource::Checkout,
             blocked: None,
             builds_on: Vec::new(),
+            continues: None,
         };
         let mut preview = serde_json::to_value(preview).unwrap();
         preview["session_id"] = json!(7);

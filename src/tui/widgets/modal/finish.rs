@@ -2,7 +2,7 @@
 
 use super::picker_common::*;
 use super::*;
-use crate::tui::finish::{CommitDraft, FinishField, FinishForm, FinishStep, PublishDraft};
+use crate::tui::finish::{CommitDraft, FinishField, FinishForm, FinishStep, PublishDraft, SaveTo};
 use crate::tui::widgets::text::{filter_field, path_suffix};
 
 /// Files shown at once; the list follows the cursor.
@@ -201,23 +201,27 @@ fn commit_body(draft: &CommitDraft, width: usize) -> Vec<Line<'static>> {
         lines.push(dim_line(&format!("  … {} more", files.len() - end)));
     }
     lines.push(Line::from(""));
-    if !draft.preview.builds_on.is_empty() && draft.preview.blocked.is_none() {
+    if !draft.preview.builds_on.is_empty() && draft.blocked().is_none() {
         lines.push(warning_line(format!(
             "You had uncommitted edits in {}. They stay out of this commit.",
             draft.preview.builds_on.join(", ")
         )));
         lines.push(Line::from(""));
     }
-    let target = if draft.on_current {
-        format!(
+    let target = match (draft.save_to, &draft.preview.continues) {
+        (SaveTo::Current, _) => format!(
             "current branch {}",
             draft.preview.branch.as_deref().unwrap_or_default()
-        )
-    } else {
-        let label = "new branch ";
-        let editing = draft.editing == Some(FinishField::Branch);
-        let room = width.saturating_sub(label.len());
-        format!("{label}{}", field_text(&draft.branch, editing, room))
+        ),
+        (SaveTo::Session, Some(session)) => {
+            format!("this session's branch {}", session.branch)
+        }
+        _ => {
+            let label = "new branch ";
+            let editing = draft.editing == Some(FinishField::Branch);
+            let room = width.saturating_sub(label.len());
+            format!("{label}{}", field_text(&draft.branch, editing, room))
+        }
     };
     lines.push(field_line("Save to", target));
     if let Some(problem) = draft.problem() {

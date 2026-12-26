@@ -21,6 +21,7 @@ pub(crate) fn preview() -> FinishPreview {
         suggested_branch: "feat/add-x".into(),
         blocked: None,
         builds_on: Vec::new(),
+        continues: None,
     }
 }
 
@@ -43,8 +44,15 @@ pub(crate) fn destination() -> PublishPreview {
 }
 
 fn files(preview: FinishPreview) -> FinishUpdate {
-    let checks = "checks not run".into();
-    FinishUpdate::Files(Box::new(Ok(FinishFiles { preview, checks })))
+    files_after(preview, None)
+}
+
+fn files_after(preview: FinishPreview, session_branch: Option<&str>) -> FinishUpdate {
+    FinishUpdate::Files(Box::new(Ok(FinishFiles {
+        preview,
+        checks: "checks not run".into(),
+        session_branch: session_branch.map(str::to_string),
+    })))
 }
 
 pub(crate) fn form(preview: FinishPreview) -> FinishForm {
@@ -77,7 +85,7 @@ fn enter_commits_the_agents_files_to_a_new_branch() {
                 revision: "r1".into(),
                 files: vec!["agent.rs".into()],
                 message: "feat: add x".into(),
-                destination: Destination::NewBranch("feat/add-x".into()),
+                destination: Destination::New("feat/add-x".into()),
             },
             then_publish: false,
         })
@@ -117,7 +125,7 @@ fn choices_and_text_reach_the_request_and_survive_a_refresh() {
     assert_eq!(request.revision, "r2");
     assert_eq!(request.files, ["mine.rs"]);
     assert_eq!(request.message, "fix: my words");
-    assert_eq!(request.destination, Destination::CurrentBranch);
+    assert_eq!(request.destination, Destination::Current);
 }
 
 #[test]
@@ -130,6 +138,47 @@ fn a_worktree_is_committed_whole() {
         panic!("the form should commit");
     };
     assert_eq!(request.files, ["agent.rs", "mine.rs"]);
+}
+
+#[test]
+fn more_work_goes_to_the_branch_the_session_made() {
+    let target = |form: &mut FinishForm| match form.clone().input(FinishInput::Commit(false)) {
+        Some(FinishEffect::Commit { request, .. }) => (request.revision, request.destination),
+        other => panic!("the form should commit: {other:?}"),
+    };
+    let new = ("r1".into(), Destination::New("feat/add-x".into()));
+    let current = ("r1".into(), Destination::Current);
+
+    // In a worktree the session's branch is not checked out anywhere.
+    let mut worktree = preview();
+    worktree.source = FinishSource::Worktree;
+    worktree.continues = Some(Continuation {
+        branch: "fix/a".into(),
+        revision: "r1-a".into(),
+        blocked: None,
+    });
+    let mut form = FinishForm::loading(1, "Loading…");
+    form.update(files_after(worktree.clone(), Some("fix/a")));
+    let session = ("r1-a".into(), Destination::Existing("fix/a".into()));
+    for expected in [&session, &new, &current, &session] {
+        assert_eq!(&target(&mut form), expected);
+        form.input(FinishInput::SwitchBranch);
+    }
+
+    // Only the branch that cannot take it is refused.
+    worktree.continues.as_mut().unwrap().blocked = Some("In use elsewhere.".into());
+    let mut form = FinishForm::loading(1, "Loading…");
+    form.update(files_after(worktree, Some("fix/a")));
+    assert_eq!(form.input(FinishInput::Commit(false)), None);
+    form.input(FinishInput::SwitchBranch);
+    assert_eq!(target(&mut form), new);
+
+    // In the checkout it is the current branch, unless the user moved on.
+    for (branch, expected) in [("main", &current), ("fix/a", &new)] {
+        let mut form = FinishForm::loading(1, "Loading…");
+        form.update(files_after(preview(), Some(branch)));
+        assert_eq!(&target(&mut form), expected);
+    }
 }
 
 #[test]

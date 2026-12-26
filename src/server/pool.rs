@@ -611,7 +611,10 @@ impl AgentPool {
         title: &str,
     ) -> Result<crate::finish::FinishPreview, PoolError> {
         if let Some(point) = self.point_of(id).await? {
-            return Ok(crate::recovery::preview_worktree(&self.storage, &point.id, title).await?);
+            // Committing here ends the worktree, so there is no earlier branch.
+            return Ok(
+                crate::recovery::preview_worktree(&self.storage, &point.id, title, None).await?,
+            );
         }
         let mut owned = self.storage.session_changed_paths(id).await?;
         // A loaded session may be ahead of what it last saved.
@@ -648,7 +651,7 @@ impl AgentPool {
                 self.release_locked(id).await?;
                 self.set_landing(Some(id));
             }
-            if point.is_none() || request.destination == crate::finish::Destination::CurrentBranch {
+            if point.is_none() || request.destination == crate::finish::Destination::Current {
                 self.ensure_checkout_idle()
                     .await
                     .inspect_err(|_| self.set_landing(None))?;

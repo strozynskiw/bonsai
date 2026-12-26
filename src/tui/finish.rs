@@ -8,10 +8,20 @@
 use std::collections::BTreeMap;
 
 use crate::finish::{
-    CommitReceipt, CommitRequest, Destination, FinishFile, FinishPreview, FinishSource,
-    PublishPreview, PublishReceipt, PublishRequest,
+    CommitReceipt, CommitRequest, Continuation, Destination, FinishFile, FinishPreview,
+    FinishSource, PublishPreview, PublishReceipt, PublishRequest,
 };
 use crate::tui::filter::{Edit, Filter};
+
+/// Which branch gets the commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveTo {
+    New,
+    /// The one this session committed to before.
+    Session,
+    /// The one checked out in the project.
+    Current,
+}
 
 /// The commit form while the user decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +32,7 @@ pub(crate) struct CommitDraft {
     pub(crate) cursor: usize,
     pub(crate) message: Filter,
     pub(crate) branch: Filter,
-    /// Commit to the checked-out branch instead of a new one.
-    pub(crate) on_current: bool,
+    pub(crate) save_to: SaveTo,
     pub(crate) editing: Option<FinishField>,
 }
 
@@ -108,6 +117,8 @@ pub struct FinishFiles {
     pub(crate) preview: FinishPreview,
     /// What the last run's checks came to.
     pub(crate) checks: String,
+    /// The branch this session committed to before.
+    pub(crate) session_branch: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct CommitDone(pub(crate) CommitReceipt);
@@ -123,14 +134,22 @@ fn text(value: &str) -> Filter {
 }
 
 impl CommitDraft {
-    pub(crate) fn new(preview: FinishPreview) -> Self {
+    /// More work goes where the session's last commit went.
+    pub(crate) fn new(preview: FinishPreview, session_branch: Option<&str>) -> Self {
+        let save_to = if preview.continues.is_some() {
+            SaveTo::Session
+        } else if session_branch.is_some() && session_branch == preview.branch.as_deref() {
+            SaveTo::Current
+        } else {
+            SaveTo::New
+        };
         Self {
             message: text(&preview.message),
             branch: text(&preview.suggested_branch),
             preview,
             choices: BTreeMap::new(),
             cursor: 0,
-            on_current: false,
+            save_to,
             editing: None,
         }
     }
@@ -139,6 +158,45 @@ impl CommitDraft {
     fn refresh(&mut self, preview: FinishPreview) {
         self.cursor = self.cursor.min(preview.files.len().saturating_sub(1));
         self.preview = preview;
+        if !self.can_save_to(self.save_to) {
+            self.save_to = SaveTo::New;
+        }
+    }
+
+    fn can_save_to(&self, target: SaveTo) -> bool {
+        match target {
+            SaveTo::New => true,
+            SaveTo::Session => self.preview.continues.is_some(),
+            SaveTo::Current => self.preview.branch.is_some(),
+        }
+    }
+
+    fn switch_branch(&mut self) {
+        let next = |target| match target {
+            SaveTo::New => SaveTo::Current,
+            SaveTo::Current => SaveTo::Session,
+            SaveTo::Session => SaveTo::New,
+        };
+        self.save_to = next(self.save_to);
+        while !self.can_save_to(self.save_to) {
+            self.save_to = next(self.save_to);
+        }
+    }
+
+    /// The session's own branch, when that is where the commit goes.
+    fn continues(&self) -> Option<&Continuation> {
+        self.preview
+            .continues
+            .as_ref()
+            .filter(|_| self.save_to == SaveTo::Session)
+    }
+
+    /// Why the chosen branch cannot take the change.
+    pub(crate) fn blocked(&self) -> Option<&str> {
+        match self.continues() {
+            Some(branch) => branch.blocked.as_deref(),
+            None => self.preview.blocked.as_deref(),
+        }
     }
 
     /// A worktree is committed whole, so its files cannot be left out.
@@ -156,7 +214,7 @@ impl CommitDraft {
 
     /// Why it cannot be committed as it is.
     pub(crate) fn problem(&self) -> Option<&str> {
-        if let Some(reason) = &self.preview.blocked {
+        if let Some(reason) = self.blocked() {
             return Some(reason);
         }
         if self.included().next().is_none() {
@@ -165,25 +223,29 @@ impl CommitDraft {
         if self.message.text.trim().is_empty() {
             return Some("Write a commit message.");
         }
-        if self.on_current && self.preview.branch.is_none() {
-            return Some("No branch is checked out. Choose a new branch.");
-        }
-        if !self.on_current && self.branch.text.trim().is_empty() {
+        if self.save_to == SaveTo::New && self.branch.text.trim().is_empty() {
             return Some("Name the new branch.");
         }
         None
     }
 
     fn request(&self) -> CommitRequest {
+        let (revision, destination) = match (self.save_to, self.continues()) {
+            (_, Some(session)) => (
+                &session.revision,
+                Destination::Existing(session.branch.clone()),
+            ),
+            (SaveTo::Current, _) => (&self.preview.revision, Destination::Current),
+            _ => (
+                &self.preview.revision,
+                Destination::New(self.branch.text.trim().to_string()),
+            ),
+        };
         CommitRequest {
-            revision: self.preview.revision.clone(),
+            revision: revision.clone(),
             files: self.included().map(|file| file.path.clone()).collect(),
             message: self.message.text.trim().to_string(),
-            destination: if self.on_current {
-                Destination::CurrentBranch
-            } else {
-                Destination::NewBranch(self.branch.text.trim().to_string())
-            },
+            destination,
         }
     }
 }
@@ -265,12 +327,19 @@ impl FinishForm {
             FinishUpdate::Files(result) => {
                 self.busy = None;
                 match *result {
-                    Ok(FinishFiles { preview, checks }) => {
+                    Ok(FinishFiles {
+                        preview,
+                        checks,
+                        session_branch,
+                    }) => {
                         self.checks = checks;
                         match &mut self.step {
                             FinishStep::Commit(draft) => draft.refresh(preview),
                             _ => {
-                                self.step = FinishStep::Commit(Box::new(CommitDraft::new(preview)));
+                                self.step = FinishStep::Commit(Box::new(CommitDraft::new(
+                                    preview,
+                                    session_branch.as_deref(),
+                                )));
                             }
                         }
                     }
@@ -323,13 +392,11 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
         }
         FinishInput::Edit(field) => {
             if field == FinishField::Branch {
-                draft.on_current = false;
+                draft.save_to = SaveTo::New;
             }
             draft.editing = Some(field);
         }
-        FinishInput::SwitchBranch if draft.preview.branch.is_some() => {
-            draft.on_current = !draft.on_current;
-        }
+        FinishInput::SwitchBranch => draft.switch_branch(),
         FinishInput::Text(TextInput(edit)) => match draft.editing {
             Some(FinishField::Message) => {
                 draft.message.edit(edit);
@@ -348,10 +415,7 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
                 then_publish,
             });
         }
-        FinishInput::Commit(_)
-        | FinishInput::Publish
-        | FinishInput::Toggle
-        | FinishInput::SwitchBranch => {}
+        FinishInput::Commit(_) | FinishInput::Publish | FinishInput::Toggle => {}
     }
     None
 }

@@ -38,7 +38,7 @@ fn request(preview: &FinishPreview, destination: Destination) -> CommitRequest {
 }
 
 fn new_branch(name: &str) -> Destination {
-    Destination::NewBranch(name.into())
+    Destination::New(name.into())
 }
 
 async fn commit_removing(
@@ -50,7 +50,7 @@ async fn commit_removing(
 }
 
 async fn preview(storage: &Storage, id: &RecoveryId) -> FinishPreview {
-    preview_worktree(storage, id, "Add the feature")
+    preview_worktree(storage, id, "Add the feature", None)
         .await
         .expect("worktree should preview")
 }
@@ -139,7 +139,7 @@ async fn the_current_branch_moves_forward_and_keeps_uncommitted_edits() {
     let staged = git(&repository, &["diff", "--cached"]).await;
     let shown = preview(&storage, &id).await;
 
-    let receipt = commit_removing(&storage, &id, &request(&shown, Destination::CurrentBranch))
+    let receipt = commit_removing(&storage, &id, &request(&shown, Destination::Current))
         .await
         .expect("worktree should commit");
 
@@ -167,7 +167,7 @@ async fn two_agents_land_as_two_commits() {
 
     for (id, message) in [(&first, "First agent"), (&second, "Second agent")] {
         let shown = preview(&storage, id).await;
-        let mut request = request(&shown, Destination::CurrentBranch);
+        let mut request = request(&shown, Destination::Current);
         request.message = message.into();
         if id == &second {
             assert!(
@@ -259,7 +259,7 @@ async fn a_checkout_that_cannot_take_the_commit_changes_nothing() {
     let before = checkout_state(&repository).await;
     let shown = preview(&storage, &id).await;
 
-    let error = commit_removing(&storage, &id, &request(&shown, Destination::CurrentBranch))
+    let error = commit_removing(&storage, &id, &request(&shown, Destination::Current))
         .await
         .expect_err("an untracked file is in the way");
     let error = match error {
@@ -410,7 +410,7 @@ async fn a_live_session_keeps_working_and_commits_again() {
     let second = commit_worktree(
         &storage,
         &id,
-        &request(&shown, Destination::CurrentBranch),
+        &request(&shown, Destination::Current),
         WorktreeAfter::KeepWorking,
     )
     .await
@@ -431,4 +431,94 @@ async fn a_live_session_keeps_working_and_commits_again() {
         storage.recovery_point(&id).await.expect("record").state,
         RecoveryState::Ready
     );
+}
+
+#[tokio::test]
+async fn later_work_goes_on_the_sessions_own_branch() {
+    let (root, storage, repository) = fixture().await;
+    let workspace = RecoveryWorkspace::prepare(
+        storage.clone(),
+        &repository,
+        RecoveryMode::Worktree,
+        ApprovalLevel::Ask,
+    )
+    .await
+    .expect("recovery should prepare")
+    .expect("worktree should be enabled");
+    let id = workspace.id().clone();
+    let copy = workspace.execution_path().to_path_buf();
+    let write = |text: &str| {
+        std::fs::write(copy.join("a.txt"), text).expect("worktree file should be written");
+    };
+    let onto = async |branch: &str| {
+        let shown = preview_worktree(&storage, &id, "Add the feature", Some(branch))
+            .await
+            .expect("worktree should preview");
+        shown.continues.map(|session| {
+            if session.blocked.is_none() {
+                let elsewhere = shown.blocked.as_deref();
+                assert!(elsewhere.is_some_and(|why| why.contains("builds on agent/first")));
+            }
+            let files = shown.files.iter().map(|file| file.path.clone()).collect();
+            let request = CommitRequest {
+                revision: session.revision,
+                files,
+                message: "Repair it".into(),
+                destination: Destination::Existing(session.branch),
+            };
+            (request, session.blocked)
+        })
+    };
+    let commit = async |request: &CommitRequest| {
+        commit_worktree(&storage, &id, request, WorktreeAfter::KeepWorking).await
+    };
+
+    write("one\n");
+    let shown = preview(&storage, &id).await;
+    let first = commit(&request(&shown, new_branch("agent/first")))
+        .await
+        .expect("a live worktree should commit");
+    assert!(onto("agent/gone").await.is_none());
+    assert!(onto("main").await.is_none(), "that is the current branch");
+
+    // The line exists only on the session's branch, so `main` cannot take it.
+    write("two\n");
+    let shown = preview(&storage, &id).await;
+    assert!(shown.blocked.is_some());
+    let before = checkout_state(&repository).await;
+    let (repair, blocked) = onto("agent/first").await.expect("the branch exists");
+    assert_eq!(blocked, None);
+    let second = commit(&repair).await.expect("its branch takes more work");
+    assert_eq!(second.branch, "agent/first");
+    assert_eq!(
+        git(&repository, &["rev-parse", "agent/first", "agent/first^"]).await,
+        format!("{}\n{}", second.commit, first.commit)
+    );
+    assert_eq!(
+        git(&repository, &["show", "agent/first:a.txt"]).await,
+        "two"
+    );
+    assert_eq!(checkout_state(&repository).await, before);
+    assert_eq!(read(&copy, "a.txt"), "two\n");
+    assert!(preview(&storage, &id).await.files.is_empty());
+
+    // A branch that moved, or that someone has open, is left alone.
+    write("three\n");
+    let (stale, _) = onto("agent/first").await.expect("the branch exists");
+    git(&repository, &["branch", "-f", "agent/first", &first.commit]).await;
+    assert!(matches!(commit(&stale).await, Err(FinishError::Changed)));
+    let elsewhere = root.path().join("elsewhere");
+    let folder = elsewhere.to_str().expect("UTF-8 path");
+    git(&repository, &["worktree", "add", folder, "agent/first"]).await;
+    let (request, blocked) = onto("agent/first").await.expect("the branch exists");
+    assert!(blocked.is_some_and(|reason| reason.contains("is checked out in")));
+    assert!(matches!(
+        commit(&request).await,
+        Err(FinishError::Invalid(_))
+    ));
+    assert_eq!(
+        git(&repository, &["rev-parse", "agent/first"]).await,
+        first.commit
+    );
+    assert_eq!(read(&copy, "a.txt"), "three\n");
 }

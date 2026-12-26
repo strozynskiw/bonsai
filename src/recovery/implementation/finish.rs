@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::finish::{
-    Checkout, CommitReceipt, CommitRequest, Destination, FinishError, FinishFile, FinishPreview,
-    FinishSource, checked_message, destination_branch, draft, git_commit, revision_of,
+    Checkout, CommitReceipt, CommitRequest, Continuation, Destination, FinishError, FinishFile,
+    FinishPreview, FinishSource, checked_message, destination_branch, draft, git_commit,
+    revision_of,
 };
 
 /// What becomes of the worktree once its change is committed.
@@ -23,9 +24,13 @@ pub(crate) enum WorktreeAfter {
     KeepWorking,
 }
 
-/// The run's change and what it takes to commit it on the current branch.
+/// The run's change and what it takes to commit it on one branch.
 struct Replay {
     checkout: Checkout,
+    /// The commit it goes on top of.
+    head: String,
+    /// Set when that is another branch than the checked-out one.
+    onto: Option<String>,
     baseline_tree: String,
     result_tree: String,
     files: Vec<ChangedFile>,
@@ -36,14 +41,25 @@ struct Replay {
 }
 
 impl Replay {
-    async fn read(storage: &Storage, point: &RecoveryPoint, result_tree: String) -> Result<Self> {
+    /// The change on top of the branch `onto`, else of the checked-out commit.
+    async fn read(
+        storage: &Storage,
+        point: &RecoveryPoint,
+        result_tree: String,
+        onto: Option<&str>,
+    ) -> Result<Self> {
         let repository = &point.repository_path;
         let checkout = Checkout::read(storage.home_dir(), &point.project_path).await?;
-        let head = checkout
-            .head
-            .as_deref()
-            .context("Make a first commit in this repository before finishing a worktree")?;
-        let head_tree = tree_of(repository, head).await?;
+        let head = match onto {
+            Some(branch) => branch_tip(repository, branch)
+                .await?
+                .with_context(|| format!("There is no branch {branch}"))?,
+            None => checkout
+                .head
+                .clone()
+                .context("Make a first commit in this repository before finishing a worktree")?,
+        };
+        let head_tree = tree_of(repository, &head).await?;
         let baseline_tree = tree_of(repository, &point.baseline_ref).await?;
         let files = changed_files_between(repository, &baseline_tree, Some(&result_tree)).await?;
         let started_from = format!("{}^", point.baseline_ref);
@@ -61,6 +77,8 @@ impl Replay {
         let merged = merge_tree(point, &head_tree, &result_tree).await?;
         Ok(Self {
             checkout,
+            head,
+            onto: onto.map(str::to_string),
             baseline_tree,
             result_tree,
             files,
@@ -73,11 +91,16 @@ impl Replay {
     /// not part of it: they may keep working while they decide.
     fn revision(&self) -> String {
         revision_of([
-            self.checkout.head.as_deref(),
-            self.checkout.branch.as_deref(),
+            Some(&self.head),
+            self.branch(),
             Some(&self.baseline_tree),
             Some(&self.result_tree),
         ])
+    }
+
+    /// The branch the change goes on top of.
+    fn branch(&self) -> Option<&str> {
+        self.onto.as_deref().or(self.checkout.branch.as_deref())
     }
 
     fn blocked(&self) -> Option<String> {
@@ -90,10 +113,16 @@ impl Replay {
             .map(String::as_str)
             .collect();
         Some(if mine.is_empty() {
-            format!(
-                "{} changed on your branch since the agent started. Keep the branch and resolve it there.",
-                paths.join(", ")
-            )
+            match &self.onto {
+                Some(branch) => format!(
+                    "{} changed on {branch} since the agent started. Save to a new branch instead.",
+                    paths.join(", ")
+                ),
+                None => format!(
+                    "{} changed on your branch since the agent started. Keep the branch and resolve it there.",
+                    paths.join(", ")
+                ),
+            }
         } else {
             format!(
                 "This work builds on your uncommitted edits to {}. Commit those first.",
@@ -103,12 +132,34 @@ impl Replay {
     }
 }
 
+async fn branch_tip(repository: &Path, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/heads/{branch}^{{commit}}");
+    optional_git_stdout(
+        repository,
+        &["rev-parse", "--verify", "--quiet", &reference],
+    )
+    .await
+}
+
+/// Where `branch` is checked out. Moving it there would leave that folder's
+/// files behind.
+async fn checked_out_at(repository: &Path, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/heads/{branch}");
+    let path = run_git_stdout(
+        repository,
+        &["for-each-ref", "--format=%(worktreepath)", &reference],
+    )
+    .await?;
+    Ok((!path.is_empty()).then_some(path))
+}
+
 async fn tree_of(repository: &Path, commit: &str) -> Result<String> {
     run_git_stdout(repository, &["rev-parse", &format!("{commit}^{{tree}}")]).await
 }
 
 /// Previews finishing the worktree of recovery `id`. Reads only, so the
-/// agent may still be working.
+/// agent may still be working. `session_branch` is where the session
+/// committed before; it can take another commit.
 ///
 /// # Errors
 ///
@@ -117,13 +168,18 @@ pub(crate) async fn preview_worktree(
     storage: &Storage,
     id: &RecoveryId,
     title: &str,
+    session_branch: Option<&str>,
 ) -> Result<FinishPreview> {
     static PREVIEWS: AtomicU64 = AtomicU64::new(0);
     let call = PREVIEWS.fetch_add(1, Ordering::Relaxed);
     let point = storage.recovery_point(id).await?;
     let index = managed_index_path(storage.home_dir(), id, &format!("finish-{call}"));
     let result_tree = result_tree(&point, &index).await?;
-    let replay = Replay::read(storage, &point, result_tree).await?;
+    let replay = Replay::read(storage, &point, result_tree, None).await?;
+    let continues = match session_branch {
+        Some(branch) => continuation(storage, &point, &replay, branch).await?,
+        None => None,
+    };
     let files: Vec<FinishFile> = replay
         .files
         .iter()
@@ -139,7 +195,15 @@ pub(crate) async fn preview_worktree(
     Ok(FinishPreview {
         source: FinishSource::Worktree,
         revision: replay.revision(),
-        blocked: replay.blocked(),
+        // It cannot go anywhere else when it builds on what is only there.
+        blocked: replay.blocked().map(|reason| match &continues {
+            Some(session) if session.blocked.is_none() => format!(
+                "This change builds on {}. Save it to that branch.",
+                session.branch
+            ),
+            _ => reason,
+        }),
+        continues,
         builds_on: files
             .iter()
             .filter(|file| replay.dirty.contains(&file.path))
@@ -152,9 +216,39 @@ pub(crate) async fn preview_worktree(
     })
 }
 
+/// The same change as another commit on `branch`, unless that is the
+/// checked-out branch or it no longer exists.
+async fn continuation(
+    storage: &Storage,
+    point: &RecoveryPoint,
+    replay: &Replay,
+    branch: &str,
+) -> Result<Option<Continuation>> {
+    let repository = &point.repository_path;
+    if replay.checkout.branch.as_deref() == Some(branch)
+        || branch_tip(repository, branch).await?.is_none()
+    {
+        return Ok(None);
+    }
+    let onto = Replay::read(storage, point, replay.result_tree.clone(), Some(branch)).await?;
+    let blocked = match checked_out_at(repository, branch).await? {
+        Some(path) => Some(in_use(branch, &path)),
+        None => onto.blocked(),
+    };
+    Ok(Some(Continuation {
+        branch: branch.to_string(),
+        revision: onto.revision(),
+        blocked,
+    }))
+}
+
+fn in_use(branch: &str, path: &str) -> String {
+    format!("{branch} is checked out in {path}. Save to a new branch instead.")
+}
+
 /// Commits the whole change of an idle worktree.
 ///
-/// A new branch leaves the checkout alone. The current branch is fast-forwarded,
+/// Another branch leaves the checkout alone. The current branch is fast-forwarded,
 /// which Git refuses when it would overwrite the user's uncommitted files.
 /// After any failure the worktree holds the agent's work as before.
 ///
@@ -182,7 +276,11 @@ pub(crate) async fn commit_worktree(
         WorktreeAfter::KeepWorking => save_live_result(storage, &point).await?,
     };
     let result_tree = tree_of(&point.repository_path, &result_ref).await?;
-    let replay = Replay::read(storage, &point, result_tree).await?;
+    let onto = match &request.destination {
+        Destination::Existing(branch) => Some(branch.as_str()),
+        Destination::Current | Destination::New(_) => None,
+    };
+    let replay = Replay::read(storage, &point, result_tree, onto).await?;
     if replay.revision() != request.revision {
         return Err(FinishError::Changed);
     }
@@ -204,15 +302,20 @@ pub(crate) async fn commit_worktree(
         }
     };
     let branch = destination_branch(&replay.checkout, &request.destination).await?;
+    if onto.is_some()
+        && let Some(path) = checked_out_at(&point.repository_path, &branch).await?
+    {
+        return Err(FinishError::Invalid(in_use(&branch, &path)));
+    }
     let worktree = point
         .worktree_path
         .as_deref()
         .context("Recovery worktree is no longer available")?;
-    let head = replay.checkout.head.as_deref().unwrap_or_default();
+    let head = replay.head.as_str();
     if merged == tree_of(&point.repository_path, head).await? {
         return Err(FinishError::Invalid(format!(
             "These changes are already on {}.",
-            replay.checkout.branch.as_deref().unwrap_or("this commit")
+            replay.branch().unwrap_or("this commit")
         )));
     }
 
@@ -221,15 +324,17 @@ pub(crate) async fn commit_worktree(
         git_commit(worktree, message, &[], None).await?;
         let commit = run_git_stdout(worktree, &["rev-parse", "HEAD"]).await?;
         match &request.destination {
-            Destination::NewBranch(_) => {
+            Destination::New(_) | Destination::Existing(_) => {
                 let reference = format!("refs/heads/{branch}");
+                // Git refuses when the branch is not what was agreed to.
+                let before = onto.map_or("", |_| head);
                 run_git_stdout(
                     &point.repository_path,
-                    &["update-ref", &reference, &commit, ""],
+                    &["update-ref", &reference, &commit, before],
                 )
                 .await?;
             }
-            Destination::CurrentBranch => {
+            Destination::Current => {
                 run_git_stdout(
                     &point.repository_path,
                     &[
@@ -267,8 +372,10 @@ pub(crate) async fn commit_worktree(
         WorktreeAfter::KeepWorking => rebase_live(&point, worktree, &commit, &replay).await,
         WorktreeAfter::Remove => {
             let (state, kept) = match request.destination {
-                Destination::NewBranch(_) => (RecoveryState::Kept, Some(branch.as_str())),
-                Destination::CurrentBranch => (RecoveryState::Merged, None),
+                Destination::New(_) | Destination::Existing(_) => {
+                    (RecoveryState::Kept, Some(branch.as_str()))
+                }
+                Destination::Current => (RecoveryState::Merged, None),
             };
             async {
                 cleanup_managed_recovery(&point).await?;

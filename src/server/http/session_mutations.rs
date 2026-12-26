@@ -598,9 +598,7 @@ pub(super) async fn finish_commit(context: SessionRequest, req: Request) -> Resu
         revision: input.revision,
         files: input.files,
         message: input.message,
-        destination: input
-            .branch
-            .map_or(Destination::CurrentBranch, Destination::NewBranch),
+        destination: input.branch.map_or(Destination::Current, Destination::New),
     };
     let receipt = match api.0.pool.finish(sid, &commit).await {
         Ok(receipt) => receipt,

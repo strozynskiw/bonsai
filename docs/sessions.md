@@ -49,6 +49,9 @@ description ends with `Closes #30` and the results of the checks that ran on
 the final files. The form shows the text before anything is sent. The issue
 closes when the pull request is merged into the default branch.
 
+More work in the same session goes on the branch it already made. `b` in the
+`/finish` form chooses a new branch or the current one instead.
+
 A worktree needs a trusted project. If the project is new to Bonsai, start
 `bonsai` there once and answer the trust question first. Without a connected
 provider the request waits in the message box.

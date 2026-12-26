@@ -98,7 +98,7 @@ impl Repo {
 }
 
 fn new_branch(name: &str) -> Destination {
-    Destination::NewBranch(name.into())
+    Destination::New(name.into())
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn commit_can_go_to_the_current_branch_and_start_a_repository() {
     let repo = Repo::unborn();
     repo.write("first.txt", "first\n");
     let receipt = repo
-        .commit(&["first.txt"], Destination::CurrentBranch)
+        .commit(&["first.txt"], Destination::Current)
         .await
         .unwrap();
     assert_eq!(receipt.branch, "main");
@@ -191,7 +191,7 @@ async fn a_refusing_hook_leaves_the_branch_index_and_files_alone() {
         repo.write("new.txt", "new\n");
         repo.hook("pre-commit", "echo 'lint: no tabs' >&2; exit 1");
         let before = repo.state();
-        for destination in [new_branch("feat/x"), Destination::CurrentBranch] {
+        for destination in [new_branch("feat/x"), Destination::Current] {
             let error = repo.commit(&["new.txt"], destination).await.unwrap_err();
             assert!(matches!(error, FinishError::Git(_)));
             assert!(error.to_string().contains("lint: no tabs"), "{error}");
@@ -228,7 +228,7 @@ async fn a_refusing_hook_returns_to_a_detached_head() {
     repo.git(&["checkout", "--quiet", "--detach"]);
     repo.write("new.txt", "new\n");
     let error = repo
-        .commit(&["new.txt"], Destination::CurrentBranch)
+        .commit(&["new.txt"], Destination::Current)
         .await
         .unwrap_err();
     assert!(matches!(error, FinishError::Invalid(_)));
@@ -257,16 +257,16 @@ async fn commit_refuses_what_the_user_did_not_see_or_cannot_have() {
     let error = commit(
         &repo.home(),
         &repo.root(),
-        &request(&stale, &["new.txt"], "x", Destination::CurrentBranch),
+        &request(&stale, &["new.txt"], "x", Destination::Current),
     )
     .await
     .unwrap_err();
     assert!(matches!(error, FinishError::Changed));
     for (files, message, destination) in [
-        (vec!["new.txt"], "  \n", Destination::CurrentBranch),
-        (vec![], "x", Destination::CurrentBranch),
-        (vec!["mine.txt"], "x", Destination::CurrentBranch),
-        (vec!["../outside"], "x", Destination::CurrentBranch),
+        (vec!["new.txt"], "  \n", Destination::Current),
+        (vec![], "x", Destination::Current),
+        (vec!["mine.txt"], "x", Destination::Current),
+        (vec!["../outside"], "x", Destination::Current),
         (vec!["new.txt"], "x", new_branch("main")),
         (vec!["new.txt"], "x", new_branch("bad..name")),
         (vec!["new.txt"], "x", new_branch("--force")),
@@ -297,7 +297,7 @@ async fn an_unfinished_merge_blocks_committing() {
     let shown = repo.preview(&[]).await;
     assert!(shown.blocked.unwrap().contains("merge"));
     let error = repo
-        .commit(&["other.txt"], Destination::CurrentBranch)
+        .commit(&["other.txt"], Destination::Current)
         .await
         .unwrap_err();
     assert!(matches!(error, FinishError::Invalid(_)));
