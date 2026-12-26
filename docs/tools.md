@@ -139,6 +139,9 @@ tools, likely commands. Set `include_git: false` to skip Git subprocesses.
 Each registry binds its own instance,
 so a subagent's `project_info` advertises only its own toolset.
 
+In a Cargo workspace it also lists the packages, their folders and which of them
+use each other. Bonsai reads this from the manifests and never runs Cargo for it.
+
 ---
 
 ## File mutation

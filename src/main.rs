@@ -36,6 +36,7 @@ mod model_resolution;
 mod model_role;
 mod onboarding;
 mod output;
+mod packages;
 mod pdf;
 mod peer;
 mod permissions;

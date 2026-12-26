@@ -515,8 +515,20 @@ impl Agent {
                     format!("\n\n{block}")
                 }
             };
+            // In a workspace of several packages, say which of them the plan
+            // reaches, so that unrelated ones are not built for every edit.
+            let packages_section = match plan.open_task_files(phase) {
+                Some(files) => crate::packages::PackageMap::load(&self.project_root)
+                    .await
+                    .and_then(|packages| packages.check_advice(&files))
+                    .map(|advice| {
+                        format!("\n\n{advice} Run the project's own checks once at the end.")
+                    })
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
             let body = format!(
-                "{intro}\n\n{todo_block}\n\nUse todowrite explicitly: before editing files, call todowrite with the implementation todo list above, preserving the statuses and keeping at most one item in_progress. Keep todowrite updated as you complete work. If a Review findings section is present, include those fixes in todowrite progress and the final summary; do not mutate the plan canvas to mark them done.{findings_section}\n\nPlan markdown:\n\n{}",
+                "{intro}\n\n{todo_block}\n\nUse todowrite explicitly: before editing files, call todowrite with the implementation todo list above, preserving the statuses and keeping at most one item in_progress. Keep todowrite updated as you complete work. If a Review findings section is present, include those fixes in todowrite progress and the final summary; do not mutate the plan canvas to mark them done.{packages_section}{findings_section}\n\nPlan markdown:\n\n{}",
                 plan.to_markdown_for_handoff()
             );
             let review_goal_context = plan_self_review_goal_context(plan, phase_name.as_deref());

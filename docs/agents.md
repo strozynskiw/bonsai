@@ -186,6 +186,9 @@ parallel** in the plan.
   them. Tasks that wait for each other run in order. In a plan with phases, a
   phase waits for the one before it unless its tasks say what they need. A plan
   needs 2–16 open tasks, each with an id.
+- **Only the packages it touches.** In a Cargo workspace, each agent learns
+  which packages its files belong to, which others use them, and the
+  `cargo test -p …` command that covers just those.
 - **One result.** Bonsai puts the results together in one more worktree, in the
   order of their dependencies. After each one, it runs the checks again that
   passed for the tasks so far, and at the end your project's own

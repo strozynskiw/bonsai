@@ -157,6 +157,9 @@ struct ProjectInfoOutput {
     mode: Option<String>,
     provider: Option<ProjectInfoProviderState>,
     ecosystems: Vec<String>,
+    /// The packages of the workspace, when it has several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    packages: Vec<String>,
     git: Option<GitInfo>,
     steering_files: Vec<SteeringFileInfo>,
     known_commands: Vec<KnownCommand>,
@@ -172,6 +175,9 @@ struct ProjectInfoFallbackOutput {
     mode: Option<String>,
     provider: Option<ProjectInfoProviderState>,
     ecosystems: Vec<String>,
+    /// The packages of the workspace, when it has several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    packages: Vec<String>,
     git: Option<GitInfo>,
     steering_files_count: usize,
     known_commands: Vec<KnownCommand>,
@@ -212,7 +218,7 @@ impl Tool for ProjectInfoTool {
     }
 
     fn description(&self) -> &str {
-        "Return compact project orientation: cwd, ecosystems, git summary, steering files, available tools, and likely commands. Git summary starts Git processes; set include_git to false when commands must not run."
+        "Return compact project orientation: cwd, ecosystems, workspace packages, git summary, steering files, available tools, and likely commands. Git summary starts Git processes; set include_git to false when commands must not run."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -277,6 +283,10 @@ impl ProjectInfoTool {
             mode: runtime.mode,
             provider: runtime.provider,
             ecosystems: ecosystems.clone(),
+            packages: crate::packages::PackageMap::load(&self.project_root)
+                .await
+                .map(|packages| packages.overview())
+                .unwrap_or_default(),
             git,
             steering_files: steering_files(&steering),
             known_commands: known_commands(&self.project_root, &ecosystems),
@@ -311,6 +321,7 @@ fn render_project_info(mut output: ProjectInfoOutput) -> Result<String> {
         mode: output.mode,
         provider: output.provider,
         ecosystems: output.ecosystems,
+        packages: output.packages,
         git: output.git,
         steering_files_count,
         known_commands: output.known_commands,
@@ -487,6 +498,23 @@ mod tests {
             assert!(value["steering_files"].as_array().unwrap().is_empty());
         }
         assert!(!dir.path().join("clean-filter-ran").exists());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_shows_its_packages_and_a_single_project_does_not() {
+        let info = async |root: &std::path::Path| {
+            let runtime = Arc::new(ProjectInfoRuntime::restricted(None));
+            let tool = ProjectInfoTool::new(root.to_path_buf(), runtime);
+            let output = tool.execute(serde_json::json!({})).await.unwrap();
+            serde_json::from_str::<serde_json::Value>(output.rendered_summary()).unwrap()
+        };
+        let shop = crate::packages::test_utils::shop();
+        assert_eq!(
+            info(shop.path()).await["packages"][1],
+            "shop-api (crates/api), uses shop-core"
+        );
+        let single = tempfile::TempDir::new().unwrap();
+        assert!(info(single.path()).await.get("packages").is_none());
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 //! A plan as tasks that several agents carry out at the same time.
 
 use super::{PlanDoc, PlanTask, PlanTaskId};
+use crate::packages::PackageMap;
 
 /// The most tasks one parallel run takes, as many as one batch of subagents.
 pub(crate) const MAX_PARALLEL_TASKS: usize = 16;
@@ -59,6 +60,19 @@ impl PlanDoc {
     ///
     /// Says why these tasks cannot run in parallel.
     pub(crate) fn parallel_tasks(&self) -> Result<Vec<ParallelTask>, NotParallel> {
+        self.parallel_tasks_in(None)
+    }
+
+    /// The same for a workspace of several `packages`: each agent learns which
+    /// of them its files reach, and checks only those.
+    ///
+    /// # Errors
+    ///
+    /// Says why these tasks cannot run in parallel.
+    pub(crate) fn parallel_tasks_in(
+        &self,
+        packages: Option<&PackageMap>,
+    ) -> Result<Vec<ParallelTask>, NotParallel> {
         self.validate_task_graph()
             .map_err(|error| NotParallel::Graph(error.to_string()))?;
         let open = self.all_tasks().filter(|task| !task.is_done()).count();
@@ -92,7 +106,13 @@ impl PlanDoc {
                 };
                 here.push(id.clone());
                 tasks.push(ParallelTask {
-                    prompt: prompt(task, &id, &plan, &findings),
+                    prompt: prompt(
+                        task,
+                        &id,
+                        packages.and_then(|packages| packages.check_advice(&task.files)),
+                        &plan,
+                        &findings,
+                    ),
                     paths: paths(task),
                     id,
                     after,
@@ -103,6 +123,23 @@ impl PlanDoc {
             }
         }
         Ok(tasks)
+    }
+
+    /// The files that the open tasks change, of `phase` or of the whole plan.
+    /// `None` when a task does not name its files.
+    pub(crate) fn open_task_files(&self, phase: Option<usize>) -> Option<Vec<String>> {
+        let tasks: Vec<&PlanTask> = match phase {
+            Some(phase) => self.phases.get(phase)?.tasks.iter().collect(),
+            None => self.all_tasks().collect(),
+        };
+        let mut files = Vec::new();
+        for task in tasks.into_iter().filter(|task| !task.is_done()) {
+            if task.files.is_empty() {
+                return None;
+            }
+            files.extend(task.files.iter().cloned());
+        }
+        Some(files)
     }
 }
 
@@ -118,7 +155,8 @@ Look into the code first, then draft the plan. The user reviews it and starts it
 before that.
 
 - Split where the work touches different files. Two to eight tasks are usual, {MAX_PARALLEL_TASKS} \
-are the most.
+are the most. If `project_info` lists packages, split along them: a package that others use comes \
+first.
 - Give every task an `id`, and in `files` every file and folder it may change, with its tests. Its \
 agent cannot write anywhere else.
 - Name in `depends_on` the tasks whose changes a task needs. If two tasks change the same file, \
@@ -130,7 +168,13 @@ they have to agree on in `Implementation details`.
     )
 }
 
-fn prompt(task: &PlanTask, id: &PlanTaskId, plan: &str, findings: &str) -> String {
+fn prompt(
+    task: &PlanTask,
+    id: &PlanTaskId,
+    check: Option<String>,
+    plan: &str,
+    findings: &str,
+) -> String {
     let mut text = format!(
         "The user approved the plan below. Your task is '{}': {}\n",
         id.as_str(),
@@ -141,6 +185,11 @@ fn prompt(task: &PlanTask, id: &PlanTaskId, plan: &str, findings: &str) -> Strin
             "You may change only these files and folders: {}. If that is not enough, do what you \
 can and say what is missing.\n",
             task.files.join(", ")
+        ));
+    }
+    if let Some(check) = check {
+        text.push_str(&format!(
+            "{check} Bonsai runs the project's own checks on the combined result.\n"
         ));
     }
     text.push_str("\nThe whole plan, so that you know what the others do:\n\n");
@@ -245,6 +294,41 @@ mod tests {
         let tasks = plan.parallel_tasks().unwrap();
         assert_eq!(after(&tasks, "d"), ["a", "b"]);
         assert_eq!(after(&tasks, "e"), ["a"]);
+    }
+
+    #[test]
+    fn in_a_workspace_each_agent_learns_what_its_files_reach() {
+        let root = crate::packages::test_utils::shop();
+        let map = PackageMap::read(root.path()).unwrap();
+        let plan = PlanDoc {
+            tasks: vec![
+                task("web", &["crates/web/src/lib.rs"], &[]),
+                task("anything", &[], &[]),
+            ],
+            ..PlanDoc::default()
+        };
+        let tasks = plan.parallel_tasks_in(Some(&map)).unwrap();
+        assert!(
+            tasks[0].prompt.contains(
+                "check only these packages: `cargo test -p shop-web`. Bonsai runs the project's"
+            ),
+            "{}",
+            tasks[0].prompt
+        );
+        assert!(!tasks[1].prompt.contains("cargo test"));
+        // One task without files could change anything.
+        assert_eq!(plan.open_task_files(None), None);
+        let plan = PlanDoc {
+            tasks: vec![
+                task("web", &["crates/web/src/lib.rs"], &[]),
+                done(task("anything", &[], &[])),
+            ],
+            ..PlanDoc::default()
+        };
+        assert_eq!(
+            plan.open_task_files(None).unwrap(),
+            ["crates/web/src/lib.rs"]
+        );
     }
 
     #[test]

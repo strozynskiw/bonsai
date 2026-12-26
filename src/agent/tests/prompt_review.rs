@@ -451,6 +451,41 @@ fn planning_prompt_names_the_consolidated_canvas_tools() {
 }
 
 #[tokio::test]
+async fn plan_handoff_names_the_packages_its_files_reach() {
+    use crate::plan::{PlanDoc, PlanTaskConfiguration};
+
+    let shop = crate::packages::test_utils::shop();
+    let fixture = TestFixture::new();
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![])),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        shop.path().to_path_buf(),
+    )
+    .unwrap();
+    let mut plan = PlanDoc::default();
+    plan.edit().add_task("Paint the page");
+    assert!(agent.implement_plan_from(&plan, None).await);
+    assert!(!user_message_content(&agent.messages[1]).contains("cargo test"));
+
+    let config = PlanTaskConfiguration {
+        files: Some(vec!["crates/api/src/lib.rs".into()]),
+        ..PlanTaskConfiguration::default()
+    };
+    plan.edit()
+        .configure_task("Paint the page", config)
+        .unwrap();
+    assert!(agent.implement_plan_from(&plan, None).await);
+    let text = user_message_content(&agent.messages[1]);
+    assert!(
+        text.contains("`cargo test -p shop-api -p shop-cli -p shop-web`. Run the project's own"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn implement_plan_from_seeds_todos_and_resets_messages() {
     use crate::plan::PlanDoc;
     use crate::todo::TodoStatus;
