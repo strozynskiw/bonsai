@@ -7,8 +7,16 @@ use crate::config::VerificationConfig;
 use crate::provider::ReasoningSelection;
 
 mod focus;
+mod history;
 
 pub(crate) use focus::Focus;
+pub(crate) use history::{CheckHistory, Instability, PastCheck, PastOutcome, about};
+
+/// Why a check run is unstable. Earlier runs are recognised by these texts too,
+/// since a later edit changes their status.
+pub(crate) const UNSTABLE_CHECK: &str =
+    "The check passed only after a no-change rerun and is unstable.";
+pub(crate) const UNSTABLE_RUN: &str = "At least one check passed only after a no-change rerun.";
 
 /// When Bonsai may propose or start verification after an edit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]

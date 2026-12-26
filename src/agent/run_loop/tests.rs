@@ -1967,6 +1967,19 @@ fn split_cancellation_interrupts_only_foreground_channel() {
 
 #[test]
 fn auto_background_resolver_honors_complete_bash_arguments() {
+    use crate::verification::{CheckHistory, PastCheck, PastOutcome};
+    let history = CheckHistory::new([("npm test", 90), ("npm run lint", 4)].iter().flat_map(
+        |(command, secs)| {
+            std::iter::repeat_n(
+                PastCheck {
+                    command: (*command).to_string(),
+                    outcome: PastOutcome::Passed,
+                    duration: Some(Duration::from_secs(*secs)),
+                },
+                3,
+            )
+        },
+    ));
     let eligible = |arguments: &str, enabled: bool, verification_active: bool| {
         !resolve_auto_background_verification_calls(
             &[ToolCall {
@@ -1974,6 +1987,7 @@ fn auto_background_resolver_honors_complete_bash_arguments() {
                 name: "bash".to_string(),
                 arguments: arguments.to_string(),
             }],
+            &history,
             enabled,
             verification_active,
         )
@@ -1988,6 +2002,8 @@ fn auto_background_resolver_honors_complete_bash_arguments() {
         r#"{"command":"cargo test --locked","parallel":true}"#,
         r#"{"command":"cargo test --locked","run_in_background":true,"escape_sandbox":true}"#,
         r#"{"command":"cargo check --locked"}"#,
+        r#"{"command":"npm run lint"}"#,
+        r#"{"command":"npm test","run_in_background":false}"#,
         r#"{"command":"cargo test && echo done"}"#,
         r#"{"command":"cargo test $(touch .pwned)"}"#,
         r#"{"command":"time -o timings cargo test"}"#,
@@ -1997,6 +2013,7 @@ fn auto_background_resolver_honors_complete_bash_arguments() {
 
     for arguments in [
         r#"{"command":"cargo test --locked"}"#,
+        r#"{"command":"npm test"}"#,
         r#"{"command":"time env RUST_BACKTRACE=1 cargo test --locked"}"#,
         r#"{"command":"cargo clippy --all-targets --all-features -- -D warnings","parallel":false}"#,
         r#"{"command":"cargo build --release --locked","escape_sandbox":false}"#,
@@ -2034,7 +2051,8 @@ async fn only_resolver_selected_calls_are_rewritten_and_labelled() {
             arguments: r#"{"command":"cargo test --locked","run_in_background":true}"#.to_string(),
         },
     ];
-    let selected = resolve_auto_background_verification_calls(&calls, true, false);
+    let history = crate::verification::CheckHistory::default();
+    let selected = resolve_auto_background_verification_calls(&calls, &history, true, false);
     assert_eq!(selected, HashSet::from(["auto".to_string()]));
 
     let mut registry = ToolRegistry::new();

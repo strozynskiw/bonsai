@@ -144,6 +144,18 @@ after_edit = "on"
 `cargo test -p …` and name both packages.
 [Details](../docs/configuration.md#verification)
 
+### Bonsai learns from your checks
+
+After three passing runs it knows how long a check takes and gives slow ones
+enough time. A check that failed and then passed on the same files twice is
+repeated once before a repair. There is nothing to turn on, and your required
+checks stay the same.
+
+**Test:** add a test that fails every other time. Ask three times to run the
+tests, and change any file in between. At the third failure, the agent should
+repeat the check before it edits anything, and call the result unstable.
+[Details](../docs/configuration.md#verification)
+
 ## Fewer interruptions
 
 ### Add a message while the agent works
@@ -215,17 +227,6 @@ text.
   written. It must be blocked or ask first. [Details](../docs/sandbox.md#landlock-fallback)
 
 ## Coming next
-
-**In progress**
-
-- **Bonsai learns from your checks.** It remembers how long each one takes and
-  which ones fail without a reason. A check known to be unstable gets one repeat
-  before a repair, and is still reported as unstable. Your required checks never
-  change.
-- **Public API changes in reviews.** Reviews also list changed functions of a
-  published library that nothing in the repository uses.
-
-**Planned**
 
 - **Approval reviewer:** an optional model that answers routine permission
   questions. Built, not merged yet

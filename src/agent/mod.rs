@@ -342,10 +342,13 @@ pub(crate) struct ActiveVerificationRun {
     /// The command of the check that only comes first because it is fast. The
     /// checks after it cover it.
     focused: Option<String>,
+    history: crate::verification::CheckHistory,
     on_failure: CheckFailurePolicy,
     last_check_snapshot: Option<WorktreeSnapshot>,
     last_failure_signature: Option<String>,
     flaky_rerun_used: bool,
+    /// The failed check was unstable before and now runs again, unchanged.
+    rechecks_unstable: bool,
     unstable_observed: bool,
     reasoning_override: Option<ReasoningSelection>,
     pending_blocker: Option<String>,

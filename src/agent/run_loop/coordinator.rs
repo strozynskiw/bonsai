@@ -950,7 +950,8 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             .plan_reads(&response.tool_calls, &self.tool_registry);
         let auto_background = self
             .agent
-            .auto_background_verification_calls(&response.tool_calls);
+            .auto_background_verification_calls(&response.tool_calls)
+            .await;
         let mut finalization = self.agent.finalization_rejections(&response.tool_calls);
         if has_other_tool {
             for call in response

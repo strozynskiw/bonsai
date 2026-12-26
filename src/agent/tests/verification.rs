@@ -2068,6 +2068,107 @@ async fn changed_no_workspace_failure_gets_one_flaky_rerun() {
     assert!(context.contains("unstable_pass"));
 }
 
+/// Give `agent` a session in a project with these earlier check runs.
+async fn remember_checks(
+    agent: &mut Agent,
+    runs: &[(&str, i64, bool)],
+) -> crate::storage::test_utils::TestStorage {
+    let storage = crate::storage::test_utils::TestStorage::new().await;
+    storage.save_past_checks(runs).await;
+    let session = storage.start_session().await;
+    agent.set_execution_lane(crate::agent::ExecutionLane::parent(session.to_string()));
+    agent.enable_session_checkpoints(storage.storage.clone());
+    storage
+}
+
+async fn run_cargo_test(agent: &mut Agent, id: &str, result: &ToolOutput) {
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+    let status = match result {
+        ToolOutput::Command {
+            exit_code: Some(0), ..
+        } => Succeeded,
+        _ => Failed,
+    };
+    let call = crate::provider::ToolCall {
+        id: id.to_string(),
+        name: "bash".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
+    };
+    agent
+        .record_verification_tool_result(&call, result, status)
+        .await;
+}
+
+const UNSTABLE_TWICE: &[(&str, i64, bool)] = &[
+    ("cargo test", 100, true),
+    ("cargo test", 100, false),
+    ("cargo test", 100, true),
+];
+
+#[tokio::test]
+async fn a_check_known_to_be_unstable_runs_again_before_a_repair() {
+    let failure = command_failure("error: worker alpha crashed");
+    let checks = vec![VerificationCheck {
+        name: "Rust tests".to_string(),
+        command: "cargo test".to_string(),
+    }];
+    for passes_when_repeated in [true, false] {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        let mut agent = verification_agent(&fixture);
+        let _storage = remember_checks(&mut agent, UNSTABLE_TWICE).await;
+        agent
+            .begin_verification_run(VerificationKind::Test, &checks, "verify")
+            .await;
+
+        run_cargo_test(&mut agent, "call-1", &failure).await;
+        let note = agent.messages.last().map(message_content).unwrap();
+        assert!(note.contains("known_unstable"), "{note}");
+        assert!(note.contains("in 2 of its last 3 runs"), "{note}");
+        assert_eq!(agent.verification_runs()[0].repair_attempts, 0);
+
+        if passes_when_repeated {
+            run_cargo_test(&mut agent, "call-2", &command_result(0)).await;
+        } else {
+            // It has a reason this time, and all repairs are still there.
+            run_cargo_test(&mut agent, "call-2", &failure).await;
+            let note = agent.messages.last().map(message_content).unwrap();
+            assert!(note.contains("recoverable_failure"), "{note}");
+            assert!(note.contains("Repair attempt: 1/2"), "{note}");
+            assert_eq!(agent.verification_blocker(), None);
+        }
+        let outcome: anyhow::Result<AgentRunResult> =
+            Ok(AgentRunResult::Completed("done".to_string()));
+        agent.finish_verification_run(&outcome).await;
+        let expected = if passes_when_repeated {
+            VerificationRunStatus::Unstable
+        } else {
+            VerificationRunStatus::Failed
+        };
+        assert_eq!(agent.verification_runs()[0].status, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_failure_outside_a_check_run_says_when_the_check_is_unstable() {
+    let fixture = TestFixture::new();
+    init_repo(&fixture.project_root);
+    let failure = command_failure("error: worker alpha crashed");
+    let mut agent = verification_agent(&fixture);
+    let before = agent.messages.len();
+    run_cargo_test(&mut agent, "call-1", &failure).await;
+    assert_eq!(agent.messages.len(), before, "nothing is known yet");
+
+    let mut agent = verification_agent(&fixture);
+    let _storage = remember_checks(&mut agent, UNSTABLE_TWICE).await;
+    let before = agent.messages.len();
+    run_cargo_test(&mut agent, "call-1", &failure).await;
+    let note = agent.messages.last().map(message_content).unwrap();
+    assert!(note.contains("Rerun it once without editing"), "{note}");
+    run_cargo_test(&mut agent, "call-2", &failure).await;
+    assert_eq!(agent.messages.len(), before + 1, "once is enough");
+}
+
 #[tokio::test]
 async fn changed_workspace_allows_two_focused_repairs_before_a_pass() {
     let fixture = TestFixture::new();
@@ -2594,6 +2695,36 @@ async fn in_a_workspace_the_affected_packages_are_checked_first() {
     }
     agent.note_typed_verification_worthy_mutation(vec!["crates/web/src/lib.rs".into()]);
     assert_eq!(armed_commands(&agent), ["cargo test"]);
+}
+
+#[tokio::test]
+async fn how_long_the_checks_take_decides_what_comes_first() {
+    for (ms, commands, advice) in [
+        (4_000, vec!["cargo test"], None),
+        (
+            240_000,
+            vec!["cargo test -p shop-web", "cargo test"],
+            Some("\"cargo test\" usually takes about 4 min. Set `timeout` to 480."),
+        ),
+    ] {
+        let fixture = TestFixture::new();
+        crate::packages::test_utils::write_shop(&fixture.project_root);
+        let sink: SharedSink = Arc::new(StdoutSink);
+        let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);
+        let _storage = remember_checks(&mut agent, &[("cargo test", ms, false); 3]).await;
+        agent.note_typed_verification_worthy_mutation(vec!["crates/web/src/lib.rs".into()]);
+        assert!(
+            agent
+                .maybe_verify_after_edit(&sink, CancellationToken::new())
+                .await
+        );
+        assert_eq!(armed_commands(&agent), commands);
+        let note = agent.messages.last().map(message_content).unwrap();
+        match advice {
+            Some(advice) => assert!(note.contains(advice), "{note}"),
+            None => assert!(!note.contains("earlier runs"), "{note}"),
+        }
+    }
 }
 
 #[tokio::test]

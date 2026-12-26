@@ -1,7 +1,8 @@
 use super::*;
 use crate::verification::{
-    VerificationCheckRecord, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
-    VerificationRunStatus, VerificationTerminalReason,
+    PastCheck, PastOutcome, UNSTABLE_CHECK, UNSTABLE_RUN, VerificationCheckRecord,
+    VerificationCheckStatus, VerificationKind, VerificationRunRecord, VerificationRunStatus,
+    VerificationTerminalReason,
 };
 
 impl Storage {
@@ -144,6 +145,69 @@ impl Storage {
             )?;
         }
         Ok(())
+    }
+
+    /// The finished checks of the project that `session_id` works on, the latest
+    /// first.
+    pub(crate) async fn past_checks(&self, session_id: SessionId) -> Result<Vec<PastCheck>> {
+        // A check that found its result in another session took no time itself,
+        // so its job says how long it runs. One that waited in the background
+        // ends when its result is recorded.
+        let rows: Vec<(String, String, bool, Option<i64>)> = sqlx::query_as(
+            r#"
+            SELECT
+              c.command,
+              c.status,
+              c.failure_signatures_json <> '[]'
+                AND (r.status = 'unstable' OR COALESCE(r.terminal_reason, '') IN (?, ?))
+                AND NOT EXISTS (
+                  SELECT 1 FROM verification_checks o
+                  WHERE o.session_id = c.session_id AND o.run_seq = c.run_seq
+                    AND o.seq <> c.seq AND o.failure_signatures_json <> '[]'
+                ),
+              CASE
+                WHEN c.seq > 0 THEN NULL
+                WHEN c.shared_job_key IS NOT NULL THEN (
+                  SELECT MAX(j.finished_at_ms - j.started_at_ms) FROM verification_jobs j
+                  WHERE j.job_key = c.shared_job_key AND j.state = 'completed'
+                )
+                ELSE c.completed_at_ms - t.started_at_ms
+              END
+            FROM sessions s
+            JOIN verification_checks c ON c.session_id = s.id
+            JOIN verification_runs r ON r.session_id = c.session_id AND r.seq = c.run_seq
+            LEFT JOIN tool_calls t ON t.session_id = c.session_id AND t.call_id = c.tool_call_id
+            WHERE s.project_id = (SELECT project_id FROM sessions WHERE id = ?)
+              AND c.completed_at_ms IS NOT NULL
+            ORDER BY c.completed_at_ms DESC
+            LIMIT 400
+            "#,
+        )
+        .bind(UNSTABLE_CHECK)
+        .bind(UNSTABLE_RUN)
+        .bind(session_id.as_i64())
+        .fetch_all(&self.pool)
+        .await
+        .context("Failed to load the project's earlier checks")?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(command, status, unstable, duration_ms)| {
+                let outcome = match VerificationCheckStatus::from_label(&status)? {
+                    _ if unstable => PastOutcome::Unstable,
+                    VerificationCheckStatus::Passed => PastOutcome::Passed,
+                    status if status.is_failure() => PastOutcome::Failed,
+                    _ => return None,
+                };
+                let duration = duration_ms
+                    .and_then(|ms| u64::try_from(ms).ok())
+                    .map(Duration::from_millis);
+                Some(PastCheck {
+                    command,
+                    outcome,
+                    duration,
+                })
+            })
+            .collect())
     }
 
     pub(crate) async fn load_verification_runs(

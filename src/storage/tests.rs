@@ -379,6 +379,80 @@ async fn verification_runs_roundtrip_with_check_and_workspace_evidence() {
 }
 
 #[tokio::test]
+async fn past_checks_cover_every_session_of_the_project() {
+    use crate::verification::{PastCheck, PastOutcome, VerificationCheckStatus};
+    use std::time::Duration;
+
+    let fixture = TestStorage::new().await;
+    let earlier = fixture
+        .save_past_checks(&[("cargo test", 60_000, false), ("cargo test", 5_000, true)])
+        .await;
+    let past = |outcome, secs: Option<u64>| PastCheck {
+        command: "cargo test".to_owned(),
+        outcome,
+        duration: secs.map(Duration::from_secs),
+    };
+    let now = fixture.start_session().await;
+    assert_eq!(
+        fixture.storage.past_checks(now).await.unwrap(),
+        [
+            past(PastOutcome::Unstable, Some(5)),
+            past(PastOutcome::Passed, Some(60)),
+        ]
+    );
+
+    // A repaired failure had a reason. A result from another session took the
+    // time of the job that made it, and a second check only what was left.
+    let mut runs = fixture
+        .storage
+        .load_verification_runs(earlier)
+        .await
+        .unwrap();
+    runs[0].checks[0].failure_signatures = vec!["a real bug".to_owned()];
+    runs[0].checks[0].shared_job_key = Some("job".to_owned());
+    let mut second = runs[0].checks[0].clone();
+    second.failure_signatures.clear();
+    second.status = VerificationCheckStatus::Failed;
+    second.completed_at_ms = Some(1);
+    runs[0].checks.push(second);
+    runs.truncate(1);
+    fixture
+        .storage
+        .replace_verification_runs_snapshot(earlier, &runs)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO verification_jobs (job_key, lane_key, project_id, requested_by_session_id, \
+         state, command, command_cwd, timeout_secs, identity_json, policy_json, queued_at_ms, \
+         started_at_ms, finished_at_ms) \
+         VALUES ('job', 'lane', 1, 1, 'completed', 'cargo test', '/', 1, '{}', '{}', 0, 1000, 91000)",
+    )
+    .execute(&fixture.storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture.storage.past_checks(now).await.unwrap(),
+        [
+            past(PastOutcome::Passed, Some(90)),
+            past(PastOutcome::Failed, None),
+        ]
+    );
+
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let other = fixture
+        .storage
+        .start_session(
+            elsewhere.path(),
+            "provider",
+            "model",
+            ReasoningSelection::Medium,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.storage.past_checks(other).await.unwrap(), []);
+}
+
+#[tokio::test]
 async fn verification_terminal_reason_kinds_all_roundtrip() {
     use crate::verification::{
         VerificationCheck, VerificationKind, VerificationRunRecord, VerificationRunStatus,

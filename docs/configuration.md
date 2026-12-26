@@ -205,7 +205,21 @@ affected packages: those with changed files and all that use them. They fail
 sooner than the whole suite. Your project's own checks follow and decide the
 result. The first step is left out when a change may reach every package (the
 top `Cargo.toml`, `Cargo.lock`, `.cargo/`, a file outside all packages that is
-not documentation) and when your test command is not a plain `cargo test`.
+not documentation), when your test command is not a plain `cargo test`, and when
+your checks usually take less than 20 seconds anyway.
+
+Bonsai learns from the last 20 runs of each check in the project:
+
+- **How long it takes.** After three passing runs, the agent knows the usual time
+  and gives the command enough of it, so slow checks are not cut off. While the
+  agent still works, a check that usually takes 30 seconds or more runs in the
+  background.
+- **Whether it fails without a reason.** When a check failed and then passed on
+  the same files at least twice, its next failure is repeated once before the
+  agent looks for a cause. A pass then is still reported as unstable, not as
+  passed. A second failure is repaired as usual.
+
+This never changes which checks run or when one counts as passed.
 
 ### Verification evidence and freshness
 

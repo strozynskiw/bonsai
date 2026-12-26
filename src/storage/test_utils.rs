@@ -21,6 +21,56 @@ impl Storage {
 }
 
 impl TestStorage {
+    /// Save one finished check run for each of `runs` in a new session: its
+    /// command, how long it took, and whether it only passed when repeated.
+    pub(crate) async fn save_past_checks(&self, runs: &[(&str, i64, bool)]) -> SessionId {
+        use crate::verification::{
+            UNSTABLE_CHECK, VerificationCheck, VerificationCheckStatus, VerificationKind,
+            VerificationRunRecord, VerificationRunStatus,
+        };
+
+        let session = self.start_session().await;
+        let mut records = Vec::new();
+        for (index, (command, ms, unstable)) in runs.iter().enumerate() {
+            let call = format!("past-{index}");
+            let started = 1_700_000_000_000 + index as i64 * 3_600_000;
+            let check = VerificationCheck {
+                name: "Tests".to_owned(),
+                command: (*command).to_owned(),
+            };
+            let mut run = VerificationRunRecord::running(VerificationKind::Test, &[check]);
+            // A later edit made it stale, as it does for most runs.
+            run.status = VerificationRunStatus::Stale;
+            if *unstable {
+                run.checks[0].failure_signatures = vec!["it failed".to_owned()];
+                run.terminal_reason = Some(UNSTABLE_CHECK.to_owned());
+            }
+            run.checks[0].record_attempt(
+                &call,
+                VerificationCheckStatus::Passed,
+                Some(0),
+                started + ms,
+            );
+            records.push(run);
+            sqlx::query(
+                "INSERT INTO tool_calls (session_id, call_id, seq, name, status, started_at_ms) \
+                 VALUES (?, ?, ?, 'bash', 'succeeded', ?)",
+            )
+            .bind(session.as_i64())
+            .bind(&call)
+            .bind(index as i64)
+            .bind(started)
+            .execute(&self.storage.pool)
+            .await
+            .expect("tool call should be saved");
+        }
+        self.storage
+            .replace_verification_runs_snapshot(session, &records)
+            .await
+            .expect("check runs should be saved");
+        session
+    }
+
     pub(crate) async fn new() -> Self {
         let temp_dir = tempfile::TempDir::new().expect("test temp dir should be created");
         let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))

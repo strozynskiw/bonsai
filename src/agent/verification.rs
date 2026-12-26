@@ -5,9 +5,10 @@ pub(super) mod workspace;
 use super::*;
 use crate::output::ToolExecutionStatus;
 use crate::verification::{
-    VerificationBinding, VerificationCheck, VerificationCheckRecord, VerificationCheckStatus,
-    VerificationKind, VerificationProfile, VerificationReasoningEscalation, VerificationRunRecord,
-    VerificationRunStatus, VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
+    CheckHistory, Instability, VerificationBinding, VerificationCheck, VerificationCheckRecord,
+    VerificationCheckStatus, VerificationKind, VerificationProfile,
+    VerificationReasoningEscalation, VerificationRunRecord, VerificationRunStatus,
+    VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
     normalize_verification_command,
 };
 use checks::{
@@ -32,6 +33,11 @@ enum VerificationRecoveryEvent {
     FlakyRerun {
         command: String,
         signature: String,
+    },
+    KnownUnstable {
+        command: String,
+        signature: String,
+        instability: Instability,
     },
     UnstablePass {
         command: String,
@@ -69,12 +75,30 @@ impl VerificationRecoveryEvent {
                  - Changed failure signature: {signature}\n\
                  The workspace did not change between failures. Rerun this exact command once without editing. A pass will be recorded as unstable; another failure will stop the run."
             ),
+            Self::KnownUnstable {
+                command,
+                signature,
+                instability,
+            } => format!(
+                "Typed verification recovery event: known_unstable\n\
+                 - Command: {command}\n\
+                 - Failure signature: {signature}\n\
+                 This check is unstable: {instability}. Rerun this exact command once without editing. A pass will be recorded as unstable; if it fails again, you can repair it."
+            ),
             Self::UnstablePass { command } => format!(
                 "Typed verification recovery event: unstable_pass\n\
                  - Command: {command}\n\
                  The check passed on a no-change rerun after failing. Report it as unstable, continue only with remaining configured checks, and do not claim stable verification."
             ),
         }
+    }
+}
+
+/// `prompt`, followed by what `history` says about `checks`.
+fn with_advice(prompt: &str, history: &CheckHistory, checks: &[VerificationCheck]) -> String {
+    match history.advice(checks) {
+        Some(advice) => format!("{prompt}\n\n{advice}"),
+        None => prompt.to_string(),
     }
 }
 
@@ -318,9 +342,30 @@ impl Agent {
         prompt: &str,
     ) {
         self.begin_verification_observation_window();
-        self.begin_focused_coding_run(prompt, TaskCompletionContract::verification_action())
+        let history = self.check_history().await;
+        let prompt = with_advice(prompt, &history, checks);
+        self.begin_focused_coding_run(&prompt, TaskCompletionContract::verification_action())
             .await;
         self.arm_verification_record(kind, checks, CheckFailurePolicy::Repair);
+        if let Some(active) = &mut self.verification.active_verification {
+            active.history = history;
+        }
+    }
+
+    /// What earlier runs of this project's checks say. Nothing without a stored
+    /// session, such as in a subagent.
+    pub(super) async fn check_history(&self) -> CheckHistory {
+        let (Some(storage), Some(session)) = (&self.session_storage, self.parent_session_id())
+        else {
+            return CheckHistory::default();
+        };
+        match storage.past_checks(session).await {
+            Ok(checks) => CheckHistory::new(checks),
+            Err(err) => {
+                tracing::warn!(%err, "earlier check runs are not available");
+                CheckHistory::default()
+            }
+        }
     }
 
     /// Arm evidence for a run that only reports: no repair, rerun or blocker.
@@ -354,10 +399,12 @@ impl Agent {
         self.verification.active_verification = Some(ActiveVerificationRun {
             record_index,
             focused: None,
+            history: CheckHistory::default(),
             on_failure,
             last_check_snapshot: None,
             last_failure_signature: None,
             flaky_rerun_used: false,
+            rechecks_unstable: false,
             unstable_observed: false,
             reasoning_override: None,
             pending_blocker: None,
@@ -579,8 +626,18 @@ impl Agent {
             return false;
         }
 
-        // The affected packages fail sooner than the whole project does.
-        let focused = self.focused_check(kind).await;
+        // The affected packages fail sooner than the whole project does, unless
+        // that is over in seconds.
+        let history = self.check_history().await;
+        let usual = history
+            .usual_total(&workflow.checks)
+            .map(|usual| format!(" (usually {})", crate::verification::about(usual)))
+            .unwrap_or_default();
+        let focused = if history.are_quick(&workflow.checks) {
+            None
+        } else {
+            self.focused_check(kind).await
+        };
         let focused_command = focused.as_ref().map(|check| check.command.clone());
         if let Some(check) = focused {
             workflow.put_first(check);
@@ -591,16 +648,17 @@ impl Agent {
             "Post-edit verification"
         };
         sink.transient_status(&format!(
-            "{label}: running the configured {} profile…",
+            "{label}: running the configured {} profile{usual}…",
             kind.label()
         ));
+        let prompt = with_advice(&workflow.prompt, &history, &workflow.checks);
         self.arm_verification_record(kind, &workflow.checks, CheckFailurePolicy::Repair);
         if let Some(active) = &mut self.verification.active_verification {
             active.focused = focused_command;
+            active.history = history;
         }
         self.push_harness_note(&format!(
-            "Post-edit verification gate. The coding work is complete; now execute this bounded verification-only workflow before finishing.\n\n{}",
-            workflow.prompt
+            "Post-edit verification gate. The coding work is complete; now execute this bounded verification-only workflow before finishing.\n\n{prompt}"
         ));
         true
     }
@@ -1136,10 +1194,33 @@ impl Agent {
             .note_check_result(command, passed, explicit);
         if self.verification.active_verification.is_none() {
             self.record_observed_verification(command, tool_call, result, outcome, binding);
+            if outcome.0.is_failure() {
+                self.note_known_instability(command).await;
+            }
             return;
         }
         self.record_active_verification_check(command, tool_call, result, outcome, binding)
             .await;
+    }
+
+    /// Tell the model that the check that just failed for the first time on
+    /// these files may have failed without a reason.
+    async fn note_known_instability(&mut self, command: &str) {
+        let first_attempt = self
+            .verification
+            .observed_verification_run_indices
+            .get(&normalize_verification_command(command))
+            .and_then(|index| self.verification.verification_runs.get(*index))
+            .and_then(|run| run.checks.first())
+            .is_some_and(|check| check.attempt_count == 1);
+        if !first_attempt {
+            return;
+        }
+        if let Some(instability) = self.check_history().await.instability(command) {
+            self.push_harness_note(&format!(
+                "{command:?} is unstable: {instability}. Rerun it once without editing before you look for the cause in your change. If it passes then, report it as unstable."
+            ));
+        }
     }
 
     fn nonexecution_details(
@@ -1315,6 +1396,7 @@ impl Agent {
             });
         }
         active.flaky_rerun_used = false;
+        active.rechecks_unstable = false;
         recovery_event
     }
 
@@ -1363,6 +1445,21 @@ impl Agent {
         check.last_failure_signature = Some(signature.clone());
         check.failure_signatures.push(signature.clone());
         let previous_signature = active.last_failure_signature.replace(signature.clone());
+        // Failing twice on the same files, a check that is often unstable has a
+        // reason this time. The repairs start here.
+        let has_a_reason = std::mem::take(&mut active.rechecks_unstable) && !workspace_changed;
+        let previous_signature = previous_signature.filter(|_| !has_a_reason);
+        if previous_signature.is_none()
+            && !has_a_reason
+            && let Some(instability) = active.history.instability(command)
+        {
+            active.rechecks_unstable = true;
+            return Some(VerificationRecoveryEvent::KnownUnstable {
+                command: command.to_string(),
+                signature,
+                instability,
+            });
+        }
         let step = failed_check_step(
             command,
             previous_signature.as_deref(),
@@ -1597,8 +1694,7 @@ impl Agent {
             ));
             VerificationRunStatus::Blocked
         } else if check_status == VerificationCheckStatus::Passed && previous_status.is_failure() {
-            existing.terminal_reason =
-                Some("The check passed only after a no-change rerun and is unstable.".to_string());
+            existing.terminal_reason = Some(crate::verification::UNSTABLE_CHECK.to_string());
             VerificationRunStatus::Unstable
         } else {
             observed_run_status(check_status)
@@ -1800,8 +1896,7 @@ impl Agent {
             VerificationRunStatus::Interrupted
         } else if all_passed && active.unstable_observed {
             if record.terminal_reason.is_none() {
-                record.terminal_reason =
-                    Some("At least one check passed only after a no-change rerun.".to_string());
+                record.terminal_reason = Some(crate::verification::UNSTABLE_RUN.to_string());
             }
             VerificationRunStatus::Unstable
         } else if all_passed && record.observed_final_workspace == Some(true) {

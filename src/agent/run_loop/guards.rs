@@ -3,6 +3,7 @@
 //! session-title churn, delegated-read overlap and implementation stalls.
 
 use super::*;
+use crate::verification::CheckHistory;
 
 pub(super) fn planning_research_limit_message() -> String {
     format!(
@@ -303,12 +304,23 @@ pub(super) struct DelegatedReadOverlap {
 }
 
 impl Agent {
-    pub(super) fn auto_background_verification_calls(
+    pub(super) async fn auto_background_verification_calls(
         &self,
         tool_calls: &[ToolCall],
     ) -> HashSet<String> {
+        let runs_a_check = tool_calls.iter().any(|call| {
+            call.name == "bash"
+                && tool_argument_string(&call.arguments, "command")
+                    .is_some_and(|command| self.verification_kind_for_command(&command).is_some())
+        });
+        let history = if runs_a_check {
+            self.check_history().await
+        } else {
+            CheckHistory::default()
+        };
         resolve_auto_background_verification_calls(
             tool_calls,
+            &history,
             self.auto_background_verification,
             self.verification.active_verification.is_some(),
         )
@@ -581,6 +593,7 @@ impl Agent {
 
 pub(super) fn resolve_auto_background_verification_calls(
     tool_calls: &[ToolCall],
+    history: &CheckHistory,
     enabled: bool,
     verification_active: bool,
 ) -> HashSet<String> {
@@ -611,7 +624,8 @@ pub(super) fn resolve_auto_background_verification_calls(
             }
             let command = arguments.get("command")?.as_str()?;
             let normalized = crate::tool::normalize_verification_command(command)?;
-            known_slow_verification(&normalized).then(|| call.id.clone())
+            (known_slow_verification(&normalized) || history.is_slow(command))
+                .then(|| call.id.clone())
         })
         .collect()
 }
