@@ -9,7 +9,7 @@ pub mod query;
 mod selection;
 mod task_graph;
 
-pub(crate) use parallel::{ParallelTask, split_goal_prompt};
+pub(crate) use parallel::{ParallelTask, goal_to_split, split_goal_prompt};
 pub(crate) use selection::PlanComment;
 pub use task_graph::PlanTaskConfiguration;
 

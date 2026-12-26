@@ -60,11 +60,12 @@ impl PlanDoc {
     ///
     /// Says why these tasks cannot run in parallel.
     pub(crate) fn parallel_tasks(&self) -> Result<Vec<ParallelTask>, NotParallel> {
-        self.parallel_tasks_in(None)
+        self.parallel_tasks_in(None, None)
     }
 
     /// The same for a workspace of several packages: each agent learns which of
-    /// them its files reach, and checks only those.
+    /// them its files reach, and checks only those. `request` is what the user
+    /// asked for, in their own words.
     ///
     /// # Errors
     ///
@@ -72,6 +73,7 @@ impl PlanDoc {
     pub(crate) fn parallel_tasks_in(
         &self,
         focus: Option<&Focus>,
+        request: Option<&str>,
     ) -> Result<Vec<ParallelTask>, NotParallel> {
         self.validate_task_graph()
             .map_err(|error| NotParallel::Graph(error.to_string()))?;
@@ -110,6 +112,7 @@ impl PlanDoc {
                         task,
                         &id,
                         focus.and_then(|focus| focus.advice(&task.files)),
+                        request,
                         &plan,
                         &findings,
                     ),
@@ -143,15 +146,20 @@ impl PlanDoc {
     }
 }
 
+const BEFORE_GOAL: &str = "Plan this goal as separate tasks for several agents that work at the \
+same time, each in its own copy of the project:\n\n";
+const AFTER_GOAL: &str = "\n\nLook into the code first, then draft the plan.";
+
+/// The goal in a message that [`split_goal_prompt`] wrote.
+pub(crate) fn goal_to_split(message: &str) -> Option<&str> {
+    let (_, goal) = message.split_once(BEFORE_GOAL)?;
+    Some(goal.rsplit_once(AFTER_GOAL)?.0)
+}
+
 /// Ask the planning agent for a plan several agents can carry out at once.
 pub(crate) fn split_goal_prompt(goal: &str) -> String {
     format!(
-        "Plan this goal as separate tasks for several agents that work at the same time, each in \
-its own copy of the project:
-
-{goal}
-
-Look into the code first, then draft the plan. The user reviews it and starts it; nothing runs \
+        "{BEFORE_GOAL}{goal}{AFTER_GOAL} The user reviews it and starts it; nothing runs \
 before that.
 
 - Split where the work touches different files. Two to eight tasks are usual, {MAX_PARALLEL_TASKS} \
@@ -163,6 +171,8 @@ agent cannot write anywhere else.
 one of them depends on the other.
 - An agent knows the plan but not what the others are doing. Put the names, signatures and formats \
 they have to agree on in `Implementation details`.
+- Settle nothing else, and keep the plan short: every agent waits for it. How a task does its own \
+part is for its agent, which reads the goal and the code itself.
 - Every task leaves the project building and its tests passing.
 - If the goal does not split into at least two such tasks, say so and draft an ordinary plan."
     )
@@ -172,6 +182,7 @@ fn prompt(
     task: &PlanTask,
     id: &PlanTaskId,
     check: Option<String>,
+    request: Option<&str>,
     plan: &str,
     findings: &str,
 ) -> String {
@@ -190,6 +201,12 @@ can and say what is missing.\n",
     if let Some(check) = check {
         text.push_str(&format!(
             "{check} Bonsai runs the project's own checks on the combined result.\n"
+        ));
+    }
+    if let Some(request) = request {
+        text.push_str(&format!(
+            "\nWhat the user asked for, in their own words. Your part of it is your task; where the \
+plan decides otherwise, the plan counts.\n\n{request}\n"
         ));
     }
     text.push_str("\nThe whole plan, so that you know what the others do:\n\n");
@@ -278,6 +295,21 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_reads_what_the_user_asked_for() {
+        let plan = PlanDoc {
+            tasks: vec![task("api", &["api"], &[]), task("docs", &["docs"], &[])],
+            ..PlanDoc::default()
+        };
+        let goal = "Rename it.\n\nKeep the old name in the docs.";
+        let message = split_goal_prompt(goal);
+        assert_eq!(goal_to_split(&message), Some(goal));
+        assert_eq!(goal_to_split(goal), None);
+        for task in plan.parallel_tasks_in(None, Some(goal)).unwrap() {
+            assert!(task.prompt.contains(goal), "{}", task.prompt);
+        }
+    }
+
+    #[test]
     fn a_later_phase_waits_for_the_one_before_unless_it_says_otherwise() {
         let phase = |name: &str, tasks| PlanPhase {
             name: name.into(),
@@ -312,7 +344,7 @@ mod tests {
             ],
             ..PlanDoc::default()
         };
-        let tasks = plan.parallel_tasks_in(Some(&focus)).unwrap();
+        let tasks = plan.parallel_tasks_in(Some(&focus), None).unwrap();
         assert!(
             tasks[0].prompt.contains(
                 "check only these packages: `cargo test -p shop-web`. Bonsai runs the project's"

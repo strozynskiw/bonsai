@@ -191,8 +191,9 @@ project.
 
 ### Split a goal with `/batch`
 
-`/batch` is experimental: it has not been measured yet against one agent doing
-the same work.
+`/batch` is experimental. In a first small test, four separate parts took about
+as long as with one agent or slightly less, and cost about twice as much. For a
+small goal, one agent is the better choice.
 
 `/batch <goal>` asks the plan agent to look into the goal and draft it as
 separate tasks, each with an id, its files and the tasks it waits for. Nothing
@@ -201,9 +202,9 @@ with `go`, or with `/start` and **In parallel**. `/batch` alone starts the plan
 you already have. In the browser, use **Split for agents** and **Run in
 parallel** in the plan.
 
-- **One agent per task.** Each works in [a worktree of its own](#tasks-that-write)
-  and can write only the files its task names, plus the lock files that go with
-  them. Tasks that wait for each other run in order. In a plan with phases, a
+- **One agent per task.** Each reads the plan and what you asked for, in your own
+  words. It works in [a worktree of its own](#tasks-that-write) and can write
+  only the files its task names, plus the lock files that go with them. Tasks that wait for each other run in order. In a plan with phases, a
   phase waits for the one before it unless its tasks say what they need. A plan
   needs 2–16 open tasks, each with an id.
 - **Only the packages it touches.** In a Cargo workspace, each agent learns

@@ -3,6 +3,7 @@ use super::*;
 use crate::plan::{ParallelTask, SharedPlanStore};
 use crate::plan::{PlanDoc, PlanTaskConfiguration, PlanTaskId, PlanTaskStatus};
 use crate::storage::RecoveryId;
+use crate::task_intent::TaskPromptKind;
 
 /// What a model may read of the approved plan and of how it is carried out.
 const STARTED: &str = "Carry out this plan now, its tasks in parallel. Bonsai has started an agent \
@@ -26,7 +27,8 @@ impl Agent {
     ) -> Result<AgentRunResult> {
         let focus =
             crate::verification::Focus::load(&self.project_root, &self.config.verification).await;
-        let tasks = plan.parallel_tasks_in(focus.as_ref())?;
+        let request = self.request_to_split();
+        let tasks = plan.parallel_tasks_in(focus.as_ref(), request.as_deref())?;
         let _ = self.set_mode(AgentMode::Coding);
         self.reset_for_hard_boundary().await;
         self.refresh_execution_policy_snapshot();
@@ -96,6 +98,30 @@ applied to the project."
         } else {
             AgentRunResult::Completed(text)
         })
+    }
+
+    /// What the user asked `/batch` for and said about the plan since. The
+    /// agents start from the plan, which may have dropped a detail of it.
+    pub(in crate::agent) fn request_to_split(&self) -> Option<String> {
+        let mut said = Vec::new();
+        for message in self.messages.iter().rev() {
+            if !is_human_user_message(message) {
+                continue;
+            }
+            let Some(text) = try_message_content_string(message) else {
+                continue;
+            };
+            if let Some(goal) = crate::plan::goal_to_split(&text) {
+                said.push(goal.to_string());
+                said.reverse();
+                return Some(said.join("\n\n"));
+            }
+            let text = crate::mention::typed_text(&text).trim();
+            if !text.is_empty() && !TaskPromptKind::classify(text).is_continuation() {
+                said.push(text.to_string());
+            }
+        }
+        None
     }
 
     /// Mark the tasks whose results are in the combined one as done.

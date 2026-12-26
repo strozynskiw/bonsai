@@ -78,7 +78,9 @@ that usually change along. There is nothing to turn on.
 ### Split a goal with `/batch` (experimental)
 
 Drafts a plan of separate tasks. After your approval, each agent works in its own
-copy, and Bonsai combines and checks the results.
+copy, and Bonsai combines and checks the results. Each agent also reads your goal
+in your own words. In a first small test it was about as fast as one agent and
+cost about twice as much, so it stays experimental.
 
 ```
 /batch add a --json option to the list, show and export commands
@@ -240,7 +242,7 @@ text.
 - **Several repositories, next steps:** memories and language servers for each
   one, and `/batch` across them
   ([#39](https://github.com/strozynskiw/bonsai/issues/39)).
-- **Measurements with real models** for `/batch`, pull request reviews and
+- **More measurements with real models** for `/batch`, pull request reviews and
   repairs ([#29](https://github.com/strozynskiw/bonsai/issues/29),
   [#35](https://github.com/strozynskiw/bonsai/issues/35),
   [#31](https://github.com/strozynskiw/bonsai/issues/31)).

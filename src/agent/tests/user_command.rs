@@ -244,3 +244,20 @@ fn agent_without_tools() -> Agent {
     )
     .unwrap()
 }
+
+#[tokio::test]
+async fn the_agents_of_a_plan_get_the_goal_and_what_was_said_about_it() {
+    let mut agent = agent_without_tools();
+    agent.push_user_message_raw("Explain the parser");
+    assert_eq!(agent.request_to_split(), None);
+
+    let goal = "Add two formats.\n\nloads returns a list of dicts.";
+    agent.push_user_message_raw(&crate::plan::split_goal_prompt(goal));
+    agent.push_harness_note("The user is away.");
+    agent.push_user_message_raw("Leave the docs alone");
+    agent.push_user_message_raw("continue");
+    assert_eq!(
+        agent.request_to_split().unwrap(),
+        format!("{goal}\n\nLeave the docs alone")
+    );
+}
