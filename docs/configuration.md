@@ -208,12 +208,19 @@ top `Cargo.toml`, `Cargo.lock`, `.cargo/`, a file outside all packages that is
 not documentation), when your test command is not a plain `cargo test`, and when
 your checks usually take less than 20 seconds anyway.
 
+A check that the agent already passed on the final files is not run again. Bonsai
+recognizes it as a part of a longer command, with its output piped through a
+filter such as `tail`, and as a `cargo test` with its flags in another order or
+with a `--workspace` that changes nothing. It must have run in the project's
+folder. Anything that may select other tests or another build, such as
+`--release` or `-p`, counts as another check.
+
 Bonsai learns from the last 20 runs of each check in the project:
 
-- **How long it takes.** After three passing runs, the agent knows the usual time
-  and gives the command enough of it, so slow checks are not cut off. While the
-  agent still works, a check that usually takes 30 seconds or more runs in the
-  background.
+- **How long it takes.** After three passing runs, however the agent wrote the
+  command, it knows the usual time and gives the command enough of it, so slow
+  checks are not cut off. While the agent still works, a check that usually takes
+  30 seconds or more runs in the background.
 - **Whether it fails without a reason.** When a check failed and then passed on
   the same files at least twice, its next failure is repeated once before the
   agent looks for a cause. A pass then is still reported as unstable, not as

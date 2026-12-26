@@ -263,6 +263,16 @@ impl VerificationShell {
             })
     }
 
+    /// Whether the command could not have succeeded without this part, given
+    /// that a pipeline fails with any of its commands.
+    fn decides_the_status(&self, index: usize) -> bool {
+        self.segments[index..]
+            .iter()
+            .zip(self.segments[index + 1..].iter().map(Some).chain([None]))
+            .find(|(_, next)| !next.is_some_and(|next| next.piped_input))
+            .is_some_and(|(last, _)| !last.status_masked)
+    }
+
     fn can_observe_at(&self, index: usize) -> bool {
         let segment = &self.segments[index];
         !segment.status_masked
@@ -535,6 +545,136 @@ pub(in crate::agent) fn command_has_cargo_check(command: &str, expected: &str) -
             }
         })
     })
+}
+
+/// Whether a pass of `passed` is also one of `required`, on the same files and
+/// in the same folder.
+///
+/// Models rarely write a check the way the project does. This recognizes one
+/// that is a part of a longer command, and a `cargo test` that differs only in
+/// notation. Anything that may select other tests or another build is another
+/// check.
+pub(super) fn is_pass_of(passed: &str, required: &str, workspace: DefaultMembers) -> bool {
+    if normalize_verification_command(passed) == normalize_verification_command(required) {
+        return true;
+    }
+    // Parsing drops assignments, and `RUSTFLAGS=…` makes another build.
+    if passed.contains('=') || required.contains('=') {
+        return false;
+    }
+    let Some(required) = crate::tool::verification_shell_segments(required) else {
+        return false;
+    };
+    let [required] = required.as_slice() else {
+        return false;
+    };
+    let required_tests = CargoTests::read(&required.arguments, workspace);
+    verification_segments(passed).is_some_and(|shell| {
+        shell.output_end.is_none()
+            && shell.follow_up == FollowUp::None
+            && shell.segments.iter().enumerate().any(|(index, segment)| {
+                shell.decides_the_status(index)
+                    && (segment.arguments == required.arguments
+                        || required_tests.is_some()
+                            && CargoTests::read(&segment.arguments, workspace) == required_tests)
+            })
+    })
+}
+
+/// Whether `command` runs `required` and no other check, so that a failure is
+/// one of `required` as well.
+pub(super) fn is_run_of(command: &str, required: &str, workspace: DefaultMembers) -> bool {
+    if normalize_verification_command(command) == normalize_verification_command(required) {
+        return true;
+    }
+    let checks = verification_segments(command).map_or(0, |shell| {
+        shell
+            .segments
+            .iter()
+            .filter(|segment| verification_check_format(&segment.arguments).is_some())
+            .count()
+    });
+    checks == 1 && is_pass_of(command, required, workspace)
+}
+
+/// Which packages of a workspace `cargo test` runs when it names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DefaultMembers {
+    /// All of them, so that `--workspace` changes nothing.
+    All,
+    /// Some, or this is not known.
+    Some,
+}
+
+impl DefaultMembers {
+    pub(super) fn of(root: &Path) -> Self {
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok());
+        let all = manifest.is_some_and(|manifest| {
+            !manifest.contains_key("package")
+                && manifest
+                    .get("workspace")
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|workspace| !workspace.contains_key("default-members"))
+        });
+        if all { Self::All } else { Self::Some }
+    }
+}
+
+/// What a `cargo test` runs, whatever the order of its flags and whatever it
+/// prints.
+#[derive(Debug, PartialEq, Eq)]
+struct CargoTests<'a> {
+    whole_workspace: bool,
+    packages: BTreeSet<&'a str>,
+    flags: BTreeSet<&'a str>,
+}
+
+impl<'a> CargoTests<'a> {
+    /// `None` for another program, and for arguments that are not known here.
+    fn read(arguments: &'a [String], workspace: DefaultMembers) -> Option<Self> {
+        const SELECTING: &[&str] = &[
+            "--all-features",
+            "--all-targets",
+            "--frozen",
+            "--locked",
+            "--no-default-features",
+            "--offline",
+            "--release",
+        ];
+        const PRINTING: &[&str] = &["--no-fail-fast", "--quiet", "--verbose", "-q", "-v"];
+        let mut words = arguments.iter().map(String::as_str);
+        if (words.next(), words.next()) != (Some("cargo"), Some("test")) {
+            return None;
+        }
+        let mut tests = Self {
+            whole_workspace: false,
+            packages: BTreeSet::new(),
+            flags: BTreeSet::new(),
+        };
+        while let Some(word) = words.next() {
+            match word {
+                "--workspace" | "--all" => tests.whole_workspace = true,
+                "-p" | "--package" => {
+                    tests.packages.insert(words.next()?);
+                }
+                flag if SELECTING.contains(&flag) => {
+                    tests.flags.insert(flag);
+                }
+                flag if PRINTING.contains(&flag) => {}
+                _ => return None,
+            }
+        }
+        // `--workspace` wins over the packages that are named next to it.
+        if tests.whole_workspace && !tests.packages.is_empty() {
+            return None;
+        }
+        if workspace == DefaultMembers::All && tests.packages.is_empty() {
+            tests.whole_workspace = true;
+        }
+        Some(tests)
+    }
 }
 
 fn cargo_test_no_run_segment(segment: &[String]) -> bool {
@@ -893,4 +1033,113 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pass_counts_for_the_same_check_written_differently() {
+        use DefaultMembers::{All, Some};
+        for (passed, required, workspace) in [
+            ("cargo  test --locked", "cargo test --locked", Some),
+            ("npm run check:all", "npm run check:all", Some),
+            // The order of flags, and what only changes the output.
+            (
+                "cargo test --offline -q --locked --no-fail-fast",
+                "cargo test --locked --offline",
+                Some,
+            ),
+            ("cargo test -p a --package b", "cargo test -p b -p a", Some),
+            ("cargo test --workspace", "cargo test", All),
+            ("cargo test", "cargo test --all", All),
+            // One part of a command that succeeded as a whole.
+            ("cargo test -p a && cargo test", "cargo test", Some),
+            ("cargo test -p a && cargo test", "cargo test -p a", Some),
+            ("cargo test 2>&1 | tail -60", "cargo test", Some),
+            ("cargo test && echo done", "cargo test", Some),
+            ("npm test 2>&1 | tail -20", "npm test", Some),
+            ("npm run lint && npm test", "npm test", Some),
+        ] {
+            assert!(
+                is_pass_of(passed, required, workspace),
+                "{passed} | {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pass_of_something_else_does_not_count() {
+        use DefaultMembers::{All, Some};
+        for (passed, required, workspace) in [
+            // The root package alone, or members that were chosen.
+            ("cargo test --workspace", "cargo test", Some),
+            ("cargo test", "cargo test --workspace", Some),
+            ("cargo test -p a", "cargo test", All),
+            ("cargo test --workspace", "cargo test -p a", All),
+            ("cargo test -p a", "cargo test -p a -p b", All),
+            // Other tests or another build.
+            ("cargo test", "cargo test --locked", All),
+            ("cargo test --release", "cargo test", All),
+            ("cargo test --lib", "cargo test", All),
+            ("cargo test parser", "cargo test", All),
+            ("cargo test --workspace --exclude a", "cargo test", All),
+            ("cargo test -- --skip slow", "cargo test", All),
+            ("cargo test --no-run", "cargo test", All),
+            ("RUSTFLAGS=-Awarnings cargo test", "cargo test", All),
+            ("cargo nextest run", "cargo test", All),
+            ("npm test", "cargo test", All),
+            // Its failure would not have shown, or files may have changed since.
+            ("cargo test; echo done", "cargo test", All),
+            ("cargo test | tail -5; echo done", "cargo test", All),
+            ("cargo test || true", "cargo test", All),
+            ("cargo test && cargo fmt", "cargo test", All),
+            ("cd crates/a && cargo test", "cargo test", All),
+        ] {
+            assert!(
+                !is_pass_of(passed, required, workspace),
+                "{passed} | {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_belongs_to_a_check_that_ran_alone() {
+        let is_run = |command| is_run_of(command, "cargo test", DefaultMembers::All);
+        for command in [
+            "cargo test",
+            "cargo test --workspace 2>&1 | tail -20",
+            "cargo test -q && echo passed",
+        ] {
+            assert!(is_run(command), "{command}");
+        }
+        for command in [
+            "cargo test -p a && cargo test",
+            "cargo clippy && cargo test",
+        ] {
+            assert!(!is_run(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_workspace_without_a_choice_runs_every_member() {
+        for (manifest, members) in [
+            ("[workspace]\nmembers = [\"a\"]\n", DefaultMembers::All),
+            (
+                "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"a\"]\n",
+                DefaultMembers::Some,
+            ),
+            (
+                "[package]\nname = \"top\"\n[workspace]\nmembers = [\"a\"]\n",
+                DefaultMembers::Some,
+            ),
+            ("[package]\nname = \"alone\"\n", DefaultMembers::Some),
+            ("not a manifest", DefaultMembers::Some),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("Cargo.toml"), manifest).unwrap();
+            assert_eq!(DefaultMembers::of(root.path()), members, "{manifest}");
+        }
+    }
 }

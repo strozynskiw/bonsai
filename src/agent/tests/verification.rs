@@ -2698,6 +2698,136 @@ async fn in_a_workspace_the_affected_packages_are_checked_first() {
 }
 
 #[tokio::test]
+async fn the_final_gate_accepts_a_whole_run_of_the_agent() {
+    for (command, folder, gate) in [
+        ("cargo test --workspace", None, false),
+        ("cargo test -p shop-web && cargo test", None, false),
+        ("cargo test -p shop-web", None, true),
+        // The same words in a package test only that package.
+        ("cargo test", Some("crates/web"), true),
+    ] {
+        let fixture = TestFixture::new();
+        crate::packages::test_utils::write_shop(&fixture.project_root);
+        init_repo(&fixture.project_root);
+        commit_file(&fixture.project_root, "note.txt", "one\n", "baseline");
+        let sink: SharedSink = Arc::new(StdoutSink);
+        let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);
+        agent.note_typed_verification_worthy_mutation(vec!["crates/web/src/lib.rs".into()]);
+        let mut arguments = serde_json::json!({ "command": command });
+        if let Some(folder) = folder {
+            arguments["workdir"] = folder.into();
+        }
+        let call = crate::provider::ToolCall {
+            id: "whole".to_string(),
+            name: "bash".to_string(),
+            arguments: arguments.to_string(),
+        };
+        agent
+            .record_verification_tool_result(
+                &call,
+                &command_result(0),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )
+            .await;
+        let armed = agent
+            .maybe_verify_after_edit(&sink, CancellationToken::new())
+            .await;
+        assert_eq!(armed, gate, "{command} in {folder:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_requested_check_counts_however_it_is_written() {
+    const OUTPUT: &str =
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    for (command, folder, status) in [
+        (
+            "cargo test 2>&1 | tail -15",
+            None,
+            VerificationCheckStatus::Passed,
+        ),
+        (
+            "cargo test --workspace",
+            None,
+            VerificationCheckStatus::Passed,
+        ),
+        (
+            "cargo test -p shop-web",
+            None,
+            VerificationCheckStatus::Pending,
+        ),
+        (
+            "cargo test",
+            Some("crates/web"),
+            VerificationCheckStatus::Pending,
+        ),
+    ] {
+        let fixture = TestFixture::new();
+        crate::packages::test_utils::write_shop(&fixture.project_root);
+        init_repo(&fixture.project_root);
+        commit_file(&fixture.project_root, "note.txt", "one\n", "baseline");
+        let mut agent = verification_agent(&fixture);
+        let checks = vec![VerificationCheck {
+            name: "Rust tests".to_string(),
+            command: "cargo test".to_string(),
+        }];
+        agent
+            .begin_verification_run(VerificationKind::Test, &checks, "verify")
+            .await;
+        let mut arguments = serde_json::json!({ "command": command });
+        if let Some(folder) = folder {
+            arguments["workdir"] = folder.into();
+        }
+        let call = crate::provider::ToolCall {
+            id: "check".to_string(),
+            name: "bash".to_string(),
+            arguments: arguments.to_string(),
+        };
+        let result = ToolOutput::Command {
+            rendered: OUTPUT.to_string(),
+            stdout: OUTPUT.to_string(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            timed_out: false,
+            truncation: None,
+        };
+        agent
+            .record_verification_tool_result(
+                &call,
+                &result,
+                crate::output::ToolExecutionStatus::Succeeded,
+            )
+            .await;
+        let run = agent.verification_runs().last().unwrap();
+        assert_eq!(run.checks[0].status, status, "{command} in {folder:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_usual_time_is_learned_from_every_way_to_write_a_check() {
+    let fixture = TestFixture::new();
+    crate::packages::test_utils::write_shop(&fixture.project_root);
+    let mut agent = verification_agent(&fixture);
+    let _storage = remember_checks(
+        &mut agent,
+        &[
+            ("cargo test", 240_000, false),
+            ("cargo test --workspace", 240_000, false),
+            ("cargo test 2>&1 | tail -40", 240_000, false),
+            // Another check.
+            ("cargo test -p shop-web", 1_000, false),
+        ],
+    )
+    .await;
+    let history = agent.check_history().await;
+    assert_eq!(
+        history.usual_duration("cargo test"),
+        Some(std::time::Duration::from_secs(240))
+    );
+    assert_eq!(history.usual_duration("cargo test -p shop-web"), None);
+}
+
+#[tokio::test]
 async fn how_long_the_checks_take_decides_what_comes_first() {
     for (ms, commands, advice) in [
         (4_000, vec!["cargo test"], None),

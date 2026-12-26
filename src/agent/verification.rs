@@ -12,9 +12,9 @@ use crate::verification::{
     normalize_verification_command,
 };
 use checks::{
-    CheckAfterEdits, coordinated_requested_checks, observed_run_status, observed_verification_kind,
-    requested_cargo_checks, requested_shell_checks, shared_verification_job_key,
-    verification_check_outcome,
+    CheckAfterEdits, DefaultMembers, coordinated_requested_checks, is_pass_of, is_run_of,
+    observed_run_status, observed_verification_kind, requested_cargo_checks,
+    requested_shell_checks, shared_verification_job_key, verification_check_outcome,
 };
 pub(super) use checks::{command_has_cargo_check, command_has_shell_check};
 #[cfg(test)]
@@ -109,6 +109,32 @@ struct ObservedAttempt {
     shared_job_key: Option<String>,
     failure_signature: Option<String>,
     now: i64,
+}
+
+/// The project's own checks, to recognize them however a command is written.
+struct ConfiguredChecks {
+    checks: Vec<VerificationCheck>,
+    members: DefaultMembers,
+}
+
+impl ConfiguredChecks {
+    fn of(agent: &Agent) -> Self {
+        let config = &agent.config.verification;
+        let VerificationProfile { tests, builds, .. } =
+            VerificationProfile::resolve(&agent.project_root, config);
+        Self {
+            checks: tests.into_iter().chain(builds).collect(),
+            members: DefaultMembers::of(&agent.project_root),
+        }
+    }
+
+    /// How the project writes the check that `command` runs.
+    fn name_of(&self, command: &str) -> Option<&str> {
+        self.checks
+            .iter()
+            .map(|check| check.command.as_str())
+            .find(|check| is_run_of(command, check, self.members))
+    }
 }
 
 /// The files that changed since the check after edits was last reset.
@@ -360,7 +386,15 @@ impl Agent {
             return CheckHistory::default();
         };
         match storage.past_checks(session).await {
-            Ok(checks) => CheckHistory::new(checks),
+            Ok(checks) => {
+                let configured = ConfiguredChecks::of(self);
+                CheckHistory::new(checks.into_iter().map(|mut check| {
+                    if let Some(name) = configured.name_of(&check.command) {
+                        check.command = name.to_owned();
+                    }
+                    check
+                }))
+            }
             Err(err) => {
                 tracing::warn!(%err, "earlier check runs are not available");
                 CheckHistory::default()
@@ -680,17 +714,20 @@ impl Agent {
             .filter(|check| !self.has_fresh_pass(&check.command))
     }
 
+    /// Whether `command` passed on the current files, in the project's folder.
     fn has_fresh_pass(&self, command: &str) -> bool {
-        let command = normalize_verification_command(command);
+        let members = DefaultMembers::of(&self.project_root);
         self.verification
             .verification_runs
             .iter()
             .filter(|run| run.status == VerificationRunStatus::Passed)
             .flat_map(|run| &run.checks)
-            .any(|check| {
-                check.status == VerificationCheckStatus::Passed
-                    && normalize_verification_command(&check.command) == command
+            .filter(|check| check.status == VerificationCheckStatus::Passed)
+            .filter(|check| {
+                let binding = check.binding.as_ref();
+                binding.is_none_or(|binding| self.ran_in_project_folder(binding))
             })
+            .any(|check| is_pass_of(&check.command, command, members))
     }
 
     fn after_edit_workflow(
@@ -1216,7 +1253,9 @@ impl Agent {
         if !first_attempt {
             return;
         }
-        if let Some(instability) = self.check_history().await.instability(command) {
+        let configured = ConfiguredChecks::of(self);
+        let name = configured.name_of(command).unwrap_or(command);
+        if let Some(instability) = self.check_history().await.instability(name) {
             self.push_harness_note(&format!(
                 "{command:?} is unstable: {instability}. Rerun it once without editing before you look for the cause in your change. If it passes then, report it as unstable."
             ));
@@ -1283,11 +1322,12 @@ impl Agent {
             .unwrap_or(VerificationBinding::Blocked {
                 reason: VerificationTerminalReason::EnvironmentBlocked,
             });
-        let record_index = self.active_record_index_for(command);
-        if let Some(check) = record_index
-            .and_then(|index| self.verification.verification_runs.get_mut(index))
-            .and_then(|record| check_for_command_mut(record, command))
-        {
+        let position = self.active_check_for(command);
+        let record_index = position.map(|(record, _)| record);
+        if let Some(check) = position.and_then(|(record, check)| {
+            let record = self.verification.verification_runs.get_mut(record)?;
+            record.checks.get_mut(check)
+        }) {
             check.tool_call_id = Some(tool_call.id.clone());
             check.binding = Some(binding.clone());
         }
@@ -1311,24 +1351,25 @@ impl Agent {
         (check_status, exit_code): (VerificationCheckStatus, Option<i32>),
         binding: VerificationBinding,
     ) {
-        let Some(active) = self.verification.active_verification.as_ref() else {
+        let Some((record_index, check_index)) = self.active_check_for(command) else {
             return;
         };
-        let record_index = active.record_index;
-        let Some(record) = self.verification.verification_runs.get(record_index) else {
+        let (Some(active), Some(check)) = (
+            self.verification.active_verification.as_ref(),
+            self.verification
+                .verification_runs
+                .get(record_index)
+                .and_then(|record| record.checks.get(check_index)),
+        ) else {
             return;
         };
-        let normalized = normalize_verification_command(command);
-        let Some(check_index) = record.checks.iter().position(|check| {
-            check.status != VerificationCheckStatus::Passed
-                && normalize_verification_command(&check.command) == normalized
-        }) else {
+        if check.status == VerificationCheckStatus::Passed || !self.ran_in_project_folder(&binding)
+        {
             return;
-        };
+        }
 
-        let (snapshot, workspace_changed) = self
-            .check_workspace_change(active, &record.checks[check_index], &binding)
-            .await;
+        let (snapshot, workspace_changed) =
+            self.check_workspace_change(active, check, &binding).await;
         let binding_blocker = binding_terminal_reason(&binding);
         let failure_signature = failure_signature_for(command, result, check_status);
 
@@ -1451,7 +1492,7 @@ impl Agent {
         let previous_signature = previous_signature.filter(|_| !has_a_reason);
         if previous_signature.is_none()
             && !has_a_reason
-            && let Some(instability) = active.history.instability(command)
+            && let Some(instability) = active.history.instability(&check.command)
         {
             active.rechecks_unstable = true;
             return Some(VerificationRecoveryEvent::KnownUnstable {
@@ -1507,15 +1548,29 @@ impl Agent {
 
     /// Index of the active verification run when it has a check for `command`.
     fn active_record_index_for(&self, command: &str) -> Option<usize> {
+        self.active_check_for(command).map(|(record, _)| record)
+    }
+
+    /// The requested check that `command` runs: its record and its position
+    /// there. One that has not passed yet comes first.
+    fn active_check_for(&self, command: &str) -> Option<(usize, usize)> {
         let index = self.verification.active_verification.as_ref()?.record_index;
-        let normalized = normalize_verification_command(command);
-        self.verification
-            .verification_runs
-            .get(index)?
-            .checks
+        let checks = &self.verification.verification_runs.get(index)?.checks;
+        let members = DefaultMembers::of(&self.project_root);
+        let runs = |check: &VerificationCheckRecord| is_run_of(command, &check.command, members);
+        checks
             .iter()
-            .any(|check| normalize_verification_command(&check.command) == normalized)
-            .then_some(index)
+            .position(|check| check.status != VerificationCheckStatus::Passed && runs(check))
+            .or_else(|| checks.iter().position(runs))
+            .map(|check| (index, check))
+    }
+
+    /// Whether a check ran where the project's own checks run. The same words
+    /// test something else in another folder.
+    fn ran_in_project_folder(&self, binding: &VerificationBinding) -> bool {
+        binding_command_cwd(binding).is_none_or(|folder| {
+            self.project_root.canonicalize().ok().as_deref() == Some(Path::new(folder))
+        })
     }
 
     fn record_observed_verification(
@@ -1734,14 +1789,14 @@ impl Agent {
         message: &str,
     ) {
         let now = crate::util::time::now_ms();
-        if let Some(index) = self.active_record_index_for(command) {
+        if let Some((index, check)) = self.active_check_for(command) {
             if let Some(record) = self.verification.verification_runs.get_mut(index) {
                 record.status = verification_status_for_terminal_reason(reason);
                 record.finished_at_ms = Some(now);
                 record.observed_final_workspace = None;
                 record.terminal_reason = Some(message.to_string());
                 record.terminal_reason_kind = Some(reason);
-                if let Some(check) = check_for_command_mut(record, command) {
+                if let Some(check) = record.checks.get_mut(check) {
                     check.tool_call_id = tool_call_id.map(str::to_string);
                     check.completed_at_ms = Some(now);
                     check.binding = Some(binding);
@@ -2067,17 +2122,6 @@ fn block_active_check(
     record.terminal_reason = Some(message.clone());
     record.terminal_reason_kind = Some(reason);
     active.pending_blocker = Some(message);
-}
-
-fn check_for_command_mut<'a>(
-    record: &'a mut VerificationRunRecord,
-    command: &str,
-) -> Option<&'a mut VerificationCheckRecord> {
-    let normalized = normalize_verification_command(command);
-    record
-        .checks
-        .iter_mut()
-        .find(|check| normalize_verification_command(&check.command) == normalized)
 }
 
 /// The failure signature of a check result, when the check failed.
