@@ -383,6 +383,8 @@ pub(crate) struct SessionBudget {
     pub(crate) max_generation_duration: Option<Duration>,
     pub(crate) max_streamed_chars: Option<usize>,
     pub(crate) max_tool_duration: Option<Duration>,
+    /// The wall limit the surface enforces on one run.
+    pub(crate) max_run_duration: Option<Duration>,
     pub(crate) max_parallel_subagents: usize,
     pub(crate) max_session_billed_tokens: Option<u64>,
     pub(crate) max_session_turns: Option<usize>,
@@ -593,6 +595,7 @@ pub struct Agent {
     /// backoff; deterministic evals can exercise recovery without wall-clock
     /// sleeps.
     retry_backoff: RetryBackoff,
+    usage_limit_wait: UsageLimitWait,
     /// Stable IDs parallel to `messages`. The visible form stays `msg-N`, but
     /// `N` is a creation sequence, not the current row index.
     message_ids: Vec<String>,
@@ -779,6 +782,7 @@ impl Agent {
         self.budget.max_generation_duration = budget.max_generation_duration();
         self.budget.max_streamed_chars = budget.max_output_chars;
         self.budget.max_tool_duration = budget.max_tool_duration();
+        self.budget.max_run_duration = budget.max_run_duration();
         self.budget.max_parallel_subagents = budget.parallel_subagents();
         self.budget.max_session_billed_tokens = budget.max_session_billed_tokens;
         self.budget.max_session_turns = budget.max_session_turns;
@@ -2128,6 +2132,7 @@ mod timing;
 mod transcript;
 mod types;
 mod usage_ledger;
+mod usage_wait;
 mod verification;
 
 pub use crate::protocol::wait::{PeerWait, WaitReason};
@@ -2161,6 +2166,7 @@ pub use types::{
 pub(crate) use types::{CompletionSource, ContextMessageSnapshot, NativeReplaySnapshot};
 use types::{context_message_seq, format_context_message_id};
 use usage_ledger::*;
+pub(crate) use usage_wait::UsageLimitWait;
 use verification::command_changes::{CommandBaseline, CommandChanges};
 use verification::workspace::{
     WorktreeSnapshot, capture_verification_workspace_binding, capture_worktree_snapshot,

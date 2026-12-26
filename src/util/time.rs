@@ -10,6 +10,24 @@ fn format_local_date(local: &jiff::ZonedDateTime) -> String {
     format!("{} ({zone})", local.date())
 }
 
+/// A moment in local time: "14:05" today, "Dec 30, 14:05" on another day.
+pub(crate) fn local_moment(unix_seconds: i64) -> String {
+    let now = jiff::ZonedDateTime::now();
+    jiff::Timestamp::from_second(unix_seconds).map_or_else(
+        |_| "an unknown time".to_string(),
+        |at| format_moment(&at.to_zoned_datetime(now.time_zone().clone()), &now),
+    )
+}
+
+fn format_moment(at: &jiff::ZonedDateTime, now: &jiff::ZonedDateTime) -> String {
+    let format = if at.date() == now.date() {
+        "%H:%M"
+    } else {
+        "%b %-d, %H:%M"
+    };
+    at.strftime(format).to_string()
+}
+
 pub(crate) fn now_ms() -> i64 {
     // Pre-epoch clocks (or an UNIX_EPOCH underflow) report as 0.
     system_time_to_ms(SystemTime::now()).unwrap_or(0)
@@ -101,6 +119,22 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moment_names_the_day_only_when_it_is_another_one() {
+        let tz = jiff::tz::TimeZone::get("Europe/Warsaw").unwrap();
+        let at = |text: &str| {
+            text.parse::<jiff::Timestamp>()
+                .unwrap()
+                .to_zoned_datetime(tz.clone())
+        };
+        let now = at("2026-12-29T20:00:00Z");
+        assert_eq!(format_moment(&at("2026-12-29T21:05:00Z"), &now), "22:05");
+        assert_eq!(
+            format_moment(&at("2026-12-29T23:05:00Z"), &now),
+            "Dec 30, 00:05"
+        );
+    }
 
     #[test]
     fn local_date_crosses_midnight_in_the_configured_zone() {

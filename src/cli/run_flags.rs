@@ -23,6 +23,7 @@ struct RunFlags<'a> {
     max_generation_duration: Option<Duration>,
     max_streamed_chars: Option<usize>,
     max_tool_duration: Option<Duration>,
+    wait_for_limit: Option<Duration>,
     append_system_prompt: Option<String>,
     prompt_budget: bool,
     timeout: Option<Duration>,
@@ -180,6 +181,11 @@ impl<'a> RunFlags<'a> {
                 flag,
                 value("a positive integer.")?,
             )?,
+            "--wait-for-limit" => set_positive_duration(
+                &mut self.wait_for_limit,
+                flag,
+                value("a positive integer.")?,
+            )?,
             "--append-system-prompt" => set_optional_string(
                 &mut self.append_system_prompt,
                 flag,
@@ -260,6 +266,7 @@ impl<'a> RunFlags<'a> {
                 max_generation_duration: self.max_generation_duration,
                 max_streamed_chars: self.max_streamed_chars,
                 max_tool_duration: self.max_tool_duration,
+                wait_for_limit: self.wait_for_limit,
                 append_system_prompt: self.append_system_prompt,
                 prompt_budget: self.prompt_budget,
                 timeout: self.timeout,

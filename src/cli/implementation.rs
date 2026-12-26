@@ -602,6 +602,7 @@ Headless print mode:
     --max-generation-seconds <secs>
     --max-output-chars <n>
     --max-tool-seconds <secs>
+    --wait-for-limit <secs>
     --prompt-budget
     --append-system-prompt <text>
     --timeout <secs>
@@ -714,6 +715,7 @@ mod tests {
             max_generation_duration: None,
             max_streamed_chars: None,
             max_tool_duration: None,
+            wait_for_limit: None,
             append_system_prompt: None,
             prompt_budget: false,
             timeout: None,
@@ -745,6 +747,7 @@ mod tests {
             ("--max-generation-seconds", "6"),
             ("--max-output-chars", "100"),
             ("--max-tool-seconds", "7"),
+            ("--wait-for-limit", "9"),
             ("--append-system-prompt", "key=value"),
             ("--timeout", "8"),
             ("--isolation", "worktree"),
@@ -1491,6 +1494,7 @@ mod tests {
             "--max-output-chars".to_string(),
             "5000".to_string(),
             "--max-tool-seconds=6".to_string(),
+            "--wait-for-limit=3600".to_string(),
             "--append-system-prompt".to_string(),
             "be terse".to_string(),
             "--timeout".to_string(),
@@ -1512,6 +1516,7 @@ mod tests {
                 assert_eq!(config.max_generation_duration, Some(Duration::from_secs(4)));
                 assert_eq!(config.max_streamed_chars, Some(5_000));
                 assert_eq!(config.max_tool_duration, Some(Duration::from_secs(6)));
+                assert_eq!(config.wait_for_limit, Some(Duration::from_secs(3_600)));
                 assert_eq!(config.append_system_prompt.as_deref(), Some("be terse"));
                 assert_eq!(config.timeout, Some(Duration::from_secs(9)));
                 assert_eq!(config.isolation, RecoveryMode::Worktree);
@@ -1543,6 +1548,7 @@ mod tests {
             "--max-generation-seconds=0",
             "--max-output-chars=0",
             "--max-tool-seconds=0",
+            "--wait-for-limit=0",
         ] {
             let args = vec![
                 "bonsai".to_string(),

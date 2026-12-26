@@ -156,6 +156,11 @@ impl PreparedRun {
     ) -> Result<(), HeadlessError> {
         if !config.prompt_budget {
             self.runtime.agent.set_retry_backoff(retry_backoff);
+            if let Some(limit) = config.wait_for_limit {
+                self.runtime
+                    .agent
+                    .set_usage_limit_wait(crate::agent::UsageLimitWait::UpTo(limit));
+            }
             if config.unlimited_turns {
                 self.runtime.agent.disable_run_turn_limit();
             }

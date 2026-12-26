@@ -572,6 +572,9 @@ impl RuntimeBuilder {
         startup.record("agent");
         agent.enable_session_checkpoints(storage.clone());
         agent.set_timing_ledger(timing.clone());
+        if matches!(surface, SurfaceKind::Tui | SurfaceKind::Server) {
+            agent.set_usage_limit_wait(crate::agent::UsageLimitWait::interactive());
+        }
         if surface != SurfaceKind::Tui {
             agent.set_mode(AgentMode::Coding);
         }

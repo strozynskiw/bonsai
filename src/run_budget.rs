@@ -46,10 +46,26 @@ pub(crate) enum RunBudgetExhaustion {
     SessionCost { limit_micros: u64, used_micros: u64 },
     #[error("provider stopped because its generation budget was exhausted")]
     ProviderGeneration,
-    #[error("provider rate limit remained active after {attempts} attempts")]
-    ProviderRateLimit { attempts: usize },
+    #[error("{}", rate_limit_message(*attempts, *resets_at))]
+    ProviderRateLimit {
+        attempts: usize,
+        /// When a used-up plan refills, in Unix seconds, if the provider said so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<i64>,
+    },
     #[error("provider account quota or credit limit was exhausted")]
     ProviderQuota,
+}
+
+fn rate_limit_message(attempts: usize, resets_at: Option<i64>) -> String {
+    match resets_at {
+        Some(at) => format!(
+            "provider usage limit reached; it resets at {}. Resume then, or choose another model \
+             with /model",
+            crate::util::time::local_moment(at)
+        ),
+        None => format!("provider rate limit remained active after {attempts} attempts"),
+    }
 }
 
 /// Which clock a session time budget exhausted.
@@ -566,7 +582,19 @@ mod tests {
             reason
         );
 
-        let provider_limit = RunBudgetExhaustion::ProviderRateLimit { attempts: 4 };
+        // Records written before reset times were kept still load.
+        assert_eq!(
+            RunBudgetExhaustion::from_json(r#"{"kind":"provider_rate_limit","attempts":4}"#)
+                .unwrap(),
+            RunBudgetExhaustion::ProviderRateLimit {
+                attempts: 4,
+                resets_at: None,
+            }
+        );
+        let provider_limit = RunBudgetExhaustion::ProviderRateLimit {
+            attempts: 1,
+            resets_at: Some(1_800_000_000),
+        };
         assert_eq!(
             RunBudgetExhaustion::from_json(&provider_limit.to_json().unwrap()).unwrap(),
             provider_limit

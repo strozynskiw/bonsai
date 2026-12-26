@@ -318,6 +318,10 @@ brackets mark the current value. Changes apply immediately.
   as typed.
 - **Shell commands** — a draft that starts with `!` runs in the shell instead
   of going to the model ([details](#shell-commands)).
+- **When a plan's usage limit is reached** — the turn stays open and continues
+  by itself after the reset, if that is at most 12 hours away. The status line
+  counts down. `Ctrl+C` stops the wait and keeps the work, for example to go on
+  with another model through `/model`.
 - **While the agent runs** — `Enter` adds the draft to the running turn. The
   agent reads it at its next step: tools that already run finish first, and
   nothing is interrupted. The pending message says `next step`, or `next turn`

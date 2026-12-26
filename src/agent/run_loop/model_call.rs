@@ -1,12 +1,13 @@
 //! One model request: preflight, the retried provider stream, provider
-//! failover, the lower-effort retry after an empty budget-capped response,
-//! and the perf/usage bookkeeping around them.
+//! failover, the wait for a usage limit to reset, the lower-effort retry after
+//! an empty budget-capped response, and the perf/usage bookkeeping around them.
 
 use super::*;
 use crate::agent::perf::{
     FirstOutputTracker, PerfSink, PreflightPerf, PreflightPerfCapture, ProviderPerf,
 };
 use crate::agent::retry::RetriedStream;
+use crate::agent::usage_wait::UsageWait;
 
 /// Result of [`Agent::call_model`]: either the provider responded, or
 /// compaction was cancelled mid-preflight and the turn should end as
@@ -127,6 +128,7 @@ impl Agent {
         cancellation_token: CancellationToken,
     ) -> Result<ModelCallOutcome> {
         let mut failovers = 0;
+        let mut waited = false;
         loop {
             if cancellation_token.is_cancelled() {
                 if failovers > 0 {
@@ -153,6 +155,24 @@ impl Agent {
                         return Err(anyhow::Error::new(exhaustion));
                     }
                     let Some(model) = self.activate_provider_fallback() else {
+                        // One wait per request: a limit that outlives its
+                        // own reset time ends the turn.
+                        if !waited {
+                            match self
+                                .wait_for_usage_reset(&error, sink, &cancellation_token)
+                                .await
+                            {
+                                UsageWait::Reset => {
+                                    waited = true;
+                                    continue;
+                                }
+                                UsageWait::Cancelled => {
+                                    self.clear_drop_next_turn_controls();
+                                    return Ok(ModelCallOutcome::Interrupted);
+                                }
+                                UsageWait::Declined => {}
+                            }
+                        }
                         self.clear_drop_next_turn_controls();
                         return Err(error);
                     };

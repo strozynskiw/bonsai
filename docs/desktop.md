@@ -128,6 +128,8 @@ run. If the turn ends first, the reply opens the next one, or waits if the
 turn failed. **Stop & send** asks before interrupting work. If a response was
 lost, **Check delivery** uses the original request ID. Active goals receive
 every reply at the agent's next step.
+When a plan's usage limit is reached, the turn waits up to 12 hours for the
+reset and then continues once. **Stop** ends the wait and keeps the work.
 After an interruption, check the recap in chat and select **Resume** to
 continue with existing changes.
 

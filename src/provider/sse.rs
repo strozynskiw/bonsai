@@ -26,7 +26,8 @@ const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_ERROR_MESSAGE: &str = "unrecognized provider error response";
 
 /// Map a non-2xx response to [`ProviderFailure::Http`], reading the status,
-/// numeric `retry-after`, and a recognized, bounded error envelope.
+/// numeric `retry-after`, and a recognized, bounded error envelope. A plan limit
+/// may give its reset time in the envelope instead of the header.
 pub(crate) async fn error_from_response(response: reqwest::Response) -> ProviderFailure {
     error_from_response_with_timeout(response, ERROR_BODY_TIMEOUT).await
 }
@@ -67,10 +68,14 @@ fn classify_error_response(
             );
         }
     };
-    let details = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .map(|value| error_details(value.get("error").unwrap_or(&value)))
-        .unwrap_or_else(ErrorDetails::unknown);
+    let envelope = serde_json::from_slice::<Value>(&body).ok();
+    let error = envelope
+        .as_ref()
+        .map(|value| value.get("error").unwrap_or(value));
+    let retry_after_secs = retry_after_secs.or_else(|| {
+        error.and_then(|error| secs_until_reset(error, crate::util::time::now_ms() / 1_000))
+    });
+    let details = error.map_or_else(ErrorDetails::unknown, error_details);
     let code = if details.code == ProviderErrorCode::Unknown {
         ProviderErrorCode::from_status(status_code)
     } else {
@@ -133,6 +138,15 @@ impl ErrorDetails {
             provider_code: None,
         }
     }
+}
+
+/// Seconds until the reset an error envelope names: Codex sends `resets_at` as
+/// Unix seconds. A time already past says nothing about when to try again.
+fn secs_until_reset(error: &Value, now: i64) -> Option<u64> {
+    let resets_at = error.get("resets_at")?.as_i64()?;
+    u64::try_from(resets_at.checked_sub(now)?)
+        .ok()
+        .filter(|seconds| *seconds > 0)
 }
 
 fn error_details(error: &Value) -> ErrorDetails {
@@ -654,6 +668,41 @@ mod tests {
             let shown = format!("{:#}", anyhow::Error::new(error));
             assert_eq!(shown.matches("stalled or truncated").count(), 1, "{shown}");
         }
+    }
+
+    #[test]
+    fn a_plan_limit_names_its_reset_in_the_header_or_the_body() {
+        let body = |resets_at: i64| {
+            Ok(serde_json::to_vec(&serde_json::json!({"error": {
+                "type": "usage_limit_reached",
+                "message": "The usage limit has been reached",
+                "plan_type": "plus",
+                "resets_at": resets_at,
+            }}))
+            .unwrap())
+        };
+        let now = crate::util::time::now_ms() / 1_000;
+        let error = classify_error_response(429, None, body(now + 3_600));
+        assert!((3_595..=3_600).contains(&error.retry_after_secs().unwrap()));
+        assert_eq!(
+            error.limit_kind(),
+            Some(crate::provider::ProviderLimitKind::RateLimit)
+        );
+        let header = classify_error_response(429, Some(30), body(now + 3_600));
+        assert_eq!(header.retry_after_secs(), Some(30));
+        for past in [now - 60, 0, i64::MIN] {
+            assert_eq!(
+                classify_error_response(429, None, body(past)).retry_after_secs(),
+                None
+            );
+        }
+        // An account without the plan has nothing to wait for.
+        let excluded = classify_error_response(
+            429,
+            None,
+            Ok(br#"{"error":{"type":"usage_not_included"}}"#.to_vec()),
+        );
+        assert_eq!(excluded.retry_after_secs(), None);
     }
 
     #[tokio::test]

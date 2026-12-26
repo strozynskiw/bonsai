@@ -86,7 +86,7 @@ const BASH: &str = r#"_bonsai() {
   esac
 
   if [[ "$cur" == -* ]]; then
-    COMPREPLY=( $(compgen -W "-h --help -V --version -c --continue -p --print --output-format --autonomy --yolo --model --effort --max-turns --max-generation-seconds --max-output-chars --max-tool-seconds --append-system-prompt --timeout --isolation --reduced-motion --screen-reader" -- "$cur") )
+    COMPREPLY=( $(compgen -W "-h --help -V --version -c --continue -p --print --output-format --autonomy --yolo --model --effort --max-turns --max-generation-seconds --max-output-chars --max-tool-seconds --wait-for-limit --append-system-prompt --timeout --isolation --reduced-motion --screen-reader" -- "$cur") )
   fi
 }
 complete -F _bonsai bonsai
@@ -144,7 +144,7 @@ _bonsai() {
   esac
 
   if [[ "$PREFIX" == -* ]]; then
-    _values 'bonsai option' -h --help -V --version -c --continue -p --print --output-format --autonomy --yolo --model --effort --max-turns --max-generation-seconds --max-output-chars --max-tool-seconds --append-system-prompt --timeout --isolation --reduced-motion --screen-reader
+    _values 'bonsai option' -h --help -V --version -c --continue -p --print --output-format --autonomy --yolo --model --effort --max-turns --max-generation-seconds --max-output-chars --max-tool-seconds --wait-for-limit --append-system-prompt --timeout --isolation --reduced-motion --screen-reader
   fi
 }
 

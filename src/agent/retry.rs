@@ -627,7 +627,11 @@ impl Agent {
         // live, then fall through to retry; any non-retryable error
         // or exhausted budget returns `err` directly.
         let goal_retry = self.goal_retry_allowed(&err);
-        let retry = match err.is_retryable() {
+        // A used-up plan is no transient failure. The model-call boundary
+        // decides between another provider, waiting for the reset and ending.
+        let used_up = self.retry_backoff == RetryBackoff::Exponential
+            && super::usage_wait::usage_reset(&err).is_some();
+        let retry = match err.is_retryable() && !used_up {
             true if attempt < MAX_PROVIDER_RETRIES || goal_retry => Some((
                 self.retry_backoff.delay(&err, attempt),
                 retry_status_label(&err),
@@ -740,6 +744,7 @@ fn terminal_retry_error(
         crate::provider::ProviderLimitKind::RateLimit => {
             crate::run_budget::RunBudgetExhaustion::ProviderRateLimit {
                 attempts: attempt + 1,
+                resets_at: super::usage_wait::usage_reset(&err),
             }
         }
         crate::provider::ProviderLimitKind::Quota => {
@@ -1847,6 +1852,7 @@ mod tests {
             error.downcast_ref::<crate::run_budget::RunBudgetExhaustion>(),
             Some(&crate::run_budget::RunBudgetExhaustion::ProviderRateLimit {
                 attempts: MAX_PROVIDER_RETRIES + 1,
+                resets_at: None,
             })
         );
         assert_eq!(attempts.load(Ordering::Relaxed), MAX_PROVIDER_RETRIES + 1);

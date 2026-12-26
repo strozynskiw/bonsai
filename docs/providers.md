@@ -226,6 +226,14 @@ Provider failures are typed (`Http {status, retry-after}`, `Transport`,
 - **Not retryable:** configuration errors, and quota exhaustion (402 or
   quota-signalling messages such as `insufficient_quota`), which surface
   immediately with a next-action hint (`/authorize`, `/model`, or resume).
+- **Usage limits that reset:** a 429 that asks for more than two minutes, in
+  `retry-after` or a `resets_at` field, is a used-up plan and not retried like
+  request pacing. A configured fallback provider takes over first. Otherwise an
+  interactive turn stays open until the reset if that is at most 12 hours away,
+  shows the time left, and sends the request once more. A limit that is still
+  active then ends the turn. Stopping the wait is an ordinary interruption, and
+  the time does not count as active compute. `bonsai -p` waits only with
+  [`--wait-for-limit`](headless.md). Subagents never wait on their own.
 - A failed attempt's partially streamed output is **discarded and visibly
   retracted** in the TUI before the retry, so the transcript never contains
   half of a failed generation.

@@ -218,6 +218,7 @@ impl Agent {
             max_generation_duration: builder.max_generation_duration,
             max_streamed_chars: builder.max_streamed_chars,
             max_tool_duration: builder.max_tool_duration,
+            max_run_duration: builder.max_run_duration,
             max_parallel_subagents: builder.max_parallel_subagents,
             max_session_billed_tokens: builder.max_session_billed_tokens,
             max_session_turns: builder.max_session_turns,
@@ -308,6 +309,7 @@ impl Agent {
             active_model_identity: builder.active_model_identity,
             execution_lane: builder.execution_lane,
             retry_backoff: RetryBackoff::Exponential,
+            usage_limit_wait: UsageLimitWait::Never,
             message_ids: vec![format_context_message_id(0)],
             next_message_id: 1,
             prompt_estimator: PromptEstimator::default(),
@@ -376,6 +378,7 @@ pub(crate) struct AgentBuilder {
     pub(super) max_generation_duration: Option<Duration>,
     pub(super) max_streamed_chars: Option<usize>,
     pub(super) max_tool_duration: Option<Duration>,
+    pub(super) max_run_duration: Option<Duration>,
     pub(super) max_parallel_subagents: usize,
     pub(super) max_session_billed_tokens: Option<u64>,
     pub(super) max_session_turns: Option<usize>,
@@ -439,6 +442,7 @@ impl AgentBuilder {
             max_generation_duration: None,
             max_streamed_chars: None,
             max_tool_duration: None,
+            max_run_duration: None,
             max_parallel_subagents: crate::run_budget::MAX_CONCURRENT_SUBAGENTS,
             max_session_billed_tokens: None,
             max_session_turns: None,
@@ -538,6 +542,7 @@ impl AgentBuilder {
         self.max_generation_duration = budget.max_generation_duration();
         self.max_streamed_chars = budget.max_output_chars;
         self.max_tool_duration = budget.max_tool_duration();
+        self.max_run_duration = budget.max_run_duration();
         self.max_parallel_subagents = budget.parallel_subagents();
         self.max_session_billed_tokens = budget.max_session_billed_tokens;
         self.max_session_turns = budget.max_session_turns;

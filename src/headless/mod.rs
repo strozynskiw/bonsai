@@ -76,6 +76,8 @@ pub(crate) struct HeadlessConfig {
     pub max_streamed_chars: Option<usize>,
     /// Optional wall-time ceiling for each individual tool execution.
     pub max_tool_duration: Option<Duration>,
+    /// `--wait-for-limit`: how long a run may wait for a usage limit to reset.
+    pub wait_for_limit: Option<Duration>,
     pub append_system_prompt: Option<String>,
     /// `--harness-profile`; overrides `BONSAI_HARNESS_PROFILE` for this run.
     /// `--prompt-budget`: print the static prompt token breakdown and exit
@@ -1518,6 +1520,7 @@ mod tests {
             max_generation_duration: None,
             max_streamed_chars: None,
             max_tool_duration: None,
+            wait_for_limit: None,
             append_system_prompt: None,
             prompt_budget: false,
             timeout: None,

@@ -31,6 +31,7 @@ Flags (both `--flag value` and `--flag=value` forms):
 | `--max-generation-seconds <s>` | cap each provider attempt (overrides `BONSAI_MAX_GENERATION_SECONDS`) |
 | `--max-output-chars <n>` | cap streamed reasoning+output per attempt (overrides `BONSAI_MAX_STREAMED_CHARS`) |
 | `--max-tool-seconds <s>` | cap each tool execution; a stalled call is cancelled without killing the run |
+| `--wait-for-limit <s>` | when a plan's usage limit resets within this time, wait for it and continue once. Without it the run ends with `provider_rate_limit` and `resets_at`. `--timeout` still applies |
 | `--prompt-budget` | print the static first-request token breakdown (persona, project context, each tool schema) as JSON and exit; reads no prompt and makes no model call |
 | `--append-system-prompt <text>` | trusted operator instructions appended before generated project context |
 | `--timeout <s>` | cancel the whole run with exit 124 |
@@ -118,7 +119,8 @@ waiting 308000ms | model parent 251000ms, user wait parent 303000ms`. In
 typed object (`kind` ∈ `max_turns`, `session_turns`, `session_time`,
 `run_time`, `generation_time`, `provider_output`, `session_output`,
 `session_cost`, `provider_generation`, `provider_rate_limit`,
-`provider_quota`, with limit/used fields per kind).
+`provider_quota`, with limit/used fields per kind). `provider_rate_limit` also
+has `resets_at` in Unix seconds when the provider said when the limit resets.
 
 **`stream-json`** — newline-delimited events, each versioned, each with a
 `type`:
