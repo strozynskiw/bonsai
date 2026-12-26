@@ -2013,6 +2013,59 @@ async fn bridge_forwards_every_interaction_and_interrupt_denies_pending_requests
 }
 
 #[tokio::test]
+async fn a_withdrawn_question_leaves_every_client() {
+    use crate::interaction::InteractionRequest;
+    let f = Fixture::new().await;
+    f.resume().await;
+    f.controller.message(f.id, "one", "Hello").await.unwrap();
+    f.wait_calls(1).await;
+    let interaction = f.factory.handles.lock().await.interaction.clone().unwrap();
+    let withdraw = CancellationToken::new();
+    let asked = tokio::spawn({
+        let withdraw = withdraw.clone();
+        async move {
+            interaction
+                .request_with_cancellation(
+                    |request_id| InteractionRequest::Question {
+                        request_id,
+                        prompt: "Which branch?".into(),
+                        header: None,
+                        options: vec![],
+                        multiple: false,
+                        origin: None,
+                    },
+                    withdraw,
+                )
+                .await
+        }
+    });
+    let pending = async |count: usize| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while f
+                .controller
+                .subscribe()
+                .await
+                .unwrap()
+                .0
+                .control
+                .pending
+                .len()
+                != count
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    pending(1).await;
+    withdraw.cancel();
+    assert!(asked.await.unwrap().is_err());
+    pending(0).await;
+    f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn domain_snapshot_retains_plan_guard_until_subscription() {
     let f = Fixture::new().await;
     f.resume().await;

@@ -26,6 +26,9 @@ mod rewind;
 #[cfg(unix)]
 pub(crate) use rewind::{CheckpointList, ForkRequest, RewindError, RewindRequest};
 
+/// How often prompts are checked for ones that nothing waits for any more.
+const WITHDRAWN_PROMPT_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Operator-owned construction. Requests cannot change workspace or authority.
 #[async_trait]
 pub(crate) trait SessionFactory: Send + Sync {
@@ -739,8 +742,10 @@ impl Controller {
             let interaction = interaction.clone();
             async move {
                 let mut booting = true;
+                let mut withdrawn = tokio::time::interval(WITHDRAWN_PROMPT_INTERVAL);
                 loop {
                     tokio::select! {
+                        _ = withdrawn.tick() => drop_withdrawn(&control, &sink, &interaction).await,
                         signal = boot_rx.recv(), if booting => {
                             if signal.is_none() { break; }
                             booting = false;
@@ -2156,6 +2161,26 @@ pub(crate) async fn create_session(
     selection: &SessionRunSelection,
 ) -> Result<SessionId> {
     storage.start_server_session(root, selection, None).await
+}
+
+/// Take prompts off every client once nothing waits for them, such as a
+/// question whose tool call ended or whose time ran out.
+async fn drop_withdrawn(
+    control: &Mutex<ControlSnapshot>,
+    sink: &SessionSink,
+    interaction: &InteractionService,
+) {
+    // Answers hold the same lock, so an answered prompt is never seen here.
+    let mut state = control.lock().await;
+    let mut index = 0;
+    while let Some(id) = state.pending.get(index).map(request_id) {
+        if interaction.is_pending(id).await {
+            index += 1;
+        } else {
+            state.pending.remove(index);
+            sink.publish(SessionEvent::InteractionResolved(id));
+        }
+    }
 }
 
 async fn deny_pending(loaded: &Loaded) {
