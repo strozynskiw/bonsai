@@ -2008,14 +2008,26 @@ mod tests {
         let started = registry
             .start(
                 "/bin/sh",
-                "trap 'printf interrupted; exit 130' INT; sleep 30",
+                "trap 'printf interrupted; exit 130' INT; printf ready; sleep 30",
                 Path::new("/"),
                 60,
                 None,
             )
             .await
             .expect("PTY fixture should start");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Before the trap is set, Ctrl-C would end the shell without a word.
+        let ready = async {
+            while !registry
+                .snapshot(&started.id)
+                .await
+                .is_some_and(|terminal| terminal.tail.contains("ready"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), ready)
+            .await
+            .expect("PTY fixture should set its trap");
 
         registry
             .interrupt(&started.id)
