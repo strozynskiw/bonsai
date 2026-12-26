@@ -25,6 +25,7 @@ pub(super) async fn about(context: ApiRequest) -> Result<Response> {
     Ok(response(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "api_version": "experimental-v0",
+        "protocol": {"schemas": contract::SCHEMAS, "capabilities": contract::CAPABILITIES},
         "workspace": {"name": project.name, "path": api.0.root, "trust": trust,
             "session_count": project.session_count, "last_activity_ms": project.last_activity_ms},
         "limits": {"agents": api.0.pool.limit(), "loaded": api.0.pool.loaded_ids().len(),

@@ -174,6 +174,31 @@ Read is **not** public status access. Artifact isolation does not hide informati
 already present in transcripts. Redaction is best-effort, not a guarantee of
 finding secrets in arbitrary user/tool content.
 
+## Check compatibility before sending work
+
+With a workspace read token, run
+`python3 examples/server_client.py --url "$URL" --token-file "$TOKEN_FILE" about`.
+Check the version and `protocol` in the reply from `GET /about`.
+
+| Field | Values in this preview |
+| --- | --- |
+| `api_version` | `experimental-v0` |
+| `protocol.schemas` | `requests@0` for JSON commands, `events@0` for SSE events, `snapshot@0` for the initial state |
+| `protocol.capabilities` | `permission`, `interrupt`, `resume`, `diff`, `replay`, `request-id` |
+
+Send `Bonsai-Require: events@0, snapshot@0, replay` on a stream if your
+client needs all three. Every comma-separated name in every instance of
+this header must match exactly. Names use ASCII letters, digits, hyphens
+and `@`. An empty or malformed entry returns 400 `invalid_requirements`.
+An unknown name returns 406 `unsupported_requirement` before dispatch,
+so a rejected mutation leaves its request ID available. Omitting the
+header keeps existing clients working. The checks grant no permissions.
+
+Older servers may ignore the header. If the required metadata is missing,
+stop before issuing a command that depends on it. A session-scoped client
+can obtain the supported list from its operator without acquiring a
+workspace token. Preview schemas can still change before v1.
+
 ## Requests and errors
 
 Every response, including errors/downloads, carries
@@ -196,7 +221,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}/checkpoints` | Unix; session `read`; up to ten newest `{id,prompt,transcript_position,code_state}` summaries plus `{session_id,revision,ready,reason}`. Never loads an agent or decodes context/file payloads. An unloaded session has `revision:null`, `ready:false`, `reason:"resume_required"`; a running foreground/child process, active goal lease or pending interaction gives `session_busy`; failed persistence gives `recovery_required`. `code_state` is `resume_required`, `pending_journal`, `different_worktree` or `check_on_restore`. The last is provisional: actual file postimages, saved trust and journal coverage are checked on restore |
 | POST | `/sessions/{id}/fork` | Unix, workspace `control`. Send `{request_id,checkpoint_id,revision}` to create an isolated session before the selected message. Returns `{state:"forked",session_id,parent_id,checkpoint_id,prompt}`. |
 | POST | `/sessions/{id}/rewind` | Unix; session `control`; `{request_id,checkpoint_id,revision,mode:"code"\|"conversation"\|"both"}` → `{session_id,checkpoint_id,mode,state:"rewound",prompt}`. Requires an idle loaded owner and the exact opaque revision from the listing. Refuses queued starts, active work/children/prompts, stale selections, missing checkpoints, and overlapping edits. Code restoration requires the operator's currently saved workspace trust. Successful duplicates return the original receipt even after unload; they never execute another restore |
-| GET | `/about` | workspace-wide `read` only; `{version, api_version, workspace:{name,path,trust,session_count,last_activity_ms}, limits:{agents,loaded,daily_cost_micros,idle_policy}}`. Trust is `trusted` or `restricted`, read from the persisted workspace-trust namespace. `daily_cost_micros: null` means no global daily cap; `idle_policy: "on_demand"` means idle agents make room when a slot is needed. This is read-only and never loads an agent; it reports only the canonical workspace, not other projects in the database. Session-scoped tokens cannot read it |
+| GET | `/about` | workspace-wide `read` only; `{version, api_version, protocol, workspace:{name,path,trust,session_count,last_activity_ms}, limits:{agents,loaded,daily_cost_micros,idle_policy}}`. Trust is `trusted` or `restricted`, read from the persisted workspace-trust namespace. `daily_cost_micros: null` means no global daily cap; `idle_policy: "on_demand"` means idle agents make room when a slot is needed. This is read-only and never loads an agent; it reports only the canonical workspace, not other projects in the database. Session-scoped tokens cannot read it |
 | GET | `/whats-new` | workspace-wide `read`; `{releases:[{version,date,highlights:[{title,detail}]}]}` with the newest release notes in this build, or an empty list |
 | POST | `/whats-new` | workspace-wide `control`; `{request_id}` → `{releases}` in the same shape. The first caller after an update gets every release since the last one shown, at most three. Later callers and new installs get an empty list. The terminal app shares the record |
 | GET | `/plans?offset=0&limit=50` | workspace-wide `read`; canonical-workspace saved plan summaries, newest first; limit 1–100; `{plans:[{id,title,branch,source_session_id,status,execution_session_id,saved_at_ms,updated_at_ms,section_count,task_count}],next_offset}`. `status` is `draft` or `started`; `next_offset` is `null` at the end |
@@ -737,6 +762,24 @@ not increase the completed count. Full objectives and evidence remain in the
 session view. Scoped lists never include metadata for sessions outside their
 read authorization or workspace.
 
+## Conformance before v1
+
+Run the same sequence on a disposable project for each client. Record the
+client build, server version, schema list and result of each step. Use a
+mock endpoint and grant only the requested write once. Open the diff and
+compare its added line with the saved file. Interrupt a slow answer, then
+reconnect, resume and confirm no duplicate write or automatic approval.
+Repeat with a server restart and an old event cursor to test recovery.
+
+| Preview check | Approval and diff | Interrupt and recover |
+| --- | --- | --- |
+| Built-in web UI, Bonsai 0.10.0 development build, Chrome 159 | Approved once and compared the added line at phone width | Stopped, reloaded and resumed in the browser |
+| `server_preview` integration test, same build | Rust driver and Python example share a session. The driver checks approval and the saved diff | Interrupted, restarted, resumed and verified no replay |
+
+These are first-party checks. The integration driver and example together
+count as one workflow. The v1 freeze still needs a result from an independent
+external client. ACP uses a different wire protocol.
+
 ## SSE, persistence and bounds
 
 First connection sends a consistent snapshot with watermark, then ordered newer
@@ -764,7 +807,7 @@ Persisted snapshots/reports are authoritative; completion is published after wri
 
 Body 1 MiB; pages ≤100; SSE clients 8; replay ≤1000 events/8 MiB;
 download ≤64 MiB; requests 30 s; shutdown 30 s; concurrent requests 32;
-request rate 120/s (process-wide fixed window); blocked SSE handoff 5 s.
+request rate 100/s (process-wide fixed window); blocked SSE handoff 5 s.
 Oversize/overload yields 413/429 or explicit resync, not an unbounded queue.
 Existing cumulative session/child budgets still apply. A single event over the
 SSE payload bound ends the stream with `reset` `{reason: "event_too_large",

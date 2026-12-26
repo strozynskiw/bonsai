@@ -15,6 +15,18 @@ use crate::protocol::{CommandOutputKind, TranscriptError, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// Negotiable preview schemas and behaviors. A capability describes the
+/// protocol, never the caller's authority to perform an operation.
+pub(super) const SCHEMAS: &[&str] = &["requests@0", "events@0", "snapshot@0"];
+pub(super) const CAPABILITIES: &[&str] = &[
+    "permission",
+    "interrupt",
+    "resume",
+    "diff",
+    "replay",
+    "request-id",
+];
+
 pub(crate) fn interaction(request: &R) -> Value {
     let permissions = [
         "allow_once",

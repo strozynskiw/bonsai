@@ -5,6 +5,10 @@
   "about": {
     "version": "0.7.5",
     "api_version": "experimental-v0",
+    "protocol": {
+      "schemas": ["requests@0", "events@0", "snapshot@0"],
+      "capabilities": ["permission", "interrupt", "resume", "diff", "replay", "request-id"]
+    },
     "workspace": {"name": "project", "path": "/workspace/project", "trust": "restricted", "session_count": 1, "last_activity_ms": 1},
     "limits": {"agents": 3, "loaded": 0, "daily_cost_micros": null, "idle_policy": "on_demand"}
   },

@@ -14,6 +14,12 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Check server compatibility
+
+Run the [Python client](../docs/server.md#check-compatibility-before-sending-work)
+with `about`. Try a request with `Bonsai-Require: events@1` against the
+preview server. It should return 406 and leave the session unchanged.
+
 ## See what the selected model declares
 
 Run `/doctor` and look for **Model declarations**. Try a local model that

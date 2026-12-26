@@ -1650,6 +1650,75 @@ async fn opening_a_saved_plan_creates_an_idle_clean_session_without_using_a_slot
 }
 
 #[tokio::test]
+async fn protocol_requirements_are_checked_before_a_session_is_created() {
+    let h = HttpFixture::new().await;
+    let before: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let create = || h.post("/sessions", json!({"request_id":"negotiation"}));
+    for (required, status) in [
+        ("events@1", StatusCode::NOT_ACCEPTABLE),
+        ("events@0, unknown", StatusCode::NOT_ACCEPTABLE),
+        ("resume,,diff", StatusCode::BAD_REQUEST),
+        ("events@ 0", StatusCode::BAD_REQUEST),
+    ] {
+        let reply = create()
+            .header("Bonsai-Require", required)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status, "{required}");
+        version(&reply);
+    }
+    let repeated = create()
+        .header("Bonsai-Require", "resume")
+        .header("Bonsai-Require", "unavailable")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repeated.status(), StatusCode::NOT_ACCEPTABLE);
+    let after: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    let compatible = create()
+        .header("Bonsai-Require", "events@0, snapshot@0, resume, diff")
+        .send()
+        .await
+        .unwrap();
+    assert!(compatible.status().is_success());
+    let retry = create()
+        .header("Bonsai-Require", "events@1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), StatusCode::NOT_ACCEPTABLE);
+    let duplicate = create().send().await.unwrap();
+    assert_eq!(
+        compatible.json::<Value>().await.unwrap(),
+        duplicate.json::<Value>().await.unwrap()
+    );
+    let unauthenticated = h
+        .client
+        .get(format!("{}/about", h.url))
+        .header("Bonsai-Require", "nope")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn about_reports_only_this_workspace_and_never_loads_or_changes_it() {
     use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
     let h = HttpFixture::with_config(Config {
@@ -1669,6 +1738,10 @@ async fn about_reports_only_this_workspace_and_never_loads_or_changes_it() {
     let about: Value = response.json().await.unwrap();
     assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(about["api_version"], "experimental-v0");
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../docs/server-contract.json")).unwrap();
+    assert!(about["protocol"].is_object());
+    assert_eq!(about["protocol"], fixture["about"]["protocol"]);
     assert_eq!(about["workspace"]["path"], h.api.0.root);
     assert_eq!(about["workspace"]["trust"], "restricted");
     assert_eq!(about["workspace"]["session_count"], 1);
@@ -3340,7 +3413,7 @@ async fn allowed_browser_preflight_is_public_but_actual_resources_require_bearer
             .header("access-control-request-method", "POST")
             .header(
                 "access-control-request-headers",
-                "authorization, content-type",
+                "authorization, content-type, bonsai-require",
             )
     };
     let response = preflight().send().await.unwrap();

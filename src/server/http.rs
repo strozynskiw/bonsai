@@ -187,7 +187,9 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
                 );
                 output.headers_mut().insert(
                     "access-control-allow-headers",
-                    HeaderValue::from_static("Authorization, Content-Type, Last-Event-ID"),
+                    HeaderValue::from_static(
+                        "Authorization, Content-Type, Last-Event-ID, Bonsai-Require",
+                    ),
                 );
                 output.headers_mut().insert(
                     "vary",
@@ -245,9 +247,39 @@ async fn guard_inner(
         check_preflight(req)?;
     } else {
         authenticate_request(api, req, request).await?;
+        check_requirements(req.headers())?;
     }
     Ok(permit)
 }
+
+/// Check every repeated field before dispatch, including on retries. Omitting
+/// the header preserves the behavior of clients predating negotiation.
+fn check_requirements(headers: &HeaderMap) -> Result<()> {
+    for value in headers.get_all("bonsai-require") {
+        let field = value
+            .to_str()
+            .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_requirements"))?;
+        for requirement in field.split(',').map(str::trim) {
+            if requirement.is_empty()
+                || !requirement
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'@'))
+            {
+                return Err(Failure(StatusCode::BAD_REQUEST, "invalid_requirements"));
+            }
+            if !contract::SCHEMAS.contains(&requirement)
+                && !contract::CAPABILITIES.contains(&requirement)
+            {
+                return Err(Failure(
+                    StatusCode::NOT_ACCEPTABLE,
+                    "unsupported_requirement",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn request_permit(api: &Api) -> Result<tokio::sync::OwnedSemaphorePermit> {
     let permit = api
         .0
@@ -329,9 +361,14 @@ fn check_preflight(req: &Request) -> Result<()> {
             .split(',')
             .filter(|h| !h.trim().is_empty())
             .all(|h| {
-                ["authorization", "content-type", "last-event-id"]
-                    .iter()
-                    .any(|allowed| h.trim().eq_ignore_ascii_case(allowed))
+                [
+                    "authorization",
+                    "content-type",
+                    "last-event-id",
+                    "bonsai-require",
+                ]
+                .iter()
+                .any(|allowed| h.trim().eq_ignore_ascii_case(allowed))
             })
     {
         return Err(Failure(StatusCode::FORBIDDEN, "preflight_denied"));

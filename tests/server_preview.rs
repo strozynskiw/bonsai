@@ -678,6 +678,13 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     let home = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
     let mut server = Server::start(home.path(), workspace.path(), &mock.uri()).await?;
+    let about = server.python(&["about"]).await?;
+    assert_eq!(about["api_version"], "experimental-v0");
+    assert!(
+        about["protocol"]["schemas"]
+            .as_array()
+            .is_some_and(|schemas| schemas.contains(&json!("events@0")))
+    );
     let created = server.python(&["--request-id", "create", "create"]).await?;
     let id = created["session_id"].as_i64().context("session ID")?;
     server

@@ -26,6 +26,7 @@ def main() -> None:
     parser.add_argument("--token-file", required=True, type=Path)
     parser.add_argument("--request-id", default=None, help="Reuse for an identical mutation retry")
     subs = parser.add_subparsers(dest="operation", required=True)
+    subs.add_parser("about")
     subs.add_parser("list")
     subs.add_parser("create")
     for operation in ("get", "resume", "interrupt", "artifacts"):
@@ -59,7 +60,9 @@ def main() -> None:
     headers = {"Authorization": f"Bearer {token}"}
     path = "/sessions"
     payload = None
-    if args.operation == "create":
+    if args.operation == "about":
+        path = "/about"
+    elif args.operation == "create":
         payload = {}
     elif args.operation != "list":
         path += f"/{args.session}"
