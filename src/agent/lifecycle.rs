@@ -539,6 +539,9 @@ impl Agent {
                 Some(&review_goal_context),
             )
             .await;
+            if !packages_section.is_empty() {
+                self.verification.affected_packages_noted = true;
+            }
             self.push_message(user_text_message(&body));
             // The implementation episode opens on the seeded handoff message.
             self.open_episode_for_seeded_message(&intro);

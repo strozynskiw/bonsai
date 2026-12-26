@@ -981,6 +981,7 @@ impl Agent {
             }
         }
         self.flush_deferred_turn_messages(deferred, sink);
+        self.note_affected_packages().await;
         if checkpoint_turn {
             Box::pin(self.checkpoint_effects(&[]))
                 .await

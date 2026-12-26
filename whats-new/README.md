@@ -131,8 +131,9 @@ get a `bonsai recovery merge <id>` command that applies it there.
 
 ### Tests of the affected packages first
 
-In a Cargo workspace, the check after an edit starts with the changed packages
-and those that use them. Then your full suite runs and decides. Turn it on in
+In a Cargo workspace, the agent learns after its first edit which packages use the
+changed one, and tests only those while it works. Your full suite still runs and
+decides. To have Bonsai make sure of that after every edit, turn it on in
 `.bonsai/config.toml`:
 
 ```toml
@@ -140,8 +141,13 @@ and those that use them. Then your full suite runs and decides. Turn it on in
 after_edit = "on"
 ```
 
-**Test:** break a function that another package uses. The first command should be
-`cargo test -p …` and name both packages.
+When the agent already ran the whole suite on the final files, Bonsai doesn't run
+it again, even if the agent wrote the command differently
+(`cargo test --workspace` instead of `cargo test`).
+
+**Test:** change a function that another package uses. The first command should be
+`cargo test -p …` and name both packages, and the full suite should run once after
+the last edit.
 [Details](../docs/configuration.md#verification)
 
 ### Bonsai learns from your checks

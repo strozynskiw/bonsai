@@ -446,6 +446,8 @@ pub(crate) struct VerificationState {
     checked_after_edits: Option<String>,
     pub(crate) after_edit_verification_pending: bool,
     pub(crate) after_edit_verification_injected: bool,
+    /// Whether this task's edits were looked up in the workspace's packages.
+    affected_packages_noted: bool,
     /// What the check after edits has to cover.
     changed_inputs: verification::ChangedInputs,
     /// Project text kept to show what the next command changes.

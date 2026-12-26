@@ -448,6 +448,7 @@ impl Agent {
     pub(super) fn reset_after_edit_verification(&mut self) {
         self.verification.after_edit_verification_pending = false;
         self.verification.after_edit_verification_injected = false;
+        self.verification.affected_packages_noted = false;
         self.verification.changed_inputs = ChangedInputs::default();
     }
 
@@ -695,6 +696,41 @@ impl Agent {
             "Post-edit verification gate. The coding work is complete; now execute this bounded verification-only workflow before finishing.\n\n{prompt}"
         ));
         true
+    }
+
+    /// After the first edits in a workspace, name the packages they reach, so
+    /// that unrelated ones are not built and tested for every try.
+    pub(super) async fn note_affected_packages(&mut self) {
+        let ChangedInputs::Known(files) = &self.verification.changed_inputs else {
+            return;
+        };
+        if files.is_empty()
+            || self.verification.affected_packages_noted
+            || self.verification.active_verification.is_some()
+            || self.mode != AgentMode::Coding
+        {
+            return;
+        }
+        let files: Vec<String> = files.iter().cloned().collect();
+        self.verification.affected_packages_noted = true;
+        let config = &self.config.verification;
+        let Some(advice) = crate::verification::Focus::load(&self.project_root, config)
+            .await
+            .filter(|focus| focus.check(&files).is_some())
+            .and_then(|focus| focus.advice(&files))
+        else {
+            return;
+        };
+        let checks = VerificationProfile::resolve(&self.project_root, config).tests;
+        if self.check_history().await.are_quick(&checks) {
+            return;
+        }
+        let whole = if self.after_edit_verification_configured() {
+            "The project's own checks on everything follow when you finish."
+        } else {
+            "Run the project's own checks once at the end."
+        };
+        self.push_harness_note(&format!("{advice} {whole}"));
     }
 
     /// The tests of only the packages that this turn's edits reach. `None` when

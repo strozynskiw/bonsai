@@ -2828,6 +2828,47 @@ async fn the_usual_time_is_learned_from_every_way_to_write_a_check() {
 }
 
 #[tokio::test]
+async fn the_first_edit_names_the_packages_to_check_meanwhile() {
+    const PACKAGES: &str = "These files belong to: shop-api. Used by: shop-cli, shop-web. While you work, check only these packages: `cargo test -p shop-api -p shop-cli -p shop-web`.";
+    for (policy, end) in [
+        (VerifyAfterEdit::On, "follow when you finish."),
+        (VerifyAfterEdit::Off, "once at the end."),
+    ] {
+        let fixture = TestFixture::new();
+        crate::packages::test_utils::write_shop(&fixture.project_root);
+        let mut agent = verification_agent_with_policy(&fixture, policy);
+        let count = agent.messages.len();
+        agent.note_affected_packages().await;
+        assert_eq!(agent.messages.len(), count, "nothing was edited yet");
+        for _ in 0..2 {
+            agent.note_typed_verification_worthy_mutation(vec!["crates/api/src/lib.rs".into()]);
+            agent.note_affected_packages().await;
+        }
+        assert_eq!(agent.messages.len(), count + 1, "it says so once");
+        let note = agent.messages.last().map(message_content).unwrap();
+        assert!(note.contains(PACKAGES) && note.contains(end), "{note}");
+    }
+}
+
+#[tokio::test]
+async fn quick_checks_and_wide_changes_need_no_choice_of_packages() {
+    for (ms, path) in [
+        (4_000, "crates/api/src/lib.rs"),
+        (240_000, "Cargo.toml"),
+        (240_000, "scripts/seed.py"),
+    ] {
+        let fixture = TestFixture::new();
+        crate::packages::test_utils::write_shop(&fixture.project_root);
+        let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);
+        let _storage = remember_checks(&mut agent, &[("cargo test", ms, false); 3]).await;
+        let count = agent.messages.len();
+        agent.note_typed_verification_worthy_mutation(vec![path.into()]);
+        agent.note_affected_packages().await;
+        assert_eq!(agent.messages.len(), count, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn how_long_the_checks_take_decides_what_comes_first() {
     for (ms, commands, advice) in [
         (4_000, vec!["cargo test"], None),
