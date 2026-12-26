@@ -85,6 +85,9 @@ fn mcp_empty_lines() -> Vec<Line<'static>> {
     lines.extend(modal_empty_body(
         "Ask bonsai to add one, or add [mcp.servers.<name>] to .bonsai/config.toml.",
     ));
+    lines.extend(modal_empty_body(
+        "/mcp import brings the servers you use in Claude Code or Codex.",
+    ));
     lines
 }
 

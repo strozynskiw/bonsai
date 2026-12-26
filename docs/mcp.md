@@ -179,6 +179,8 @@ protected-resource/authorization-server discovery flow:
 
 - **`/mcp`** — status for every configured server (state, provenance,
   capabilities, tool count), as an interactive modal in the TUI.
+- **`/mcp import`** — add servers from Claude Code or Codex (see
+  [Importing servers](#importing-servers)).
 - **`/mcp tools <server>`** — discovered tool names and descriptions.
 - **`/mcp resources <server>`** — list text resource attachments.
 - **`/mcp prompts <server>`** — list prompt templates and required arguments.
@@ -191,6 +193,28 @@ protected-resource/authorization-server discovery flow:
 
 `bonsai doctor --online` probes enabled servers' reachability; results
 report only service names, versions, and pass/fail.
+
+## Importing servers
+
+`/mcp import` lists the servers set up in Claude Code and Codex, and
+`/mcp import <server>...` (or `all`) adds them to bonsai. It reads
+`.mcp.json` and `.codex/config.toml` in a trusted project, `~/.claude.json`,
+and `~/.codex/config.toml`, and never changes those files. `CLAUDE_CONFIG_DIR`
+and `CODEX_HOME` are respected.
+
+- Servers from the project's files go to `.bonsai/config.toml`, the others to
+  `$BONSAI_HOME/config.toml`. `--global` or `--project` picks one yourself.
+- A name bonsai already has is reported and left alone. When both programs have
+  a server of the same name, `--from claude` or `--from codex` picks one.
+- **Keys are not copied.** `${VAR}` references stay. A value written in the file
+  is copied only when it is plainly harmless, such as `true` or a log level;
+  otherwise the entry reads an environment variable, and bonsai tells you which
+  one to set.
+- A server that bonsai cannot run as it is, or with a key inside its command or
+  address, is listed with the reason.
+
+Restart bonsai to connect the new servers. They ask for the same permissions as
+any other server.
 
 ## Turning a server off for good
 
@@ -238,3 +262,4 @@ from `/mcp` entirely, while a listed server stays visible as
 | Capabilities → policy | `src/extension/capabilities.rs` |
 | Shared gate & status registry | `src/extension/gate.rs`, `src/extension/status.rs` |
 | `/mcp` command | `src/commands/mcp_cmd.rs` |
+| Import from Claude Code and Codex | `src/mcp/import.rs`, `src/commands/mcp_import.rs` |

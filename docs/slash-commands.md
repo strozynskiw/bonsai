@@ -153,7 +153,7 @@ their explicit approval requirements.
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
 | `/config` | `[validate \| edit [project\|global]]` | merged [config](configuration.md) view / re-validate / file paths | yes |
-| `/mcp` | `[tools\|enable\|disable [--session]\|reload\|revoke <s> \| auth <s> [store] \| callback <s> <url>]` | [MCP servers](mcp.md) | yes, except `auth`, `callback` and `reload` |
+| `/mcp` | `[import [<s>... \| all] \| tools\|enable\|disable [--session]\|reload\|revoke <s> \| auth <s> [store] \| callback <s> <url>]` | [MCP servers](mcp.md) | yes, except `auth`, `callback` and `reload` |
 | `/hooks` | `[enable\|disable\|test <name>]` | [hooks](hooks.md) | yes: list and `test` |
 | `/skills` | `[disable\|enable <name>]` | [skill](skills.md) manager | yes |
 | `/skill` | `<name>` | load one skill into context | no; name the skill in the prompt |

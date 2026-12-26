@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use super::mcp_import::{self, ImportRequest};
 use crate::config::ConfigSource;
 use crate::extension::ExtensionId;
 use crate::extension::status::{DisableReason, ExtensionRegistry, ExtensionState};
@@ -13,7 +14,7 @@ use crate::mcp::{
 };
 use crate::session::CredentialPersistence;
 
-pub(crate) const MCP_USAGE: &str = "Usage: /mcp [tools <server> | resources <server> | prompts <server> | enable <server> | disable <server> [--session] | reload <server> | revoke <server> | auth <server> [file|keyring|session] | callback <server> <redirect-url>]";
+pub(crate) const MCP_USAGE: &str = "Usage: /mcp [import [<server>... | all] [--from claude|codex] [--global | --project] | tools <server> | resources <server> | prompts <server> | enable <server> | disable <server> [--session] | reload <server> | revoke <server> | auth <server> [file|keyring|session] | callback <server> <redirect-url>]";
 
 /// Cap for one rendered description line; the stored first line is complete.
 const TOOL_DESCRIPTION_MAX: usize = 100;
@@ -51,12 +52,17 @@ pub(crate) enum McpCommandRequest {
         callback_url: String,
     },
     Revoke(String),
+    /// Add servers set up in Claude Code or Codex.
+    Import(ImportRequest),
 }
 
 pub(crate) fn parse_mcp_command(input: &str) -> Result<McpCommandRequest, String> {
     let args = super::command_args(input, "/mcp", MCP_USAGE)?;
     match args.as_slice() {
         [] => Ok(McpCommandRequest::View),
+        ["import", rest @ ..] => ImportRequest::parse(rest)
+            .map(McpCommandRequest::Import)
+            .ok_or_else(|| MCP_USAGE.to_string()),
         ["resources", server] => Ok(McpCommandRequest::Resources((*server).to_string())),
         ["prompts", server] => Ok(McpCommandRequest::Prompts((*server).to_string())),
         ["tools", server] => Ok(McpCommandRequest::Tools((*server).to_string())),
@@ -226,6 +232,7 @@ pub(crate) async fn apply_mcp_command(
             callback_url,
         } => callback_server(surface, &server, &callback_url).await,
         McpCommandRequest::Revoke(server) => revoke_server(surface, &server).await,
+        McpCommandRequest::Import(request) => mcp_import::run(&request, surface.layers).await,
     }
 }
 

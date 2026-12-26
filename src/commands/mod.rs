@@ -22,6 +22,7 @@ mod busy;
 mod config_cmd;
 mod hooks_cmd;
 mod mcp_cmd;
+mod mcp_import;
 pub(crate) mod memory;
 pub(crate) mod metadata;
 pub(crate) mod model_switch;

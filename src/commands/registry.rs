@@ -1506,7 +1506,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/mcp",
         description: "Inspect, control, and authorize MCP servers",
-        usage_hint: Some("tools|enable|disable|reload|auth|callback|revoke <server>"),
+        usage_hint: Some("import|tools|enable|disable|reload|auth|callback|revoke <server>"),
         surface: both(),
         submit: None,
         idle: &[],

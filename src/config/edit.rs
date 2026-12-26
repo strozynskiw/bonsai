@@ -63,19 +63,31 @@ pub(crate) fn append_mcp_server(
     existing: &str,
     server: &NewMcpServer,
 ) -> Result<String, ConfigEditError> {
-    let NewMcpServer { name, transport } = server;
+    append_mcp_entry(existing, &server.name, &fields(&server.transport)?)
+}
+
+/// `existing` with a server whose table body is `fields` appended.
+///
+/// # Errors
+///
+/// As [`append_mcp_server`].
+pub(crate) fn append_mcp_entry(
+    existing: &str,
+    name: &str,
+    fields: &str,
+) -> Result<String, ConfigEditError> {
     validate::validate_extension_name(name).map_err(ConfigEditError::Invalid)?;
     let before: toml::Table = existing
         .parse()
         .map_err(|_| ConfigEditError::NotEditable("it is not valid TOML".to_owned()))?;
     if servers(&before).is_some_and(|servers| servers.contains_key(name)) {
-        return Err(ConfigEditError::Exists(name.clone()));
+        return Err(ConfigEditError::Exists(name.to_owned()));
     }
     let mut text = existing.to_owned();
     if !text.is_empty() {
         text.push_str(if text.ends_with('\n') { "\n" } else { "\n\n" });
     }
-    text.push_str(&format!("[mcp.servers.{name}]\n{}", fields(transport)?));
+    text.push_str(&format!("[mcp.servers.{name}]\n{fields}"));
     let mut after: toml::Table = text.parse().map_err(|_| {
         ConfigEditError::NotEditable("its MCP servers are written on one line".to_owned())
     })?;
@@ -227,7 +239,8 @@ fn quoted(text: &str) -> String {
     toml::Value::String(text.to_owned()).to_string()
 }
 
-fn variable(name: &str) -> Result<&str, ConfigEditError> {
+/// `name` when it can be an environment variable.
+pub(crate) fn variable(name: &str) -> Result<&str, ConfigEditError> {
     let name = name.trim();
     let mut chars = name.chars();
     let valid = chars

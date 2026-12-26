@@ -7,6 +7,7 @@ mod auth;
 mod cache;
 mod client;
 pub(crate) mod disabled;
+pub(crate) mod import;
 mod surface;
 #[cfg(test)]
 pub(crate) mod surface_tests;
