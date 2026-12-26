@@ -655,7 +655,10 @@ pub(in crate::tui::run) async fn apply_permissions_command(
             let domain_rules = domain_permissions.user_rules();
             let decisions = match session_id {
                 Some(session_id) => {
-                    match storage.recent_authorization_decisions(session_id, 10).await {
+                    match storage
+                        .recent_authorization_decisions(session_id, 500)
+                        .await
+                    {
                         Ok(decisions) => decisions,
                         Err(error) => {
                             tracing::warn!(%error, "failed to load authorization decisions");

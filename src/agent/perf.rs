@@ -425,6 +425,9 @@ impl Agent {
                 "\ndelegation       {groups} launch groups | median width {median} | width=1 repeated {singles} groups | max {maximum}"
             ));
         }
+        if let Some(reviewer) = reviewer_summary(&self.usage.usage_turns) {
+            report.push_str(&reviewer);
+        }
         if !self.self_review_runs.is_empty() {
             let findings = self
                 .self_review_runs
@@ -454,6 +457,37 @@ impl Agent {
         }
         report
     }
+}
+
+/// What the approval reviewer used so far. The session totals include it.
+fn reviewer_summary(turns: &[UsageTurn]) -> Option<String> {
+    use crate::context_view::telemetry::{format_cost_micros, format_u64_tokens};
+
+    let calls: Vec<_> = turns
+        .iter()
+        .filter(|turn| turn.lane_id == SideCallUsage::REVIEWER_LANE)
+        .collect();
+    if calls.is_empty() {
+        return None;
+    }
+    let sum =
+        |count: fn(&UsageTurn) -> Option<u64>| calls.iter().filter_map(|turn| count(turn)).sum();
+    let unknown = calls
+        .iter()
+        .filter(|turn| turn.turn_cost_micros.is_none())
+        .count();
+    let unknown = match unknown {
+        0 => String::new(),
+        calls => format!(" | {calls} with unknown cost"),
+    };
+    Some(format!(
+        "\napproval reviewer {} call{} | ↑{} ↓{} | {} in the totals above{unknown}",
+        calls.len(),
+        if calls.len() == 1 { "" } else { "s" },
+        format_u64_tokens(sum(|turn| turn.prompt_tokens)),
+        format_u64_tokens(sum(|turn| turn.completion_tokens)),
+        format_cost_micros(sum(|turn| turn.turn_cost_micros)),
+    ))
 }
 
 fn delegation_width_summary(turns: &[UsageTurn]) -> Option<(usize, usize, usize, usize)> {

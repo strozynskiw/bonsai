@@ -83,11 +83,28 @@ pub(crate) struct PermissionMatch {
     pub(crate) source: PermissionMatchSource,
 }
 
+impl PermissionMatch {
+    /// The user saved a rule to be asked every time.
+    pub(crate) fn asks_by_rule(&self) -> bool {
+        self.permission == Permission::Ask && self.source.is_remembered()
+    }
+}
+
 /// One atomic rules snapshot for a command and its extracted subcommands.
 #[derive(Debug)]
 pub(crate) struct CommandPermissionCheck {
     pub(crate) permissions: Vec<PermissionMatch>,
     pub(crate) exact_approval: Option<PermissionMatch>,
+}
+
+impl CommandPermissionCheck {
+    /// Whether any part of the command matches a saved rule to ask.
+    pub(crate) fn asks_by_rule(&self) -> bool {
+        self.permissions
+            .iter()
+            .chain(&self.exact_approval)
+            .any(PermissionMatch::asks_by_rule)
+    }
 }
 
 #[derive(Debug, Clone)]

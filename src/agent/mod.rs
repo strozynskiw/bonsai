@@ -2165,6 +2165,7 @@ pub use types::{
 };
 pub(crate) use types::{CompletionSource, ContextMessageSnapshot, NativeReplaySnapshot};
 use types::{context_message_seq, format_context_message_id};
+pub(crate) use usage_ledger::SideCallUsage;
 use usage_ledger::*;
 pub(crate) use usage_wait::UsageLimitWait;
 use verification::command_changes::{CommandBaseline, CommandChanges};

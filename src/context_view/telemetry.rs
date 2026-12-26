@@ -372,7 +372,7 @@ fn session_cache_label(_report: &ContextReport) -> &'static str {
     "cache"
 }
 
-fn format_u64_tokens(tokens: u64) -> String {
+pub(crate) fn format_u64_tokens(tokens: u64) -> String {
     compact_tokens(usize::try_from(tokens).unwrap_or(usize::MAX))
 }
 

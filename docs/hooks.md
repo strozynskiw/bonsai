@@ -84,6 +84,9 @@ are each substituted **wrapped as untrusted data** first, so a hostile tool
 result cannot steer the judge; the prompt template itself is trusted operator
 configuration. Unparseable responses are failures under `on_failure`.
 
+A hook can only block. For a model that may also allow a request once, see the
+[approval reviewer](autonomy-and-permissions.md#approval-reviewer).
+
 ```toml
 [[hooks]]
 name = "migration-review"

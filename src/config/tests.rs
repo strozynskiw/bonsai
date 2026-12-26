@@ -701,3 +701,28 @@ fn vim_mode_comes_from_the_global_file_only() {
     assert_eq!(load.vim_mode, Some(true));
     assert!(load.diagnostics.is_empty());
 }
+
+#[test]
+fn only_the_global_file_can_name_an_approval_reviewer() {
+    let layers = Layers::new();
+    assert_eq!(layers.load().approval_reviewer, None, "off by default");
+
+    layers.write_project("[permissions]\nreviewer = \"openai:gpt-5-mini\"");
+    let load = layers.load();
+    assert_eq!(load.approval_reviewer, None);
+    assert!(load.diagnostics.iter().any(|d| d.scope == "[permissions]"));
+
+    layers.write_global("[permissions]\nreviewer = \" anthropic:claude-haiku-4-5 \"");
+    let load = layers.load();
+    assert_eq!(
+        load.approval_reviewer.as_deref(),
+        Some("anthropic:claude-haiku-4-5"),
+        "a project cannot replace it"
+    );
+
+    layers.write_project("");
+    layers.write_global("[permissions]\nreviewer = \"\"");
+    let load = layers.load();
+    assert_eq!(load.approval_reviewer, None);
+    assert!(load.diagnostics.is_empty());
+}

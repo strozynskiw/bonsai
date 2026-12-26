@@ -756,9 +756,13 @@ impl InteractionService {
         USER_PERMISSION_DENIALS
             .try_with(|_| {
                 let subject: &str = match request {
-                    InteractionRequest::Permission { command, .. } => command
-                        .split_once("\n\n[Diff preview]")
-                        .map_or(command.as_str(), |(subject, _)| subject),
+                    InteractionRequest::Permission { command, .. } => {
+                        crate::approval_review::Review::without_explanation(
+                            command
+                                .split_once("\n\n[Diff preview]")
+                                .map_or(command.as_str(), |(subject, _)| subject),
+                        )
+                    }
                     InteractionRequest::SandboxEscalation { command, .. } => command,
                     InteractionRequest::WebDomain { host, .. } => host,
                     InteractionRequest::ExtensionTool { id, .. } => id,

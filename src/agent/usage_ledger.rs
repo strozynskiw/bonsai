@@ -624,6 +624,11 @@ impl SessionUsage {
         }
     }
 
+    pub(super) fn absorb_side_call(&mut self, call: &SideCallUsage) {
+        self.absorb_totals(call.totals);
+        self.absorb_turns(&call.turns);
+    }
+
     pub(super) fn input_cache(&self) -> Option<InputCacheUsage> {
         (self.cache_measured_input_tokens > 0).then_some(InputCacheUsage::new(
             self.cache_read_input_tokens,
@@ -758,6 +763,51 @@ impl SessionUsage {
         }
         self.session_savings_micros()
             .map(|savings| cost.saturating_add(savings))
+    }
+}
+
+/// Usage of one model call made outside every conversation, ready to be added
+/// to the session that caused it.
+#[derive(Debug, Clone)]
+pub(crate) struct SideCallUsage {
+    totals: UsageTotals,
+    turns: Arc<Vec<UsageTurn>>,
+}
+
+impl SideCallUsage {
+    /// Lane of the approval reviewer in the usage ledger.
+    pub(super) const REVIEWER_LANE: &str = "approval-reviewer";
+
+    /// Without a `response` the cost is unknown, and the session total says so.
+    pub(crate) fn approval_review(
+        config: &crate::tool::SubagentProviderConfig,
+        response: Option<&StreamedResponse>,
+        started_at_ms: i64,
+    ) -> Self {
+        let identity = config.active_model_identity.as_ref();
+        let now = crate::util::time::now_ms();
+        let mut usage = SessionUsage::default();
+        usage.record_with_pricing_schedule(
+            response.and_then(|response| response.usage),
+            config.prompt_estimator.pricing(),
+            UsageTurnDiagnostics {
+                interrupted: response.is_none(),
+                finish_reason: response.and_then(|response| response.finish_reason().cloned()),
+                reasoning_chars: response.map_or(0, |response| response.reasoning_chars),
+                execution_lane: ExecutionLane::subagent(Self::REVIEWER_LANE),
+                provider_id: identity.map(|identity| identity.provider_id.as_str().to_string()),
+                model: identity.map(|identity| identity.model.clone()),
+                effective_reasoning: config.provider.reasoning(),
+                context_window_tokens: Some(config.context_budget_tokens),
+                created_at_ms: now,
+                latency_ms: u64::try_from(now.saturating_sub(started_at_ms)).ok(),
+                ..UsageTurnDiagnostics::default()
+            },
+        );
+        Self {
+            totals: usage.totals(),
+            turns: usage.usage_turns,
+        }
     }
 }
 

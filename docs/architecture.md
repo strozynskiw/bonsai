@@ -36,7 +36,7 @@ src/
   memory/               persistent memory stores + hybrid retrieval
   sandbox/              Seatbelt/Bubblewrap/Landlock confinement
   context.rs episode.rs peer.rs recovery.rs redact.rs goal.rs
-  permissions.rs interaction.rs run_budget.rs workspace_trust.rs
+  permissions.rs approval_review.rs judge.rs interaction.rs run_budget.rs workspace_trust.rs
   self_review.rs completion_report.rs verification.rs
 ```
 
@@ -131,6 +131,9 @@ and, where warranted, a hard stop.
 - **Action plans + risk tiers** (`src/tool/action_policy.rs`,
   `src/tool/risk.rs`) — every effect is typed, tiered, and passed through
   one verdict combiner; every decision lands in the authorization ledger.
+  When a request would prompt, the ledger may first ask the optional
+  [approval reviewer](autonomy-and-permissions.md#approval-reviewer)
+  (`src/approval_review.rs`). Each gate decides in code what it may see.
 - **`ReadTracker` / `ReadEvidence`** — digested, coverage-aware read records
   that gate writes, drive stale-read advisories, and let GC collapse
   superseded reads.

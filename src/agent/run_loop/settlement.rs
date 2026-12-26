@@ -216,12 +216,15 @@ impl Agent {
             settled.sort_unstable_by_key(|(index, _)| *index);
             settled.into_iter().map(|(_, outcome)| outcome).collect()
         };
-        let (results, denials) = crate::interaction::observe_permission_denials(async {
+        let batch = crate::interaction::observe_permission_denials(async {
             // Keep the nested agent future small on the parent run-loop stack.
             let (_, results) = tokio::join!(Box::pin(calls), Box::pin(settle));
             results
-        })
-        .await;
+        });
+        let ((results, denials), reviews) = crate::approval_review::collect_usage(batch).await;
+        for review in &reviews {
+            self.usage.absorb_side_call(review);
+        }
         *interrupted_mid_tools |= cancellation_token.is_cancelled();
         self.note_completion_permission_denials(denials);
         results

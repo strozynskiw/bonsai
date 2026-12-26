@@ -119,7 +119,7 @@ their explicit approval requirements.
 | `/settings` | — | the settings screen | no |
 | `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | no; set `BONSAI_SMOL` |
 | `/serenity` | `[on\|off\|status]` | calm transcript view ([TUI guide](tui.md#serenity-mode)) | no |
-| `/permissions` | `[list\|remove <id>]` | list rules + authorization ledger; remove a persisted rule | no |
+| `/permissions` | `[list\|remove <id>]` | list rules, the authorization ledger and what the approval reviewer decided; remove a persisted rule | no |
 
 ## Modes, plans, review
 

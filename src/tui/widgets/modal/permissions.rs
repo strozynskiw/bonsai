@@ -166,7 +166,7 @@ fn rule_counts_line(rows: &[PermissionRuleRow]) -> Line<'static> {
     let session = rows.len().saturating_sub(persisted);
     Line::from(Span::styled(
         format!(
-            "{} command · {} domain{extra} · {} persisted · {} session",
+            "{} command · {} domain{extra} · {} persisted · {} session · decisions: /permissions list",
             bash, domain, persisted, session
         ),
         theme::dim(),

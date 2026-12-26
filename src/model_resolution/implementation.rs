@@ -278,6 +278,31 @@ fn run_config_for(
     parent_run_config(registry, session_store, catalog, cap_effort_to_medium)
 }
 
+/// The approval reviewer for the model that `selector` names. The model is
+/// looked up at each review. An unknown one gives no answer, never another
+/// model's.
+pub(crate) fn approval_reviewer(
+    registry: Arc<ProviderRegistry>,
+    session_store: Arc<Mutex<SessionStore>>,
+    catalog: Arc<ModelCatalog>,
+    selector: &str,
+) -> crate::approval_review::ApprovalReviewer {
+    let model = crate::subagent::SubagentModelOverride::selector(
+        selector.to_owned(),
+        crate::provider::ReasoningSelection::Default,
+    );
+    crate::approval_review::ApprovalReviewer::new(selector, move || {
+        let registry = registry.clone();
+        let session_store = session_store.clone();
+        let catalog = catalog.clone();
+        let model = model.clone();
+        Box::pin(async move {
+            let session_store = session_store.lock().await;
+            try_run_config_for_override(&registry, &session_store, Some(&catalog), &model)
+        })
+    })
+}
+
 fn try_run_config_for_override(
     registry: &ProviderRegistry,
     session_store: &SessionStore,
@@ -1354,6 +1379,28 @@ mod tests {
             run_config_for(&registry, &store, Some(&catalog), Some(&explicit), false);
         assert_eq!(explicit_config.model, "local-openai:local/mini");
         assert_eq!(explicit_config.context_budget_tokens, 16_384);
+
+        // The approval reviewer takes the same names, but an unknown one must
+        // not fall back to the parent's model.
+        for (selector, model) in [
+            ("local-openai:local/mini", Some("local-openai:local/mini")),
+            ("f", Some("local-openai:local/mini")),
+            ("local-openai:gone", None),
+            ("elsewhere:local/mini", None),
+            ("z", None),
+        ] {
+            let reviewer = crate::subagent::SubagentModelOverride::selector(
+                selector.to_string(),
+                crate::provider::ReasoningSelection::Default,
+            );
+            let config =
+                super::try_run_config_for_override(&registry, &store, Some(&catalog), &reviewer);
+            assert_eq!(
+                config.map(|config| config.model).as_deref(),
+                model,
+                "{selector}"
+            );
+        }
 
         // Shortcut selectors use the user's picker binding.
         let shortcut_override = crate::subagent::SubagentModelOverride::selector(

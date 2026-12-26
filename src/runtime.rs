@@ -334,7 +334,15 @@ impl RuntimeBuilder {
             active_session_id.clone(),
             sandbox.clone(),
             yolo_mode.clone(),
-        );
+        )
+        .with_reviewer(config.approval_reviewer.as_deref().map(|model| {
+            crate::model_resolution::approval_reviewer(
+                registry.clone(),
+                session_store.clone(),
+                model_catalog.clone(),
+                model,
+            )
+        }));
 
         let skills = load_skills(&project_root, workspace_trusted);
         let custom_agents = load_custom_agents(&project_root, workspace_trusted);

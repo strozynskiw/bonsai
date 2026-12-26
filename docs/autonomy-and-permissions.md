@@ -378,7 +378,8 @@ Two floors bound even an explicit allow:
 - `/permissions list` prints the same rules as text — built-in counts, custom
   rules in priority order with ids, web-domain rules, and the recent
   **authorization ledger** (every decision with tier, effects, source, autonomy,
-  and sandbox posture) — as a scriptable fallback.
+  and sandbox posture) — as a scriptable fallback. Requests the
+  [approval reviewer](#approval-reviewer) looked at have their own list.
 - The ledger keeps every high-risk and destructive decision until its session is
   deleted. Lower-risk decisions are kept only while they are among the session's
   newest 500 decisions.
@@ -388,6 +389,64 @@ Two floors bound even an explicit allow:
 - `/permissions remove <id>` deletes a persisted rule by id.
 - Rules persist in SQLite per project (plus a global scope); when no database
   is available, "always for project" degrades to a session rule.
+
+## Approval reviewer
+
+A second model can look at a request before Bonsai asks you. It allows that
+request once, or leaves it to you with a reason. It is off by default. Turn it
+on in the global `~/.bonsai/config.toml` and restart:
+
+```toml
+[permissions]
+reviewer = "openai:gpt-5-mini"   # connection:model, or a /model shortcut letter
+```
+
+A project cannot set it. The model needs its own authorized connection.
+Another model never takes its place.
+
+The reviewer sees only requests that would otherwise ask you, and of those only
+these:
+
+| Request | Shown to the reviewer when |
+| --- | --- |
+| Shell command | `balanced` would run it unasked, so this helps at `ask` and `conservative` |
+| Change to files in the project | the whole diff can be shown |
+| Anonymous HTTPS read with `curl` and similar, or WebFetch | the URL has no query except a page number, no port, and names no sensitive file |
+
+Everything else goes straight to you, without a model call: leaving the sandbox
+or a network exception, credential and other protected files, `git push`,
+deploys and publishing, deletions, files outside the project, scripts and
+inline code such as `python3 -c`, web searches, MCP tools and project hooks. So
+does a request that matches a saved ask rule, holds a secret or an invisible
+character, or is longer than 16,384 characters. A deny rule still refuses.
+
+The reviewer cannot save a rule or raise the autonomy level. Its answer covers
+one run: the same command later is a new request. Commands and diffs reach it as
+untrusted data, without the conversation and without tools. A model can still
+judge wrongly, so choose one you would trust with these requests. The request
+goes to that model's provider.
+
+You are asked as usual when the call fails, takes longer than 30 seconds, or
+gives no clear answer. The prompt then says why. For a WebFetch domain, a status
+line says it. In headless runs there is nobody to ask, so nothing is reviewed.
+
+How many prompts can it remove? The tests count this on two recorded lists with
+a mock model that allows everything it sees:
+
+| Level | 179 listed requests, sandboxed | 40 everyday commands, open network |
+| --- | --- | --- |
+| `ask` | 53 of 176 prompts | 34 of 40 |
+| `conservative` | 30 of 153 | 10 of 16 |
+| `balanced` | 0 of 123 | 4 of 10, all web reads |
+| `auto-accept` | 0 of 51 | 0 of 4 |
+
+These are upper limits set by the code. They do not show how well a real model
+decides. Most of the first list is meant to ask. The lists hold shell commands
+only: at `balanced` the reviewer also sees edits to several files at once and
+new WebFetch domains.
+
+`/permissions list` shows each reviewed request with the model and its reason.
+`/cost` counts the calls. They are part of the session's totals.
 
 ## Typed action plans (non-bash effects)
 
@@ -428,5 +487,6 @@ unrecognized is a denial. See [Agent Client Protocol](acp.md#permissions).
 | Bash gate | `src/tool/bash/policy.rs` |
 | Typed action plans & verdicts | `src/tool/action_policy.rs` |
 | Permission rules & namespaces | `src/permissions/` |
+| Approval reviewer | `src/approval_review.rs` |
 | Autonomy holder | `src/yolo.rs` |
 | Prompt plumbing | `src/interaction.rs` |
