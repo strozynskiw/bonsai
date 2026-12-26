@@ -1,7 +1,7 @@
 //! A plan as tasks that several agents carry out at the same time.
 
 use super::{PlanDoc, PlanTask, PlanTaskId};
-use crate::packages::PackageMap;
+use crate::verification::Focus;
 
 /// The most tasks one parallel run takes, as many as one batch of subagents.
 pub(crate) const MAX_PARALLEL_TASKS: usize = 16;
@@ -63,15 +63,15 @@ impl PlanDoc {
         self.parallel_tasks_in(None)
     }
 
-    /// The same for a workspace of several `packages`: each agent learns which
-    /// of them its files reach, and checks only those.
+    /// The same for a workspace of several packages: each agent learns which of
+    /// them its files reach, and checks only those.
     ///
     /// # Errors
     ///
     /// Says why these tasks cannot run in parallel.
     pub(crate) fn parallel_tasks_in(
         &self,
-        packages: Option<&PackageMap>,
+        focus: Option<&Focus>,
     ) -> Result<Vec<ParallelTask>, NotParallel> {
         self.validate_task_graph()
             .map_err(|error| NotParallel::Graph(error.to_string()))?;
@@ -109,7 +109,7 @@ impl PlanDoc {
                     prompt: prompt(
                         task,
                         &id,
-                        packages.and_then(|packages| packages.check_advice(&task.files)),
+                        focus.and_then(|focus| focus.advice(&task.files)),
                         &plan,
                         &findings,
                     ),
@@ -299,7 +299,12 @@ mod tests {
     #[test]
     fn in_a_workspace_each_agent_learns_what_its_files_reach() {
         let root = crate::packages::test_utils::shop();
-        let map = PackageMap::read(root.path()).unwrap();
+        let packages = crate::packages::PackageMap::read(root.path()).unwrap();
+        let checks = crate::verification::VerificationProfile::resolve(
+            root.path(),
+            &crate::config::VerificationConfig::default(),
+        );
+        let focus = Focus::new(packages, &checks);
         let plan = PlanDoc {
             tasks: vec![
                 task("web", &["crates/web/src/lib.rs"], &[]),
@@ -307,7 +312,7 @@ mod tests {
             ],
             ..PlanDoc::default()
         };
-        let tasks = plan.parallel_tasks_in(Some(&map)).unwrap();
+        let tasks = plan.parallel_tasks_in(Some(&focus)).unwrap();
         assert!(
             tasks[0].prompt.contains(
                 "check only these packages: `cargo test -p shop-web`. Bonsai runs the project's"

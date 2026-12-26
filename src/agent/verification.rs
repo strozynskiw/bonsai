@@ -87,6 +87,35 @@ struct ObservedAttempt {
     now: i64,
 }
 
+/// The files that changed since the check after edits was last reset.
+#[derive(Debug)]
+pub(crate) enum ChangedInputs {
+    Known(std::collections::BTreeSet<String>),
+    /// Something changed that no tool could name.
+    Unknown,
+}
+
+impl Default for ChangedInputs {
+    fn default() -> Self {
+        Self::Known(std::collections::BTreeSet::new())
+    }
+}
+
+impl ChangedInputs {
+    /// `paths` changed. None of them means that they are not known.
+    fn add(&mut self, paths: &[String]) {
+        if paths.is_empty() {
+            *self = Self::Unknown;
+        } else if let Self::Known(files) = self {
+            files.extend(paths.iter().cloned());
+        }
+    }
+
+    pub(super) fn add_unknown(&mut self) {
+        *self = Self::Unknown;
+    }
+}
+
 impl Agent {
     pub(super) async fn verification_workspace_binding(
         &self,
@@ -324,6 +353,7 @@ impl Agent {
             .push(VerificationRunRecord::running(kind, checks));
         self.verification.active_verification = Some(ActiveVerificationRun {
             record_index,
+            focused: None,
             on_failure,
             last_check_snapshot: None,
             last_failure_signature: None,
@@ -337,12 +367,14 @@ impl Agent {
     pub(super) fn reset_after_edit_verification(&mut self) {
         self.verification.after_edit_verification_pending = false;
         self.verification.after_edit_verification_injected = false;
+        self.verification.changed_inputs = ChangedInputs::default();
     }
 
     pub(super) fn note_typed_verification_worthy_mutation(&mut self, paths: Vec<String>) {
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
             self.mark_latest_verification_stale(&relevant, None);
+            self.verification.changed_inputs.add(&relevant);
             self.note_completion_verification_relevant_mutation();
             self.verification.after_edit_verification_pending = true;
         }
@@ -359,6 +391,7 @@ impl Agent {
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
             self.mark_latest_verification_stale(&relevant, checked_by);
+            self.verification.changed_inputs.add(&relevant);
             self.note_completion_verification_relevant_mutation();
             self.verification.after_edit_verification_pending = true;
         }
@@ -429,17 +462,18 @@ impl Agent {
         paths: &[String],
         checked_by: Option<&str>,
     ) {
-        if let Some(record_index) = self
-            .verification
-            .active_verification
-            .as_ref()
-            .map(|active| active.record_index)
-        {
+        if let Some(active) = &self.verification.active_verification {
             let invalidated = self
                 .verification
                 .verification_runs
-                .get_mut(record_index)
+                .get_mut(active.record_index)
                 .map(|record| {
+                    // The checks after it run on everything, so a repair does
+                    // not have to repeat the fast one.
+                    record.checks.retain(|check| {
+                        check.status != VerificationCheckStatus::Passed
+                            || active.focused.as_ref() != Some(&check.command)
+                    });
                     let mut invalidated = Vec::new();
                     for check in &mut record.checks {
                         if check.status == VerificationCheckStatus::Passed {
@@ -523,7 +557,7 @@ impl Agent {
             return false;
         }
 
-        let Some(workflow) = self.after_edit_workflow(stale_kind, sink) else {
+        let Some(mut workflow) = self.after_edit_workflow(stale_kind, sink) else {
             return false;
         };
         // Every later edit makes a pass stale, so these saw the current files.
@@ -545,6 +579,12 @@ impl Agent {
             return false;
         }
 
+        // The affected packages fail sooner than the whole project does.
+        let focused = self.focused_check(kind).await;
+        let focused_command = focused.as_ref().map(|check| check.command.clone());
+        if let Some(check) = focused {
+            workflow.put_first(check);
+        }
         let label = if stale_kind.is_some() {
             "Stale verification repair"
         } else {
@@ -555,11 +595,31 @@ impl Agent {
             kind.label()
         ));
         self.arm_verification_record(kind, &workflow.checks, CheckFailurePolicy::Repair);
+        if let Some(active) = &mut self.verification.active_verification {
+            active.focused = focused_command;
+        }
         self.push_harness_note(&format!(
             "Post-edit verification gate. The coding work is complete; now execute this bounded verification-only workflow before finishing.\n\n{}",
             workflow.prompt
         ));
         true
+    }
+
+    /// The tests of only the packages that this turn's edits reach. `None` when
+    /// those are not known to be all that matters, or passed already.
+    async fn focused_check(&self, kind: VerificationKind) -> Option<VerificationCheck> {
+        let ChangedInputs::Known(files) = &self.verification.changed_inputs else {
+            return None;
+        };
+        if kind != VerificationKind::Test {
+            return None;
+        }
+        let files: Vec<String> = files.iter().cloned().collect();
+        let config = &self.config.verification;
+        let focus = crate::verification::Focus::load(&self.project_root, config).await?;
+        focus
+            .check(&files)
+            .filter(|check| !self.has_fresh_pass(&check.command))
     }
 
     fn has_fresh_pass(&self, command: &str) -> bool {

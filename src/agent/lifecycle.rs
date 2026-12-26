@@ -518,13 +518,15 @@ impl Agent {
             // In a workspace of several packages, say which of them the plan
             // reaches, so that unrelated ones are not built for every edit.
             let packages_section = match plan.open_task_files(phase) {
-                Some(files) => crate::packages::PackageMap::load(&self.project_root)
-                    .await
-                    .and_then(|packages| packages.check_advice(&files))
-                    .map(|advice| {
-                        format!("\n\n{advice} Run the project's own checks once at the end.")
-                    })
-                    .unwrap_or_default(),
+                Some(files) => {
+                    crate::verification::Focus::load(&self.project_root, &self.config.verification)
+                        .await
+                        .and_then(|focus| focus.advice(&files))
+                        .map(|advice| {
+                            format!("\n\n{advice} Run the project's own checks once at the end.")
+                        })
+                        .unwrap_or_default()
+                }
                 None => String::new(),
             };
             let body = format!(

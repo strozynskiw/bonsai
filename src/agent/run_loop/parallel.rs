@@ -24,8 +24,9 @@ impl Agent {
         cancellation: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        let packages = crate::packages::PackageMap::load(&self.project_root).await;
-        let tasks = plan.parallel_tasks_in(packages.as_ref())?;
+        let focus =
+            crate::verification::Focus::load(&self.project_root, &self.config.verification).await;
+        let tasks = plan.parallel_tasks_in(focus.as_ref())?;
         let _ = self.set_mode(AgentMode::Coding);
         self.reset_for_hard_boundary().await;
         self.refresh_execution_policy_snapshot();

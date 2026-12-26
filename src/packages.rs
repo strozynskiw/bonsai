@@ -230,51 +230,8 @@ impl PackageMap {
         lines
     }
 
-    /// Which packages a change to `files` reaches and the test command that
-    /// covers them, for the agent that makes the change.
-    ///
-    /// `None` when the packages do not say it all: every package is affected,
-    /// or a file outside them that may matter to a check.
-    pub(crate) fn check_advice(&self, files: &[String]) -> Option<String> {
-        let Affected::Packages {
-            changed,
-            dependents,
-            outside,
-        } = self.affected(files)
-        else {
-            return None;
-        };
-        let count = changed.len() + dependents.len();
-        if changed.is_empty()
-            || count == self.packages.len()
-            || count > MAX_NAMED
-            || outside
-                .iter()
-                .any(|path| crate::agent::is_potential_verification_input(path))
-        {
-            return None;
-        }
-        let (changed, dependents) = (names(&changed), names(&dependents));
-        let locked = if self.root.join("Cargo.lock").is_file() {
-            " --locked"
-        } else {
-            ""
-        };
-        let command: String = changed
-            .iter()
-            .chain(&dependents)
-            .map(|name| format!(" -p {name}"))
-            .collect();
-        let users = if dependents.is_empty() {
-            "No other package uses that.".to_owned()
-        } else {
-            format!("Used by: {}.", dependents.join(", "))
-        };
-        Some(format!(
-            "These files belong to: {}. {users} While you work, check only these packages: \
-             `cargo test{locked}{command}`.",
-            changed.join(", ")
-        ))
+    pub(crate) fn len(&self) -> usize {
+        self.packages.len()
     }
 
     /// The package that `path` belongs to: the one with the closest folder.
@@ -298,13 +255,6 @@ impl PackageMap {
             folder = folder.parent()?;
         }
     }
-}
-
-fn names<'a>(packages: &[&'a Package]) -> Vec<&'a str> {
-    packages
-        .iter()
-        .map(|package| package.name.as_str())
-        .collect()
 }
 
 /// What the top manifest gives to every package.
@@ -491,12 +441,16 @@ fn plain_path(path: &str) -> Option<String> {
 pub(crate) mod test_utils {
     pub(crate) fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
+        write(root.path(), files);
+        root
+    }
+
+    fn write(root: &std::path::Path, files: &[(&str, &str)]) {
         for (path, content) in files {
-            let path = root.path().join(path);
+            let path = root.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, content).unwrap();
         }
-        root
     }
 
     pub(crate) fn package(name: &str, rest: &str) -> String {
@@ -505,38 +459,48 @@ pub(crate) mod test_utils {
 
     /// `web` and `cli` use `api`, which uses `core`. `docs-tool` stands alone.
     pub(crate) fn shop() -> tempfile::TempDir {
-        project(&[
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\", \"cli\"]\nexclude = [\"crates/old\"]\n\
+        let root = tempfile::tempdir().unwrap();
+        write_shop(root.path());
+        root
+    }
+
+    /// [`shop`] in a folder that is already there.
+    pub(crate) fn write_shop(root: &std::path::Path) {
+        write(
+            root,
+            &[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/*\", \"cli\"]\nexclude = [\"crates/old\"]\n\
                  [workspace.dependencies]\nshop-core = { path = \"crates/core\" }\nserde = \"1\"\n",
-            ),
-            ("crates/core/Cargo.toml", &package("shop-core", "")),
-            (
-                "crates/api/Cargo.toml",
-                &package(
-                    "shop-api",
-                    "[dependencies]\nshop-core.workspace = true\nserde.workspace = true\n",
                 ),
-            ),
-            (
-                "crates/web/Cargo.toml",
-                &package(
-                    "shop-web",
-                    "[target.'cfg(unix)'.dependencies]\napi = { package = \"shop-api\", path = \"../api\" }\n",
+                ("crates/core/Cargo.toml", &package("shop-core", "")),
+                (
+                    "crates/api/Cargo.toml",
+                    &package(
+                        "shop-api",
+                        "[dependencies]\nshop-core.workspace = true\nserde.workspace = true\n",
+                    ),
                 ),
-            ),
-            ("crates/docs-tool/Cargo.toml", &package("docs-tool", "")),
-            ("crates/old/Cargo.toml", &package("old", "")),
-            ("crates/README.md", "no package"),
-            (
-                "cli/Cargo.toml",
-                &package(
-                    "shop-cli",
-                    "[dev-dependencies]\nshop-api = { path = \"../crates/api\" }\n",
+                (
+                    "crates/web/Cargo.toml",
+                    &package(
+                        "shop-web",
+                        "[target.'cfg(unix)'.dependencies]\napi = { package = \"shop-api\", path = \"../api\" }\n",
+                    ),
                 ),
-            ),
-        ])
+                ("crates/docs-tool/Cargo.toml", &package("docs-tool", "")),
+                ("crates/old/Cargo.toml", &package("old", "")),
+                ("crates/README.md", "no package"),
+                (
+                    "cli/Cargo.toml",
+                    &package(
+                        "shop-cli",
+                        "[dev-dependencies]\nshop-api = { path = \"../crates/api\" }\n",
+                    ),
+                ),
+            ],
+        );
     }
 }
 
@@ -546,7 +510,10 @@ mod tests {
     use super::*;
 
     fn owned(packages: &[&Package]) -> Vec<String> {
-        names(packages).into_iter().map(str::to_owned).collect()
+        packages
+            .iter()
+            .map(|package| package.name.clone())
+            .collect()
     }
 
     fn reach(map: &PackageMap, paths: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
@@ -713,39 +680,16 @@ mod tests {
     }
 
     #[test]
-    fn advice_names_the_packages_a_change_reaches_and_their_check() {
+    fn the_overview_says_where_each_package_is_and_what_it_uses() {
         let root = shop();
-        let map = PackageMap::read(root.path()).unwrap();
-        let advice = |files: &[&str]| {
-            map.check_advice(
-                &files
-                    .iter()
-                    .map(|file| (*file).to_owned())
-                    .collect::<Vec<_>>(),
-            )
-        };
         assert_eq!(
-            advice(&["crates/web/src/lib.rs", "docs/web.md"]).unwrap(),
-            "These files belong to: shop-web. No other package uses that. While you work, check \
-             only these packages: `cargo test -p shop-web`."
-        );
-        std::fs::write(root.path().join("Cargo.lock"), "").unwrap();
-        assert_eq!(
-            advice(&["crates/api/**"]).unwrap(),
-            "These files belong to: shop-api. Used by: shop-cli, shop-web. While you work, check \
-             only these packages: `cargo test --locked -p shop-api -p shop-cli -p shop-web`."
-        );
-        // Nothing is left out, or a script may matter to any package.
-        assert_eq!(advice(&["crates", "cli"]), None);
-        assert_eq!(advice(&["Cargo.toml"]), None);
-        assert_eq!(advice(&["cli/src/main.rs", "scripts/seed.py"]), None);
-        assert_eq!(advice(&["docs/web.md"]), None);
-        assert_eq!(
-            map.overview()[..3],
+            PackageMap::read(root.path()).unwrap().overview(),
             [
                 "shop-cli (cli), uses shop-api",
                 "shop-api (crates/api), uses shop-core",
                 "shop-core (crates/core)",
+                "docs-tool (crates/docs-tool)",
+                "shop-web (crates/web), uses shop-api",
             ]
         );
     }

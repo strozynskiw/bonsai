@@ -1631,7 +1631,7 @@ test = ["npm test"]</pre>
         </li>
         <li>
           <h3>Check, then read</h3>
-          <p>Run your checks, walk through the edits, and ask for a second look from a reviewer that can’t edit. With <code>after_edit = "on"</code>, checks run after each turn that changed files.</p>
+          <p>Run your checks, walk through the edits, and ask for a second look from a reviewer that can’t edit. With <code>after_edit = "on"</code>, checks run after each turn that changed files. In a Cargo workspace, the tests of the affected packages come first. <span class="next-release">next release</span></p>
           <pre>/test
 /changes
 /review</pre>

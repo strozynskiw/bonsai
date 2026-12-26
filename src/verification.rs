@@ -6,6 +6,10 @@ use std::path::Path;
 use crate::config::VerificationConfig;
 use crate::provider::ReasoningSelection;
 
+mod focus;
+
+pub(crate) use focus::Focus;
+
 /// When Bonsai may propose or start verification after an edit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -496,6 +500,29 @@ pub(crate) fn normalize_verification_command(command: &str) -> String {
     normalized
 }
 
+impl VerificationWorkflow {
+    /// Run `check` before the others.
+    pub(crate) fn put_first(&mut self, check: VerificationCheck) {
+        self.checks.insert(0, check);
+        self.prompt = checks_prompt(self.kind, &self.checks);
+    }
+}
+
+/// Have the agent run `checks` in order and repair what fails.
+fn checks_prompt(kind: VerificationKind, checks: &[VerificationCheck]) -> String {
+    let ordered = checks
+        .iter()
+        .enumerate()
+        .map(|(index, check)| format!("{}. {}: {:?}", index + 1, check.name, check.command))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Run the configured {} verification profile against the current workspace.\n\nOrdered checks:\n{}\n\nRules:\n- Run each command once, in order, through the bash tool so normal permissions, sandboxing, hooks, cancellation, and evidence capture apply.\n- Before a failure, do not edit files, install dependencies, or change configuration.\n- A failed check produces a typed recovery event. Follow only that event: make its bounded focused repair or perform its one no-change flaky rerun, then rerun the exact failed command.\n- Do not advance to later checks until the failed check passes. Bonsai stops repeated deterministic failures and exhausted repair budgets.\n- Record the final git status after the checks so the report states whether they observed the current workspace.\n- Finish with a concise pass/fail report listing every executed and skipped check; never describe an unstable pass as stable.",
+        kind.label(),
+        ordered,
+    )
+}
+
 impl VerificationProfile {
     pub(crate) fn resolve(project_root: &Path, config: &VerificationConfig) -> Self {
         let detected = Self::detect(project_root);
@@ -523,17 +550,7 @@ impl VerificationProfile {
             ));
         }
 
-        let ordered = checks
-            .iter()
-            .enumerate()
-            .map(|(index, check)| format!("{}. {}: {:?}", index + 1, check.name, check.command))
-            .collect::<Vec<_>>()
-            .join("\n");
-        Ok(format!(
-            "Run the configured {} verification profile against the current workspace.\n\nOrdered checks:\n{}\n\nRules:\n- Run each command once, in order, through the bash tool so normal permissions, sandboxing, hooks, cancellation, and evidence capture apply.\n- Before a failure, do not edit files, install dependencies, or change configuration.\n- A failed check produces a typed recovery event. Follow only that event: make its bounded focused repair or perform its one no-change flaky rerun, then rerun the exact failed command.\n- Do not advance to later checks until the failed check passes. Bonsai stops repeated deterministic failures and exhausted repair budgets.\n- Record the final git status after the checks so the report states whether they observed the current workspace.\n- Finish with a concise pass/fail report listing every executed and skipped check; never describe an unstable pass as stable.",
-            kind.label(),
-            ordered,
-        ))
+        Ok(checks_prompt(kind, checks))
     }
 
     /// The commands a "Run checks" request runs: `kind`, or the tests with the

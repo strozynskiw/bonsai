@@ -144,6 +144,7 @@ impl Agent {
         }
         self.mark_latest_verification_stale(&[], None);
         self.verification.after_edit_verification_pending = true;
+        self.verification.changed_inputs.add_unknown();
         self.finalization.note_workspace_change();
     }
 

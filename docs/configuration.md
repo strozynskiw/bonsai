@@ -200,6 +200,13 @@ noninteractive surfaces. In headless mode, `bonsai -p /test` or
 `-p /build` expands to the same bounded workflow, and stale, failed,
 interrupted, or incomplete verification exits non-zero.
 
+In a Cargo workspace, the run after an edit starts with the tests of the
+affected packages: those with changed files and all that use them. They fail
+sooner than the whole suite. Your project's own checks follow and decide the
+result. The first step is left out when a change may reach every package (the
+top `Cargo.toml`, `Cargo.lock`, `.cargo/`, a file outside all packages that is
+not documentation) and when your test command is not a plain `cargo test`.
+
 ### Verification evidence and freshness
 
 Bonsai captures a canonical workspace binding immediately before each

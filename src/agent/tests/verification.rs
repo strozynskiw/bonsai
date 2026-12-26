@@ -2536,6 +2536,97 @@ async fn stale_verification_rearms_at_the_next_edit_quiet_point_even_when_policy
     );
 }
 
+/// The commands of the armed check run, in order.
+fn armed_commands(agent: &Agent) -> Vec<String> {
+    let run = agent.verification_runs().last().unwrap();
+    run.checks
+        .iter()
+        .map(|check| check.command.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn in_a_workspace_the_affected_packages_are_checked_first() {
+    let fixture = TestFixture::new();
+    crate::packages::test_utils::write_shop(&fixture.project_root);
+    let sink: SharedSink = Arc::new(StdoutSink);
+    let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);
+    agent.note_typed_verification_worthy_mutation(vec!["crates/web/src/lib.rs".into()]);
+    agent.note_typed_verification_worthy_mutation(vec!["docs/web.md".into()]);
+    assert!(
+        agent
+            .maybe_verify_after_edit(&sink, CancellationToken::new())
+            .await
+    );
+    assert_eq!(
+        armed_commands(&agent),
+        ["cargo test -p shop-web", "cargo test"]
+    );
+    let note = agent.messages.last().map(message_content).unwrap();
+    assert!(
+        note.contains("1. Affected packages: \"cargo test -p shop-web\"\n2. Rust tests"),
+        "{note}"
+    );
+
+    // It passes, then the project's own tests find something. The repair does
+    // not have to repeat it.
+    let check = |id: &str, command: &str| crate::provider::ToolCall {
+        id: id.to_string(),
+        name: "bash".to_string(),
+        arguments: serde_json::json!({ "command": command }).to_string(),
+    };
+    let (passed, failed) = (command_result(0), command_result(101));
+    for (call, result, status) in [
+        (
+            check("fast", "cargo test -p shop-web"),
+            &passed,
+            crate::output::ToolExecutionStatus::Succeeded,
+        ),
+        (
+            check("full", "cargo test"),
+            &failed,
+            crate::output::ToolExecutionStatus::Failed,
+        ),
+    ] {
+        agent
+            .record_verification_tool_result(&call, result, status)
+            .await;
+    }
+    agent.note_typed_verification_worthy_mutation(vec!["crates/web/src/lib.rs".into()]);
+    assert_eq!(armed_commands(&agent), ["cargo test"]);
+}
+
+#[tokio::test]
+async fn changes_that_may_reach_everything_get_only_the_full_checks() {
+    for (paths, expected) in [
+        (
+            vec!["cli/src/main.rs"],
+            vec!["cargo test -p shop-cli", "cargo test"],
+        ),
+        (vec!["cli/src/main.rs", "Cargo.toml"], vec!["cargo test"]),
+        // A command changed files that nothing could name.
+        (vec!["cli/src/main.rs", ""], vec!["cargo test"]),
+    ] {
+        let fixture = TestFixture::new();
+        crate::packages::test_utils::write_shop(&fixture.project_root);
+        let sink: SharedSink = Arc::new(StdoutSink);
+        let mut agent = verification_agent_with_policy(&fixture, VerifyAfterEdit::On);
+        for path in &paths {
+            let changed = match *path {
+                "" => Vec::new(),
+                path => vec![path.to_owned()],
+            };
+            agent.note_bash_window_verification_worthy_mutation(changed, None);
+        }
+        assert!(
+            agent
+                .maybe_verify_after_edit(&sink, CancellationToken::new())
+                .await
+        );
+        assert_eq!(armed_commands(&agent), expected, "{paths:?}");
+    }
+}
+
 #[tokio::test]
 async fn coding_run_executes_post_edit_verification_before_completing() {
     let fixture = TestFixture::new();

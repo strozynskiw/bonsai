@@ -339,6 +339,9 @@ pub(crate) use persona::{ActivePersona, PersonaView, next_persona};
 #[derive(Debug)]
 pub(crate) struct ActiveVerificationRun {
     record_index: usize,
+    /// The command of the check that only comes first because it is fast. The
+    /// checks after it cover it.
+    focused: Option<String>,
     on_failure: CheckFailurePolicy,
     last_check_snapshot: Option<WorktreeSnapshot>,
     last_failure_signature: Option<String>,
@@ -440,6 +443,8 @@ pub(crate) struct VerificationState {
     checked_after_edits: Option<String>,
     pub(crate) after_edit_verification_pending: bool,
     pub(crate) after_edit_verification_injected: bool,
+    /// What the check after edits has to cover.
+    changed_inputs: verification::ChangedInputs,
     /// Project text kept to show what the next command changes.
     file_texts: verification::command_changes::FileTextCache,
 }
