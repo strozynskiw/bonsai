@@ -171,14 +171,28 @@ async fn measure(binary: &Path) -> Result<MemorySample> {
         .expect(1)
         .mount(&server)
         .await;
+    let sample = drive(binary, &server).await;
+    if sample.is_err() {
+        // Dropping the server would panic about the missing request and hide
+        // what went wrong first.
+        server.reset().await;
+    }
+    sample
+}
+
+async fn drive(binary: &Path, server: &MockServer) -> Result<MemorySample> {
     let home = tempfile::TempDir::new().context("create long-session home")?;
     let project = tempfile::TempDir::new().context("create long-session project")?;
     prepare_headless_fixture(home.path(), project.path())?;
     prepare_connections(home.path())?;
-    let mut tui = Tui::spawn(binary, home.path(), project.path(), &server)?;
-    tui.wait_for("Welcome to Bonsai")?;
-    tui.send(b"s")?;
-    tui.wait_for("Coding")?;
+    let mut tui = Tui::spawn(binary, home.path(), project.path(), server)?;
+    // The provider comes from the environment, so the first start only asks
+    // about trust. The second answer keeps the project restricted.
+    tui.wait_for("> Trust this workspace")?;
+    tui.send(b"\x1b[B")?;
+    tui.wait_for("> Keep restricted")?;
+    tui.send(b"\r")?;
+    tui.wait_for("Describe a task to start")?;
     tui.command("/model openai-compatible:performance-model")?;
     tui.wait_for("Coding · performance-model")?;
     tui.command("Complete the deterministic long-session bootstrap.")?;
