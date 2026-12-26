@@ -66,8 +66,8 @@ fail. [Details](../docs/sessions.md#check-a-finished-change-again)
 ### What else a change may affect
 
 Every review starts with places to check: callers of changed functions,
-dependent packages, migrations, lock files, and files that usually change along.
-There is nothing to turn on.
+the public API of a library, dependent packages, migrations, lock files, and files
+that usually change along. There is nothing to turn on.
 
 **Test:** rename a public function without fixing its callers, then run
 `/review`. The review should name them.

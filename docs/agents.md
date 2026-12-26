@@ -296,6 +296,9 @@ check, and says why each one is on it:
 - **Items that are gone or look different** to their users, with the files that
   still mention them. Items that only moved or gained something are left out.
   Works for Rust, TypeScript, JavaScript, Python and Go.
+- **The public API of a library** that lost or changed something, even when
+  nothing in the repository uses it. This covers Cargo and npm packages that are
+  not marked as private.
 - **Packages** of a Cargo workspace that use a changed one.
 - **Files that need more care than their size suggests:** migrations, API and
   data formats such as OpenAPI or Protobuf, lock files, and files that a program

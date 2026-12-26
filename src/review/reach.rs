@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::DiffFile;
-use crate::packages::{Affected, Package, PackageMap};
+use crate::packages::{Affected, Package, PackageMap, published_library};
 use crate::symbol::{Symbol, SymbolKind, extractor_for_path};
 use crate::util::git::async_inspection_command;
 
@@ -130,6 +130,13 @@ impl Sensitive {
 enum ItemChange {
     Removed,
     Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChangedItem {
+    change: ItemChange,
+    /// The file it was in, when that offered it to other packages.
+    offered_in: Option<String>,
 }
 
 /// Which files mention an item, other than the changed ones.
@@ -289,7 +296,13 @@ async fn changed_items(place: Place<'_>, files: &[DiffFile]) -> Vec<String> {
             sources.push((file.path.clone(), before, after));
         }
     }
-    let Ok(changes) = tokio::task::spawn_blocking(move || compare(&sources)).await else {
+    let root = place.files.to_owned();
+    let compared = tokio::task::spawn_blocking(move || {
+        let changes = compare(&sources);
+        let libraries = libraries(&root, &changes);
+        (changes, libraries)
+    });
+    let Ok((changes, libraries)) = compared.await else {
         return Vec::new();
     };
     if changes.is_empty() {
@@ -300,9 +313,9 @@ async fn changed_items(place: Place<'_>, files: &[DiffFile]) -> Vec<String> {
     let mut places = mentions(place, changes.keys(), &changed).await;
     let mut items: Vec<(ItemChange, String, Places)> = changes
         .into_iter()
-        .filter_map(|(name, change)| {
+        .filter_map(|(name, item)| {
             let places = places.remove(&name)?;
-            (places.len() <= COMMON).then_some((change, name, places))
+            (places.len() <= COMMON).then_some((item.change, name, places))
         })
         .collect();
     // What is gone comes first, then what most files use.
@@ -325,6 +338,43 @@ async fn changed_items(place: Place<'_>, files: &[DiffFile]) -> Vec<String> {
                 ItemChange::Changed => "changed for its users. Mentioned in",
             };
             format!("`{name}` {what} {}.", named(&places))
+        })
+        .chain(libraries)
+        .collect()
+}
+
+/// Changes to what libraries offer. Their users may be somewhere else, so
+/// nothing here has to mention the items.
+fn libraries(root: &Path, changes: &BTreeMap<String, ChangedItem>) -> Vec<String> {
+    let mut libraries: BTreeMap<String, BTreeMap<ItemChange, Vec<String>>> = BTreeMap::new();
+    for (name, item) in changes {
+        let library = item
+            .offered_in
+            .as_deref()
+            .and_then(|file| published_library(root, file));
+        if let Some(library) = library {
+            libraries
+                .entry(library)
+                .or_default()
+                .entry(item.change)
+                .or_default()
+                .push(format!("`{name}`"));
+        }
+    }
+    libraries
+        .into_iter()
+        .map(|(library, changes)| {
+            let changes: Vec<String> = changes
+                .into_iter()
+                .map(|(change, names)| match change {
+                    ItemChange::Removed => format!("removed {}", named(&names)),
+                    ItemChange::Changed => format!("changed {}", named(&names)),
+                })
+                .collect();
+            format!(
+                "The library {library} offers something else now: {}. Programs outside this repository may use it.",
+                changes.join(", ")
+            )
         })
         .collect()
 }
@@ -349,25 +399,27 @@ type Source = (String, Option<String>, Option<String>);
 
 /// The public items of `sources` that lost something their users can see. One
 /// that only moved between these files, or only gained something, did not.
-fn compare(sources: &[Source]) -> BTreeMap<String, ItemChange> {
+fn compare(sources: &[Source]) -> BTreeMap<String, ChangedItem> {
     let mut before = Vec::new();
     let mut after: BTreeMap<String, Vec<Shape>> = BTreeMap::new();
     for (path, old, new) in sources {
-        let path = Path::new(path);
-        before.extend(old.iter().flat_map(|source| public_items(path, source)));
-        for (name, shape) in new.iter().flat_map(|source| public_items(path, source)) {
-            after.entry(name).or_default().push(shape);
+        for item in old.iter().flat_map(|source| public_items(path, source)) {
+            before.push((path, item));
+        }
+        for item in new.iter().flat_map(|source| public_items(path, source)) {
+            after.entry(item.name).or_default().push(item.shape);
         }
     }
     let mut changes = BTreeMap::new();
-    for (name, shape) in before {
-        let change = match after.get(&name) {
-            Some(shapes) if shapes.iter().any(|new| shape.is_subset(new)) => continue,
+    for (path, item) in before {
+        let change = match after.get(&item.name) {
+            Some(shapes) if shapes.iter().any(|new| item.shape.is_subset(new)) => continue,
             Some(_) => ItemChange::Changed,
             None => ItemChange::Removed,
         };
         if changes.len() < MAX_NAMES {
-            changes.insert(name, change);
+            let offered_in = item.is_offered.then(|| path.clone());
+            changes.insert(item.name, ChangedItem { change, offered_in });
         }
     }
     changes
@@ -376,8 +428,16 @@ fn compare(sources: &[Source]) -> BTreeMap<String, ItemChange> {
 /// What users of an item see of it, in parts that can come and go.
 type Shape = BTreeSet<String>;
 
+struct PublicItem {
+    name: String,
+    shape: Shape,
+    /// Whether other packages can use it too.
+    is_offered: bool,
+}
+
 /// Everything in `source` that other files can use.
-fn public_items(path: &Path, source: &str) -> Vec<(String, Shape)> {
+fn public_items(path: &str, source: &str) -> Vec<PublicItem> {
+    let path = Path::new(path);
     extractor_for_path(path)
         .and_then(|extractor| extractor.extract(path, source).ok())
         .unwrap_or_default()
@@ -385,7 +445,16 @@ fn public_items(path: &Path, source: &str) -> Vec<(String, Shape)> {
         .filter(|symbol| symbol.is_public && symbol.kind != SymbolKind::Impl)
         .map(|symbol| {
             let shape = shape(path, &symbol, source);
-            (symbol.name, shape)
+            let is_offered = match crate::symbol::language_for_path(path) {
+                Some("rust") => symbol.signature.starts_with("pub "),
+                Some("javascript" | "typescript") => symbol.kind != SymbolKind::Method,
+                _ => false,
+            };
+            PublicItem {
+                name: symbol.name,
+                shape,
+                is_offered,
+            }
         })
         .collect()
 }
@@ -668,6 +737,7 @@ mod tests {
         let source = |text: &str| Some(text.to_owned());
         compare(&[(path.to_owned(), source(before), source(after))])
             .into_iter()
+            .map(|(name, item)| (name, item.change))
             .collect()
     }
 
@@ -704,6 +774,7 @@ mod tests {
         let expected = [
             "`old_price` was removed here. Still mentioned in docs/api.md.",
             "`price` changed for its users. Mentioned in web/src/lib.rs, api/tests/price.rs, docs/api.md.",
+            "The library shop-api offers something else now: removed `old_price`, changed `price`. Programs outside this repository may use it.",
             "Packages that use what changed in shop-api: shop-web.",
             "An existing migration changed: migrations/1_start.sql. A database that already ran it will not run it again.",
         ];
@@ -714,7 +785,10 @@ mod tests {
         // repository is not its reviewer's business.
         assert_eq!(
             hints(Place::checkout(&root.join("api")), &files).await,
-            ["`price` changed for its users. Mentioned in tests/price.rs."]
+            [
+                "`price` changed for its users. Mentioned in tests/price.rs.",
+                expected[2],
+            ]
         );
         // A file that cannot be read has not lost its items.
         let source = std::fs::read(root.join("api/src/lib.rs")).unwrap();
@@ -725,7 +799,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             hints(Place::checkout(root), &files).await,
-            expected[2..],
+            expected[3..],
             "not text"
         );
         std::fs::write(root.join("api/src/lib.rs"), source).unwrap();
@@ -739,7 +813,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         assert_eq!(
             hints(Place::checkout(elsewhere.path()), &files).await,
-            expected[3..]
+            expected[4..]
         );
     }
 

@@ -338,6 +338,59 @@ fn manifest(folder: &Path) -> Option<Table> {
     toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// The library that `file` belongs to, when programs outside `root` may use
+/// it: a Cargo package or an npm one that is not marked as private.
+pub(crate) fn published_library(root: &Path, file: &str) -> Option<String> {
+    let rust = file.ends_with(".rs");
+    let marker = if rust { MANIFEST } else { "package.json" };
+    let folder = Path::new(file)
+        .ancestors()
+        .skip(1)
+        .find(|folder| root.join(folder).join(marker).is_file())?;
+    let place = Path::new(file).strip_prefix(folder).ok()?;
+    if rust {
+        let program = place == Path::new("src/main.rs") || place.starts_with("src/bin");
+        if program || !place.starts_with("src") {
+            return None;
+        }
+        let own = manifest(&root.join(folder))?;
+        let library = own.contains_key("lib") || root.join(folder).join("src/lib.rs").is_file();
+        return (library && is_published(root, &own))
+            .then(|| package_name(&own))
+            .flatten();
+    }
+    let path = root.join(folder).join(marker);
+    if std::fs::metadata(&path).ok()?.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let own: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if own["private"] == true {
+        return None;
+    }
+    Some(own["name"].as_str()?.to_owned())
+}
+
+fn is_published(root: &Path, own: &Table) -> bool {
+    let wanted = own
+        .get("package")
+        .and_then(|package| package.get("publish"));
+    let inherited = wanted
+        .and_then(|publish| publish.get("workspace"))
+        .is_some();
+    let top = inherited.then(|| manifest(root)).flatten();
+    let publish = if inherited {
+        top.as_ref()
+            .and_then(|top| top.get("workspace")?.get("package")?.get("publish"))
+    } else {
+        wanted
+    };
+    match publish {
+        Some(Value::Boolean(publish)) => *publish,
+        Some(Value::Array(registries)) => !registries.is_empty(),
+        _ => true,
+    }
+}
+
 /// The package's name. It goes into commands, so only what Cargo accepts.
 fn package_name(manifest: &Table) -> Option<String> {
     let name = manifest.get("package")?.get("name")?.as_str()?;
@@ -525,6 +578,50 @@ mod tests {
                 dependents,
                 outside,
             } => (owned(&changed), owned(&dependents), outside),
+        }
+    }
+
+    #[test]
+    fn only_what_other_programs_can_use_is_a_published_library() {
+        let root = project(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"*\"]\n[workspace.package]\npublish = false\n",
+            ),
+            ("open/Cargo.toml", &package("open", "")),
+            ("open/src/lib.rs", ""),
+            ("closed/Cargo.toml", &package("closed", "publish = false\n")),
+            ("closed/src/lib.rs", ""),
+            (
+                "own/Cargo.toml",
+                &package("own", "publish = [\"company\"]\n"),
+            ),
+            ("own/src/lib.rs", ""),
+            (
+                "same/Cargo.toml",
+                &package("same", "publish.workspace = true\n"),
+            ),
+            ("same/src/lib.rs", ""),
+            ("tool/Cargo.toml", &package("tool", "")),
+            ("tool/src/main.rs", ""),
+            ("ui/package.json", "{\"name\": \"@shop/ui\"}"),
+            ("app/package.json", "{\"name\": \"app\", \"private\": true}"),
+        ]);
+        for (file, library) in [
+            ("open/src/deep/price.rs", Some("open")),
+            ("open/src/main.rs", None),
+            ("open/src/bin/tool.rs", None),
+            ("open/tests/price.rs", None),
+            ("closed/src/lib.rs", None),
+            ("own/src/lib.rs", Some("own")),
+            ("same/src/lib.rs", None),
+            ("tool/src/price.rs", None),
+            ("ui/src/button.ts", Some("@shop/ui")),
+            ("app/src/button.ts", None),
+            ("loose.ts", None),
+        ] {
+            let found = published_library(root.path(), file);
+            assert_eq!(found.as_deref(), library, "{file}");
         }
     }
 
