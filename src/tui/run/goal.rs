@@ -56,15 +56,18 @@ pub(super) fn send_running_follow_up(app: &mut AppState, tasks: &TaskController)
     let Some(queued) = app.last_queued_input() else {
         return;
     };
+    let id = queued.id;
     let submission = queued.content.submission();
     if let Err(error) = tasks.queue_agent_message(QueuedUserMessage {
-        id: queued.id,
+        id,
         display_text: queued.text.clone(),
         transcript_text: submission.transcript_text,
         input: submission.input,
     }) {
-        // If completion won the race, retain the exact input for idle dispatch.
+        // A shell command takes no messages, and completion can win the race.
+        // Keep the exact input for idle dispatch and say when it goes out.
         tracing::debug!(?error, "follow-up retained for the next foreground run");
+        app.set_queued_delivery(id, crate::tui::app::FollowUpDelivery::NextTurn);
     }
 }
 

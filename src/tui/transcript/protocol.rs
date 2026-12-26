@@ -93,7 +93,8 @@ impl From<&TranscriptItem> for p::TranscriptItem {
                 text: text.clone(),
                 delivery: match delivery {
                     crate::tui::app::FollowUpDelivery::Steer => p::FollowUpDelivery::Steer,
-                    crate::tui::app::FollowUpDelivery::Queue => p::FollowUpDelivery::Queue,
+                    crate::tui::app::FollowUpDelivery::Queue
+                    | crate::tui::app::FollowUpDelivery::NextTurn => p::FollowUpDelivery::Queue,
                 },
             },
             TranscriptItem::AssistantMessage { text } => {

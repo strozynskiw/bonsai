@@ -2200,7 +2200,7 @@ async fn running_tasks() -> (TaskController, mpsc::UnboundedReceiver<RuntimeEven
 }
 
 #[tokio::test]
-async fn running_enter_queues_normal_text_for_next_turn() {
+async fn running_enter_queues_normal_text_for_the_next_step() {
     let (mut tasks, _runtime_rx) = running_tasks().await;
     let mut app = app();
     app.task_state = TaskState::Running;
@@ -2230,6 +2230,33 @@ async fn running_enter_queues_normal_text_for_next_turn() {
         Some(TranscriptItem::QueuedUserMessage { text, .. }) if text == "follow up"
     ));
     tasks.abort();
+}
+
+#[tokio::test]
+async fn a_message_nothing_can_take_says_it_waits_for_the_next_turn() {
+    let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
+    let tasks = TaskController::new(runtime_tx);
+    let mut app = app();
+    app.task_state = TaskState::Shell;
+    app.composer.set_text("after the command".to_string());
+    assert!(enqueue_running_follow_up(
+        &mut app,
+        &tasks,
+        FollowUpDelivery::Queue,
+        &crate::provider::ProviderRegistry::default_registry(),
+        None,
+    ));
+    assert_eq!(
+        app.queue.queued_inputs[0].delivery,
+        FollowUpDelivery::NextTurn
+    );
+    assert!(matches!(
+        app.transcript.last(),
+        Some(TranscriptItem::QueuedUserMessage {
+            delivery: FollowUpDelivery::NextTurn,
+            ..
+        })
+    ));
 }
 
 #[tokio::test]

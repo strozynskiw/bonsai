@@ -10,13 +10,16 @@ pub enum FollowUpDelivery {
     Steer,
     /// Deliver at the next model boundary, or in a new run if this one ends first.
     Queue,
+    /// Nothing running can take it, so it opens the next turn.
+    NextTurn,
 }
 
 impl FollowUpDelivery {
     pub(crate) fn pending_label(self) -> &'static str {
         match self {
             Self::Steer => "steer",
-            Self::Queue => "queued",
+            Self::Queue => "queued · next step",
+            Self::NextTurn => "queued · next turn",
         }
     }
 }
@@ -128,6 +131,11 @@ impl AppState {
     }
 
     pub(super) fn promote_queued_input_to_steer(&mut self, id: u64) {
+        self.set_queued_delivery(id, FollowUpDelivery::Steer);
+    }
+
+    /// Change how a pending message is delivered, and what its row says.
+    pub(crate) fn set_queued_delivery(&mut self, id: u64, to: FollowUpDelivery) {
         let Some(queued) = self
             .queue
             .queued_inputs
@@ -136,7 +144,7 @@ impl AppState {
         else {
             return;
         };
-        queued.delivery = FollowUpDelivery::Steer;
+        queued.delivery = to;
 
         let transcript_index = self
             .transcript
@@ -147,7 +155,7 @@ impl AppState {
         if let Some(TranscriptItem::QueuedUserMessage { delivery, .. }) =
             transcript_index.and_then(|index| self.transcript.get_mut(index))
         {
-            *delivery = FollowUpDelivery::Steer;
+            *delivery = to;
         }
     }
 

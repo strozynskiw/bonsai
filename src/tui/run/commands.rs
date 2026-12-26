@@ -1247,17 +1247,17 @@ pub(in crate::tui::run) fn enqueue_running_follow_up(
                 mode,
             },
         )),
-        FollowUpDelivery::Queue => AppAction::Input(InputAction::Queue(
-            crate::tui::event::QueueAction::QueueNextInput {
+        FollowUpDelivery::Queue | FollowUpDelivery::NextTurn => AppAction::Input(
+            InputAction::Queue(crate::tui::event::QueueAction::QueueNextInput {
                 id,
                 text: display,
                 content,
                 mode,
-            },
-        )),
+            }),
+        ),
     };
     app.reduce(action);
-    if delivery == FollowUpDelivery::Queue {
+    if delivery != FollowUpDelivery::Steer {
         super::goal::send_running_follow_up(app, tasks);
     }
     true

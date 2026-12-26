@@ -318,8 +318,11 @@ brackets mark the current value. Changes apply immediately.
   as typed.
 - **Shell commands** — a draft that starts with `!` runs in the shell instead
   of going to the model ([details](#shell-commands)).
-- **While the agent runs** — `Enter` queues the draft for the next turn. Once a
-  message is queued, `Esc` in the composer or transcript interrupts the
+- **While the agent runs** — `Enter` adds the draft to the running turn. The
+  agent reads it at its next step: tools that already run finish first, and
+  nothing is interrupted. The pending message says `next step`, or `next turn`
+  while a `!` shell command runs. It never answers an approval or a question.
+  Once a message is queued, `Esc` in the composer or transcript interrupts the
   foreground turn and sends the queued messages in order. Detached subagents
   keep running. In the sidebar or plan canvas, `Esc` returns to the composer.
   `Esc` never submits the live draft and does not stop a run when no message
@@ -405,7 +408,7 @@ These are the defaults. You can change most of them in
 | --- | --- |
 | `Ctrl+C` | staged: cancel the run tree → arm exit → confirm exit |
 | `Ctrl+Q` | quit |
-| `Enter` while running | queue the draft for the next turn |
+| `Enter` while running | add the draft to the running turn, read at the agent's next step |
 | `!` at the start of a draft | run it as a [shell command](#shell-commands) |
 | `Tab` | accept completion or cycle focus: composer → transcript → sidebar/plan |
 | `Shift+Tab` | cycle persona (coding → plan → enabled custom agents); each mode brings [its own model](models.md#per-mode-models), and switching never cancels a running turn |

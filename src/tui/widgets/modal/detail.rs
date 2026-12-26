@@ -359,7 +359,8 @@ pub(super) fn block_detail_title(item: &TranscriptItem) -> String {
         }
         TranscriptItem::QueuedUserMessage { delivery, .. } => match delivery {
             crate::tui::app::FollowUpDelivery::Steer => "Steering Message".to_string(),
-            crate::tui::app::FollowUpDelivery::Queue => "Queued Message".to_string(),
+            crate::tui::app::FollowUpDelivery::Queue
+            | crate::tui::app::FollowUpDelivery::NextTurn => "Queued Message".to_string(),
         },
         TranscriptItem::AssistantMessage { .. } => "Assistant Message".to_string(),
         TranscriptItem::ReasoningSummary { .. } => "Thinking".to_string(),

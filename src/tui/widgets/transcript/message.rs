@@ -410,7 +410,8 @@ fn render_linear_transcript_item(
         TranscriptItem::QueuedUserMessage { text, delivery, .. } => linear_user_block(
             match delivery {
                 crate::tui::app::FollowUpDelivery::Steer => "Steering message",
-                crate::tui::app::FollowUpDelivery::Queue => "Queued message",
+                crate::tui::app::FollowUpDelivery::Queue => "Queued message · next step",
+                crate::tui::app::FollowUpDelivery::NextTurn => "Queued message · next turn",
             },
             text,
             width,
@@ -854,15 +855,18 @@ pub(super) fn queued_title_line(
     delivery: crate::tui::app::FollowUpDelivery,
     width: usize,
 ) -> Line<'static> {
-    let label = match delivery {
-        crate::tui::app::FollowUpDelivery::Steer => "❯ steer",
-        crate::tui::app::FollowUpDelivery::Queue => "❯ queued",
-    };
-    let label_width = label.width();
     let cancel_width = QUEUED_CANCEL_LABEL.width();
+    let mut label = format!("❯ {}", delivery.pending_label());
+    // On a very narrow terminal, when it goes out gives way to the status.
+    if label.width() + cancel_width >= width
+        && let Some((status, _)) = label.split_once(" · ")
+    {
+        label = status.to_string();
+    }
+    let label_width = label.width();
     let gap = width.saturating_sub(label_width + cancel_width);
     Line::from(vec![
-        Span::styled(label.to_string(), Style::default()),
+        Span::styled(label, Style::default()),
         Span::styled(" ".repeat(gap), Style::default()),
         Span::styled(
             QUEUED_CANCEL_LABEL.to_string(),
