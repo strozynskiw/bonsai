@@ -754,6 +754,13 @@ posted until you confirm ([how it works](docs/sessions.md#review-a-pull-request)
 bonsai review --pr 12
 ```
 
+Run the checks of a finished change again on a clean copy of its commit
+([what the report shows](docs/sessions.md#check-a-finished-change-again)):
+
+```sh
+bonsai recheck --all
+```
+
 Delegate a task from another agent and get one small JSON object back
 (`bonsai --help` has a "For agents" section):
 

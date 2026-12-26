@@ -63,6 +63,8 @@ pub(crate) enum CliMode {
     Recovery {
         command: RecoveryCommand,
     },
+    /// `bonsai recheck` — repeat a finished change's checks on a clean copy.
+    Recheck(crate::recheck::RecheckCommand),
     /// `bonsai export <id>` — write a redacted session transcript.
     Export {
         command: crate::session_export::ExportCommand,
@@ -237,6 +239,13 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         return Ok(CliMode::Export {
             command: crate::session_export::ExportCommand::parse(export_args)?,
         });
+    }
+
+    if args.get(1).is_some_and(|arg| arg == "recheck") {
+        let options = args.get(2..).unwrap_or_default();
+        return Ok(CliMode::Recheck(crate::recheck::RecheckCommand::parse(
+            options,
+        )?));
     }
 
     if args.get(1).is_some_and(|arg| arg == "sessions") {
@@ -576,6 +585,7 @@ Usage:
   bonsai update [--check]
   bonsai bug --description <text> [--include-log]
   bonsai sessions [--limit <n>] [--json]   list this project's sessions and their ids
+  bonsai recheck [session-id] [--all] [--check <name|command>]... [--format md|json] [--output <path>]
   bonsai export <session-id> [--format md|json] [--reasoning] [--output <path>]
   bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
   bonsai completions bash|zsh|fish

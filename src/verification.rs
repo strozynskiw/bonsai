@@ -339,6 +339,51 @@ pub(crate) struct VerificationRunRecord {
     pub(crate) shared_job_key: Option<String>,
 }
 
+/// What the latest runs of a check say about the files a session ended with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FinalResult {
+    Passed,
+    Failed,
+    /// It ran, but files changed afterwards.
+    FilesChanged,
+}
+
+/// Each check command once, with what it says about the final files.
+pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, FinalResult)> {
+    let final_files = runs
+        .last()
+        .and_then(|run| run.checks.last())
+        .and_then(VerificationCheckRecord::delivered_identity);
+    let mut results: Vec<(String, FinalResult)> = Vec::new();
+    for check in runs.iter().flat_map(|run| &run.checks).rev() {
+        let seen = check
+            .delivered_identity()
+            .zip(final_files)
+            .is_some_and(|(seen, files)| seen.same_files(files));
+        let result = match check.status {
+            VerificationCheckStatus::Pending => continue,
+            VerificationCheckStatus::Passed if seen => FinalResult::Passed,
+            status if seen && status.is_failure() => FinalResult::Failed,
+            _ => FinalResult::FilesChanged,
+        };
+        let command = one_line(&check.command);
+        match results.iter_mut().find(|(known, _)| *known == command) {
+            // An older run that saw the final files says more.
+            Some((_, known)) if *known == FinalResult::FilesChanged => *known = result,
+            Some(_) => {}
+            None => results.push((command, result)),
+        }
+    }
+    results.reverse();
+    results
+}
+
+/// A check command with its whitespace evened out, for comparing.
+pub(crate) fn one_line(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl VerificationRunRecord {
     /// Command success alone does not establish which files were tested.
     pub(crate) fn commands_passed(&self) -> bool {
@@ -658,6 +703,48 @@ fn configured_checks(
             command: command.to_string(),
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod test_utils {
+    use super::VerificationRunRecord;
+
+    /// One check that saw the files `seen`, in a run that ended with `delivered`.
+    pub(crate) fn run(
+        command: &str,
+        status: &str,
+        seen: &str,
+        delivered: &str,
+    ) -> VerificationRunRecord {
+        let binding = |files: &str| {
+            serde_json::json!({
+                "state": "bound",
+                "digest": format!("{command} {files}"),
+                "identity": {
+                    "repository_root": "/repo/.git", "worktree_root": "/repo",
+                    "project_root": "/repo", "head_oid": "c1", "index_digest": "i",
+                    "tracked_worktree_digest": files, "untracked_inputs": {},
+                    "command_cwd": "/repo", "command_fingerprint": command,
+                    "toolchain_environment_fingerprint": "t"
+                }
+            })
+        };
+        serde_json::from_value(serde_json::json!({
+            "kind": "test", "status": status,
+            "checks": [{
+                "name": command, "command": command, "status": status, "tool_call_id": null,
+                "exit_code": i32::from(status != "passed"), "completed_at_ms": 1,
+                "attempt_count": 1, "last_failure_signature": null, "binding": binding(seen),
+                "delivered_binding": binding(delivered), "attempt_timestamps_ms": [1],
+                "failure_signatures": [], "terminal_reason_kind": null, "shared_job_key": null
+            }],
+            "started_at_ms": 1, "finished_at_ms": 2, "observed_final_workspace": true,
+            "workspace_changes_after_last_check": [], "repair_attempts": 0,
+            "reasoning_escalations": [], "terminal_reason": null, "terminal_reason_kind": null,
+            "delivered_workspace_binding": binding(delivered), "shared_job_key": null
+        }))
+        .unwrap()
+    }
 }
 
 #[cfg(test)]

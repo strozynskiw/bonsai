@@ -4,7 +4,6 @@
 //! [`Publisher::publish`] is the one function that sends anything. It takes
 //! the preview's revision, so what is sent is what the user said yes to.
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,14 +12,13 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::{FinishError, revision_of};
+use crate::recheck::{Recheck, code_span, short_commit};
 use crate::storage::{SessionId, Storage};
 use crate::util::gh::Gh;
 use crate::util::git::{
     ensure_git_success, git_output_within, optional_git_stdout, run_git_bytes, run_git_stdout,
 };
-use crate::verification::{
-    VerificationCheckRecord, VerificationCheckStatus, VerificationRunRecord,
-};
+use crate::verification::{FinalResult, VerificationRunRecord, final_results};
 
 /// Pre-push hooks may run a test suite.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -101,6 +99,8 @@ impl PublishPreview {
         self.append(&checks_text(
             &storage.load_verification_runs(session).await?,
         ));
+        let recheck = storage.session_recheck(session).await?;
+        self.append(&recheck_text(recheck, &self.commit));
         Ok(())
     }
 
@@ -115,49 +115,47 @@ impl PublishPreview {
     }
 }
 
-/// The latest result of each check that saw the files as the last run left
-/// them. Older ones say nothing about the result.
+/// The results that speak for the final files. Older ones say nothing about
+/// what is delivered.
 fn checks_text(runs: &[VerificationRunRecord]) -> String {
-    let final_files = runs
-        .last()
-        .and_then(|run| run.checks.last())
-        .and_then(VerificationCheckRecord::delivered_identity);
-    let Some(final_files) = final_files else {
+    let results = final_results(runs)
+        .into_iter()
+        .filter_map(|(command, result)| match result {
+            FinalResult::Passed => Some((command, "passed")),
+            FinalResult::Failed => Some((command, "failed")),
+            FinalResult::FilesChanged => None,
+        });
+    check_list("Checks when bonsai finished:", results)
+}
+
+/// What the checks came to on a clean copy, if it was a copy of `commit`.
+fn recheck_text(recheck: Option<Recheck>, commit: &str) -> String {
+    let Some(recheck) = recheck.filter(|recheck| recheck.commit == commit) else {
         return String::new();
     };
-    let mut commands = HashSet::new();
-    let mut lines: Vec<String> = Vec::new();
-    for check in runs.iter().flat_map(|run| &run.checks).rev() {
-        let command: Vec<&str> = check.command.split_whitespace().collect();
-        let command = command.join(" ");
-        let seen = check
-            .delivered_identity()
-            .is_some_and(|identity| identity.same_files(final_files));
-        let result = match check.status {
-            VerificationCheckStatus::Passed if seen => "passed",
-            status if seen && status.is_failure() => "failed",
-            _ => continue,
-        };
-        let shown = crate::redact::redact(&command);
-        let shown = match shown.char_indices().nth(MAX_CHECK_CHARS) {
-            Some((end, _)) => format!("{}…", &shown[..end]),
-            None => shown.to_string(),
-        };
-        if !commands.insert(command) {
-            continue;
-        }
-        // A code span may hold backticks when its own marks are longer.
-        lines.push(if shown.contains('`') {
-            format!("- `` {shown} ``: {result}")
-        } else {
-            format!("- `{shown}`: {result}")
-        });
-    }
+    let heading = format!("Checks on a clean copy of {}:", short_commit(commit));
+    let results = recheck
+        .checks
+        .into_iter()
+        .map(|check| (check.command, check.result.label()));
+    check_list(&heading, results)
+}
+
+fn check_list(heading: &str, results: impl Iterator<Item = (String, &'static str)>) -> String {
+    let lines: Vec<String> = results
+        .map(|(command, result)| {
+            let shown = crate::redact::redact(&command);
+            let shown = match shown.char_indices().nth(MAX_CHECK_CHARS) {
+                Some((end, _)) => format!("{}…", &shown[..end]),
+                None => shown.to_string(),
+            };
+            format!("- {}: {result}", code_span(&shown))
+        })
+        .collect();
     if lines.is_empty() {
         return String::new();
     }
-    lines.reverse();
-    format!("Checks when bonsai finished:\n\n{}", lines.join("\n"))
+    format!("{heading}\n\n{}", lines.join("\n"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

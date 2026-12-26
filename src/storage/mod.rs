@@ -70,9 +70,11 @@ mod session_branches;
 mod session_issues;
 mod session_kind;
 mod session_owner;
+mod session_rechecks;
 mod session_search;
 pub(crate) use garbage_collection::collect_garbage;
 pub(crate) use server_commands::ServerCommand;
+pub(crate) use session_branches::SessionBranch;
 pub(crate) use session_owner::SessionOwnerGuard;
 mod sessions;
 #[cfg(test)]

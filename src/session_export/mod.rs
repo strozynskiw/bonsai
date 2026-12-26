@@ -14,7 +14,7 @@ use crate::storage::{SessionId, Storage};
 
 mod render;
 
-pub(crate) use render::render;
+pub(crate) use render::{redact_value, render, sanitize};
 
 /// Output encoding of an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

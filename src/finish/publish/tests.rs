@@ -1,4 +1,6 @@
 use super::*;
+use crate::recheck::{CheckOutcome, RecheckedCommand};
+use crate::verification::test_utils::run;
 
 /// A repository with a local bare remote, and a stand-in `gh` that answers
 /// from files and logs each call.
@@ -406,34 +408,39 @@ async fn the_description_names_the_issue_and_the_checks_of_the_session() {
     );
 }
 
-/// One check that saw the files `seen`, in a run that ended with `delivered`.
-fn run(command: &str, status: &str, seen: &str, delivered: &str) -> VerificationRunRecord {
-    let binding = |files: &str| {
-        serde_json::json!({
-            "state": "bound",
-            "digest": format!("{command} {files}"),
-            "identity": {
-                "repository_root": "/repo/.git", "worktree_root": "/repo",
-                "project_root": "/repo", "head_oid": "c1", "index_digest": "i",
-                "tracked_worktree_digest": files, "untracked_inputs": {},
-                "command_cwd": "/repo", "command_fingerprint": command,
-                "toolchain_environment_fingerprint": "t"
-            }
-        })
+#[tokio::test]
+async fn results_on_a_clean_copy_count_for_their_commit_only() {
+    let fixture = Fixture::new();
+    let sessions = crate::storage::test_utils::TestStorage::new().await;
+    let id = sessions.start_session().await;
+    let mut preview = fixture.publisher().preview("feat/x").await.unwrap();
+    let check = |command: &str, result| RecheckedCommand {
+        command: command.into(),
+        result,
     };
-    serde_json::from_value(serde_json::json!({
-        "kind": "test", "status": status,
-        "checks": [{
-            "name": command, "command": command, "status": status, "tool_call_id": null,
-            "exit_code": i32::from(status != "passed"), "completed_at_ms": 1,
-            "attempt_count": 1, "last_failure_signature": null, "binding": binding(seen),
-            "delivered_binding": binding(delivered), "attempt_timestamps_ms": [1],
-            "failure_signatures": [], "terminal_reason_kind": null, "shared_job_key": null
-        }],
-        "started_at_ms": 1, "finished_at_ms": 2, "observed_final_workspace": true,
-        "workspace_changes_after_last_check": [], "repair_attempts": 0,
-        "reasoning_escalations": [], "terminal_reason": null, "terminal_reason_kind": null,
-        "delivered_workspace_binding": binding(delivered), "shared_job_key": null
-    }))
-    .unwrap()
+    let mut recheck = Recheck {
+        commit: preview.commit.clone(),
+        checks: vec![
+            check("make test", CheckOutcome::Passed),
+            check("make lint", CheckOutcome::Failed),
+        ],
+    };
+    for (commit, told) in [(preview.commit.clone(), true), ("c0".repeat(20), false)] {
+        recheck.commit = commit;
+        sessions
+            .storage
+            .record_session_recheck(id, &recheck)
+            .await
+            .unwrap();
+        preview.body = "Adds x.".into();
+        preview
+            .describe_session(&sessions.storage, id)
+            .await
+            .unwrap();
+        let expected = format!(
+            "Adds x.\n\nChecks on a clean copy of {}:\n\n- `make test`: passed\n- `make lint`: failed\n",
+            short_commit(&preview.commit)
+        );
+        assert_eq!(preview.body, if told { &expected } else { "Adds x." });
+    }
 }

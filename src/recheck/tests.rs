@@ -1,0 +1,309 @@
+use super::*;
+use crate::storage::test_utils::TestStorage;
+use crate::verification::test_utils::run;
+
+const CHECKS: &str =
+    "[verification]\ntest = [\"sh test.sh\", \"sh leak.sh\"]\nbuild = [\"sh build.sh\"]\n";
+
+/// A trusted project with a session that delivered one commit on `feat/x`.
+struct Fixture {
+    storage: TestStorage,
+    id: SessionId,
+    project_id: i64,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let storage = TestStorage::new().await;
+        let id = storage.start_session().await;
+        let project_id = storage
+            .storage
+            .ensure_project(storage.project_path())
+            .await
+            .unwrap();
+        let fixture = Self {
+            storage,
+            id,
+            project_id,
+        };
+        fixture.trust(WorkspaceTrust::Trusted).await;
+        fixture.git(&["init", "--quiet", "--initial-branch=main"]);
+        // The database of the test lies in the same folder.
+        fixture.write(".gitignore", "bonsai.db*\nrechecks/\nlocal.txt\n");
+        fixture.write(".bonsai/config.toml", CHECKS);
+        fixture.write("test.sh", "test -f present.txt && test ! -e local.txt\n");
+        fixture.write("build.sh", "grep -q x x.txt\n");
+        fixture.write(
+            "leak.sh",
+            "echo key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789; exit 3\n",
+        );
+        fixture.write("present.txt", "");
+        fixture.commit("base");
+        fixture.git(&["switch", "--quiet", "-c", "feat/x"]);
+        fixture.write("x.txt", "x\ny\n");
+        fixture.deliver().await;
+        fixture
+    }
+
+    fn root(&self) -> &Path {
+        self.storage.project_path()
+    }
+
+    async fn trust(&self, trust: WorkspaceTrust) {
+        WorkspaceTrustGate::load(self.storage.storage.clone(), self.project_id)
+            .await
+            .unwrap()
+            .set_state(trust)
+            .await
+            .unwrap();
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(self.root())
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    fn commit(&self, subject: &str) -> String {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "-m", subject]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    async fn deliver(&self) -> String {
+        let commit = self.commit("add x");
+        self.storage
+            .storage
+            .record_session_commit(self.id, "feat/x", &commit)
+            .await
+            .unwrap();
+        commit
+    }
+
+    async fn delivery(&self) -> Delivery {
+        Delivery::load(self.storage.storage.clone(), self.root(), None)
+            .await
+            .unwrap()
+    }
+
+    async fn rerun(&self, chosen: &[&str]) -> Report {
+        let delivery = self.delivery().await;
+        let mut report = delivery.report().await.unwrap();
+        let chosen: Vec<String> = chosen.iter().map(ToString::to_string).collect();
+        let copy = delivery.copy().await.unwrap();
+        delivery
+            .rerun(&mut report, &chosen, &copy, CommandSandbox::disabled())
+            .await
+            .unwrap();
+        report
+    }
+}
+
+fn outcome(report: &Report, command: &str) -> Option<CheckOutcome> {
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.command == command)
+        .unwrap();
+    check.clean_copy.as_ref().map(|clean| clean.outcome)
+}
+
+#[tokio::test]
+async fn a_change_is_checked_where_only_its_commit_exists() {
+    let fixture = Fixture::new().await;
+    // Nothing outside the commit reaches the copy: not an ignored file, and
+    // not a later edit.
+    fixture.write("local.txt", "");
+    fixture.write("x.txt", "edited later\n");
+    let hook = fixture.root().join(".git/hooks/post-checkout");
+    crate::util::git::write_test_script(&hook, "#!/bin/sh\ntouch hook-ran\n");
+
+    let report = fixture.rerun(&["sh test.sh", "sh build.sh"]).await;
+    assert_eq!(outcome(&report, "sh test.sh"), Some(CheckOutcome::Passed));
+    assert_eq!(outcome(&report, "sh build.sh"), Some(CheckOutcome::Passed));
+    assert_eq!(outcome(&report, "sh leak.sh"), None);
+    assert_eq!(report.base, fixture.git(&["rev-parse", "main"]));
+    assert_eq!(
+        report.files,
+        [ChangedFile {
+            path: "x.txt".into(),
+            added: Some(2),
+            removed: Some(0),
+        }]
+    );
+    let rechecks = fixture.root().join("rechecks");
+    assert_eq!(std::fs::read_dir(rechecks).unwrap().count(), 0);
+    assert_eq!(fixture.git(&["status", "--porcelain"]), "M x.txt");
+    assert!(!fixture.root().join("hook-ran").exists());
+
+    // Another run adds to the results instead of replacing them.
+    fixture.rerun(&["sh leak.sh"]).await;
+    let report = fixture.delivery().await.report().await.unwrap();
+    assert_eq!(outcome(&report, "sh test.sh"), Some(CheckOutcome::Passed));
+    assert_eq!(outcome(&report, "sh leak.sh"), Some(CheckOutcome::Failed));
+}
+
+#[tokio::test]
+async fn both_results_stand_side_by_side() {
+    let fixture = Fixture::new().await;
+    // The build passed, and then the files changed. One command is not a
+    // check of the project.
+    let runs = [
+        run("sh build.sh", "passed", "early", "early"),
+        run("rm -rf /", "passed", "final", "final"),
+        run("sh  test.sh", "passed", "final", "final"),
+        run(
+            &format!("echo {}", "a|".repeat(40)),
+            "failed",
+            "final",
+            "final",
+        ),
+    ];
+    let storage = &fixture.storage.storage;
+    storage
+        .replace_verification_runs_snapshot(fixture.id, &runs)
+        .await
+        .unwrap();
+    let commit = fixture.git(&["rev-parse", "HEAD"]);
+    let report = fixture.rerun(&["sh test.sh", "sh leak.sh"]).await;
+    let text = report.render(ExportFormat::Markdown);
+    let table: Vec<&str> = text.lines().filter(|line| line.starts_with('|')).collect();
+    let width = |line: &&str| line.chars().count();
+    assert!(table.iter().all(|line| width(line) == width(&table[0])));
+    let rows: Vec<String> = table.iter().map(|line| one_line(line)).collect();
+    let long = format!("echo {}", "a|".repeat(40));
+    assert_eq!(
+        rows[2..],
+        [
+            "| `sh build.sh` | out of date: files changed later | did not run |".to_string(),
+            "| `sh test.sh` | passed | passed |".to_string(),
+            "| `sh leak.sh` | did not run | failed |".to_string(),
+            "| `rm -rf /` | passed | did not run |".to_string(),
+            format!(
+                "| `{}…` | failed | did not run |",
+                long[..60].replace('|', "\\|")
+            ),
+        ]
+    );
+    assert!(rows[0].ends_with(&format!("| Clean copy of {} |", short_commit(&commit))));
+    assert!(text.contains("can't run again here"), "{text}");
+    assert!(text.contains("`sh leak.sh` failed on the clean copy:\n\n```text\nkey "));
+    let json = report.render(ExportFormat::Json);
+    for export in [&text, &json] {
+        assert!(!export.contains("sk-ant"), "{export}");
+    }
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["checks"][0]["when_finished"], "files_changed");
+    assert_eq!(json["checks"][1]["clean_copy"]["outcome"], "passed");
+
+    let refused = fixture.delivery().await.find("rm -rf /").unwrap_err();
+    assert!(refused.to_string().contains("not a check of this project"));
+}
+
+#[tokio::test]
+async fn results_of_an_older_commit_are_out_of_date() {
+    let fixture = Fixture::new().await;
+    fixture.rerun(&["sh test.sh"]).await;
+    let old = fixture.git(&["rev-parse", "HEAD"]);
+    fixture.write("x.txt", "x again\n");
+    let new = fixture.deliver().await;
+    let text = |report: Report| report.render(ExportFormat::Markdown);
+    let stale = format!("out of date: ran on {}", short_commit(&old));
+    let report = text(fixture.delivery().await.report().await.unwrap());
+    assert!(report.contains(&stale), "{report}");
+    assert!(!text(fixture.rerun(&["sh test.sh"]).await).contains("out of date"));
+
+    // The branch went on without the session.
+    fixture.write("x.txt", "by hand\n");
+    let tip = fixture.commit("by hand");
+    let report = text(fixture.delivery().await.report().await.unwrap());
+    let moved = format!(
+        "`feat/x` is at `{}` now. This report is about `{}`.",
+        short_commit(&tip),
+        short_commit(&new)
+    );
+    assert!(report.contains(&moved), "{report}");
+}
+
+#[tokio::test]
+async fn deny_rules_and_missing_trust_keep_checks_from_running() {
+    let fixture = Fixture::new().await;
+    let storage = &fixture.storage.storage;
+    PermissionManager::load(storage.clone(), fixture.project_id)
+        .await
+        .unwrap()
+        .deny_for_project("sh test.sh")
+        .await
+        .unwrap();
+    let report = fixture.rerun(&["sh test.sh", "sh build.sh"]).await;
+    assert_eq!(outcome(&report, "sh test.sh"), Some(CheckOutcome::Refused));
+    assert_eq!(outcome(&report, "sh build.sh"), Some(CheckOutcome::Passed));
+    let text = report.render(ExportFormat::Markdown);
+    assert!(text.contains("not allowed by permission rules"), "{text}");
+
+    fixture.trust(WorkspaceTrust::Restricted).await;
+    let delivery = fixture.delivery().await;
+    assert!(delivery.checks.is_empty());
+    let error = delivery.find("sh build.sh").unwrap_err().to_string();
+    assert!(error.contains("trusted project"), "{error}");
+}
+
+#[tokio::test]
+async fn a_session_without_a_commit_is_named() {
+    let storage = TestStorage::new().await;
+    let load = |session| Delivery::load(storage.storage.clone(), storage.project_path(), session);
+    let error = load(None).await.unwrap_err().to_string();
+    assert!(error.contains("/finish"), "{error}");
+    let id = storage.start_session().await;
+    let error = load(Some(id)).await.unwrap_err().to_string();
+    assert!(error.contains("has not committed its work"), "{error}");
+}
+
+#[test]
+fn arguments_and_answers_choose_the_checks() {
+    let parse = |args: &str| {
+        let args: Vec<String> = args.split_whitespace().map(ToString::to_string).collect();
+        RecheckCommand::parse(&args)
+    };
+    assert_eq!(
+        parse("#12 --check a --check b --format json -o out.md").unwrap(),
+        RecheckCommand {
+            session: Some(SessionId::from_raw(12)),
+            selection: Selection::Named(vec!["a".into(), "b".into()]),
+            format: Some(ExportFormat::Json),
+            output: Some("out.md".into()),
+        }
+    );
+    assert_eq!(parse("--all").unwrap().selection, Selection::All);
+    for wrong in ["0", "x", "1 2", "--check", "--all --check a", "--nope"] {
+        assert_eq!(parse(wrong).unwrap_err().to_string(), USAGE, "{wrong}");
+    }
+
+    let checks = ["a", "b"].map(|command| VerificationCheck {
+        name: String::new(),
+        command: command.into(),
+    });
+    let pick = |answer: &str| picked(answer, &checks).map_err(|error| error.to_string());
+    assert_eq!(pick("all").unwrap(), ["a", "b"]);
+    assert_eq!(pick("2, 1").unwrap(), ["b", "a"]);
+    assert!(pick("").unwrap().is_empty() && pick("n").unwrap().is_empty());
+    for wrong in ["0", "3", "x"] {
+        assert_eq!(
+            pick(wrong).unwrap_err(),
+            format!("There is no check {wrong}.")
+        );
+    }
+}

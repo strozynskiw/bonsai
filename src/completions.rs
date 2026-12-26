@@ -47,11 +47,13 @@ const BASH: &str = r#"_bonsai() {
   esac
 
   if (( COMP_CWORD == 1 )); then
-    COMPREPLY=( $(compgen -W "sessions export web ui eval model-catalog doctor update recovery completions serve acp review work bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
+    COMPREPLY=( $(compgen -W "sessions export recheck web ui eval model-catalog doctor update recovery completions serve acp review work bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
     return
   fi
 
   case "$command" in
+    recheck)
+      COMPREPLY=( $(compgen -W "--all --check --format --output -h --help" -- "$cur") ); return ;;
     sessions)
       COMPREPLY=( $(compgen -W "--limit --json -h --help" -- "$cur") )
       return
@@ -110,6 +112,7 @@ _bonsai() {
     local -a commands
     commands=(
       'sessions:list the sessions of this project'
+      'recheck:repeat a finished change'\''s checks on a clean copy'
       'export:write a session transcript'
       'web:open the web UI'
       'ui:open the desktop app'
@@ -135,6 +138,7 @@ _bonsai() {
 
   case "${words[2]}" in
     sessions) _values 'sessions option' --limit --json -h --help; return ;;
+    recheck) _values 'recheck option' --all --check --format --output -h --help; return ;;
     export) _values 'export option' --format --reasoning --output -h --help; return ;;
     doctor) _values 'doctor option' --json --online -h --help; return ;;
     update) _values 'update option' --check -h --help; return ;;
@@ -162,6 +166,11 @@ complete -c bonsai -f
 complete -c bonsai -n __fish_bonsai_needs_command -a sessions -d 'List the sessions of this project'
 complete -c bonsai -n '__fish_seen_subcommand_from sessions' -l limit -x
 complete -c bonsai -n '__fish_seen_subcommand_from sessions' -l json
+complete -c bonsai -n __fish_bonsai_needs_command -a recheck -d 'Repeat a finished change\'s checks on a clean copy'
+complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l all
+complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l check -x
+complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l format -xa 'md json'
+complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l output -r
 complete -c bonsai -n __fish_bonsai_needs_command -a export -d 'Write a session transcript'
 complete -c bonsai -n '__fish_seen_subcommand_from export' -l format -xa 'md json'
 complete -c bonsai -n '__fish_seen_subcommand_from export' -l reasoning

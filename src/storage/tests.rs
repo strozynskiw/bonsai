@@ -2931,7 +2931,7 @@ async fn fresh_database_uses_one_current_schema_baseline() {
     // 0001 is the frozen 1.0 baseline (sqlx checksums applied migrations —
     // editing it bricks existing databases); every schema change after it is
     // an additive migration. Bump alongside each new migrations/*.sql file.
-    assert_eq!(migration_count, 31);
+    assert_eq!(migration_count, 32);
     let fork_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('session_forks') ORDER BY cid")
             .fetch_all(&fixture.storage.pool)

@@ -87,12 +87,12 @@ fn json_value(summary: &SessionSummary, items: &[Cow<'_, TranscriptItem>]) -> Va
 /// Drop terminal escapes and stray control bytes (binary tool output), then
 /// mask credentials. Stripping first matters: an escape inside a token would
 /// otherwise hide it from the redactor and re-join it afterwards.
-fn sanitize(text: &str) -> String {
+pub(crate) fn sanitize(text: &str) -> String {
     let stripped = crate::util::ansi::strip_terminal_controls(text);
     crate::redact::redact(&stripped).into_owned()
 }
 
-fn redact_value(value: &mut Value) {
+pub(crate) fn redact_value(value: &mut Value) {
     match value {
         Value::String(text) => *text = sanitize(text),
         Value::Array(values) => values.iter_mut().for_each(redact_value),

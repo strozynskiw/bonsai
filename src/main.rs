@@ -44,6 +44,7 @@ mod plan;
 mod process_group;
 mod protocol;
 mod provider;
+mod recheck;
 mod recovery;
 mod redact;
 mod release;
@@ -289,6 +290,14 @@ fn main() -> anyhow::Result<()> {
                     std::process::exit(1);
                 }
             }
+        }
+        CliMode::Recheck(command) => {
+            logging::init_headless_tracing();
+            if let Err(error) = block_on_with_shutdown(command.run())? {
+                eprintln!("bonsai: {error:#}");
+                std::process::exit(1);
+            }
+            Ok(())
         }
         CliMode::Sessions { command } => {
             logging::init_headless_tracing();

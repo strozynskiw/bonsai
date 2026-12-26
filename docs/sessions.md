@@ -78,6 +78,43 @@ data. That includes its `AGENTS.md`. Tests are read, not run.
 The command ends with exit code 1 when a reviewer or the final check gave no
 usable answer. The review is saved as a session, with its cost.
 
+## Check a finished change again
+
+A check can pass only because of a file that was never committed.
+`bonsai recheck [session-id]` runs the project's checks on a clean copy of the
+commit that `/finish` made, and shows both results together. Without an id it
+takes the project's last finished session.
+
+```sh
+bonsai recheck --all
+```
+
+```
+| Check          | When the agent finished          | Clean copy of 1f0dc6d4aa |
+| -------------- | -------------------------------- | ------------------------ |
+| `cargo clippy` | out of date: files changed later | passed                   |
+| `cargo test`   | passed                           | failed                   |
+```
+
+The report also has the changed files, what the session cost, the output of
+failed checks and what is still uncertain. Use `--format json` or
+`--output report.md` to pass it on. Credentials are removed.
+
+- **You pick what runs.** In a terminal it asks, or use `--all` or
+  `--check <name|command>`. Only the [checks of the project](configuration.md#verification)
+  can run, and only in a trusted project. Other commands from the session are
+  shown, never run.
+- **Checks can't change your files.** They run in the [sandbox](sandbox.md),
+  which lets them write only to the copy, temporary folders and package caches.
+  Your deny rules apply. Without a sandbox it asks first, and does nothing
+  outside a terminal.
+- **The copy starts empty.** It has no build cache, ignored files or
+  submodules, so the first build takes longer. A check may take 15 minutes. The
+  copy is deleted afterwards.
+
+The command ends with exit code 1 if a chosen check didn't pass. Results stay
+with the session. The first `/pr` for that commit adds them to the description.
+
 ## Rewind a prompt
 
 On macOS and Linux, `/rewind` lists up to ten recent prompts submitted while the current session was idle.
