@@ -41,7 +41,10 @@ Pass `--isolation off` to work in the checkout itself.
 - **Long discussions are shortened.** The newest comments are kept, and the
   message says how many were left out.
 - **The issue is only read.** Nothing is posted, pushed or closed until you
-  confirm it.
+  confirm it. Before the push, Bonsai records approval for the branch,
+  destination and commit in the session. If the record cannot be saved,
+  publication stops. Approval remains visible in the authorization log
+  even if GitHub later refuses the draft.
 
 When the work is done, `/finish` commits it and `/pr` opens a draft pull
 request. The commit message and branch start from the issue's title. The

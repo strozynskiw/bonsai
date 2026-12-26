@@ -356,6 +356,8 @@ impl Publisher {
     pub(crate) async fn publish(
         &self,
         request: &PublishRequest,
+        storage: &Storage,
+        session: SessionId,
     ) -> Result<PublishReceipt, FinishError> {
         let title = request.title.trim();
         if title.is_empty() || title.contains(['\n', '\0']) {
@@ -373,6 +375,35 @@ impl Publisher {
         if let Some(reason) = now.blocked {
             return Err(FinishError::Invalid(reason));
         }
+        // A push can succeed even when creating the draft fails. Keep the
+        // approval independently of the eventual receipt, before either write.
+        let action = match &now.pull_request {
+            Some(pr) => format!("Update PR #{}", pr.number),
+            None => "Open draft".to_owned(),
+        };
+        let mut subject = format!(
+            "{action} · {} into {}:{} · {}",
+            now.branch, now.repository, now.base, now.commit
+        );
+        crate::redact::redact_in_place(&mut subject);
+        storage
+            .record_authorization_decision(
+                session,
+                crate::storage::NewAuthorizationDecision {
+                    tool_call_id: None,
+                    surface: "publish",
+                    subject: &subject,
+                    effects: &["remote-write"],
+                    risk_tier: "high",
+                    rule_source: "explicit",
+                    autonomy_level: "manual",
+                    sandbox_posture: "operator",
+                    decision: "allow",
+                    reason: "Approved the reviewed branch, commit and destination.",
+                },
+            )
+            .await
+            .context("Nothing pushed. Could not record approval")?;
         // The commit is named, so a later commit on the branch is not sent.
         let refspec = format!("{}:refs/heads/{}", now.commit, now.branch);
         let output = git_output_within(

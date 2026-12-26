@@ -378,7 +378,9 @@ async fn apply(
                 }
             }
             FinishEffect::Publish(request) => {
-                let result = Publisher::new(&work.root).publish(&request).await;
+                let result = Publisher::new(&work.root)
+                    .publish(&request, &work.storage, work.session)
+                    .await;
                 if let Ok(receipt) = &result
                     && let Err(error) = work
                         .storage

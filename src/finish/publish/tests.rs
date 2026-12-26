@@ -113,6 +113,15 @@ fn request(preview: &PublishPreview) -> PublishRequest {
     }
 }
 
+async fn approved(
+    publisher: &Publisher,
+    preview: &PublishPreview,
+) -> Result<PublishReceipt, FinishError> {
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    publisher.publish(&request(preview), &db.storage, id).await
+}
+
 #[tokio::test]
 async fn a_preview_names_the_destination_and_sends_nothing() {
     let fixture = Fixture::new();
@@ -133,12 +142,52 @@ async fn a_preview_names_the_destination_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn publishing_requires_a_durable_approval_before_any_push() {
+    let fixture = Fixture::new();
+    let publisher = fixture.publisher();
+    let preview = publisher.preview("feat/x").await.unwrap();
+    let before = fixture.pushed();
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    let missing = SessionId::from_raw(id.as_i64() + 1);
+    let intent = request(&preview);
+
+    assert!(
+        publisher
+            .publish(&intent, &db.storage, missing)
+            .await
+            .is_err(),
+        "published with no session {missing}"
+    );
+    assert_eq!(fixture.pushed(), before);
+    assert!(!fixture.calls().contains("pr create"));
+
+    fixture.answer("refuse", "no permission");
+    assert!(publisher.publish(&intent, &db.storage, id).await.is_err());
+    assert!(fixture.pushed().contains("feat/x"));
+    let approvals = db
+        .storage
+        .recent_authorization_decisions(id, 10)
+        .await
+        .unwrap();
+    assert_eq!(approvals.len(), 1);
+    let approval = &approvals[0];
+    assert_eq!(approval.effects, ["remote-write"]);
+    assert_eq!(approval.decision, "allow");
+    assert!(approval.subject.contains(&preview.commit));
+    assert!(approval.subject.contains("feat/x"));
+    assert!(approval.subject.contains("ada/project"));
+    assert!(!approval.subject.contains(&intent.body));
+    assert!(!approval.subject.contains(&preview.url));
+}
+
+#[tokio::test]
 async fn publishing_pushes_the_branch_and_opens_a_draft() {
     let fixture = Fixture::new();
     let publisher = fixture.publisher();
     let preview = publisher.preview("feat/x").await.unwrap();
 
-    let receipt = publisher.publish(&request(&preview)).await.unwrap();
+    let receipt = approved(&publisher, &preview).await.unwrap();
 
     assert_eq!(receipt.url, "https://github.com/ada/project/pull/7");
     assert!(receipt.created);
@@ -169,7 +218,7 @@ async fn a_moved_branch_or_destination_needs_a_new_yes() {
 
     fixture.commit("later.txt", "later work");
     assert!(matches!(
-        publisher.publish(&request(&preview)).await,
+        approved(&publisher, &preview).await,
         Err(FinishError::Changed)
     ));
     let preview = publisher.preview("feat/x").await.unwrap();
@@ -179,7 +228,7 @@ async fn a_moved_branch_or_destination_needs_a_new_yes() {
     fixture.git(&["init", "--quiet", "--bare", elsewhere.to_str().unwrap()]);
     fixture.git(&["remote", "set-url", "origin", elsewhere.to_str().unwrap()]);
     assert!(matches!(
-        publisher.publish(&request(&preview)).await,
+        approved(&publisher, &preview).await,
         Err(FinishError::Changed)
     ));
     assert_eq!(fixture.pushed(), before);
@@ -198,7 +247,7 @@ async fn an_open_pull_request_is_updated() {
     let preview = publisher.preview("feat/x").await.unwrap();
     assert_eq!(preview.pull_request.as_ref().unwrap().number, 4);
 
-    let receipt = publisher.publish(&request(&preview)).await.unwrap();
+    let receipt = approved(&publisher, &preview).await.unwrap();
 
     assert!(!receipt.created);
     assert_eq!(receipt.url, "https://github.com/ada/project/pull/4");
@@ -221,7 +270,7 @@ async fn a_fork_opens_the_pull_request_in_its_parent() {
     let preview = publisher.preview("feat/x").await.unwrap();
     assert_eq!(preview.repository, "upstream/project");
 
-    publisher.publish(&request(&preview)).await.unwrap();
+    approved(&publisher, &preview).await.unwrap();
 
     assert!(fixture.calls().contains(
         "pr create --draft --repo https://github.com/upstream/project --base main --head ada:feat/x"
@@ -236,7 +285,7 @@ async fn unpublishable_branches_say_why_and_send_nothing() {
     let main = publisher.preview("main").await.unwrap();
     assert!(main.blocked.as_deref().unwrap().contains("default branch"));
     assert!(matches!(
-        publisher.publish(&request(&main)).await,
+        approved(&publisher, &main).await,
         Err(FinishError::Invalid(_))
     ));
     fixture.git(&["branch", "feat/empty", "main"]);
@@ -263,7 +312,7 @@ async fn a_refused_push_or_pull_request_says_how_far_it_got() {
     let publisher = fixture.publisher();
     let preview = publisher.preview("feat/x").await.unwrap();
     let before = fixture.pushed();
-    let error = publisher.publish(&request(&preview)).await.unwrap_err();
+    let error = approved(&publisher, &preview).await.unwrap_err();
     assert!(
         format!("{:#}", anyhow::Error::from(error)).contains("tests failed"),
         "the hook's reason is passed on"
@@ -272,14 +321,14 @@ async fn a_refused_push_or_pull_request_says_how_far_it_got() {
 
     std::fs::remove_file(&hook).unwrap();
     fixture.answer("refuse", "no permission");
-    let error = publisher.publish(&request(&preview)).await.unwrap_err();
+    let error = approved(&publisher, &preview).await.unwrap_err();
     let error = format!("{:#}", anyhow::Error::from(error));
     assert!(error.contains("was pushed to origin"), "{error}");
     assert!(error.contains("no permission"), "{error}");
 
     // The same yes still stands, so trying again finishes the job.
     std::fs::remove_file(fixture.path("answers/refuse")).unwrap();
-    assert!(publisher.publish(&request(&preview)).await.unwrap().created);
+    assert!(approved(&publisher, &preview).await.unwrap().created);
 }
 
 #[tokio::test]

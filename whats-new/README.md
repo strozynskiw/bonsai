@@ -58,7 +58,8 @@ bonsai work issue 30
 ```
 
 **Test:** finish with `/finish`, then `/pr`. The form shows the text before
-anything is sent, and the description ends with `Closes #30`.
+anything is sent. Check that the description includes `Closes #30` and
+the latest check results. Bonsai records approval before pushing.
 [Details](../docs/sessions.md)
 
 ### More work on the same branch, and failed checks
