@@ -71,7 +71,7 @@ function checkbox(label, detail) {
   const copy = el('span', 'settings-choice-copy');
   copy.append(el('span', '', label));
   if (detail) copy.append(el('span', 'meta', detail));
-  const input = /** @type {HTMLInputElement} */ (el('input'));
+  const input = /** @type {HTMLInputElement} */ (el('input', 'switch'));
   input.type = 'checkbox';
   row.append(copy, input);
   return { row, input };

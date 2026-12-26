@@ -280,15 +280,6 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
 .settings-values dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .settings-choice { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 52px; cursor: pointer; }
 .settings-choice-copy { display: flex; flex-direction: column; }
-.settings-choice input { appearance:none; flex:none; width:35px; height:20px; margin:0; border-radius:12px; background:var(--border); padding:3px; cursor:pointer; }
-.settings-choice input::before { content:""; display:block; width:14px; height:14px; border-radius:50%; background:var(--bg); }
-.settings-choice input:checked { background:var(--accent); }
-.settings-choice input:checked::before { margin-left:auto; }
-.settings-choice input:disabled { opacity:.6; cursor:default; }
-@media (forced-colors:active) {
-  .settings-choice input { appearance:auto; }
-  .settings-choice input::before { display:none; }
-}
 .settings-choice:has(input:disabled) { cursor: default; }
 .settings-kinds { border: 0; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px solid var(--hairline); }
 .settings-select { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 44px; }

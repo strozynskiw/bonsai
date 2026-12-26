@@ -63,7 +63,7 @@ export function createWorkspace({ state, dom, $ }) {
       // The first snapshot may arrive after select() resolves.
       focusWaiting = { id, target, generation: state.selectGeneration + 1 };
       try { await select(id, { live: !!target }); }
-      catch (e) { setConn(`Could not open session: ${e.code ?? e.message}`); }
+      catch (e) { openFailed(e); }
       return;
     }
     state.settings = state.library = false;
@@ -167,7 +167,7 @@ export function createWorkspace({ state, dom, $ }) {
       finally { refreshSessions().catch(() => {}); }
     },
     spawn: (...args) => spawn(...args),
-    open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    open: (id) => select(id).catch(openFailed),
     projects: () => projects?.peers,
     openPeer: ({ project, id }) => projects.openChat(project, id),
     unqueue: (id) => queueAction(id, false),
@@ -177,7 +177,7 @@ export function createWorkspace({ state, dom, $ }) {
     review: (id) =>
       select(id)
         .then(() => state.session?.id === id && views.openReview(null))
-        .catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+        .catch(openFailed),
     rerender: () => schedule(),
     mac: MAC,
   });
@@ -404,7 +404,7 @@ export function createWorkspace({ state, dom, $ }) {
     panels.close(false);
     const opened = state.session?.id !== id || state.settings || state.library ? select(id) : Promise.resolve();
     opened.then(() => { if (match?.match) chat.findAt(id, match); },
-      e => setConn(`Could not open session: ${e.code ?? e.message}`));
+      openFailed);
     chat.focusConsole(() => dom.conversation.focus({ preventScroll: true }));
   }, scope => projects?.scope(scope));
 
@@ -514,8 +514,18 @@ export function createWorkspace({ state, dom, $ }) {
     refreshSessions().catch(() => {});
   }
 
+  let connSince = 0;
+  /** Says something in the top bar until the first click some seconds later. */
   function setConn(text) {
     dom.conn.textContent = text;
+    connSince = Date.now();
+  }
+  document.addEventListener('click', (e) => {
+    if (e.target !== dom.conn && Date.now() - connSince > 5000) setConn('');
+  }, true);
+
+  function openFailed(e) {
+    setConn(`Could not open session: ${e.code ?? e.message}`);
   }
 
   function openAuthorization(id, choose, apply) {
@@ -627,7 +637,8 @@ export function createWorkspace({ state, dom, $ }) {
       try {
         await select(route.session);
       } catch (e) {
-        setConn(e instanceof ApiError && e.status === 404 ? `Session ${route.session} not found` : `Could not open session: ${e.code ?? e.message}`);
+        if (e instanceof ApiError && e.status === 404) setConn(`Session ${route.session} not found`);
+        else openFailed(e);
         state.session = null;
         history.replaceState(null, '', '/');
         schedule();
@@ -831,7 +842,7 @@ export function createWorkspace({ state, dom, $ }) {
         editGoal: chat.editGoal,
         goal: chat.goalAction,
         autonomy: chat.setAutonomyLevel,
-        select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+        select: (id) => select(id).catch(openFailed),
         home: goHome,
         settings: openSettings,
         authorize: () => openAuthorization(),
