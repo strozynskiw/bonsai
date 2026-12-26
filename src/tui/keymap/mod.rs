@@ -3,15 +3,15 @@ use crate::tui::event::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::tui::app::AppState;
+use crate::tui::app::{AppState, VimKey, VimMode};
 use crate::tui::event::{
     AppAction, DetailModal, Focus, ManagerModal, ModalKind, PickerModal, TaskState, View,
     WizardModal,
 };
 
+pub(crate) mod bindings;
 /// Modal/picker key mappers, routed to by `map_key`. Glob-re-exported so the
 /// dispatcher and tests call them by bare name exactly as before the split.
-pub(crate) mod bindings;
 mod completion;
 mod modal;
 use bindings::KeyAction;
@@ -435,6 +435,9 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         // cursor or completion. Global cancel and quit still work above.
         return map_unfocused_key(key, app);
     }
+    if let Some(intent) = map_vim_key(key, app) {
+        return intent;
+    }
     if key.kind == KeyEventKind::Press && key.modifiers.is_empty() && app.focus == Focus::Input {
         match key.code {
             KeyCode::F(2) if !app.composer.chips.is_empty() => {
@@ -525,6 +528,49 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         }
         intent => intent,
     }
+}
+
+/// Keys Vim editing takes from the composer. Everything else, such as `Enter`,
+/// the arrows and the function keys, works as it does without it.
+fn map_vim_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let mode = app
+        .composer
+        .vim_mode()
+        .filter(|_| app.focus == Focus::Input)?;
+    let command = |key| KeyIntent::Action(AppAction::Input(InputAction::Vim(key)));
+    let escape = (key.code == KeyCode::Esc && key.modifiers.is_empty())
+        || (key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL);
+    if escape {
+        // A second Esc, in normal mode, does what Esc does in the composer.
+        return (mode != VimMode::Normal || app.composer.vim_command_started())
+            .then(|| command(VimKey::Escape));
+    }
+    if mode == VimMode::Insert {
+        return None;
+    }
+    if key.code == KeyCode::Backspace && key.modifiers.is_empty() {
+        return Some(command(VimKey::Char('h')));
+    }
+    if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
+        return Some(KeyIntent::Action(AppAction::Input(
+            InputAction::ComposerRedo,
+        )));
+    }
+    let Some(KeyIntent::Insert(ch)) = map_typing_key(key) else {
+        return None;
+    };
+    let arrow = match ch {
+        'j' => Some(KeyCode::Down),
+        'k' => Some(KeyCode::Up),
+        _ => None,
+    };
+    // Alone, `j` and `k` also reach the message history like the arrows.
+    if let Some(arrow) =
+        arrow.filter(|_| mode == VimMode::Normal && !app.composer.vim_command_started())
+    {
+        return map_cursor_key(KeyEvent::new(arrow, KeyModifiers::NONE), app);
+    }
+    Some(command(VimKey::Char(ch)))
 }
 
 /// The printable character an unmodified or shifted key types, if any.
@@ -675,7 +721,7 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
         } => {
             return Some(if app.composer.has_selection() {
                 KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection))
-            } else if !app.input().is_empty() {
+            } else if !app.input().is_empty() && app.composer.vim_mode().is_none() {
                 KeyIntent::Action(AppAction::Input(InputAction::ClearInput))
             } else {
                 KeyIntent::Noop

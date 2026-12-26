@@ -2364,6 +2364,7 @@ struct StartupSettings {
     credential_persistence: crate::session::CredentialPersistence,
     first_run_step: Option<crate::onboarding::FirstRunStep>,
     serenity_mode: bool,
+    vim_mode: bool,
     support_log_enabled: bool,
     history_cleanup: crate::storage::HistoryCleanup,
 }
@@ -2397,6 +2398,7 @@ async fn load_startup_settings(
     // theme; a read failure degrades to the normal view rather than failing
     // startup.
     let serenity_mode = storage.serenity_mode().await.unwrap_or(false);
+    let vim_mode = storage.vim_mode().await.unwrap_or(false);
     // Arm the opt-in lifecycle log as early as possible: the tracing layer is
     // already installed, so flipping the gate is all "enabled" means.
     let support_log_enabled = storage.support_log_enabled().await.unwrap_or(false);
@@ -2406,6 +2408,7 @@ async fn load_startup_settings(
         credential_persistence,
         first_run_step,
         serenity_mode,
+        vim_mode,
         support_log_enabled,
         history_cleanup,
     })
@@ -2519,6 +2522,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         credential_persistence,
         first_run_step,
         serenity_mode,
+        vim_mode,
         support_log_enabled,
         history_cleanup,
     } = load_startup_settings(&storage, &session_store, &registry).await?;
@@ -2551,6 +2555,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         app.reasoning = reasoning;
         app.refresh_agent_mirrors(&agent);
         app.modes.serenity_mode = serenity_mode;
+        let configured = agent.config().vim_mode;
+        app.modes.vim_mode_configured = configured.is_some();
+        app.composer.set_vim(configured.unwrap_or(vim_mode));
         app.modes.support_log_enabled = support_log_enabled;
         app.modes.history_cleanup = history_cleanup;
         app.modes.reduced_motion = accessibility.reduced_motion;

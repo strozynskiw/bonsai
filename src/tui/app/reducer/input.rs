@@ -27,7 +27,11 @@ fn should_chip_paste(text: &str) -> bool {
 }
 
 pub(super) fn handle(app: &mut AppState, action: InputAction) {
+    if !matches!(action, InputAction::Vim(_)) {
+        app.composer.cancel_vim_command();
+    }
     match action {
+        InputAction::Vim(key) => vim_key(app, key),
         InputAction::InputChar(ch) => input_char(app, ch),
         InputAction::DraftNextStep => draft_next_step(app),
         InputAction::PreviewPaste => preview_paste(app),
@@ -100,6 +104,20 @@ pub(super) fn handle(app: &mut AppState, action: InputAction) {
             replacement,
         } => complete_input_range(app, start, end, replacement),
     }
+    app.composer.settle_vim();
+}
+
+fn vim_key(app: &mut AppState, key: crate::tui::app::VimKey) {
+    if app.focus != Focus::Input {
+        return;
+    }
+    let before = app.input().to_owned();
+    app.composer.vim_key(key);
+    if app.input() != before {
+        app.composer.reset_navigation();
+    }
+    app.scroll.composer_follow = true;
+    app.recompute_completion();
 }
 
 fn preview_paste(app: &mut AppState) {
@@ -245,6 +263,8 @@ fn restore_unsent(app: &mut AppState) {
 }
 
 fn input_char(app: &mut AppState, ch: char) {
+    // Text only arrives outside insert mode from another pane or a question.
+    app.composer.enter_vim_insert();
     if question_open(app) {
         app.composer.insert_char(ch);
         app.modal_ui.typed_at_question = true;

@@ -4,6 +4,8 @@ use crate::agent::{ImageAttachment, UserInput};
 use crate::tui::image_paste::{ENCODED_IMAGE_MIME, EncodedImage};
 use crate::tui::text_bounds;
 
+pub(crate) mod vim;
+
 /// Original interrupted submission, independent of edits to its draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecoveryId {
@@ -182,6 +184,8 @@ pub struct Composer {
     next_image_seq: u32,
     undo: Vec<ComposerEditState>,
     redo: Vec<ComposerEditState>,
+    /// `None` unless Vim editing is turned on.
+    vim: Option<vim::VimState>,
 }
 
 impl Composer {
@@ -867,6 +871,9 @@ impl Composer {
         self.next_text_seq = 0;
         self.next_image_seq = 0;
         self.clear_edit_history();
+        if let Some(vim) = &mut self.vim {
+            vim.start_draft();
+        }
     }
 
     /// Collapse a long text paste into a `[Text N: M lines]` chip. Returns
@@ -879,15 +886,10 @@ impl Composer {
         }
         let before = self.edit_state();
         self.next_text_seq += 1;
-        let lines = normalized.lines().count().max(1);
-        let label = if lines == 1 {
-            format!("[Text {}: 1 line]", self.next_text_seq)
-        } else {
-            format!("[Text {}: {lines} lines]", self.next_text_seq)
-        };
+        let payload = ChipPayload::Text(normalized);
         self.insert_chip(ComposerChip {
-            label,
-            payload: ChipPayload::Text(normalized),
+            label: numbered_label(&payload, self.next_text_seq),
+            payload,
         });
         self.record_edit(before);
         true
@@ -897,16 +899,16 @@ impl Composer {
     pub fn insert_image_chip(&mut self, image: EncodedImage) {
         let before = self.edit_state();
         self.next_image_seq += 1;
-        let label = format!("[Image {}]", self.next_image_seq);
+        let payload = ChipPayload::Image {
+            mime: ENCODED_IMAGE_MIME.to_string(),
+            base64: image.base64,
+            byte_len: image.byte_len,
+            width: image.width,
+            height: image.height,
+        };
         self.insert_chip(ComposerChip {
-            label,
-            payload: ChipPayload::Image {
-                mime: ENCODED_IMAGE_MIME.to_string(),
-                base64: image.base64,
-                byte_len: image.byte_len,
-                width: image.width,
-                height: image.height,
-            },
+            label: numbered_label(&payload, self.next_image_seq),
+            payload,
         });
         self.record_edit(before);
     }
@@ -952,6 +954,7 @@ impl Composer {
         let current = self.edit_state();
         push_bounded(&mut self.redo, current);
         self.restore_edit_state(previous);
+        self.split_vim_insertion();
     }
 
     /// Reapply the most recently undone composer edit.
@@ -962,6 +965,14 @@ impl Composer {
         let current = self.edit_state();
         push_bounded(&mut self.undo, current);
         self.restore_edit_state(next);
+        self.split_vim_insertion();
+    }
+
+    /// The next edit starts an undo step of its own.
+    fn split_vim_insertion(&mut self) {
+        if let Some(vim) = &mut self.vim {
+            vim.split_insertion();
+        }
     }
 
     fn edit_state(&self) -> ComposerEditState {
@@ -992,14 +1003,18 @@ impl Composer {
         if self.edit_state() == before {
             return;
         }
-        push_bounded(&mut self.undo, before);
         self.redo.clear();
+        if self.vim.as_mut().is_some_and(|vim| vim.joins_insertion()) {
+            return;
+        }
+        push_bounded(&mut self.undo, before);
     }
 
     fn clear_edit_history(&mut self) {
         self.recovery = None;
         self.undo.clear();
         self.redo.clear();
+        self.split_vim_insertion();
     }
 
     /// Expand chip sentinels to their labels for rendering, returning the
@@ -1147,6 +1162,16 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
             images,
             external_dirs: crate::mention::external_directory_mentions(text),
         },
+    }
+}
+
+fn numbered_label(payload: &ChipPayload, number: u32) -> String {
+    match payload {
+        ChipPayload::Text(text) => match text.lines().count().max(1) {
+            1 => format!("[Text {number}: 1 line]"),
+            lines => format!("[Text {number}: {lines} lines]"),
+        },
+        ChipPayload::Image { .. } => format!("[Image {number}]"),
     }
 }
 

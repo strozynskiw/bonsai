@@ -282,7 +282,8 @@ high-contrast theming are covered in [Theming](theming.md).
 ### Settings
 
 Open `/settings` and move with `↑` and `↓`. Headers group the model, autonomy,
-self-review, context, credentials, appearance, diagnostics, and sandbox controls;
+self-review, context, credentials, appearance, composer, diagnostics, and sandbox
+controls;
 navigation skips these headers. Theme and serenity live under Appearance,
 and the support log lives under Diagnostics. Budgets and Session alerts start
 collapsed. Focus a section and press `Enter` or `Space` to expand or collapse
@@ -326,6 +327,39 @@ brackets mark the current value. Changes apply immediately.
   pending item with `Delete`. Busy-incompatible slash commands open the
   busy-command modal
   ([details](slash-commands.md#behavior-while-the-agent-is-running)).
+
+### Vim mode
+
+Turn on `vim mode` in `/settings` to edit messages with Vim keys. It is off by
+default. To set it in a file, add this to `~/.bonsai/config.toml`, which then
+decides each time bonsai starts:
+
+```toml
+[composer]
+vim_mode = true
+```
+
+The composer title shows `INSERT`, `NORMAL` or `VISUAL`. Every new message
+starts in insert mode, where typing, paste, completion and `!` commands work as
+usual.
+
+| Keys | What they do |
+| --- | --- |
+| `Esc` | leave insert or visual mode |
+| `h` `j` `k` `l`, `w` `b` `e`, `0` `$`, `gg` `G` | move; `j` and `k` also reach earlier messages, like the arrows |
+| `i` `a` `I` `A` `o` `O` | insert |
+| `x`, `D`, `C` | delete a character, delete or change to the end of the line |
+| `d` `c` `y` with a motion, or `dd` `cc` `yy` | delete, change or yank |
+| `p` `P` | put after or before |
+| `u`, `Ctrl+R` | undo and redo; one insertion is one step |
+| `v` | select, then `d`, `c`, `y` or `x` |
+
+Counts work, as in `3w` or `d2w`. `Enter` sends the message in every mode.
+`Esc` in insert mode never stops a run. In normal mode it does what it does
+without Vim mode, except that it keeps your draft.
+
+Yanked text stays in the composer and does not reach the system clipboard.
+Attachments can be deleted, put back and undone like a single character.
 
 ### Shell commands
 

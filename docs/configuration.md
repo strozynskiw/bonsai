@@ -72,6 +72,9 @@ mode = "auto"             # auto (default) | notify | off
 [keys]                    # terminal shortcuts, global file only; see below
 find = "ctrl+r"
 
+[composer]                # message box, global file only
+vim_mode = false          # see tui.md#vim-mode
+
 [mcp.servers.<name>]      # see docs/mcp.md for the full field reference
 transport = "stdio"       # or "http"
 command = "npx"           # stdio: command/args/env/cwd

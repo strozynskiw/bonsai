@@ -38,6 +38,7 @@ pub use crate::tui::transcript::{
     TranscriptItem, TranscriptModel, TranscriptPosition, TranscriptSelection,
 };
 pub use completion_state::{CompletionCandidate, CompletionState};
+pub(crate) use composer::vim::{VimKey, VimMode};
 pub use composer::{ChipPayload, Composer, ComposerContent, ComposerSubmission};
 pub use copy::{CopyNotice, CopyNoticeKind, SessionHint, SessionToast};
 pub(crate) use model_picker::ModelPickerView;

@@ -176,6 +176,8 @@ pub(crate) struct ModeFlags {
     /// TUI-only calm presentation mode: suppress reasoning rows and fold tool
     /// groups by default without changing provider reasoning.
     pub(crate) serenity_mode: bool,
+    /// The global config sets Vim editing, for the note in `/settings`.
+    pub(crate) vim_mode_configured: bool,
     /// Mirror of the opt-in support lifecycle log preference, for the
     /// `/settings` row; the live gate is `crate::logging`'s atomic.
     pub(crate) support_log_enabled: bool,
@@ -466,6 +468,7 @@ impl Default for ModeFlags {
             smol_mode: false,
             pure_mode: false,
             serenity_mode: false,
+            vim_mode_configured: false,
             support_log_enabled: false,
             history_cleanup: crate::storage::HistoryCleanup::Off,
             reduced_motion: false,

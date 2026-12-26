@@ -256,6 +256,7 @@ pub(super) async fn apply_setting(
     match id {
         SettingId::Smol => apply_smol(app, deps, label).await,
         SettingId::Serenity => apply_serenity(app, deps, label).await,
+        SettingId::VimMode => apply_vim_mode(app, deps, label).await,
         SettingId::SupportLog => apply_support_log(app, deps, label).await,
         SettingId::HistoryCleanup => apply_history_cleanup(app, deps, label).await,
         SettingId::CredentialStorage => apply_credential_storage(app, deps, label).await,
@@ -277,6 +278,7 @@ fn setting_axis(id: crate::tui::event::SettingId) -> Option<crate::tui::event::M
         SettingId::SandboxNetwork => Some(ModeAxisId::SandboxNetwork),
         SettingId::Smol
         | SettingId::Serenity
+        | SettingId::VimMode
         | SettingId::SupportLog
         | SettingId::HistoryCleanup
         | SettingId::BudgetTurns
@@ -328,6 +330,18 @@ async fn apply_serenity(app: &mut AppState, deps: &RuntimeActionDeps, label: &st
             app,
             CommandOutputKind::Error,
             &format!("Failed to save serenity preference: {error:#}"),
+        );
+    }
+}
+
+async fn apply_vim_mode(app: &mut AppState, deps: &RuntimeActionDeps, label: &str) {
+    let on = label == "on";
+    app.composer.set_vim(on);
+    if let Err(error) = deps.storage.set_vim_mode(on).await {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("Failed to save Vim mode: {error:#}"),
         );
     }
 }

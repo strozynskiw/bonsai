@@ -648,6 +648,8 @@ pub enum SettingId {
     SelfReview,
     Smol,
     Serenity,
+    /// Vim editing in the composer.
+    VimMode,
     /// Opt-in redacted lifecycle JSONL for `/bug` support bundles.
     SupportLog,
     HistoryCleanup,
@@ -1403,6 +1405,8 @@ pub enum InputAction {
     EditRejected,
     InputChar(char),
     Backspace,
+    /// A key for Vim editing, sent only while that is turned on.
+    Vim(crate::tui::app::VimKey),
     ComposerUndo,
     ComposerRedo,
     ClearInput,

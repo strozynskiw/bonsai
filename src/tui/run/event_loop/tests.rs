@@ -4592,7 +4592,7 @@ async fn theme_picker_submit_persists_selected_theme() {
 }
 
 #[tokio::test]
-async fn settings_cycle_persists_serenity_preference() {
+async fn settings_cycle_persists_serenity_and_vim_mode() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let (storage, session_id) = storage_with_active_session(temp_dir.path()).await;
     let session_store = Arc::new(Mutex::new(SessionStore::default()));
@@ -4605,36 +4605,41 @@ async fn settings_cycle_persists_serenity_preference() {
         signatures: &mut signatures,
     };
     let mut app = app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
-    let cursor = rows
-        .iter()
-        .position(|row| row.id() == Some(crate::tui::event::SettingId::Serenity))
-        .expect("settings should include the serenity row");
-    app.reduce(AppAction::Modal(ModalAction::OpenModal(
-        ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
-    )));
+    use crate::tui::event::SettingId;
+    for setting in [SettingId::Serenity, SettingId::VimMode] {
+        let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+        let cursor = rows
+            .iter()
+            .position(|row| row.id() == Some(setting))
+            .expect("settings should include the row");
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(
+            ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
+        )));
 
-    let result = handle_runtime_action(
-        AppAction::Effect(EffectAction::SettingsCycle(1)),
-        &mut app,
-        &mut tasks,
-        runtime_action_deps(
-            &storage,
-            temp_dir.path(),
-            session_id,
-            session_store.clone(),
-            runtime_tx,
-        ),
-        &mut state,
-    )
-    .await;
+        let result = handle_runtime_action(
+            AppAction::Effect(EffectAction::SettingsCycle(1)),
+            &mut app,
+            &mut tasks,
+            runtime_action_deps(
+                &storage,
+                temp_dir.path(),
+                session_id,
+                session_store.clone(),
+                runtime_tx.clone(),
+            ),
+            &mut state,
+        )
+        .await;
 
-    assert!(matches!(result, RuntimeActionResult::Handled));
+        assert!(matches!(result, RuntimeActionResult::Handled));
+    }
     assert!(app.modes.serenity_mode, "cycle should flip serenity on");
     assert!(
         storage.serenity_mode().await.unwrap(),
         "settings cycle should persist the serenity preference"
     );
+    assert!(app.composer.vim_mode().is_some());
+    assert!(storage.vim_mode().await.unwrap());
 }
 
 #[tokio::test]

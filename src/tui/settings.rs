@@ -114,6 +114,18 @@ fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
         value: crate::tui::theme::current_theme_name().to_string(),
     });
 
+    rows.push(SettingsRow::Header("Composer"));
+    rows.push(SettingsRow::Choice {
+        id: SettingId::VimMode,
+        key: "vim mode",
+        values: TOGGLE_VALUES,
+        current: usize::from(app.composer.vim_mode().is_some()),
+        note: app
+            .modes
+            .vim_mode_configured
+            .then(|| "config.toml decides at startup".to_string()),
+    });
+
     rows.push(SettingsRow::Header("Sessions"));
     rows.push(SettingsRow::Choice {
         id: SettingId::HistoryCleanup,
@@ -548,8 +560,8 @@ mod tests {
     fn seeds_all_sections_and_first_selectable_skips_header() {
         let app = app();
         let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
-        // Ten section headers group related rows.
-        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 11);
+        // The section headers group related rows.
+        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 12);
         // First selectable is the Model action, not the "Model" header.
         assert!(rows[first_selectable(&rows)].is_selectable());
         assert_eq!(rows[first_selectable(&rows)].id(), Some(SettingId::Model));

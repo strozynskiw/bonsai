@@ -127,6 +127,16 @@ impl Storage {
             .await
     }
 
+    /// Vim editing in the composer. Missing key means off.
+    pub(crate) async fn vim_mode(&self) -> Result<bool> {
+        Ok(self.preference("vim_mode").await?.as_deref() == Some("on"))
+    }
+
+    pub(crate) async fn set_vim_mode(&self, on: bool) -> Result<()> {
+        self.set_preference("vim_mode", if on { "on" } else { "off" })
+            .await
+    }
+
     /// Opt-in support lifecycle log (the redacted `bonsai::*` JSONL that
     /// `/bug` bundles can include). Missing key means off: no lifecycle file
     /// is ever written until the user explicitly enables it.

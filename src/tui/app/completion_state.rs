@@ -43,7 +43,11 @@ pub enum CompletionCandidate {
 
 impl AppState {
     pub fn recompute_completion(&mut self) {
-        if self.modal.is_some() {
+        let editing = matches!(
+            self.composer.vim_mode(),
+            Some(super::VimMode::Normal | super::VimMode::Visual)
+        );
+        if self.modal.is_some() || editing {
             self.completion = CompletionState::default();
             return;
         }

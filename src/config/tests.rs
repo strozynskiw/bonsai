@@ -685,3 +685,19 @@ fn shortcuts_come_from_the_global_file_only() {
     let scopes: Vec<_> = load.diagnostics.iter().map(|d| d.scope.as_str()).collect();
     assert_eq!(scopes, ["keys.work"]);
 }
+
+#[test]
+fn vim_mode_comes_from_the_global_file_only() {
+    let layers = Layers::new();
+    layers.write_project("[composer]\nvim_mode = true");
+    let load = layers.load();
+    assert_eq!(load.vim_mode, None);
+    assert!(load.diagnostics.iter().any(|d| d.scope == "[composer]"));
+
+    layers.write_project("");
+    assert!(layers.load().diagnostics.is_empty());
+    layers.write_global("[composer]\nvim_mode = true");
+    let load = layers.load();
+    assert_eq!(load.vim_mode, Some(true));
+    assert!(load.diagnostics.is_empty());
+}

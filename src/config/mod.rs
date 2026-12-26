@@ -140,6 +140,8 @@ pub(crate) struct Config {
     pub update: UpdateConfig,
     /// Shortcuts of the terminal app, from the global file only.
     pub keys: crate::tui::keymap::bindings::KeyBindings,
+    /// Vim editing in the composer, from the global file only.
+    pub vim_mode: Option<bool>,
     pub diagnostics: Vec<ConfigDiagnostic>,
     pub layers: ConfigLayers,
 }
@@ -249,6 +251,7 @@ fn load_with_env_override_and_project_trust(
         verification,
         update,
         keys: global_file.keys,
+        vim_mode: global_file.composer.vim_mode,
         diagnostics,
         layers: ConfigLayers {
             include_project: trust_project_config,
@@ -295,6 +298,7 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "verification",
     "update",
     "keys",
+    "composer",
 ];
 const RESERVED_TOP_LEVEL_KEYS: &[&str] = &["skills", "commands", "providers"];
 
@@ -412,6 +416,16 @@ fn parse_config_file(
     let verification = parse_section_lenient(&root, "verification", source, path, &mut diagnostics);
     let update = parse_update(&root, source, path, &mut diagnostics);
     let keys = parse_keys(&root, source, path, &mut diagnostics);
+    let mut composer = parse_section_lenient(&root, "composer", source, path, &mut diagnostics);
+    if source != ConfigSource::Global && root.contains_key("composer") {
+        composer = schema::ComposerSection::default();
+        diagnostics.push(ConfigDiagnostic {
+            source,
+            path: path.to_path_buf(),
+            scope: "[composer]".into(),
+            message: "composer settings are global only, ignoring this section".into(),
+        });
+    }
 
     (
         ConfigFile {
@@ -422,6 +436,7 @@ fn parse_config_file(
             hooks,
             verification,
             update,
+            composer,
             keys,
         },
         diagnostics,

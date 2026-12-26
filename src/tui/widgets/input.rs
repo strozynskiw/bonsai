@@ -26,8 +26,12 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
     }
 
     let shell = crate::tui::shell_draft::command(app.input()).is_some();
-    let title = if shell { "Shell command" } else { "Input" };
-    let block = theme::frame(title, matches!(app.focus, Focus::Input));
+    let mut title = if shell { "Shell command" } else { "Input" }.to_string();
+    let vim = app.composer.vim_mode();
+    if let Some(mode) = vim.filter(|_| app.modal.is_none()) {
+        title = format!("{title} · {}", mode.label());
+    }
+    let block = theme::frame(title.clone(), matches!(app.focus, Focus::Input));
     let inner = block.inner(area);
 
     let body_width = inner.width as usize;
@@ -67,7 +71,7 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
     );
     let block = if total > keep {
         let end = start + keep;
-        let hint = if area.width >= 42 {
+        let hint = if area.width >= 42 && vim.is_none() {
             " · Esc clear draft"
         } else {
             ""
@@ -774,6 +778,14 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.
     let steer;
+    // In Vim's insert mode the first Esc only leaves that mode.
+    let esc = if app.focus == Focus::Input
+        && app.composer.vim_mode() == Some(crate::tui::app::VimMode::Insert)
+    {
+        "Esc Esc"
+    } else {
+        "Esc"
+    };
     let shell_draft = crate::tui::shell_draft::command(app.input()).is_some();
     // A `!` draft waits for the current work; it is never queued.
     let queues = app.focus == Focus::Input && !shell_draft;
@@ -798,13 +810,13 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
                 " steer {} · interrupt & send",
                 app.queue.queued_inputs.len()
             );
-            hints.push(("Esc", &steer));
+            hints.push((esc, &steer));
         }
         hints
     } else if matches!(app.task_state, crate::tui::event::TaskState::Shell) {
         let mut hints = Vec::new();
         if matches!(app.focus, Focus::Input | Focus::Transcript) {
-            hints.push(("Esc", " stop command  "));
+            hints.push((esc, " stop command  "));
         } else {
             hints.push(("Ctrl+C", " stop command  "));
         }

@@ -36,6 +36,8 @@ pub(crate) struct ConfigFile {
     pub verification: VerificationSection,
     #[serde(default)]
     pub update: UpdateSection,
+    #[serde(default)]
+    pub composer: ComposerSection,
     /// `[keys]`, already checked. Global only: a project cannot change them.
     #[serde(skip)]
     pub keys: crate::tui::keymap::bindings::KeyBindings,
@@ -88,6 +90,14 @@ pub(crate) struct SandboxSection {
     /// Global-only replacement for the built-in documentation hosts.
     #[serde(skip)]
     pub auto_https_hosts: Option<Vec<String>>,
+}
+
+/// `[composer]`, the message box of the terminal app. Global only.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub(crate) struct ComposerSection {
+    /// Wins over the choice saved in `/settings` when bonsai starts.
+    #[serde(default)]
+    pub vim_mode: Option<bool>,
 }
 
 /// `[mcp]` — currently just the server table; `servers` is populated entry by
