@@ -363,6 +363,67 @@ async fn queued_status_reminder_is_harness_context_after_the_human_message() {
 }
 
 #[tokio::test]
+async fn a_message_to_a_working_agent_brings_the_changed_settings_first() {
+    let fixture = crate::tool::test_utils::TestFixture::new();
+    let registry = Arc::new(ToolRegistry::new());
+    let other = tempfile::tempdir().unwrap();
+    let folders = crate::tool::ReadFolders::new(
+        crate::tool::SessionPlaces {
+            workspace: fixture.project_root.clone(),
+            project: fixture.project_root.clone(),
+            state: fixture.project_root.join("state"),
+        },
+        &[],
+    )
+    .unwrap();
+    let mut agent = Agent::builder(
+        Box::new(SchemaRecordingProvider {
+            tools: Arc::new(StdMutex::new(Vec::new())),
+            failure: None,
+        }),
+        registry.clone(),
+        registry,
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .read_folders(folders.clone())
+    .build()
+    .unwrap();
+    agent.refresh_execution_policy_snapshot();
+    folders.add(&other.path().to_string_lossy()).unwrap();
+    let text = "You can read the other folder now.";
+    let sink: SharedSink = Arc::new(crate::output::StdoutSink);
+    for id in [7, 8] {
+        agent
+            .apply_queued_messages(
+                vec![QueuedUserMessage {
+                    id,
+                    display_text: text.into(),
+                    transcript_text: text.into(),
+                    input: UserInput::from_text(text),
+                }],
+                &sink,
+            )
+            .await
+            .unwrap();
+    }
+    let folder = other.path().canonicalize().unwrap();
+    let texts: Vec<String> = agent
+        .messages
+        .iter()
+        .filter_map(try_message_content_string)
+        .collect();
+    let told: Vec<usize> = texts
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.contains(&folder.display().to_string()))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(told.len(), 1, "{texts:?}");
+    assert_eq!(texts[told[0] + 1], text);
+}
+
+#[tokio::test]
 async fn no_command_reminder_follows_request_and_precedes_later_correction() {
     let fixture = crate::tool::test_utils::TestFixture::new();
     let registry = Arc::new(ToolRegistry::new());

@@ -1684,6 +1684,10 @@ test = ["npm test"]</pre>
           <p><code>bonsai -p "…" --isolation auto --max-turns 30</code> works in a separate copy and stops at the limit. Your files stay as they are until you merge the result.</p>
         </li>
         <li>
+          <h3>Open the other repository too</h3>
+          <p>When the answer lives next door, start with <code>bonsai --add-dir ../api</code> or type <code>/add-dir ../api</code>. Bonsai can search and read there, while edits stay in your project. <span class="next-release">next release</span></p>
+        </li>
+        <li>
           <h3>Run separate tasks side by side</h3>
           <p>Start another Bonsai session in the same project for unrelated work. Sessions see which files the others changed. To split one goal across agents, try <code>/batch</code>. <span class="next-release">next release</span></p>
         </li>

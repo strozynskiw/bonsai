@@ -65,7 +65,8 @@ The normal output path redacts sensitive textual fields before delivery.
 
 ## Reading and navigation
 
-These tools are `ReadOnly`. Paths normally stay inside the project root.
+These tools are `ReadOnly`. Paths stay inside the project root and the
+[folders you opened](#folders-outside-the-project).
 Plan turns can also read explicitly attached documentation via `read_docs`.
 
 ### `read`
@@ -141,6 +142,33 @@ so a subagent's `project_info` advertises only its own toolset.
 
 In a Cargo workspace it also lists the packages, their folders and which of them
 use each other. Bonsai reads this from the manifests and never runs Cargo for it.
+
+### Folders outside the project
+
+Work often needs a look at another repository: the API a page calls, or a
+shared library. Open its folder for reading:
+
+```sh
+bonsai --add-dir ../api
+```
+
+or, in a running session, `/add-dir ../api`. `/add-dir` alone lists the open
+folders and `/add-dir remove ../api` closes one. The option works with
+`bonsai -p` too and can be repeated.
+
+- `read`, `read_region`, `read_symbol`, `grep`, `glob` and `symbol_search` work
+  there and show full paths. Files with credentials still ask first.
+- Nothing else changes. Edits stay in the project, shell commands that reach the
+  folder follow the usual [approvals](autonomy-and-permissions.md), and its
+  `AGENTS.md`, `.bonsai` configuration and memories are not loaded.
+- A folder has to be separate from the project. Folders that contain the project
+  or your home folder, credential stores such as `~/.ssh` and Bonsai's own data
+  are refused.
+- Folders opened with `/add-dir` are saved with the session and come back when
+  you resume it, also in the browser. A fork starts without them. Folders from
+  the command line belong to that launch.
+- Only the terminal and the command line can open a folder. `bonsai serve` has no
+  request for it.
 
 ---
 

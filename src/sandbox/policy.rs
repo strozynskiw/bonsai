@@ -119,7 +119,7 @@ fn push_env_or_home(roots: &mut Vec<PathBuf>, home: Option<&Path>, env: &str, su
 
 /// The user's home directory, if known (unix `$HOME`; the sandbox backends are
 /// unix-only).
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     env_path("HOME")
 }
 

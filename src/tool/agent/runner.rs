@@ -160,6 +160,8 @@ pub(crate) struct SubagentRunner {
     active_runs: Arc<StdMutex<BTreeMap<String, CancellationToken>>>,
     background_wake_enabled: bool,
     skills: SharedSkillRegistry,
+    /// Folders outside the project the session may read, so its helpers may too.
+    read_folders: crate::tool::ReadFolders,
     /// Gives tasks of a batch a worktree of their own. `None` where sessions
     /// are not saved, as in evals.
     checkouts: Option<Arc<CheckoutHost>>,
@@ -385,6 +387,7 @@ impl SubagentRunner {
             active_runs: Arc::new(StdMutex::new(BTreeMap::new())),
             background_wake_enabled: false,
             skills: shared_registry(SkillRegistry::empty()),
+            read_folders: crate::tool::ReadFolders::default(),
             checkouts: None,
             workplace: Workplace::Project,
         }
@@ -424,6 +427,12 @@ impl SubagentRunner {
     /// Share the live skills index used by the registered skill tool.
     pub(crate) fn skills(mut self, skills: SharedSkillRegistry) -> Self {
         self.skills = skills;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn read_folders(mut self, folders: crate::tool::ReadFolders) -> Self {
+        self.read_folders = folders;
         self
     }
 
@@ -871,6 +880,7 @@ impl SubagentRunner {
         ))
         .system_prompt_suffix(std::mem::take(&mut spec.instructions))
         .workspace_trust(trust)
+        .read_folders(self.read_folders.clone())
         .project_info_runtime(project_info_runtime)
         .tool_origin(match &spec.batch_task {
             Some(task) => format!("task '{task}', subagent {} ({subtask_id})", spec.label),

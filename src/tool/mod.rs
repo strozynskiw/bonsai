@@ -29,6 +29,7 @@ pub(crate) mod question;
 mod read;
 pub(crate) mod read_docs;
 pub(crate) mod read_evidence;
+mod read_folders;
 mod read_region;
 mod read_tracker;
 pub(crate) mod recall;
@@ -92,6 +93,7 @@ pub(crate) use project_info::{ProjectInfoProviderState, ProjectInfoRuntime};
 pub use read::ReadTool;
 pub(crate) use read_evidence::digest_content;
 pub use read_evidence::{ReadCoverage, ReadEvidence, ReadWindow};
+pub(crate) use read_folders::{Opened, ReadFolders, SessionPlaces};
 pub use read_region::{ReadRegionTool, ReadSymbolTool};
 pub use read_tracker::ReadTracker;
 pub(crate) use repo_map::build_repo_map;
@@ -687,7 +689,11 @@ pub(crate) struct ProjectPath {
 #[derive(Debug)]
 pub(crate) struct ExistingProjectPath {
     canonical_path: PathBuf,
+    /// The project, or the folder opened for reading that holds the path.
     canonical_root: PathBuf,
+    /// What results put in front of a path relative to the root: nothing in the
+    /// project, the whole folder elsewhere.
+    shown_under: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -696,6 +702,7 @@ pub(crate) struct ProjectPathResolver<'a> {
     action: &'a str,
     yolo_enabled: bool,
     path_evidence: Option<&'a PathEvidence>,
+    folders: Option<&'a ReadFolders>,
     recheck: bool,
 }
 
@@ -710,7 +717,7 @@ pub(crate) enum ToolPathError {
     )]
     OutsideProjectFiles { action: String },
     #[error(
-        "Cannot {action} outside project root. For out-of-root paths use bash, or stay inside the project."
+        "Cannot {action} outside project root. For out-of-root paths use bash, or stay inside the project. The user can open a folder for reading with /add-dir."
     )]
     OutsideProject { action: String },
     #[error("Path not found: {path}{hint}")]
@@ -759,6 +766,11 @@ impl ExistingProjectPath {
         &self.canonical_root
     }
 
+    /// Joined with a path relative to the root, gives the path to show.
+    pub(crate) fn shown_under(&self) -> &Path {
+        &self.shown_under
+    }
+
     pub(crate) fn relative_base_for_file_or_directory(&self) -> &Path {
         match file_or_directory_kind(&self.canonical_path) {
             FileOrDirectoryKind::File => &self.canonical_root,
@@ -798,6 +810,7 @@ impl<'a> ProjectPathResolver<'a> {
             action: "access",
             yolo_enabled: false,
             path_evidence: None,
+            folders: None,
             recheck: false,
         }
     }
@@ -814,6 +827,13 @@ impl<'a> ProjectPathResolver<'a> {
 
     pub(crate) fn path_evidence(mut self, evidence: &'a PathEvidence) -> Self {
         self.path_evidence = evidence.is_for_root(self.project_root).then_some(evidence);
+        self
+    }
+
+    /// Also accept existing paths in the folders the user opened for reading.
+    /// [`Self::resolve`], which writing uses, never looks at them.
+    pub(crate) fn folders(mut self, folders: &'a ReadFolders) -> Self {
+        self.folders = Some(folders);
         self
     }
 
@@ -849,12 +869,7 @@ impl<'a> ProjectPathResolver<'a> {
             }
         })?;
 
-        self.ensure_canonical_path_inside_project(&canonical_path, &canonical_root)?;
-
-        Ok(ExistingProjectPath {
-            canonical_path,
-            canonical_root,
-        })
+        self.locate(canonical_path, canonical_root)
     }
 
     pub(crate) fn resolve_existing_or_project_root(
@@ -890,12 +905,7 @@ impl<'a> ProjectPathResolver<'a> {
                 })
         })?;
 
-        self.ensure_canonical_path_inside_project(&canonical_path, &canonical_root)?;
-
-        Ok(ExistingProjectPath {
-            canonical_path,
-            canonical_root,
-        })
+        self.locate(canonical_path, canonical_root)
     }
 
     pub(crate) fn resolve(self, raw_path: &str) -> std::result::Result<ProjectPath, ToolPathError> {
@@ -1034,17 +1044,31 @@ impl<'a> ProjectPathResolver<'a> {
             .map_err(|source| ToolPathError::CanonicalizeProjectRoot { source })
     }
 
-    fn ensure_canonical_path_inside_project(
+    /// Find the root a path belongs to: the project, or a folder opened for
+    /// reading.
+    fn locate(
         self,
-        canonical_path: &Path,
-        canonical_root: &Path,
-    ) -> std::result::Result<(), ToolPathError> {
-        if !canonical_path.starts_with(canonical_root) {
-            return Err(ToolPathError::OutsideProject {
-                action: self.action.to_string(),
+        canonical_path: PathBuf,
+        canonical_root: PathBuf,
+    ) -> std::result::Result<ExistingProjectPath, ToolPathError> {
+        if canonical_path.starts_with(&canonical_root) {
+            return Ok(ExistingProjectPath {
+                canonical_path,
+                canonical_root,
+                shown_under: PathBuf::new(),
             });
         }
-        Ok(())
+        let folder = self
+            .folders
+            .and_then(|folders| folders.containing(&canonical_path))
+            .ok_or_else(|| ToolPathError::OutsideProject {
+                action: self.action.to_string(),
+            })?;
+        Ok(ExistingProjectPath {
+            canonical_path,
+            shown_under: folder.clone(),
+            canonical_root: folder,
+        })
     }
 
     fn uncreated_path_relative_to_project(

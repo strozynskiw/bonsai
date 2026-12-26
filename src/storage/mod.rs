@@ -59,6 +59,7 @@ mod providers;
 pub(crate) use providers::ReleaseSeen;
 mod quality_evidence;
 mod read_evidence;
+mod read_folders;
 mod recovery;
 #[cfg(unix)]
 mod rewind;
@@ -397,6 +398,7 @@ pub struct SessionSnapshot {
     pub context_sources: HashMap<String, Vec<ChatCompletionRequestMessage>>,
     pub context_source_stable_ids: HashMap<String, Vec<String>>,
     pub read_evidence: Vec<ReadEvidenceRecord>,
+    pub read_folders: Vec<PathBuf>,
     pub inspection_events: Vec<InspectionEventRecord>,
     pub compaction_events: Vec<CompactionEvent>,
     pub episodes: Vec<crate::episode::Episode>,

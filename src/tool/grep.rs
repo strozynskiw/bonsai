@@ -14,8 +14,8 @@ use crate::tool::schema::{
     string_enum_property, string_property,
 };
 use crate::tool::{
-    ExistingProjectPath, PathEvidence, ProjectPathResolver, ReadTracker, Tool, ToolOutput,
-    ToolPathError, output, search,
+    ExistingProjectPath, PathEvidence, ProjectPathResolver, ReadFolders, ReadTracker, Tool,
+    ToolOutput, ToolPathError, output, search,
 };
 
 /// Default cap on grep's joined model-visible output, so one broad content
@@ -149,6 +149,7 @@ pub struct GrepTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    folders: ReadFolders,
     credentials: CredentialGate,
 }
 
@@ -184,12 +185,18 @@ impl GrepTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            folders: ReadFolders::default(),
             credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(crate) fn with_folders(mut self, folders: ReadFolders) -> Self {
+        self.folders = folders;
         self
     }
 
@@ -371,6 +378,7 @@ impl Tool for GrepTool {
         let resolved_roots = resolve_search_roots(
             &self.project_root,
             self.path_evidence.as_ref(),
+            Some(&self.folders),
             args.path.as_deref(),
             args.recheck,
         )?;
@@ -408,7 +416,7 @@ impl Tool for GrepTool {
             walk_roots: resolved_roots
                 .roots
                 .iter()
-                .map(|root| search::walk_context(root, respect_gitignore))
+                .map(|root| search::WalkContext::new(root, respect_gitignore))
                 .collect(),
             respect_gitignore,
             matcher,
@@ -443,12 +451,7 @@ impl Tool for GrepTool {
 /// Everything the blocking search loop needs, owned so it can move off the
 /// async runtime.
 struct GrepSearch {
-    walk_roots: Vec<(
-        PathBuf,
-        PathBuf,
-        PathBuf,
-        Option<ignore::gitignore::Gitignore>,
-    )>,
+    walk_roots: Vec<search::WalkContext>,
     respect_gitignore: bool,
     matcher: grep_regex::RegexMatcher,
     glob_pattern: Option<GrepGlob>,
@@ -481,25 +484,18 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
 
     let mut hits = GrepHits::default();
     let mut remaining = search.max_chars;
-    'roots: for (walk_root, display_base, glob_base, gitignore) in &search.walk_roots {
+    'roots: for walk in &search.walk_roots {
         // Naming a credential file or folder was already asked about.
-        let approved = is_credential_path(walk_root, display_base);
-        for file in search::walk_project_files(
-            walk_root,
-            display_base,
-            gitignore.as_ref(),
-            search.respect_gitignore,
-            display_base,
-        ) {
-            let relative_path = file.relative;
+        let approved = is_credential_path(&walk.walk_root, &walk.root);
+        for file in walk.files() {
             let glob_path = file
                 .absolute
-                .strip_prefix(glob_base)
-                .unwrap_or(relative_path.as_path());
+                .strip_prefix(&walk.glob_base)
+                .unwrap_or(file.relative.as_path());
             if GrepTool::should_skip(
-                &relative_path,
+                &file.relative,
                 glob_path,
-                gitignore.as_ref(),
+                walk.gitignore.as_ref(),
                 search.respect_gitignore,
                 &search.glob_pattern,
                 &search.type_,
@@ -507,6 +503,7 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
                 continue;
             }
 
+            let relative_path = walk.shown(&file.relative);
             // Reserve the separator used by render_hits before the next file.
             let separator = usize::from(!hits.matches.is_empty());
             let mut sink = GrepContentSink {
@@ -532,7 +529,7 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
 
             if matches!(search.mode, GrepMode::Content)
                 && !approved
-                && is_credential_path(&file.absolute, display_base)
+                && is_credential_path(&file.absolute, &walk.root)
             {
                 let note = format!(
                     "{}: matches, not shown because this is a credential file. Search it by its own path to ask for them.",
@@ -592,7 +589,7 @@ struct ResolvedSearchRoots {
 /// no token resolves, the original single-path error is surfaced.
 /// Use the same path grammar for scoped instructions as the actual search.
 pub(crate) fn scoped_search_roots(project_root: &Path, raw: &str) -> Vec<String> {
-    resolve_search_roots(project_root, None, Some(raw), false)
+    resolve_search_roots(project_root, None, None, Some(raw), false)
         .map(|resolved| {
             resolved
                 .roots
@@ -606,6 +603,7 @@ pub(crate) fn scoped_search_roots(project_root: &Path, raw: &str) -> Vec<String>
 fn resolve_search_roots(
     project_root: &Path,
     path_evidence: Option<&PathEvidence>,
+    folders: Option<&ReadFolders>,
     raw: Option<&str>,
     recheck: bool,
 ) -> Result<ResolvedSearchRoots> {
@@ -613,6 +611,9 @@ fn resolve_search_roots(
         let resolver = ProjectPathResolver::new(project_root)
             .action("search")
             .recheck(recheck);
+        let resolver = folders
+            .map(|folders| resolver.folders(folders))
+            .unwrap_or(resolver);
         path_evidence
             .map(|evidence| resolver.path_evidence(evidence))
             .unwrap_or(resolver)

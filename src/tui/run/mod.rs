@@ -102,6 +102,7 @@ pub(crate) struct TuiRunContext {
     session_project_root: PathBuf,
     recovery_id: Option<crate::storage::RecoveryId>,
     issue: Option<crate::forge::Issue>,
+    add_dirs: Vec<String>,
 }
 
 impl TuiRunContext {
@@ -112,7 +113,18 @@ impl TuiRunContext {
             session_project_root: project_root,
             recovery_id: None,
             issue: None,
+            add_dirs: Vec::new(),
         }
+    }
+
+    /// Open these folders outside the project for reading.
+    pub(crate) fn with_add_dirs(mut self, add_dirs: Vec<String>) -> Self {
+        self.add_dirs = add_dirs;
+        self
+    }
+
+    pub(crate) fn add_dirs(&self) -> &[String] {
+        &self.add_dirs
     }
 
     /// Start with a request to work on `issue`.
@@ -132,6 +144,7 @@ impl TuiRunContext {
             session_project_root,
             recovery_id: Some(recovery_id),
             issue: None,
+            add_dirs: Vec::new(),
         }
     }
 
@@ -215,6 +228,8 @@ impl TuiRuntime {
             session_project_root,
             recovery_id,
             issue,
+            // The runtime opened them.
+            add_dirs: _,
         } = run_context;
         Self {
             agent,

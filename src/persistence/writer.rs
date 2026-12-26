@@ -20,9 +20,10 @@ pub(crate) enum SnapshotGroup {
     Verification,
     SelfReview,
     Episodes,
+    ReadFolders,
 }
 
-const GROUP_ORDER: [SnapshotGroup; 9] = [
+const GROUP_ORDER: [SnapshotGroup; 10] = [
     SnapshotGroup::Transcript,
     SnapshotGroup::Plan,
     SnapshotGroup::Todos,
@@ -32,6 +33,7 @@ const GROUP_ORDER: [SnapshotGroup; 9] = [
     SnapshotGroup::Verification,
     SnapshotGroup::SelfReview,
     SnapshotGroup::Episodes,
+    SnapshotGroup::ReadFolders,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +170,7 @@ impl SnapshotChanges {
                 .unwrap_or(previous.usage),
             verification: agent.map_or(previous.verification, |value| value.verification),
             self_review: agent.map_or(previous.self_review, |value| value.self_review),
+            read_folders: agent.map_or(previous.read_folders, |value| value.read_folders),
             episodes: if snapshot
                 .agent
                 .and_then(AgentStateSnapshot::episodes)
@@ -208,6 +211,7 @@ impl SnapshotChanges {
             SnapshotGroup::Verification => before.verification != after.verification,
             SnapshotGroup::SelfReview => before.self_review != after.self_review,
             SnapshotGroup::Episodes => before.episodes != after.episodes,
+            SnapshotGroup::ReadFolders => before.read_folders != after.read_folders,
         }
     }
 }
@@ -249,6 +253,7 @@ impl SnapshotTransaction<'_, '_, '_> {
             SnapshotGroup::Verification => return self.verification(snapshot).await,
             SnapshotGroup::SelfReview => return self.self_review(snapshot).await,
             SnapshotGroup::Episodes => return self.episodes(snapshot).await,
+            SnapshotGroup::ReadFolders => return self.read_folders(snapshot).await,
         }
         Ok(GroupWrite::Applied)
     }
@@ -408,6 +413,16 @@ impl SnapshotTransaction<'_, '_, '_> {
                 agent.self_review_runs(),
                 self.now,
             )
+            .await?;
+        Ok(GroupWrite::Applied)
+    }
+
+    async fn read_folders(&mut self, snapshot: &SessionSnapshotData<'_>) -> Result<GroupWrite> {
+        let Some(agent) = snapshot.agent else {
+            return Ok(GroupWrite::Skipped);
+        };
+        self.storage
+            .replace_read_folders_in_tx(self.tx, self.session_id, agent.read_folders(), self.now)
             .await?;
         Ok(GroupWrite::Applied)
     }

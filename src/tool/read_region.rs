@@ -19,8 +19,8 @@ use crate::tool::schema::{
     string_property,
 };
 use crate::tool::{
-    PathEvidence, ProjectPathResolver, ReadCoverage, ReadEvidence, ReadTracker, ReadWindow, Tool,
-    ToolOutput, ToolPathError,
+    PathEvidence, ProjectPathResolver, ReadCoverage, ReadEvidence, ReadFolders, ReadTracker,
+    ReadWindow, Tool, ToolOutput, ToolPathError,
 };
 
 const MAX_REGION_LINES: usize = 1000;
@@ -56,6 +56,7 @@ pub struct ReadRegionTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    folders: ReadFolders,
     credentials: CredentialGate,
 }
 
@@ -65,12 +66,18 @@ impl ReadRegionTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            folders: ReadFolders::default(),
             credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(crate) fn with_folders(mut self, folders: ReadFolders) -> Self {
+        self.folders = folders;
         self
     }
 
@@ -124,6 +131,7 @@ impl Tool for ReadRegionTool {
         let args: ReadRegionArgs = parse_args("read_region", args)?;
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("read files")
+            .folders(&self.folders)
             .recheck(args.recheck);
         if let Some(evidence) = self.path_evidence.as_ref() {
             resolver = resolver.path_evidence(evidence);
@@ -162,6 +170,7 @@ pub struct ReadSymbolTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    folders: ReadFolders,
     credentials: CredentialGate,
 }
 
@@ -171,12 +180,18 @@ impl ReadSymbolTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            folders: ReadFolders::default(),
             credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(crate) fn with_folders(mut self, folders: ReadFolders) -> Self {
+        self.folders = folders;
         self
     }
 
@@ -232,6 +247,7 @@ impl Tool for ReadSymbolTool {
         let args: ReadSymbolArgs = parse_args("read_symbol", args)?;
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("read files")
+            .folders(&self.folders)
             .recheck(args.recheck);
         if let Some(evidence) = self.path_evidence.as_ref() {
             resolver = resolver.path_evidence(evidence);

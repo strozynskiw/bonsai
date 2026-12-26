@@ -743,6 +743,8 @@ impl Agent {
         queued: Vec<QueuedUserMessage>,
         sink: &SharedSink,
     ) -> Result<()> {
+        // The user may have changed the settings while the agent worked.
+        self.refresh_execution_policy_snapshot();
         for message in queued {
             self.add_requested_shell_checks(&message.input.text);
             self.self_review.append_request(&message.input.text);

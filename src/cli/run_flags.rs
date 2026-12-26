@@ -5,6 +5,7 @@ use super::{CliMode, Flag, ResumeTarget, set_optional_string};
 use crate::headless::{HeadlessConfig, ManagedRunOptions, OutputFormat, PromptSource, ReportMode};
 use crate::recovery::RecoveryMode;
 use crate::tool::ApprovalLevel;
+use anyhow::Context as _;
 use std::time::Duration;
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct RunFlags<'a> {
     max_tool_duration: Option<Duration>,
     wait_for_limit: Option<Duration>,
     append_system_prompt: Option<String>,
+    add_dirs: Vec<String>,
     prompt_budget: bool,
     timeout: Option<Duration>,
     isolation: Option<RecoveryMode>,
@@ -144,6 +146,12 @@ impl<'a> RunFlags<'a> {
             "--isolation" => {
                 return set_isolation(&mut self.isolation, value("one of: auto, worktree, off.")?);
             }
+            "--add-dir" => {
+                let folder = value("a folder.")?;
+                anyhow::ensure!(!folder.trim().is_empty(), "{flag} requires a folder.");
+                self.add_dirs.push(from_here(folder)?);
+                return Ok(());
+            }
             "--output-format" => {
                 self.output_format = Some(parse_output_format(value(
                     "one of: text, json, stream-json.",
@@ -230,6 +238,7 @@ impl<'a> RunFlags<'a> {
             return Ok(CliMode::Run {
                 resume: self.resume,
                 isolation: self.isolation.unwrap_or(RecoveryMode::Parallel),
+                add_dirs: self.add_dirs,
                 accessibility: crate::tui::accessibility::TuiAccessibility::new(
                     self.reduced_motion,
                     self.screen_reader,
@@ -269,6 +278,7 @@ impl<'a> RunFlags<'a> {
                 max_tool_duration: self.max_tool_duration,
                 wait_for_limit: self.wait_for_limit,
                 append_system_prompt: self.append_system_prompt,
+                add_dirs: self.add_dirs,
                 prompt_budget: self.prompt_budget,
                 timeout: self.timeout,
                 isolation: self.isolation.unwrap_or_default(),
@@ -283,6 +293,19 @@ impl<'a> RunFlags<'a> {
             },
         })
     }
+}
+
+/// Name `folder` from the root: the project can be another folder than the one
+/// the program was started in.
+fn from_here(folder: &str) -> anyhow::Result<String> {
+    if folder == "~" || folder.starts_with("~/") {
+        return Ok(folder.to_owned());
+    }
+    std::path::absolute(folder)
+        .with_context(|| format!("Cannot find the folder {folder}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("The path of {folder} is not valid text."))
 }
 
 fn set_reasoning(

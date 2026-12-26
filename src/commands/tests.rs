@@ -2007,6 +2007,7 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/new", Block),
         ("/new-plan", Block),
         ("/clear", Block),
+        ("/add-dir", RunNow),
         ("/copy", RunNow),
         ("/finish", Block),
         ("/commit", Block),

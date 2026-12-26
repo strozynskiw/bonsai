@@ -68,6 +68,7 @@ pub(crate) async fn run_tui(
         yolo_mode,
         current_session_id: None,
         system_prompt_suffix: None,
+        add_dirs: run_context.add_dirs().to_vec(),
         workspace_trust: workspace_trust.clone(),
     })
     .build()

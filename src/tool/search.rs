@@ -49,23 +49,50 @@ pub(crate) fn build_gitignore(project_root: &Path, search_path: &Path) -> Option
     builder.build().ok()
 }
 
-/// Derive the `(walk_root, display_base, glob_base, gitignore)` bundle a
-/// blocking file walk needs from a resolved search root. Returns owned copies so
-/// the tuple can move into a `spawn_blocking` closure. `gitignore` is `None` when
-/// `respect_gitignore` is off.
-pub(crate) fn walk_context(
-    root: &super::ExistingProjectPath,
+/// What a blocking file walk needs from a resolved search root, owned so it can
+/// move into a `spawn_blocking` closure.
+#[derive(Debug)]
+pub(crate) struct WalkContext {
+    pub(crate) walk_root: PathBuf,
+    /// The project, or the folder opened for reading. Ignore rules and the
+    /// credential check start here.
+    pub(crate) root: PathBuf,
+    pub(crate) glob_base: PathBuf,
+    /// `None` when ignore rules are off.
+    pub(crate) gitignore: Option<Gitignore>,
     respect_gitignore: bool,
-) -> (PathBuf, PathBuf, PathBuf, Option<Gitignore>) {
-    let walk_root = root.canonical_path().to_path_buf();
-    let display_base = root.canonical_root().to_path_buf();
-    let glob_base = root.relative_base_for_file_or_directory().to_path_buf();
-    let gitignore = if respect_gitignore {
-        build_gitignore(root.canonical_root(), &walk_root)
-    } else {
-        None
-    };
-    (walk_root, display_base, glob_base, gitignore)
+    shown_under: PathBuf,
+}
+
+impl WalkContext {
+    pub(crate) fn new(root: &super::ExistingProjectPath, respect_gitignore: bool) -> Self {
+        let walk_root = root.canonical_path().to_path_buf();
+        Self {
+            gitignore: respect_gitignore
+                .then(|| build_gitignore(root.canonical_root(), &walk_root))
+                .flatten(),
+            walk_root,
+            root: root.canonical_root().to_path_buf(),
+            glob_base: root.relative_base_for_file_or_directory().to_path_buf(),
+            respect_gitignore,
+            shown_under: root.shown_under().to_path_buf(),
+        }
+    }
+
+    pub(crate) fn files(&self) -> impl Iterator<Item = ProjectFile> + '_ {
+        walk_project_files(
+            &self.walk_root,
+            &self.root,
+            self.gitignore.as_ref(),
+            self.respect_gitignore,
+            &self.root,
+        )
+    }
+
+    /// The path to show for a file, which has to work as an argument again.
+    pub(crate) fn shown(&self, relative: &Path) -> PathBuf {
+        self.shown_under.join(relative)
+    }
 }
 
 pub(crate) fn is_hidden_path(path: &Path) -> bool {

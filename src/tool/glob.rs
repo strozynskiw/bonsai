@@ -8,7 +8,9 @@ use serde::Deserialize;
 use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, path_property, string_property,
 };
-use crate::tool::{PathEvidence, ProjectPathResolver, Tool, ToolOutput, ToolPathError, search};
+use crate::tool::{
+    PathEvidence, ProjectPathResolver, ReadFolders, Tool, ToolOutput, ToolPathError, search,
+};
 
 #[derive(Deserialize)]
 struct GlobArgs {
@@ -28,6 +30,7 @@ fn default_limit() -> usize {
 pub struct GlobTool {
     project_root: PathBuf,
     path_evidence: Option<PathEvidence>,
+    folders: ReadFolders,
 }
 
 impl GlobTool {
@@ -35,11 +38,17 @@ impl GlobTool {
         Self {
             project_root,
             path_evidence: None,
+            folders: ReadFolders::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(crate) fn with_folders(mut self, folders: ReadFolders) -> Self {
+        self.folders = folders;
         self
     }
 }
@@ -125,6 +134,7 @@ impl Tool for GlobTool {
 
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("search")
+            .folders(&self.folders)
             .recheck(args.recheck);
         if let Some(evidence) = self.path_evidence.as_ref() {
             resolver = resolver.path_evidence(evidence);
@@ -146,25 +156,18 @@ impl Tool for GlobTool {
 
         // Owned copies moved into the blocking closure so the walkdir + metadata
         // work (CPU/IO-bound) runs off the async runtime thread.
-        let (walk_root, display_base, glob_base, gitignore) =
-            search::walk_context(&search_path, respect_gitignore);
+        let walk = search::WalkContext::new(&search_path, respect_gitignore);
 
         let matches: Vec<(PathBuf, SystemTime)> = tokio::task::spawn_blocking(move || {
             let mut matches: Vec<(PathBuf, SystemTime)> = Vec::new();
-            for file in search::walk_project_files(
-                &walk_root,
-                &display_base,
-                gitignore.as_ref(),
-                respect_gitignore,
-                &display_base,
-            ) {
+            for file in walk.files() {
                 let glob_path = file
                     .absolute
-                    .strip_prefix(&glob_base)
+                    .strip_prefix(&walk.glob_base)
                     .unwrap_or(file.relative.as_path());
                 if search::is_hidden_or_gitignored(
                     &file.relative,
-                    gitignore.as_ref(),
+                    walk.gitignore.as_ref(),
                     respect_gitignore,
                 ) {
                     continue;
@@ -175,7 +178,7 @@ impl Tool for GlobTool {
                         .ok()
                         .and_then(|m| m.modified().ok())
                         .unwrap_or(SystemTime::UNIX_EPOCH);
-                    matches.push((file.relative, mod_time));
+                    matches.push((walk.shown(&file.relative), mod_time));
                 }
             }
             matches

@@ -31,12 +31,16 @@ pub(crate) enum CliMode {
         resume: Option<ResumeTarget>,
         isolation: RecoveryMode,
         accessibility: crate::tui::accessibility::TuiAccessibility,
+        /// Folders outside the project, open for reading.
+        add_dirs: Vec<String>,
     },
     /// `bonsai work issue` — a session of its own for one issue.
     WorkIssue {
         issue: crate::forge::IssueTarget,
         isolation: RecoveryMode,
         accessibility: crate::tui::accessibility::TuiAccessibility,
+        /// Folders outside the project, open for reading.
+        add_dirs: Vec<String>,
     },
     Print {
         config: HeadlessConfig,
@@ -297,6 +301,7 @@ fn parse_work_args(args: &[String]) -> anyhow::Result<CliMode> {
             resume: None,
             isolation,
             accessibility,
+            add_dirs,
         } => Ok(CliMode::WorkIssue {
             issue,
             // Its own worktree unless the user asks for the checkout.
@@ -305,9 +310,10 @@ fn parse_work_args(args: &[String]) -> anyhow::Result<CliMode> {
                 _ => RecoveryMode::Worktree,
             },
             accessibility,
+            add_dirs,
         }),
         _ => anyhow::bail!(
-            "`bonsai work issue` starts a new terminal session and takes only --isolation, --reduced-motion and --screen-reader."
+            "`bonsai work issue` starts a new terminal session and takes only --add-dir, --isolation, --reduced-motion and --screen-reader."
         ),
     }
 }
@@ -641,6 +647,10 @@ Interactive recovery isolation:
   autonomy level, and `off` opts out. Sessions and permissions stay attached
   to the source project. Use the printed recovery id with `bonsai recovery`.
 
+Other folders:
+  --add-dir <folder> opens a folder outside the project for reading; repeat it
+  for more. It works with -p too. Writing stays in the project.
+
 Interactive accessibility:
   --reduced-motion freezes spinners and shimmer while preserving timers.
   --screen-reader also uses a linear, labelled transcript in the normal
@@ -781,6 +791,7 @@ mod tests {
             max_tool_duration: None,
             wait_for_limit: None,
             append_system_prompt: None,
+            add_dirs: Vec::new(),
             prompt_budget: false,
             timeout: None,
             isolation: RecoveryMode::Auto,
@@ -1021,6 +1032,7 @@ mod tests {
                 resume: None,
                 isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
+                add_dirs: Vec::new(),
             }
         );
     }
@@ -1054,6 +1066,7 @@ mod tests {
                 resume: Some(ResumeTarget::Latest),
                 isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
+                add_dirs: Vec::new(),
             }
         );
     }
@@ -1067,6 +1080,7 @@ mod tests {
                 resume: Some(ResumeTarget::Session(52)),
                 isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
+                add_dirs: Vec::new(),
             }
         );
     }
@@ -1084,6 +1098,7 @@ mod tests {
                 resume: None,
                 isolation: RecoveryMode::Worktree,
                 accessibility: Default::default(),
+                add_dirs: Vec::new(),
             }
         );
     }
@@ -1102,6 +1117,7 @@ mod tests {
                 resume: None,
                 isolation: RecoveryMode::Parallel,
                 accessibility: crate::tui::accessibility::TuiAccessibility::new(true, true),
+                add_dirs: Vec::new(),
             }
         );
     }

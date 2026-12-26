@@ -1085,6 +1085,7 @@ impl Storage {
             context_sources,
             context_source_stable_ids,
             read_evidence: self.load_read_evidence(session_id).await?,
+            read_folders: self.load_read_folders(session_id).await?,
             inspection_events: self.load_inspection_events(session_id).await?,
             compaction_events: self.load_compaction_events(session_id).await?,
             episodes: if include_episodes {

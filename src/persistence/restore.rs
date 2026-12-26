@@ -3,6 +3,7 @@ use crate::agent::Agent;
 use crate::storage::SessionSnapshot;
 
 pub(crate) async fn restore_agent_state(agent: &mut Agent, snapshot: &SessionSnapshot) {
+    agent.read_folders().restore(&snapshot.read_folders);
     if snapshot.context_messages.is_empty() {
         agent
             .restore_persisted_text_history(&snapshot.message_history)

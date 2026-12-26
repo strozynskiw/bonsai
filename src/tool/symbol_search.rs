@@ -13,7 +13,9 @@ use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, path_property, string_enum_property,
     string_property,
 };
-use crate::tool::{PathEvidence, ProjectPathResolver, Tool, ToolOutput, ToolPathError, search};
+use crate::tool::{
+    PathEvidence, ProjectPathResolver, ReadFolders, Tool, ToolOutput, ToolPathError, search,
+};
 
 const MAX_OUTPUT_CHARS: usize = 20_000;
 
@@ -45,13 +47,14 @@ fn default_limit() -> usize {
 
 #[derive(Debug)]
 struct SymbolMatch {
-    relative_path: PathBuf,
+    shown_path: PathBuf,
     symbol: Symbol,
 }
 
 pub struct SymbolSearchTool {
     project_root: PathBuf,
     path_evidence: Option<PathEvidence>,
+    folders: ReadFolders,
 }
 
 impl SymbolSearchTool {
@@ -59,11 +62,17 @@ impl SymbolSearchTool {
         Self {
             project_root,
             path_evidence: None,
+            folders: ReadFolders::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(crate) fn with_folders(mut self, folders: ReadFolders) -> Self {
+        self.folders = folders;
         self
     }
 }
@@ -134,6 +143,7 @@ impl Tool for SymbolSearchTool {
 
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("search")
+            .folders(&self.folders)
             .recheck(args.recheck);
         if let Some(evidence) = self.path_evidence.as_ref() {
             resolver = resolver.path_evidence(evidence);
@@ -161,19 +171,8 @@ impl Tool for SymbolSearchTool {
 
         // The walk, file reads and tree-sitter extraction (the dominant CPU
         // cost) run off the async runtime thread.
-        let walk_root = search_path.canonical_path().to_path_buf();
-        let gitignore = if respect_gitignore {
-            search::build_gitignore(search_path.canonical_root(), &walk_root)
-        } else {
-            None
-        };
         let walk = SymbolWalk {
-            walk_root,
-            display_base: search_path.canonical_root().to_path_buf(),
-            glob_base: search_path
-                .relative_base_for_file_or_directory()
-                .to_path_buf(),
-            gitignore,
+            files: search::WalkContext::new(&search_path, respect_gitignore),
             respect_gitignore,
             glob_pattern,
             requested_language: args.language,
@@ -231,10 +230,7 @@ fn single_file_language_mismatch(path: &Path, requested_language: &str) -> Optio
 /// Everything the blocking symbol walk needs, owned so it can move off the
 /// async runtime.
 struct SymbolWalk {
-    walk_root: PathBuf,
-    display_base: PathBuf,
-    glob_base: PathBuf,
-    gitignore: Option<ignore::gitignore::Gitignore>,
+    files: search::WalkContext,
     respect_gitignore: bool,
     glob_pattern: Option<glob::Pattern>,
     requested_language: String,
@@ -248,21 +244,14 @@ struct SymbolWalk {
 fn collect_symbols(walk: &SymbolWalk) -> Result<(Vec<SymbolMatch>, bool)> {
     let mut results: Vec<SymbolMatch> = Vec::new();
     let mut truncated = false;
-    'walk: for file in search::walk_project_files(
-        &walk.walk_root,
-        &walk.display_base,
-        walk.gitignore.as_ref(),
-        walk.respect_gitignore,
-        &walk.display_base,
-    ) {
-        let relative_path = file.relative;
+    'walk: for file in walk.files.files() {
         let glob_path = file
             .absolute
-            .strip_prefix(&walk.glob_base)
-            .unwrap_or(relative_path.as_path());
+            .strip_prefix(&walk.files.glob_base)
+            .unwrap_or(file.relative.as_path());
         if search::is_hidden_or_gitignored(
-            &relative_path,
-            walk.gitignore.as_ref(),
+            &file.relative,
+            walk.files.gitignore.as_ref(),
             walk.respect_gitignore,
         ) {
             continue;
@@ -301,7 +290,7 @@ fn collect_symbols(walk: &SymbolWalk) -> Result<(Vec<SymbolMatch>, bool)> {
                 break 'walk;
             }
             results.push(SymbolMatch {
-                relative_path: relative_path.clone(),
+                shown_path: walk.files.shown(&file.relative),
                 symbol,
             });
         }
@@ -320,7 +309,7 @@ fn format_matches(matches: &[SymbolMatch], single_file: bool) -> String {
         let _ = writeln!(
             out,
             "{}:{}-{}:{} {} {}",
-            symbol_match.relative_path.display(),
+            symbol_match.shown_path.display(),
             symbol_match.symbol.line,
             symbol_match.symbol.end_line,
             symbol_match.symbol.column,
@@ -335,7 +324,7 @@ fn format_single_file_matches(matches: &[SymbolMatch]) -> String {
     let mut out = String::new();
     if let Some(first) = matches.first() {
         use std::fmt::Write as _;
-        let _ = writeln!(out, "symbols in {}", first.relative_path.display());
+        let _ = writeln!(out, "symbols in {}", first.shown_path.display());
         let _ = writeln!(out, "{:<7} {:>9}  signature", "kind", "lines");
     }
 

@@ -2770,6 +2770,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     let yolo_mode = agent.yolo_mode();
     app.modes.approval_level = yolo_mode.level();
     app.sandbox = Some(agent.sandbox());
+    app.read_folders = agent.read_folders().clone();
     // Cloned out before the agent disappears behind its mutex: memory UI
     // (busy-path /memory, manager actions) must reach the service without the
     // agent lock, which a running turn holds for its entire duration.
@@ -2840,6 +2841,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         verification: 0,
         self_review: 0,
         episodes: 0,
+        read_folders: 0,
     };
     let pending_snapshot_flush: Option<tokio::task::JoinHandle<PersistenceFlushResult>> = None;
     // Cheap dirty check so an unchanged interval never captures, clones, spawns,

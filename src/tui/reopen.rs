@@ -8,12 +8,20 @@ use std::ffi::OsString;
 use crate::storage::SessionId;
 use crate::tui::accessibility::TuiAccessibility;
 
-fn arguments(session: SessionId, accessibility: TuiAccessibility) -> Vec<OsString> {
+fn arguments(
+    session: SessionId,
+    accessibility: TuiAccessibility,
+    add_dirs: &[String],
+) -> Vec<OsString> {
     let mut args = vec!["--continue".into(), session.to_string().into()];
     if accessibility.screen_reader {
         args.push("--screen-reader".into());
     } else if accessibility.reduced_motion {
         args.push("--reduced-motion".into());
+    }
+    for folder in add_dirs {
+        args.push("--add-dir".into());
+        args.push(folder.into());
     }
     args
 }
@@ -25,7 +33,11 @@ fn arguments(session: SessionId, accessibility: TuiAccessibility) -> Vec<OsStrin
 ///
 /// Only returns when the new process could not start.
 #[cfg(unix)]
-pub(crate) fn reopen(session: SessionId, accessibility: TuiAccessibility) -> anyhow::Result<()> {
+pub(crate) fn reopen(
+    session: SessionId,
+    accessibility: TuiAccessibility,
+    add_dirs: &[String],
+) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
 
     // An update can replace the running binary, which leaves `current_exe`
@@ -34,7 +46,7 @@ pub(crate) fn reopen(session: SessionId, accessibility: TuiAccessibility) -> any
     let mut failure = std::io::Error::from(std::io::ErrorKind::NotFound);
     for program in std::env::current_exe().ok().into_iter().chain(started_as) {
         failure = std::process::Command::new(program)
-            .args(arguments(session, accessibility))
+            .args(arguments(session, accessibility, add_dirs))
             .exec();
     }
     Err(anyhow::Error::new(failure).context(format!(
@@ -48,8 +60,12 @@ pub(crate) fn reopen(session: SessionId, accessibility: TuiAccessibility) -> any
 ///
 /// Never fails; the signature matches the Unix version.
 #[cfg(not(unix))]
-pub(crate) fn reopen(session: SessionId, accessibility: TuiAccessibility) -> anyhow::Result<()> {
-    let args = arguments(session, accessibility);
+pub(crate) fn reopen(
+    session: SessionId,
+    accessibility: TuiAccessibility,
+    add_dirs: &[String],
+) -> anyhow::Result<()> {
+    let args = arguments(session, accessibility, add_dirs);
     println!(
         "Open session #{session} with: bonsai {}",
         args.join(std::ffi::OsStr::new(" ")).to_string_lossy()
@@ -66,9 +82,10 @@ mod tests {
         let session = SessionId::from_raw(12);
         for (reduced_motion, screen_reader) in [(false, false), (true, false), (false, true)] {
             let accessibility = TuiAccessibility::new(reduced_motion, screen_reader);
+            let add_dirs = &["/srv/my shop".to_string()];
             let args = std::iter::once("bonsai".to_string())
                 .chain(
-                    arguments(session, accessibility)
+                    arguments(session, accessibility, add_dirs)
                         .into_iter()
                         .map(|arg| arg.into_string().unwrap()),
                 )
@@ -76,6 +93,7 @@ mod tests {
             let crate::cli::CliMode::Run {
                 resume,
                 accessibility: parsed,
+                add_dirs: folders,
                 ..
             } = crate::cli::parse_cli_args(&args).unwrap()
             else {
@@ -83,6 +101,7 @@ mod tests {
             };
             assert_eq!(resume, Some(crate::cli::ResumeTarget::Session(12)));
             assert_eq!(parsed, accessibility);
+            assert_eq!(folders, add_dirs);
         }
     }
 }

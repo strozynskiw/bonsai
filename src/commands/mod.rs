@@ -15,6 +15,7 @@ mod handlers {
     pub(super) mod headless;
 }
 pub(crate) mod actions;
+mod add_dir;
 mod authorize;
 mod autonomy;
 pub(crate) mod bug;
@@ -42,6 +43,7 @@ mod smol;
 mod tests;
 mod yolo;
 
+pub(crate) use add_dir::add_dir;
 pub(crate) use authorize::{
     ProviderAuthorizationState, authorize_provider_with_input_as_current, unauthorize_provider,
 };

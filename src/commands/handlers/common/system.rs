@@ -148,6 +148,20 @@ pub(in crate::commands) fn doctor<'a>(context: SharedCommandContext<'a>) -> Comm
     })
 }
 
+pub(in crate::commands) fn add_dir<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let SharedCommandContext { input, agent, .. } = context;
+        let mut outcome = CommandOutcome::default();
+        outcome.messages.push(
+            match crate::commands::add_dir(input, agent.read_folders()) {
+                Ok(message) => status(message),
+                Err(message) => error(message),
+            },
+        );
+        Ok(outcome)
+    })
+}
+
 pub(in crate::commands) fn lsp<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
     Box::pin(async move {
         let SharedCommandContext { agent, parsed, .. } = context;

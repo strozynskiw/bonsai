@@ -310,6 +310,7 @@ fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
                 replacement: format!("{cmd} {value}"),
             }),
         ),
+        "/add-dir" => folder_arg_completion(app, cmd, arg),
         "/sandbox" => sandbox_arg_completion(cmd, arg),
         "/yolo" => argument_completion(
             ["on", "off", "status"]
@@ -327,6 +328,42 @@ fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
         _ => None,
     }
 }
+/// Folders to open, or the open ones after `remove`.
+fn folder_arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
+    if let Some(typed) = arg.strip_prefix("remove ") {
+        return argument_completion(
+            app.read_folders
+                .list()
+                .into_iter()
+                .map(|folder| folder.display().to_string())
+                .filter(|folder| folder.contains(typed.trim_start()))
+                .map(|folder| ArgumentCandidate {
+                    replacement: format!("{cmd} remove {folder}"),
+                    label: folder,
+                    detail: "open for reading".to_string(),
+                }),
+        );
+    }
+    let remove = (!app.read_folders.list().is_empty() && "remove".starts_with(arg)).then(|| {
+        ArgumentCandidate {
+            label: "remove".to_string(),
+            detail: "close a folder".to_string(),
+            replacement: format!("{cmd} remove "),
+        }
+    });
+    argument_completion(
+        app.read_folders
+            .suggestions(arg)
+            .into_iter()
+            .map(|folder| ArgumentCandidate {
+                replacement: format!("{cmd} {folder}"),
+                label: folder,
+                detail: "folder".to_string(),
+            })
+            .chain(remove),
+    )
+}
+
 fn provider_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Completion> {
     let mut candidates: Vec<CompletionCandidate> = app
         .choices
@@ -1177,6 +1214,7 @@ mod tests {
     #[test]
     fn command_argument_hints_have_completion_or_are_free_form() {
         let completion_commands = [
+            "/add-dir",
             "/goal",
             "/authorize",
             "/autonomy",

@@ -27,6 +27,8 @@ pub(crate) struct AgentStateSnapshot {
     /// touches the episode tables, not even with a bare DELETE.
     pub(super) episodes: Option<Vec<crate::episode::Episode>>,
     pub(super) peer_delivery_receipts: Vec<crate::storage::PeerDeliveryReceipt>,
+    /// Folders outside the project the session may read.
+    pub(super) read_folders: Vec<std::path::PathBuf>,
 }
 
 impl AgentStateSnapshot {
@@ -47,6 +49,7 @@ impl AgentStateSnapshot {
             self_review_runs: agent.self_review_runs().to_vec(),
             episodes: agent.episodes_snapshot(),
             peer_delivery_receipts: agent.pending_peer_delivery_receipts(),
+            read_folders: agent.read_folders().added(),
         }
     }
 
@@ -131,6 +134,10 @@ impl AgentStateSnapshot {
 
     pub(crate) fn episodes(&self) -> Option<&[crate::episode::Episode]> {
         self.episodes.as_deref()
+    }
+
+    pub(crate) fn read_folders(&self) -> &[std::path::PathBuf] {
+        &self.read_folders
     }
 
     pub(crate) fn peer_delivery_receipts(&self) -> &[crate::storage::PeerDeliveryReceipt] {

@@ -51,6 +51,7 @@ pub(super) fn execute_immediate<'a, 'state>(
     yolo: &'a YoloMode,
 ) -> CommandFuture<'a> {
     match action {
+        ImmediateAction::AddDir => add_dir(context),
         ImmediateAction::Authorize => authorize(context),
         ImmediateAction::Autonomy => autonomy(context, yolo),
         ImmediateAction::MemoryForget => memory_forget(context),
@@ -327,6 +328,18 @@ fn autonomy<'a, 'state>(
         } = context;
 
         apply_autonomy_command(input, app, yolo_mode, deps.storage).await;
+    })
+}
+
+/// Execute the registered add-dir command. The running agent shares the list.
+fn add_dir<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let BusyContext { input, app, .. } = context;
+        let (kind, message) = match crate::commands::add_dir(input, &app.read_folders) {
+            Ok(message) => (CommandOutputKind::Status, message),
+            Err(message) => (CommandOutputKind::Error, message),
+        };
+        push_command_message(app, kind, &message);
     })
 }
 

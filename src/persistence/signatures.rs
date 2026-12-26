@@ -17,6 +17,7 @@ pub(crate) struct AgentStateSignatures {
     pub(crate) verification: u64,
     pub(crate) self_review: u64,
     pub(crate) episodes: u64,
+    pub(crate) read_folders: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub(crate) struct SessionSnapshotSignatures {
     pub(crate) verification: u64,
     pub(crate) self_review: u64,
     pub(crate) episodes: u64,
+    pub(crate) read_folders: u64,
 }
 
 impl SessionSnapshotSignatures {
@@ -52,6 +54,7 @@ impl SessionSnapshotSignatures {
         self.verification = 0;
         self.self_review = 0;
         self.episodes = 0;
+        self.read_folders = 0;
     }
 }
 
@@ -74,7 +77,14 @@ pub(crate) fn agent_state_signatures(snapshot: &AgentStateSnapshot) -> AgentStat
         verification: verification_signature(&snapshot.verification_runs),
         self_review: self_review_signature(&snapshot.self_review_runs),
         episodes: episodes_signature(snapshot.episodes.as_deref()),
+        read_folders: read_folders_signature(&snapshot.read_folders),
     }
+}
+
+fn read_folders_signature(folders: &[std::path::PathBuf]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    folders.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(crate) fn usage_state_signature(usage: UsageTotals, turns: &[UsageTurn]) -> u64 {

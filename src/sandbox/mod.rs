@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use tokio::process::Command;
 
-pub(crate) use policy::SandboxPolicy;
+pub(crate) use policy::{SandboxPolicy, home_dir};
 
 /// Which OS mechanism confines child commands on this host, decided once at
 /// startup by [`detect_backend`].

@@ -119,6 +119,7 @@ their explicit approval requirements.
 | `/settings` | — | the settings screen | no |
 | `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | no; set `BONSAI_SMOL` |
 | `/serenity` | `[on\|off\|status]` | calm transcript view ([TUI guide](tui.md#serenity-mode)) | no |
+| `/add-dir` | `[<folder>\|remove <folder>]` | open a [folder outside the project](tools.md#folders-outside-the-project) for reading, or close it again; without a folder, list the open ones | no; use `--add-dir <folder>` |
 | `/permissions` | `[list\|remove <id>]` | list rules + authorization ledger; remove a persisted rule | no |
 
 ## Modes, plans, review

@@ -634,6 +634,7 @@ pub struct Agent {
     yolo_mode: YoloMode,
     sandbox: CommandSandbox,
     workspace_trust: crate::workspace_trust::WorkspaceTrust,
+    read_folders: crate::tool::ReadFolders,
     project_info_runtime: Option<Arc<ProjectInfoRuntime>>,
     /// Self-review-before-done policy and per-turn arming state.
     self_review: SelfReviewState,
@@ -739,6 +740,11 @@ impl ToolSchemaPayload {
 }
 
 impl Agent {
+    /// The folders outside the project this session may read.
+    pub(crate) fn read_folders(&self) -> &crate::tool::ReadFolders {
+        &self.read_folders
+    }
+
     pub(crate) fn workspace_trust(&self) -> crate::workspace_trust::WorkspaceTrust {
         self.workspace_trust
     }
@@ -1373,6 +1379,7 @@ impl Agent {
             &self.sandbox,
             self.workspace_trust,
             self.interaction.as_deref(),
+            &self.read_folders.list(),
         );
         if self.advisories.last_execution_policy_snapshot.as_deref() == Some(snapshot.content()) {
             return false;

@@ -1025,6 +1025,7 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
                 config: None,
                 read_tracker: read_tracker.clone(),
                 path_evidence,
+                read_folders: Default::default(),
                 project_info_runtime: project_info_runtime.clone(),
                 permissions,
                 domain_permissions,

@@ -311,6 +311,7 @@ async fn run(
         yolo_mode: crate::yolo::YoloMode::with_level(autonomy),
         current_session_id: None,
         system_prompt_suffix: config.append_system_prompt.clone(),
+        add_dirs: config.add_dirs.clone(),
         workspace_trust: trust,
     })
     .build()

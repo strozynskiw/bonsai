@@ -142,6 +142,7 @@ fn main() -> anyhow::Result<()> {
             resume,
             isolation,
             accessibility,
+            add_dirs,
         } => {
             logging::init_tui_tracing();
             match block_on_with_shutdown(recovery::run_tui(
@@ -149,8 +150,9 @@ fn main() -> anyhow::Result<()> {
                 isolation,
                 accessibility,
                 None,
+                add_dirs.clone(),
             ))?? {
-                Some(session) => tui::reopen::reopen(session, accessibility),
+                Some(session) => tui::reopen::reopen(session, accessibility, &add_dirs),
                 None => Ok(()),
             }
         }
@@ -158,6 +160,7 @@ fn main() -> anyhow::Result<()> {
             issue,
             isolation,
             accessibility,
+            add_dirs,
         } => {
             logging::init_tui_tracing();
             match block_on_with_shutdown(recovery::run_tui(
@@ -165,8 +168,9 @@ fn main() -> anyhow::Result<()> {
                 isolation,
                 accessibility,
                 Some(issue),
+                add_dirs.clone(),
             ))?? {
-                Some(session) => tui::reopen::reopen(session, accessibility),
+                Some(session) => tui::reopen::reopen(session, accessibility, &add_dirs),
                 None => Ok(()),
             }
         }

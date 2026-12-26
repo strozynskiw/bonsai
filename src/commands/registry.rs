@@ -1014,6 +1014,25 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/add-dir",
+        description: "Open a folder outside the project for reading",
+        usage_hint: Some("[<folder>|remove <folder>]"),
+        surface: tui_only(
+            "/add-dir changes a running session. With `bonsai -p`, use --add-dir <folder>.",
+        ),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: Some(ImmediateAction::AddDir),
+        persistence: None,
+        menu: CommandMenu::Search,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::add_dir,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
         name: "/permissions",
         description: "List or remove permission rules",
         usage_hint: Some("list|remove <id>"),
@@ -1970,7 +1989,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 74 + usize::from(cfg!(unix)));
+        assert_eq!(COMMANDS.len(), 75 + usize::from(cfg!(unix)));
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

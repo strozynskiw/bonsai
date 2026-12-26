@@ -33,6 +33,7 @@ Flags (both `--flag value` and `--flag=value` forms):
 | `--max-tool-seconds <s>` | cap each tool execution; a stalled call is cancelled without killing the run |
 | `--wait-for-limit <s>` | when a plan's usage limit resets within this time, wait for it and continue once. Without it the run ends with `provider_rate_limit` and `resets_at`. `--timeout` still applies |
 | `--prompt-budget` | print the static first-request token breakdown (persona, project context, each tool schema) as JSON and exit; reads no prompt and makes no model call |
+| `--add-dir <folder>` | open a [folder outside the project](tools.md#folders-outside-the-project) for reading; repeatable |
 | `--append-system-prompt <text>` | trusted operator instructions appended before generated project context |
 | `--timeout <s>` | cancel the whole run with exit 124 |
 | `--unlimited-time` | disable the saved per-run wall-clock ceiling for this invocation; conflicts with `--timeout`. Explicit session budgets, per-call limits and cancellation remain active |

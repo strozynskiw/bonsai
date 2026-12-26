@@ -89,6 +89,7 @@ pub(crate) enum BusyReadAction {
 /// Immediate actions during a running turn. Only autonomy receives the live mode holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImmediateAction {
+    AddDir,
     Authorize,
     Autonomy,
     MemoryForget,

@@ -35,6 +35,7 @@ fn agent_snapshot() -> AgentStateSnapshot {
         tool_call_identities: Vec::new(),
         native_replay: Default::default(),
         read_evidence: Vec::new(),
+        read_folders: Vec::new(),
         inspection_events: Vec::new(),
         usage: UsageTotals::default(),
         controls: HashMap::new(),
@@ -46,6 +47,41 @@ fn agent_snapshot() -> AgentStateSnapshot {
         self_review_runs: Vec::new(),
         episodes: Some(Vec::new()),
         peer_delivery_receipts: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn opened_and_closed_folders_are_saved_with_the_session() {
+    let fixture = crate::storage::test_utils::TestStorage::new().await;
+    let session_id = fixture.start_session().await;
+    let plan = crate::plan::PlanDoc::default();
+    let mut agent = agent_snapshot();
+    let mut saved = SessionSnapshotSignatures::default();
+    for folders in [vec!["/srv/my shop".into(), "/srv/api".into()], Vec::new()] {
+        agent.read_folders = folders;
+        saved = SessionSnapshotWriter::new(&fixture.storage, session_id)
+            .persist(
+                SessionSnapshotData {
+                    transcript: &[],
+                    plan: &plan,
+                    todos: &[],
+                    agent: Some(&agent),
+                    fallback_usage: None,
+                    ui_peer_delivery_receipts: &[],
+                    agent_peer_delivery_receipts: &[],
+                },
+                saved,
+            )
+            .await
+            .unwrap()
+            .signatures;
+        let loaded = fixture
+            .storage
+            .load_session_snapshot(session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.read_folders, agent.read_folders);
     }
 }
 
@@ -104,6 +140,7 @@ async fn every_snapshot_group_failure_rolls_back_the_whole_batch() {
         SnapshotGroup::Verification,
         SnapshotGroup::SelfReview,
         SnapshotGroup::Episodes,
+        SnapshotGroup::ReadFolders,
     ] {
         let snapshot = SessionSnapshotData {
             transcript: &transcript,
@@ -280,7 +317,8 @@ async fn checkpoint_order_is_stable_and_unchanged_snapshots_skip_writes() {
             SnapshotGroup::Usage,
             SnapshotGroup::Verification,
             SnapshotGroup::SelfReview,
-            SnapshotGroup::Episodes
+            SnapshotGroup::Episodes,
+            SnapshotGroup::ReadFolders,
         ]
     );
     let unchanged = writer

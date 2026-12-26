@@ -7927,6 +7927,7 @@ async fn resume_without_argument_restores_latest_prior_project_session() {
         verification: 0,
         self_review: 0,
         episodes: 0,
+        read_folders: 0,
     };
     let mut state = PersistenceCommandState {
         current_session_id: &mut current_session_id,
@@ -8486,6 +8487,7 @@ async fn clean_saved_plan_open_creates_new_empty_session_with_loaded_plan() {
         verification: 99,
         self_review: 99,
         episodes: 99,
+        read_folders: 0,
     };
     let mut state = PersistenceCommandState {
         current_session_id: &mut current_session_id,

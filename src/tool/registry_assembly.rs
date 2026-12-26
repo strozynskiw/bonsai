@@ -47,6 +47,7 @@ pub(crate) struct ToolRegistryDeps {
     pub(crate) config: Option<Arc<crate::config::Config>>,
     pub(crate) read_tracker: ReadTracker,
     pub(crate) path_evidence: crate::tool::PathEvidence,
+    pub(crate) read_folders: crate::tool::ReadFolders,
     pub(crate) project_info_runtime: Arc<ProjectInfoRuntime>,
     pub(crate) permissions: PermissionManager,
     /// Per-domain allowlist for the WebFetch tool. A separate manager from
@@ -168,6 +169,7 @@ impl TrackedReads {
         root: &Path,
         tracker: &ReadTracker,
         evidence: &super::PathEvidence,
+        folders: &super::ReadFolders,
         policy: &ActionPolicy,
     ) -> Self {
         let gate = CredentialGate::new(policy.clone());
@@ -175,21 +177,25 @@ impl TrackedReads {
             read: Arc::new(
                 ReadTool::new(root.to_owned(), tracker.clone())
                     .with_path_evidence(evidence.clone())
+                    .with_folders(folders.clone())
                     .with_credential_gate(gate.clone()),
             ),
             region: Arc::new(
                 ReadRegionTool::new(root.to_owned(), tracker.clone())
                     .with_path_evidence(evidence.clone())
+                    .with_folders(folders.clone())
                     .with_credential_gate(gate.clone()),
             ),
             symbol: Arc::new(
                 ReadSymbolTool::new(root.to_owned(), tracker.clone())
                     .with_path_evidence(evidence.clone())
+                    .with_folders(folders.clone())
                     .with_credential_gate(gate.clone()),
             ),
             grep: Arc::new(
                 GrepTool::new(root.to_owned(), tracker.clone())
                     .with_path_evidence(evidence.clone())
+                    .with_folders(folders.clone())
                     .with_credential_gate(gate.clone()),
             ),
         }
@@ -323,6 +329,7 @@ pub(crate) fn build_tool_registries(
         config,
         read_tracker,
         path_evidence,
+        read_folders,
         project_info_runtime,
         permissions,
         domain_permissions,
@@ -369,7 +376,13 @@ pub(crate) fn build_tool_registries(
         yolo_mode.clone(),
         authorization_ledger.clone(),
     );
-    let reads = TrackedReads::new(&project_root, &read_tracker, &path_evidence, &action_policy);
+    let reads = TrackedReads::new(
+        &project_root,
+        &read_tracker,
+        &path_evidence,
+        &read_folders,
+        &action_policy,
+    );
     let skill_tool = Arc::new(SkillTool::new(skills.clone()));
     let project_info_tool = Arc::new(ProjectInfoTool::new(
         project_root.clone(),
@@ -377,10 +390,14 @@ pub(crate) fn build_tool_registries(
     ));
     let core = ReadOnlyCore {
         glob: Arc::new(
-            GlobTool::new(project_root.clone()).with_path_evidence(path_evidence.clone()),
+            GlobTool::new(project_root.clone())
+                .with_path_evidence(path_evidence.clone())
+                .with_folders(read_folders.clone()),
         ),
         symbol: Arc::new(
-            SymbolSearchTool::new(project_root.clone()).with_path_evidence(path_evidence.clone()),
+            SymbolSearchTool::new(project_root.clone())
+                .with_path_evidence(path_evidence.clone())
+                .with_folders(read_folders.clone()),
         ),
         git: Arc::new(
             if path_evidence.allows_git_inspection() {
@@ -435,6 +452,7 @@ pub(crate) fn build_tool_registries(
             &project_root,
             &subagent_read_tracker,
             &path_evidence,
+            &read_folders,
             &action_policy,
         );
         // The read-only set built-in subagents run with (and a custom agent's
@@ -496,6 +514,7 @@ pub(crate) fn build_tool_registries(
             place: Place::Project,
             exclusive: exclusive.clone(),
             path_evidence: path_evidence.clone(),
+            read_folders: read_folders.clone(),
             project_root: project_root.clone(),
             permissions: permissions.clone(),
             interaction: interaction.clone(),
@@ -518,7 +537,8 @@ pub(crate) fn build_tool_registries(
             subagents.clone(),
             project_root.clone(),
         )
-        .skills(skills.clone());
+        .skills(skills.clone())
+        .read_folders(read_folders.clone());
         let runner = match config {
             Some(config) => runner.with_checkouts(CheckoutHost::new(
                 session_title.storage.clone(),
@@ -764,6 +784,7 @@ struct SubagentToolRunDeps {
     place: Place,
     exclusive: ExclusiveResources,
     path_evidence: super::PathEvidence,
+    read_folders: super::ReadFolders,
     project_root: PathBuf,
     permissions: PermissionManager,
     interaction: Arc<crate::interaction::InteractionService>,
@@ -824,6 +845,7 @@ impl SubagentToolRunDeps {
             &self.project_root,
             &read_tracker,
             &evidence,
+            &self.read_folders,
             &self.action_policy(),
         );
         let own = matches!(self.place, Place::Checkout { .. })
@@ -856,11 +878,19 @@ impl SubagentToolRunDeps {
         let mut tools = ToolInstances::default();
         tools.insert(
             ToolFactoryKey::Glob,
-            Arc::new(GlobTool::new(root.clone()).with_path_evidence(evidence.clone())),
+            Arc::new(
+                GlobTool::new(root.clone())
+                    .with_path_evidence(evidence.clone())
+                    .with_folders(self.read_folders.clone()),
+            ),
         );
         tools.insert(
             ToolFactoryKey::SymbolSearch,
-            Arc::new(SymbolSearchTool::new(root.clone()).with_path_evidence(evidence.clone())),
+            Arc::new(
+                SymbolSearchTool::new(root.clone())
+                    .with_path_evidence(evidence.clone())
+                    .with_folders(self.read_folders.clone()),
+            ),
         );
         tools.insert(
             ToolFactoryKey::Git,
@@ -1005,6 +1035,7 @@ pub(super) mod tests {
             config: None,
             read_tracker: ReadTracker::new(),
             path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
+            read_folders: Default::default(),
             project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
             permissions: PermissionManager::memory_only(),
             domain_permissions: PermissionManager::memory_only_domains(),
@@ -1160,6 +1191,7 @@ pub(super) mod tests {
         let deps = ToolRegistryDeps {
             project_root: root.clone(),
             path_evidence: crate::tool::PathEvidence::new(&root).unwrap(),
+            read_folders: Default::default(),
             interaction: interaction.clone(),
             yolo_mode: crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Balanced),
             subagent_provider_factory: Some(Arc::new(|_, _| {

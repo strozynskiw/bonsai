@@ -154,6 +154,8 @@ pub(crate) struct RuntimeBuildRequest {
     pub(crate) yolo_mode: crate::yolo::YoloMode,
     pub(crate) current_session_id: Option<SessionId>,
     pub(crate) system_prompt_suffix: Option<String>,
+    /// Folders outside the project named at launch, open for reading.
+    pub(crate) add_dirs: Vec<String>,
     pub(crate) workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
 }
 
@@ -241,6 +243,7 @@ impl RuntimeBuilder {
             yolo_mode,
             current_session_id,
             system_prompt_suffix,
+            add_dirs,
             workspace_trust,
         } = self.request;
         // One ledger per runtime, shared by the agent (model, tool, and child
@@ -281,6 +284,15 @@ impl RuntimeBuilder {
         } else {
             crate::tool::PathEvidence::restricted(&project_root)?
         };
+        let read_folders = crate::tool::ReadFolders::new(
+            crate::tool::SessionPlaces {
+                workspace: project_root.clone(),
+                project: session_project_root.clone(),
+                state: storage.home_dir().to_path_buf(),
+            },
+            &add_dirs,
+        )
+        .map_err(|error| anyhow::anyhow!("--add-dir: {error}"))?;
         let lsp_hub =
             Arc::new(LspHub::new(project_root.clone()).with_path_evidence(path_evidence.clone()));
         if !workspace_trusted {
@@ -448,6 +460,7 @@ impl RuntimeBuilder {
             config: Some(config.clone()),
             read_tracker: read_tracker.clone(),
             path_evidence: path_evidence.clone(),
+            read_folders: read_folders.clone(),
             project_info_runtime: project_info_runtime.clone(),
             permissions: permissions.clone(),
             domain_permissions: domain_permissions.clone(),
@@ -546,6 +559,7 @@ impl RuntimeBuilder {
         .yolo_mode(yolo_mode)
         .sandbox(sandbox)
         .workspace_trust(workspace_trust.state())
+        .read_folders(read_folders)
         .self_review_mode(crate::self_review::SelfReviewMode::from_env().unwrap_or_default())
         .skills(skills)
         .memory(memory)

@@ -330,6 +330,7 @@ impl Agent {
             yolo_mode: builder.yolo_mode,
             sandbox: builder.sandbox,
             workspace_trust: builder.workspace_trust,
+            read_folders: builder.read_folders,
             project_info_runtime: builder.project_info_runtime,
             self_review: SelfReviewState::with_mode(builder.self_review),
             self_review_runs: Vec::new(),
@@ -392,6 +393,7 @@ pub(crate) struct AgentBuilder {
     pub(super) yolo_mode: YoloMode,
     pub(super) sandbox: CommandSandbox,
     pub(super) workspace_trust: crate::workspace_trust::WorkspaceTrust,
+    pub(super) read_folders: crate::tool::ReadFolders,
     pub(super) project_info_runtime: Option<Arc<ProjectInfoRuntime>>,
     pub(super) self_review: SelfReviewMode,
     pub(super) interaction: Option<Arc<InteractionService>>,
@@ -456,6 +458,7 @@ impl AgentBuilder {
             yolo_mode: YoloMode::new(),
             sandbox: CommandSandbox::disabled(),
             workspace_trust: crate::workspace_trust::WorkspaceTrust::Trusted,
+            read_folders: crate::tool::ReadFolders::default(),
             project_info_runtime: None,
             self_review: SelfReviewMode::default(),
             interaction: None,
@@ -583,6 +586,11 @@ impl AgentBuilder {
 
     pub(crate) fn sandbox(mut self, sandbox: CommandSandbox) -> Self {
         self.sandbox = sandbox;
+        self
+    }
+
+    pub(crate) fn read_folders(mut self, folders: crate::tool::ReadFolders) -> Self {
+        self.read_folders = folders;
         self
     }
 

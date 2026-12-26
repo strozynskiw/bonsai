@@ -16,8 +16,8 @@ use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, path_property, string_property,
 };
 use crate::tool::{
-    PathEvidence, ProjectPathResolver, ReadCoverage, ReadEvidence, ReadTracker, ReadWindow, Tool,
-    ToolOutput, ToolPathError, output, search,
+    PathEvidence, ProjectPathResolver, ReadCoverage, ReadEvidence, ReadFolders, ReadTracker,
+    ReadWindow, Tool, ToolOutput, ToolPathError, output, search,
 };
 
 #[derive(Deserialize)]
@@ -121,6 +121,7 @@ pub struct ReadTool {
     project_root: PathBuf,
     read_tracker: ReadTracker,
     path_evidence: Option<PathEvidence>,
+    folders: ReadFolders,
     credentials: CredentialGate,
 }
 
@@ -130,12 +131,18 @@ impl ReadTool {
             project_root,
             read_tracker,
             path_evidence: None,
+            folders: ReadFolders::default(),
             credentials: CredentialGate::default(),
         }
     }
 
     pub(crate) fn with_path_evidence(mut self, path_evidence: PathEvidence) -> Self {
         self.path_evidence = Some(path_evidence);
+        self
+    }
+
+    pub(crate) fn with_folders(mut self, folders: ReadFolders) -> Self {
+        self.folders = folders;
         self
     }
 
@@ -312,6 +319,7 @@ impl Tool for ReadTool {
 
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("read files")
+            .folders(&self.folders)
             .recheck(args.recheck);
         if let Some(evidence) = self.path_evidence.as_ref() {
             resolver = resolver.path_evidence(evidence);

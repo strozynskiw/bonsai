@@ -81,6 +81,8 @@ pub(crate) struct HeadlessConfig {
     /// `--wait-for-limit`: how long a run may wait for a usage limit to reset.
     pub wait_for_limit: Option<Duration>,
     pub append_system_prompt: Option<String>,
+    /// `--add-dir`: folders outside the project the run may read.
+    pub add_dirs: Vec<String>,
     /// `--harness-profile`; overrides `BONSAI_HARNESS_PROFILE` for this run.
     /// `--prompt-budget`: print the static prompt token breakdown and exit
     /// without reading a prompt or calling the model.
@@ -1561,6 +1563,7 @@ mod tests {
             max_tool_duration: None,
             wait_for_limit: None,
             append_system_prompt: None,
+            add_dirs: Vec::new(),
             prompt_budget: false,
             timeout: None,
             isolation: RecoveryMode::Off,

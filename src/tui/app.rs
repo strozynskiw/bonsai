@@ -238,6 +238,8 @@ pub struct AppState {
     /// render time so the status bar shows a `sandbox` marker while confinement is
     /// active. `None` in tests (no marker).
     pub(crate) sandbox: Option<crate::sandbox::CommandSandbox>,
+    /// Folders outside the project open for reading, for `/add-dir` suggestions.
+    pub(crate) read_folders: crate::tool::ReadFolders,
     pub(crate) workspace: WorkspaceInfo,
     pub(crate) session_goal: Option<crate::goal::GoalRecord>,
     pub(crate) latest_context_report: Option<crate::agent::ContextReport>,
@@ -377,6 +379,7 @@ impl AppState {
             modes: ModeFlags::default(),
             run_budget: crate::run_budget::RunBudget::default(),
             sandbox: None,
+            read_folders: Default::default(),
             workspace: WorkspaceInfo {
                 cwd,
                 project_root: std::path::PathBuf::new(),

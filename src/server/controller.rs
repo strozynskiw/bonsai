@@ -200,6 +200,7 @@ impl SessionFactory for SessionRuntime {
             yolo_mode: autonomy,
             current_session_id: Some(id),
             system_prompt_suffix: None,
+            add_dirs: Vec::new(),
             workspace_trust: self.trust.clone(),
         })
         .build()

@@ -569,6 +569,7 @@ pub(crate) async fn run_tui(
     mode: RecoveryMode,
     accessibility: crate::tui::accessibility::TuiAccessibility,
     issue: Option<crate::forge::IssueTarget>,
+    add_dirs: Vec<String>,
 ) -> Result<Option<crate::storage::SessionId>> {
     let mut startup = crate::startup::StartupTimer::new("interactive");
     let source_path = std::env::current_dir().context("Failed to determine current directory")?;
@@ -600,7 +601,8 @@ pub(crate) async fn run_tui(
     }
     let context = context
         .unwrap_or_else(|| crate::bootstrap::TuiRunContext::for_project(source_path))
-        .with_issue(issue);
+        .with_issue(issue)
+        .with_add_dirs(add_dirs);
     let run_result =
         crate::bootstrap::run_tui(resume, context, storage.clone(), autonomy, accessibility).await;
     let result = finish_interactive_recovery(recovery.as_mut(), run_result).await;
