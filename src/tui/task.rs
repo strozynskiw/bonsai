@@ -253,6 +253,9 @@ pub(in crate::tui) async fn commit_selection(
 }
 
 pub struct TaskController {
+    // Retries and automatic continuations of a repair must keep its limits.
+    // The form's session drops its last strong reference on commit or switch.
+    repair: Option<(PathBuf, std::sync::Weak<Vec<String>>)>,
     active: Option<ActiveTask>,
     sender: mpsc::UnboundedSender<RuntimeEvent>,
     max_run_duration: Option<Duration>,
@@ -280,6 +283,7 @@ impl TaskController {
     pub fn new(sender: mpsc::UnboundedSender<RuntimeEvent>) -> Self {
         Self {
             active: None,
+            repair: None,
             sender,
             max_run_duration: None,
             session_runtime_budget: None,
@@ -449,7 +453,16 @@ impl TaskController {
             run,
         };
         let _ = self.sender.send(RuntimeEvent::Run(RunEvent::Started));
-        let handle = tokio::spawn(job.run_to_end());
+        let handle = match self
+            .repair
+            .as_ref()
+            .and_then(|(root, files)| files.upgrade().map(|paths| (root.clone(), paths)))
+        {
+            Some((root, paths)) => tokio::spawn(async move {
+                crate::tool::repair_scope::within(&root, &paths, Box::pin(job.run_to_end())).await
+            }),
+            None => tokio::spawn(job.run_to_end()),
+        };
 
         self.active = Some(ActiveTask {
             started_at: Instant::now(),
@@ -497,6 +510,14 @@ impl TaskController {
                     .await
             },
         )
+    }
+
+    pub(in crate::tui) fn set_repair_scope(
+        &mut self,
+        root: &std::path::Path,
+        files: Option<&Arc<Vec<String>>>,
+    ) {
+        self.repair = files.map(|paths| (root.to_path_buf(), Arc::downgrade(paths)));
     }
 
     pub fn start_agent_run(

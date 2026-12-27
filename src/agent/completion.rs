@@ -725,7 +725,28 @@ impl Agent {
     }
 
     pub(super) fn tool_registry_for_current_task(&self) -> Arc<ToolRegistry> {
-        self.tool_registry.clone()
+        if !crate::tool::repair_scope::active() {
+            return self.tool_registry.clone();
+        }
+        // A task-local boundary cannot follow delegated or detached work.
+        // Keep the advertised and dispatch registries equally narrow.
+        let mut tools = self.review_inspectors();
+        for name in [
+            "edit",
+            "write",
+            "apply_patch",
+            "bash",
+            "question",
+            "todowrite",
+            "set_session_title",
+        ] {
+            if !self.tool_registry.is_live_extension(name)
+                && let Some(tool) = self.tool_registry.get(name)
+            {
+                tools.register(tool);
+            }
+        }
+        Arc::new(tools)
     }
 
     pub(super) fn begin_inferred_completion_task(&mut self, prompt: &str) -> Option<String> {

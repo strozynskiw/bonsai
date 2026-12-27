@@ -1064,6 +1064,12 @@ async fn submit_and_start_run(
     if let Some(report) = repo_map.apply_before_turn(&deps.agent).await {
         app.latest_context_report = Some(report);
     }
+    let pr_files = app
+        .repair
+        .as_ref()
+        .filter(|repair| Some(repair.session) == app.session.id)
+        .map(|repair| &repair.paths);
+    tasks.set_repair_scope(&deps.project_root, pr_files);
     if let Err(err) = tasks.start_agent_run(
         deps.agent.clone(),
         submission.input,

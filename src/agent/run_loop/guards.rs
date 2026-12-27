@@ -308,6 +308,9 @@ impl Agent {
         &self,
         tool_calls: &[ToolCall],
     ) -> HashSet<String> {
+        if crate::tool::repair_scope::active() {
+            return HashSet::new();
+        }
         let runs_a_check = tool_calls.iter().any(|call| {
             call.name == "bash"
                 && tool_argument_string(&call.arguments, "command")

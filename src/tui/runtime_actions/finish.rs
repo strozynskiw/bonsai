@@ -126,11 +126,10 @@ impl Work {
         .ok_or_else(|| anyhow::anyhow!("Commit this work first with /finish."))
     }
 
-    /// The check that failed on the pull request at `url`, if this session's
-    /// files started from the commit it ran on.
-    async fn failed_check(&self, url: &str) -> anyhow::Result<FailedCheck> {
-        let check = FailedCheck::read(&crate::util::gh::Gh::new(&self.root), url).await?;
-        // A worktree's own first commit sits on top of the one it came from.
+    /// Never mix a repair with local changes, including changes made while
+    /// the watch was waiting for a review.
+    async fn ensure_checkout(&self, commit: &str) -> anyhow::Result<()> {
+        // The baseline of a session worktree sits on top of the pushed commit.
         let start = match self.waiting().await? {
             Some(Waiting::Session(_)) => "HEAD^",
             Some(Waiting::Combined(_)) | None => "HEAD",
@@ -141,11 +140,87 @@ impl Work {
         )
         .await?;
         anyhow::ensure!(
-            here.as_deref() == Some(check.commit.as_str()),
-            "The check ran on commit {}, which is not the one here. Push your commits or check out that branch, then try again.",
-            crate::recheck::short_commit(&check.commit)
+            here.as_deref() == Some(commit),
+            "This pull request is on another commit. Push or check out that revision first."
         );
-        Ok(check)
+        let changes = crate::util::git::run_git_stdout(
+            &self.root,
+            &["status", "--porcelain", "--untracked-files=normal"],
+        )
+        .await?;
+        anyhow::ensure!(
+            changes.is_empty(),
+            "Save your changes before starting a repair."
+        );
+        Ok(())
+    }
+
+    async fn watch(
+        &self,
+        url: &str,
+        commit: &str,
+        form: &std::sync::Weak<()>,
+    ) -> anyhow::Result<crate::forge::watch::Candidate> {
+        use std::time::Duration;
+        self.ensure_checkout(commit).await?;
+        let gh = crate::util::gh::Gh::new(&self.root);
+        // No service in the background. Only an open /pr form may check
+        // again, at most once per minute and never after ten minutes.
+        let timeout = tokio::time::timeout(Duration::from_secs(600), async {
+            loop {
+                anyhow::ensure!(form.strong_count() > 0, "Watch stopped.");
+                if let Some(found) = crate::forge::watch::read(&gh, url, commit).await? {
+                    return Ok(found);
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        })
+        .await;
+        timeout.unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "No repair started in ten minutes. Press Esc to return."
+            ))
+        })
+    }
+
+    async fn failed_check(&self, url: &str) -> anyhow::Result<crate::forge::watch::Candidate> {
+        let gh = crate::util::gh::Gh::new(&self.root);
+        let check = FailedCheck::read(&gh, url).await?;
+        let paths = crate::forge::watch::current(&gh, url, &check).await?;
+        Ok(crate::forge::watch::Candidate {
+            cause: check.cause(),
+            check,
+            paths,
+        })
+    }
+
+    async fn repair_request(
+        &self,
+        branch: String,
+        found: crate::forge::watch::Candidate,
+        form: &std::sync::Weak<()>,
+    ) -> anyhow::Result<CheckToRepair> {
+        let crate::forge::watch::Candidate {
+            check,
+            paths,
+            cause,
+        } = found;
+        self.ensure_checkout(&check.commit).await?;
+        anyhow::ensure!(form.strong_count() > 0, "Repair cancelled.");
+        self.storage
+            .claim_repair(
+                self.session,
+                &check.pull_request.url(),
+                &check.commit,
+                &cause,
+                crate::util::time::now_ms(),
+            )
+            .await?;
+        Ok(CheckToRepair {
+            check,
+            branch,
+            paths,
+        })
     }
 
     /// What conflicts with the project, or None when nothing does and the
@@ -285,10 +360,19 @@ async fn apply(
     let owned = unsaved_paths(app);
     let busy = app.task_state.is_busy();
     let has_draft = !app.composer.text.trim().is_empty();
+    let coding = app.active_mode() == crate::agent::AgentMode::Coding;
     let Some(ModalKind::Picker(PickerModal::Finish(form))) = &mut app.modal else {
         return;
     };
-    if has_draft && matches!(input, FinishInput::Repair | FinishInput::AskAgent) {
+    if !coding && matches!(input, FinishInput::Repair | FinishInput::Watch) {
+        return refuse(form, "Switch to Coding to repair this pull request.");
+    }
+    if has_draft
+        && matches!(
+            input,
+            FinishInput::Repair | FinishInput::Watch | FinishInput::AskAgent
+        )
+    {
         return refuse(form, "Send or clear the message you started first.");
     }
     let Some(effect) = form.input(input) else {
@@ -310,18 +394,27 @@ async fn apply(
         return refuse(form, "Finish or stop background work in this copy first.");
     }
     let request_id = form.request_id;
+    let lifetime = Arc::downgrade(&form.lifetime);
     let work = work(app, deps, session, request_id);
     spawn_panicked(async move {
         let held = agent;
         match effect {
-            FinishEffect::ReadFailedCheck { url, branch } => {
-                // Reading changes nothing, and the form can be closed meanwhile.
+            FinishEffect::ReadFeedback {
+                url,
+                branch,
+                watch_commit,
+            } => {
                 drop(held);
-                let result = work.failed_check(&url).await;
+                let result = async {
+                    let found = match watch_commit {
+                        Some(commit) => work.watch(&url, &commit, &lifetime).await?,
+                        None => work.failed_check(&url).await?,
+                    };
+                    work.repair_request(branch, found, &lifetime).await
+                }
+                .await;
                 work.send(FinishUpdate::FailedCheck(Box::new(
-                    result
-                        .map(|check| CheckToRepair { check, branch })
-                        .map_err(|error| reason(&error)),
+                    result.map_err(|error| reason(&error)),
                 )));
             }
             FinishEffect::ReadConflicts => match work.conflicts().await {

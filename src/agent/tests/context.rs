@@ -1382,6 +1382,53 @@ async fn coding_review_task_keeps_mutation_tools_available() {
 }
 
 #[tokio::test]
+async fn repair_scope_offers_only_inspectors_and_foreground_tools() {
+    let f = TestFixture::new();
+    let agent = Agent::new(
+        MockProvider::empty(),
+        mock_registry(&[
+            "read",
+            "edit",
+            "bash",
+            "question",
+            "terminal",
+            "agent",
+            "mcp__demo__write",
+            "peers",
+            "tasks",
+        ]),
+        empty_registry(),
+        f.read_tracker.clone(),
+        String::new(),
+        f.project_root.clone(),
+    )
+    .unwrap();
+    crate::tool::repair_scope::within(&f.project_root, &[], async {
+        let tools = agent.tool_registry_for_current_task();
+        for name in ["read", "edit", "bash", "question"] {
+            assert!(tools.get(name).is_some(), "{name}");
+        }
+        for name in [
+            "agent",
+            "task",
+            "terminal",
+            "mcp.demo.write",
+            "peers",
+            "tasks",
+        ] {
+            assert!(tools.get(name).is_none(), "{name}");
+        }
+    })
+    .await;
+    assert!(
+        agent
+            .tool_registry_for_current_task()
+            .get("agent")
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn planning_request_keeps_complete_coding_tool_surface() {
     let fixture = TestFixture::new();
     let interaction = Arc::new(InteractionService::noninteractive());

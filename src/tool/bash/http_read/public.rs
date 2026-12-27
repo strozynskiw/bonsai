@@ -246,6 +246,13 @@ impl BashTool {
             }
             policy.restrict(web.scoped_permission(&repo));
         }
+        // These typed downloads write to Git refs or the Cargo cache before
+        // the normal shell gate. Keep their one-time prompt during a repair.
+        if matches!(operation, Operation::Git(_) | Operation::Cargo(_))
+            && crate::tool::repair_scope::active()
+        {
+            policy.explicit_ask = true;
+        }
         // The raw shell forms of npm view and cargo fetch can be unknown
         // executables. Rate only this closed operation as network access.
         // Never feed this verdict back into the ordinary spawn path.

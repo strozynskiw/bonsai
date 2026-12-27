@@ -5,6 +5,7 @@
 
 pub(crate) mod checks;
 pub(crate) mod pull_request;
+pub(crate) mod watch;
 
 use serde::Deserialize;
 

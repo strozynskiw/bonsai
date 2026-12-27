@@ -67,7 +67,7 @@ impl CheckView {
     }
 
     /// The GitHub Actions job behind it, if it belongs to `address`.
-    fn job(&self, address: &PullRequestAddress) -> Option<String> {
+    pub(super) fn job(&self, address: &PullRequestAddress) -> Option<String> {
         let WebPath { host, parts } = WebPath::parse(self.link()?).ok()??;
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         match parts.as_slice() {
@@ -83,9 +83,18 @@ impl CheckView {
     }
 }
 
-/// A failed check with what is known about its failure.
+/// Why one PR repair was proposed. Only a group has matching diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Feedback {
+    FailedCheck,
+    MatchingChecks,
+    InlineReview,
+}
+
+/// Evidence for a repair on a single revision of an open PR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FailedCheck {
+    pub(crate) feedback: Feedback,
     pub pull_request: PullRequestAddress,
     /// The commit it ran on.
     pub commit: String,
@@ -93,7 +102,7 @@ pub(crate) struct FailedCheck {
     workflow: Option<String>,
     link: Option<String>,
     /// Other checks that failed on the same commit.
-    others: Vec<String>,
+    pub(super) others: Vec<String>,
     /// Output of its failed steps, or `None` when GitHub does not have it.
     log: Option<String>,
 }
@@ -134,26 +143,72 @@ impl FailedCheck {
             .position(|check| check.job(&address).is_some())
             .unwrap_or(0);
         let check = failed.remove(chosen);
+        let mut failure = Self::from_check(gh, address, view.head_ref_oid, check).await?;
+        failure.others = failed.iter().filter_map(CheckView::name).collect();
+        Ok(failure)
+    }
+
+    pub(super) async fn from_check(
+        gh: &Gh,
+        address: PullRequestAddress,
+        commit: String,
+        check: CheckView,
+    ) -> anyhow::Result<Self> {
         let log = match check.job(&address) {
             Some(job) => Some(failed_steps(gh, &address, &job).await?),
             None => None,
         };
         Ok(Self {
-            commit: view.head_ref_oid,
+            feedback: Feedback::FailedCheck,
+            commit,
             name: check
                 .name()
                 .context("GitHub returned a check without a name")?,
             link: check.link().map(str::to_string),
             workflow: check.workflow_name.filter(|name| !name.is_empty()),
-            others: failed.iter().filter_map(CheckView::name).collect(),
+            others: Vec::new(),
             log: log.filter(|log| !log.is_empty()),
             pull_request: address,
         })
     }
 
+    /// Reuse the same untrusted attachment and commit checks for an inline review.
+    pub(super) fn review(
+        pull_request: PullRequestAddress,
+        commit: String,
+        name: String,
+        body: String,
+    ) -> Self {
+        Self {
+            feedback: Feedback::InlineReview,
+            pull_request,
+            commit,
+            name,
+            workflow: None,
+            link: None,
+            others: Vec::new(),
+            log: Some(body),
+        }
+    }
+
+    /// Key for matching a failure across jobs and pushes without saving log text.
+    pub(crate) fn cause(&self) -> String {
+        super::watch::check_cause(&self.name, self.log.as_deref().unwrap_or_default())
+    }
+
+    pub(super) fn still_failed(&self, check: &CheckView) -> bool {
+        check.result() == CheckResult::Failed
+            && self.link.as_deref() == check.link()
+            && check.name().as_deref() == Some(self.name.as_str())
+    }
+
     /// The failure as a message can carry it.
     pub(crate) fn reference(&self) -> UntrustedReference {
-        let mut text = format!("Check: {}\n", self.name);
+        let (source, label) = match self.feedback {
+            Feedback::InlineReview => ("review", "Inline review"),
+            _ => ("check", "Check"),
+        };
+        let mut text = format!("{label}: {}\n", self.name);
         for (label, value) in [("Workflow", &self.workflow), ("Link", &self.link)] {
             if let Some(value) = value {
                 text.push_str(&format!("{label}: {}\n", one_line(value)));
@@ -161,7 +216,12 @@ impl FailedCheck {
         }
         text.push_str(&format!("Commit: {}\n", self.commit));
         if !self.others.is_empty() {
-            text.push_str(&format!("Also failed: {}\n", self.others.join(", ")));
+            let related = if self.feedback == Feedback::MatchingChecks {
+                "Same diagnostic in"
+            } else {
+                "Also failed"
+            };
+            text.push_str(&format!("{related}: {}\n", self.others.join(", ")));
         }
         text.push('\n');
         match &self.log {
@@ -169,7 +229,7 @@ impl FailedCheck {
             None => text.push_str("bonsai can't read this check's log."),
         }
         UntrustedReference {
-            source: format!("check:{}", self.pull_request.url()),
+            source: format!("{source}:{}", self.pull_request.url()),
             body: text,
         }
     }
@@ -263,6 +323,7 @@ fn end_of(text: &str, limit: usize) -> String {
 #[cfg(test)]
 pub(crate) fn test_failed_check() -> FailedCheck {
     FailedCheck {
+        feedback: Feedback::FailedCheck,
         pull_request: PullRequestAddress::parse("https://github.com/ada/engine/pull/12").unwrap(),
         commit: "0123456789abcdef".into(),
         name: "test".into(),

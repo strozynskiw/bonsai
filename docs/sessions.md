@@ -66,23 +66,29 @@ provider the request waits in the message box.
 
 ## Repair a failed check
 
-When a check failed on the session's open pull request, `/pr` names it. Press
-`f` to have it repaired. Bonsai reads the log of the failed steps from GitHub
-Actions and sends one request to find the cause and fix it. The agent then runs
-the project's checks again and reports what it found.
+Open `/pr` in the session that owns the branch. Press `f` to repair a
+failed check now. Press `w` to wait for one failure or unresolved inline
+review comment. Keep the form open. Esc stops the watch. It checks at most
+once a minute for ten minutes, starting immediately.
 
-- **One attempt.** The agent works on one failed check and then stops. If
-  several failed, it is told their names.
-- **Nothing is sent without you.** `/finish` commits the repair to the same
-  branch, and `/pr` pushes it after `y`.
-- **The log is other people's text.** The model gets it as untrusted data. Long
-  logs are cut to their end.
-- **It starts from what was checked.** If the pull request has closed or
-  merged since you opened the form, Bonsai stops before downloading the
-  log. It also refuses repair when the check ran on a different commit.
+- **One cause at a time.** The watch compares diagnostics from up to three
+  failed jobs and groups matching failures. When checks have no failures,
+  it reads the latest reply in each of the 50 newest inline threads on
+  changed lines. Resolved, outdated, hidden and superseded comments are
+  ignored. Logs and comments reach the model as untrusted text.
+- **Start clean.** Bonsai checks the open PR against the local commit and
+  refuses a dirty checkout. It stops on a repeated cause, even after a
+  push, and waits at least five minutes between attempts on the same PR.
+- **Review the repair.** The agent tries to reproduce the problem, makes a
+  small change and reruns the checks. Commands that could change files
+  and edits outside the PR ask for one-time approval. Delegation and
+  background commands are unavailable during a repair.
+- **Choose when to publish.** Inspect `/changes`, commit to the same branch
+  with `/finish`, then confirm the push with `y` in `/pr`. Start another watch
+  when you want feedback on that commit.
 
-Logs of other CI services can't be read. The agent then gets only the check's
-name and link.
+Only GitHub Actions provides step logs here. For another CI service, Bonsai
+gets the check's name and link.
 
 ## Review a pull request
 

@@ -929,6 +929,11 @@ impl BashTool {
         let interactive = args.interactive.unwrap_or(false);
         let parallel = args.parallel.unwrap_or(false);
         let escape_sandbox = args.escape_sandbox.unwrap_or(false);
+        anyhow::ensure!(
+            !(crate::tool::repair_scope::active()
+                && (interactive || run_in_background || escape_sandbox)),
+            "A PR repair can run foreground commands only. Omit interactive, run_in_background and escape_sandbox."
+        );
         check_mode_combination(interactive, run_in_background, parallel, escape_sandbox)?;
         let timeout_secs = effective_timeout_secs(args.timeout, run_in_background || interactive);
         let cwd = self.resolve_workdir(args.workdir.as_deref()).await?;
@@ -1078,6 +1083,9 @@ impl BashTool {
     }
 
     async fn command_cache_key(&self, prepared: &PreparedCommand) -> Option<VerificationCacheKey> {
+        if crate::tool::repair_scope::active() {
+            return None;
+        }
         let PreparedCommand {
             canonical_check,
             direct_verification,

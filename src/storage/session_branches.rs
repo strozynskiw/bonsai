@@ -15,6 +15,56 @@ pub(crate) struct SessionBranch {
 }
 
 impl Storage {
+    /// Reserve one repair across sessions. A single conditional INSERT keeps
+    /// simultaneous watches from both starting, even on different causes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if this cause was already tried, another attempt started less
+    /// than five minutes ago, or the reservation cannot be saved.
+    pub(crate) async fn claim_repair(
+        &self,
+        session: SessionId,
+        url: &str,
+        commit: &str,
+        cause: &str,
+        now: i64,
+    ) -> Result<()> {
+        let saved = sqlx::query(
+            "INSERT INTO pull_request_repairs (url, cause, session_id, commit_id, started_at_ms)
+             SELECT ?, ?, ?, ?, ?
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM pull_request_repairs WHERE url = ? AND started_at_ms > ?
+             )
+             ON CONFLICT(url, cause) DO NOTHING",
+        )
+        .bind(url)
+        .bind(cause)
+        .bind(session.as_i64())
+        .bind(commit)
+        .bind(now)
+        .bind(url)
+        .bind(now.saturating_sub(300_000))
+        .execute(&self.pool)
+        .await
+        .context("Could not save this repair attempt")?;
+        if saved.rows_affected() == 0 {
+            let repeated: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pull_request_repairs WHERE url = ? AND cause = ?)",
+            )
+            .bind(url)
+            .bind(cause)
+            .fetch_one(&self.pool)
+            .await?;
+            anyhow::ensure!(
+                !repeated,
+                "Bonsai already tried this cause. Inspect the result before continuing manually."
+            );
+            anyhow::bail!("Wait five minutes between repairs on the same pull request.");
+        }
+        Ok(())
+    }
+
     /// Records a commit. A pull request stays linked while the session keeps
     /// committing to its branch.
     ///
@@ -102,6 +152,45 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::storage::test_utils::TestStorage;
+
+    #[tokio::test]
+    async fn repair_attempts_share_the_limit_across_sessions_and_commits() {
+        let fixture = TestStorage::new().await;
+        let storage = &fixture.storage;
+        let one = fixture.start_session().await;
+        let two = fixture.start_session().await;
+        let url = "https://github.com/ada/project/pull/12";
+        let time = now_ms();
+        let (first, racing) = tokio::join!(
+            storage.claim_repair(one, url, "c1", "cause", time),
+            storage.claim_repair(two, url, "c1", "cause", time)
+        );
+        assert_ne!(first.is_ok(), racing.is_ok());
+        let again = storage
+            .claim_repair(two, url, "c2", "cause", time + 900_000)
+            .await
+            .unwrap_err();
+        assert!(again.to_string().contains("already tried"), "{again}");
+        let soon = storage
+            .claim_repair(two, url, "c2", "new", time + 1)
+            .await
+            .unwrap_err();
+        assert!(soon.to_string().contains("five minutes"), "{soon}");
+        storage
+            .claim_repair(two, url, "c2", "new", time + 300_000)
+            .await
+            .unwrap();
+        storage
+            .claim_repair(
+                two,
+                "https://github.com/ada/project/pull/13",
+                "c2",
+                "cause",
+                time,
+            )
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn a_pull_request_stays_linked_to_its_branch_only() {

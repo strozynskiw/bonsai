@@ -503,7 +503,7 @@ impl Agent {
         result
     }
 
-    fn review_inspectors(&self) -> ToolRegistry {
+    pub(super) fn review_inspectors(&self) -> ToolRegistry {
         // The general review persona also exposes findings and extensions.
         // Never inherit deferred tools or grant tools absent from this session.
         let mut inspectors = ToolRegistry::new();

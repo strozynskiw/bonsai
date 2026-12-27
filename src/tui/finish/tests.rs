@@ -280,11 +280,29 @@ fn a_failed_check_can_be_repaired_from_the_push_form() {
         form.update(FinishUpdate::Destination(Box::new(Ok(PublishTarget(to)))));
         form
     };
+    let mut watch = shown(0);
+    assert_eq!(
+        watch.input(FinishInput::Watch),
+        Some(FinishEffect::ReadFeedback {
+            url: "https://github.com/ada/project/pull/12".into(),
+            branch: "feat/add-x".into(),
+            watch_commit: Some("0123456789ab".into()),
+        })
+    );
+    assert!(matches!(watch.step, FinishStep::Loading(_)));
+    assert_eq!(watch.busy, None, "escape must stop the watch");
+    assert_eq!(watch.input(FinishInput::Publish), None);
+    let mut unopened = FinishForm::loading(1, "Loading…");
+    unopened.update(FinishUpdate::Destination(Box::new(Ok(PublishTarget(
+        destination(),
+    )))));
+    assert_eq!(unopened.input(FinishInput::Watch), None);
     assert_eq!(shown(0).input(FinishInput::Repair), None);
     let mut form = shown(1);
     assert_eq!(
         form.input(FinishInput::Repair),
-        Some(FinishEffect::ReadFailedCheck {
+        Some(FinishEffect::ReadFeedback {
+            watch_commit: None,
             url: "https://github.com/ada/project/pull/12".into(),
             branch: "feat/add-x".into(),
         })
@@ -297,6 +315,7 @@ fn a_failed_check_can_be_repaired_from_the_push_form() {
     assert!(refused.update(failed(Err("No check has failed.".into()))));
     assert_eq!(refused.error.as_deref(), Some("No check has failed."));
     assert!(!form.update(failed(Ok(CheckToRepair {
+        paths: vec!["src/engine.rs".into()],
         check: crate::forge::checks::test_failed_check(),
         branch: "feat/add-x".into(),
     }))));

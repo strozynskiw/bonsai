@@ -63,6 +63,8 @@ pub(crate) enum FinishStep {
 pub struct FinishForm {
     /// Results of an older form are ignored.
     pub(crate) request_id: u64,
+    /// Only a live form owns the watch. Its worker keeps a weak reference.
+    pub(crate) lifetime: std::sync::Arc<()>,
     pub(crate) step: FinishStep,
     /// What is running now. The form is locked until it is done.
     pub(crate) busy: Option<&'static str>,
@@ -98,6 +100,8 @@ pub enum FinishInput {
     Publish,
     /// Ask the agent to repair the check that failed on the pull request.
     Repair,
+    /// Wait for one repair on the open pull request.
+    Watch,
     Text(TextInput),
     EndEdit,
 }
@@ -131,10 +135,11 @@ pub(crate) enum FinishEffect {
         /// Send the agent whatever is still open.
         ask: bool,
     },
-    /// Read what failed on the pull request at `url`, opened from `branch`.
-    ReadFailedCheck {
+    /// Repair a failed check now, or watch for feedback on this revision.
+    ReadFeedback {
         url: String,
         branch: String,
+        watch_commit: Option<String>,
     },
 }
 
@@ -179,6 +184,7 @@ pub struct PublishDone(pub(crate) PublishReceipt);
 #[derive(Debug, Clone)]
 pub struct CheckToRepair {
     pub(crate) check: FailedCheck,
+    pub(crate) paths: Vec<String>,
     /// The branch it ran on.
     pub(crate) branch: String,
 }
@@ -188,6 +194,8 @@ pub struct CheckToRepair {
 pub(crate) struct Repair {
     pub(crate) session: SessionId,
     pub(crate) branch: String,
+    /// Held until this repair is committed. A continuation inherits the scope.
+    pub(crate) paths: std::sync::Arc<Vec<String>>,
     /// What the commit is called.
     pub(crate) title: String,
 }
@@ -357,6 +365,7 @@ impl FinishForm {
     pub(crate) fn loading(request_id: u64, what: &'static str) -> Self {
         Self {
             request_id,
+            lifetime: std::sync::Arc::new(()),
             step: FinishStep::Loading(what),
             busy: None,
             error: None,
@@ -402,8 +411,22 @@ impl FinishForm {
                 self.error = None;
                 Some(effect)
             }
+            FinishStep::Publish(draft) if matches!(input, FinishInput::Watch) => {
+                if draft.editing || draft.problem().is_some() {
+                    return None;
+                }
+                let effect = FinishEffect::ReadFeedback {
+                    url: draft.preview.pull_request.as_ref()?.url.clone(),
+                    branch: draft.preview.branch.clone(),
+                    watch_commit: Some(draft.preview.commit.clone()),
+                };
+                self.error = None;
+                self.step = FinishStep::Loading("Watching PR · one fix · 10 min limit");
+                Some(effect)
+            }
             FinishStep::Publish(draft) if matches!(input, FinishInput::Repair) => {
-                let effect = FinishEffect::ReadFailedCheck {
+                let effect = FinishEffect::ReadFeedback {
+                    watch_commit: None,
                     url: draft.repairable()?.to_string(),
                     branch: draft.preview.branch.clone(),
                 };
@@ -553,6 +576,7 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
         FinishInput::Commit(_)
         | FinishInput::Publish
         | FinishInput::Repair
+        | FinishInput::Watch
         | FinishInput::Resolve
         | FinishInput::Keep(_)
         | FinishInput::Apply

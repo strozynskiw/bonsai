@@ -371,6 +371,19 @@ impl BashTool {
                     .await?;
                 anyhow::bail!("Command not allowed by permission rules: {command}")
             }
+            // Shell processes can write beyond the PR. No saved rule, family
+            // approval, reviewer or autonomy level may grant this expansion.
+            _ if crate::tool::repair_scope::active() => {
+                self.prompt_for_permission(
+                    PromptContext {
+                        reviewable: false,
+                        ..prompt
+                    },
+                    analysis,
+                    None,
+                )
+                .await
+            }
             GateVerdict::AutoApproved {
                 tier,
                 matched_allow_rule,
@@ -461,7 +474,7 @@ impl BashTool {
                 .await?;
             anyhow::bail!("Command not allowed by permission rules: {command}");
         }
-        if self.yolo_mode.level() < ApprovalLevel::Balanced {
+        if self.yolo_mode.level() < ApprovalLevel::Balanced || crate::tool::repair_scope::active() {
             self.authorize_command(
                 cwd,
                 command,
@@ -547,7 +560,10 @@ impl BashTool {
             command.to_owned()
         };
         review.explain(&mut request_command);
-        let scope = if plan.tier() == RiskTier::Destructive {
+        let scope = if crate::tool::repair_scope::active() {
+            request_command.insert_str(0, "PR repair · this command could change other files\n");
+            crate::interaction::ApprovalScope::Once
+        } else if plan.tier() == RiskTier::Destructive {
             crate::interaction::ApprovalScope::Once
         } else if let Some(family) = family {
             if level.prefers_variants() {

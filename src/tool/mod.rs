@@ -34,6 +34,7 @@ mod read_region;
 mod read_tracker;
 pub(crate) mod recall;
 pub(crate) mod registry_assembly;
+pub(crate) mod repair_scope;
 mod repo_map;
 mod risk;
 mod robots;

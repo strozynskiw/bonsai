@@ -1443,6 +1443,7 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
             _ if settling => return KeyIntent::Noop,
             KeyCode::Char('y' | 'Y') if publishing => FinishInput::Publish,
             KeyCode::Char('f') if publishing => FinishInput::Repair,
+            KeyCode::Char('w') if publishing => FinishInput::Watch,
             KeyCode::Char('e') => FinishInput::Edit(FinishField::Message),
             _ if publishing => return KeyIntent::Noop,
             KeyCode::Enter => FinishInput::Commit(false),

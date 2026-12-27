@@ -32,6 +32,8 @@ pub(crate) enum ActionEffect {
     CredentialRead,
     /// Writes a single in-project file without an irreversible shape.
     WorkspaceWrite,
+    /// Expands a pull request repair beyond the files in the diff.
+    OutsidePullRequest,
     /// Deletes a file or directory entry.
     Delete,
     /// Replaces existing file content with an empty result.
@@ -60,6 +62,7 @@ impl ActionEffect {
             Self::Read => RiskTier::ReadOnly,
             Self::WorkspaceWrite => RiskTier::Medium,
             Self::MultiFileWrite
+            | Self::OutsidePullRequest
             | Self::ExternalWrite
             | Self::CodeExecution
             | Self::CredentialRead
@@ -77,6 +80,7 @@ impl ActionEffect {
             Self::Read => "read",
             Self::CredentialRead => "credential-read",
             Self::WorkspaceWrite => "workspace-write",
+            Self::OutsidePullRequest => "outside-pr",
             Self::Delete => "delete",
             Self::Truncate => "truncate",
             Self::MultiFileWrite => "multi-file-write",
@@ -215,6 +219,11 @@ impl ActionPlan {
         );
         plan.targets = paths.iter().map(|path| path.to_path_buf()).collect();
         plan.file_scope = Some(exact_files_scope(tool_name, paths, &labels));
+        // Preserve the original identity so an exact deny still wins.
+        if super::repair_scope::expands(&plan.targets) {
+            plan.effects.push(ActionEffect::OutsidePullRequest);
+            plan.subject.insert_str(0, "Outside the files in this PR\n");
+        }
         plan.resolved_aliases = aliases;
         plan.scope_violation = scope_violation;
         plan
@@ -276,7 +285,10 @@ impl ActionPlan {
     }
 
     fn approval_scope(&self) -> crate::interaction::ApprovalScope {
-        if self.tier() == RiskTier::Destructive || self.file_scope.is_none() {
+        if self.tier() == RiskTier::Destructive
+            || self.file_scope.is_none()
+            || self.effects.contains(&ActionEffect::OutsidePullRequest)
+        {
             crate::interaction::ApprovalScope::Once
         } else if self.effects.contains(&ActionEffect::CredentialRead) {
             crate::interaction::ApprovalScope::FileRead
@@ -784,6 +796,11 @@ impl ActionPolicy {
                     "Action '{}' is blocked by a permission rule.",
                     plan.subject()
                 )
+            }
+            AuthorizationVerdict::AutoApproved { .. }
+                if plan.effects.contains(&ActionEffect::OutsidePullRequest) =>
+            {
+                self.prompt(plan, permission, level, diff).await
             }
             AuthorizationVerdict::AutoApproved {
                 matched_allow_rule, ..
@@ -1409,6 +1426,45 @@ mod tests {
         .await;
         let shown = seen.lock().unwrap().len();
         (ran, shown)
+    }
+
+    #[tokio::test]
+    async fn repair_scope_keeps_denials_and_never_lets_the_reviewer_expand_a_patch() {
+        let one = mutation_target("one");
+        let two = mutation_target("two");
+        let patch = || ActionPlan::file_mutation("apply_patch", [&one, &two], []);
+        let diff = crate::diff::build_file_diff("two".into(), None, "new");
+        let original = patch().file_scope.unwrap();
+        crate::tool::repair_scope::within(Path::new("/project"), &["one".into()], async {
+            let plan = patch();
+            assert_eq!(
+                plan.approval_scope(),
+                crate::interaction::ApprovalScope::Once
+            );
+            assert_eq!(plan.file_scope.as_deref(), Some(original.as_str()));
+            let rules = PermissionManager::memory_only();
+            assert_eq!(
+                reviewed(&plan, Some(&diff), ApprovalLevel::Ask, rules.clone()).await,
+                (false, 0)
+            );
+            rules.allow_for_session(&original);
+            assert_eq!(
+                reviewed(&plan, Some(&diff), ApprovalLevel::Yolo, rules.clone()).await,
+                (false, 0)
+            );
+            rules.add_session_rule("mutation.apply_patch", Permission::Deny);
+            let policy = ActionPolicy::new(
+                rules,
+                Arc::new(InteractionService::noninteractive()),
+                YoloMode::with_level(ApprovalLevel::Yolo),
+            );
+            let error = policy.authorize(&plan).await.unwrap_err();
+            assert!(
+                error.to_string().contains("blocked by a permission rule"),
+                "{error}"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

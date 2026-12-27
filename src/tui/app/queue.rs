@@ -58,6 +58,7 @@ impl AppState {
         summary: impl Into<String>,
     ) {
         if self.session.id.is_some_and(|id| id != session_id) {
+            self.repair = None;
             self.activity.checks.clear();
             self.modal_ui.last_patch = None;
             self.modal_ui.review_drafts = Default::default();
@@ -83,6 +84,7 @@ impl AppState {
     }
 
     pub(crate) fn clear_session_identity(&mut self) {
+        self.repair = None;
         self.notices.session_toast = None;
         self.composer.recovery = None;
         self.activity.submitted_recovery = None;

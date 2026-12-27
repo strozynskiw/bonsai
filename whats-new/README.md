@@ -14,6 +14,14 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Watch one pull request
+
+In the terminal, open `/pr` and press `w`. Bonsai watches for up to ten
+minutes and attempts one fix. For example, leave an inline comment on the
+current commit about a failing edge case. Check that the agent tries it,
+asks before editing other files and leaves the push to you. Esc stops
+the watch. [Details](../docs/sessions.md#repair-a-failed-check)
+
 ## Optional approval reviewer
 
 In your global config, set `reviewer` under `[permissions]` to a connected

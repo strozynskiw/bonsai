@@ -78,11 +78,16 @@ const PUBLISH_HINTS: &[(&str, &str)] = &[
     ("e", "title"),
     ("Esc", "not now"),
 ];
-const UPDATE_HINTS: &[(&str, &str)] = &[("Y", "push to the open PR"), ("Esc", "not now")];
+const UPDATE_HINTS: &[(&str, &str)] = &[
+    ("w", "watch & fix once"),
+    ("Y", "push to PR"),
+    ("Esc", "cancel"),
+];
 const REPAIR_HINTS: &[(&str, &str)] = &[
-    ("f", "repair the failed check"),
-    ("Y", "push to the open PR"),
-    ("Esc", "not now"),
+    ("f", "fix check"),
+    ("w", "watch & fix once"),
+    ("Y", "push to PR"),
+    ("Esc", "cancel"),
 ];
 const EDIT_HINTS: &[(&str, &str)] = &[("Enter", "done"), ("Ctrl+U", "clear")];
 const CLOSE_HINTS: &[(&str, &str)] = &[("Esc", "close")];
