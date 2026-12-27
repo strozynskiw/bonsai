@@ -526,7 +526,7 @@ impl RuntimeBuilder {
         let (tool_registry, planning_registry, smol_registry, subagent_runner) =
             crate::tool::registry_assembly::build_tool_registries(deps);
 
-        let (provider, context_budget_tokens, prompt_estimator, model_identity) = {
+        let (provider, context_sizes, prompt_estimator, model_identity) = {
             let session_store = session_store.lock().await;
             (
                 crate::model_resolution::build_provider(
@@ -534,11 +534,11 @@ impl RuntimeBuilder {
                     &session_store,
                     Some(&model_catalog),
                 ),
-                crate::model_resolution::context_window_for_current_model_with_catalog(
+                crate::model_resolution::context_sizes_for_current_model(
                     &registry,
                     &session_store,
                     Some(&model_catalog),
-                ) as usize,
+                ),
                 crate::model_resolution::prompt_estimator_for_current_model_with_catalog(
                     &registry,
                     &session_store,
@@ -558,7 +558,7 @@ impl RuntimeBuilder {
         )
         .smol_registry(smol_registry)
         .project_context_snapshot(project_context)
-        .context_budget_tokens(context_budget_tokens)
+        .context_budget_tokens(context_sizes.effective() as usize)
         .smol_preference(smol_preference)
         .active_model_identity(model_identity)
         .project_info_runtime(project_info_runtime)
@@ -592,6 +592,7 @@ impl RuntimeBuilder {
             agent_builder = agent_builder.episode_store(episode_store);
         }
         let mut agent = agent_builder.build()?;
+        agent.set_context_sizes(context_sizes);
         startup.record("agent");
         agent.enable_session_checkpoints(storage.clone());
         agent.set_timing_ledger(timing.clone());

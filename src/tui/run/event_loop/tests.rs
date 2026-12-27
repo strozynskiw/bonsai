@@ -5052,6 +5052,7 @@ async fn model_picker_selection_preserves_agent_context() {
                 model: "claude-sonnet-4-5".to_string(),
                 selection_input: Some("anthropic:claude-sonnet-4-5".to_string()),
                 reasoning: crate::provider::ReasoningSelection::default(),
+                size: Default::default(),
             },
             state,
             agent.clone(),
@@ -6917,6 +6918,7 @@ async fn deferred_model_selection_preserves_reasoning_after_idle_drain() {
                 model: "gpt-5.5".to_string(),
                 selection_input: Some("codex:gpt-5.5".to_string()),
                 reasoning: ReasoningSelection::High,
+                size: Default::default(),
             },
         },
     )));
@@ -9260,6 +9262,7 @@ fn clamp_scrolls_keeps_context_cursor_visible_below_header_lines() {
         context_report_with_ledger_rows(48),
     )));
     app.focus = Focus::Modal;
+    app.inspector_mut().unwrap().state.view_mode = crate::tui::app::ContextViewMode::Ledger;
     app.inspector_mut().unwrap().state.cursor = 42;
 
     let area = Rect::new(0, 0, 90, 18);
@@ -9288,6 +9291,7 @@ fn clamp_scrolls_preserves_manual_context_modal_page_scroll() {
         context_report_with_ledger_rows(48),
     )));
     app.focus = Focus::Modal;
+    app.inspector_mut().unwrap().state.view_mode = crate::tui::app::ContextViewMode::Ledger;
     app.inspector_mut().unwrap().state.cursor = 0;
 
     app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(8)));

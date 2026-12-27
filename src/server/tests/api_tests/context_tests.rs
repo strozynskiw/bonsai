@@ -235,3 +235,37 @@ async fn compacting_answers_at_once_and_reports_in_the_conversation() {
     .unwrap();
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_model_can_be_held_to_a_smaller_context() {
+    let h = with_large_message().await;
+    let selection = h.f.selection.clone();
+    let set = async |request: &str, size: Value| {
+        let body = json!({"request_id":request,"provider_id":selection.provider_id,"model":selection.model,"context_size":size});
+        let path = format!("/sessions/{}/model", h.f.id);
+        h.post(&path, body).send().await.unwrap().status()
+    };
+    let automatic = context(&h).await["limit"].as_u64().unwrap();
+
+    assert_eq!(set("small", json!(40_000)).await, StatusCode::OK);
+    let held = context(&h).await;
+    assert_eq!(held["limit"], 40_000);
+    let chosen = held["sizes"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["chosen"] == true)
+        .unwrap();
+    assert_eq!(chosen["label"], "40k");
+    assert!(chosen["compact_at"].as_u64().unwrap() < 40_000);
+
+    assert_eq!(set("tiny", json!(1_000)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(context(&h).await["limit"], 40_000);
+    let models: Value = h.get("/models").send().await.unwrap().json().await.unwrap();
+    let sizes = &models["groups"][0]["capabilities"][&selection.model]["sizes"];
+    assert_eq!(sizes["window"], 40_000, "{models}");
+
+    assert_eq!(set("auto", json!(0)).await, StatusCode::OK);
+    assert_eq!(context(&h).await["limit"], automatic);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}

@@ -1,5 +1,5 @@
 // What the next message sends: the header meter and the Context tab.
-import { button, el } from './dom.js';
+import { button, el, segments } from './dom.js';
 import { isCompacting, isRunning } from './store.js';
 import { relative } from './view.js';
 
@@ -40,6 +40,41 @@ export class ContextSizes {
   }
 }
 
+/** The sizes a model can be held to and what the picked one means.
+ * `changed` gets tokens, 0 for automatic, or null while a typed size is not usable. */
+export function sizePicker({ window, minimum, maximum, choices }, used, changed) {
+  const note = el('span');
+  const say = ({ note: text, caution, compact_at: fits }) => {
+    const over = used >= fits;
+    note.className = over || caution ? 'warn' : 'meta';
+    note.textContent = over ? 'compacts this chat first' : text;
+  };
+  const now = choices.find(pick => pick.chosen);
+  const group = segments('Context size', choices.map(pick => [pick, pick.label]), now, pick => {
+    other.value = '';
+    say(pick);
+    changed(pick.tokens ?? 0);
+  });
+  const other = el('input');
+  other.type = 'number';
+  other.min = minimum / 1000;
+  if (maximum) other.max = maximum / 1000;
+  other.placeholder = 'Other, k';
+  other.setAttribute('aria-label', 'Another size, in thousands of tokens');
+  other.oninput = () => {
+    for (const pick of group.children) pick.setAttribute('aria-pressed', 'false');
+    const size = other.value && other.checkValidity() ? other.value * 1000 : null;
+    say({
+      note: size ? '' : `${tokens(minimum)} ${maximum ? 'to ' + tokens(maximum) : 'or more'}`,
+      // The same share of the window as the size in use.
+      compact_at: size ? size * now.compact_at / window : NaN,
+    });
+    changed(size);
+  };
+  say(now);
+  return [group, other, note];
+}
+
 /** Action, the state it sets, what the row accepts, labels to set and clear
  * it, the tag on a row, the key, and what it does. */
 const TOGGLES = [
@@ -58,11 +93,11 @@ const REFUSED = {
 export class ContextView {
   /**
    * @param {{ root: HTMLElement, meter: HTMLElement, label: HTMLElement, sizes?: ContextSizes,
-   *   api: () => any, live: () => Promise<boolean>, changed: () => void }} parts
+   *   api: () => any, live: () => Promise<boolean>, changed: () => void, resize: (size: number) => Promise<void> }} parts
    *   `live` loads the open chat when it was opened from history.
    */
-  constructor({ root, meter, label, api, live, changed, sizes = new ContextSizes() }) {
-    Object.assign(this, { root, meter, label, api, live, changed, sizes });
+  constructor({ root, meter, label, api, live, changed, resize, sizes = new ContextSizes() }) {
+    Object.assign(this, { root, meter, label, api, live, changed, resize, sizes });
     this.reset(null);
     root.addEventListener('keydown', event => this.#keys(event));
   }
@@ -231,6 +266,26 @@ export class ContextView {
       : room > 0 ? `${tokens(room)} left until automatic compaction` : 'Compacts before the next message'));
     if (ago) line.append(el('span', '', ago === 'now' ? 'Compacted just now' : `Compacted ${ago} ago`));
     total.append(sum, bar, line);
+    if (view.sizes) {
+      const open = this.open.has('size');
+      const { label, tokens: size } = view.sizes.choices.find(pick => pick.chosen);
+      const pick = act(`${label}${size ? '' : ', ' + tokens(view.sizes.window)} ${open ? '⌃' : '⌄'}`, 'size', () => {
+        if (!this.open.delete('size')) this.open.add('size');
+        this.changed();
+      }, 'link-button');
+      pick.setAttribute('aria-expanded', String(open));
+      const row = el('div', 'ctx-line meta');
+      row.append('Context size', pick);
+      total.append(row);
+      if (open) {
+        let next = null;
+        const use = act('Use this size', 'resize', () => { this.open.delete('size'); this.resize(next); });
+        use.disabled = true;
+        const box = el('div', 'ctx-size');
+        box.append(...sizePicker(view.sizes, view.used, size => { next = size; use.disabled = this.locked || size == null; }), use);
+        total.append(box);
+      }
+    }
     if (view.hint) {
       const hint = el('div', 'ctx-line ctx-hint');
       hint.append(el('span', '', view.hint.text));
@@ -294,7 +349,8 @@ export class ContextView {
     const foot = el('div', 'ctx-foot');
     const note = el('span');
     note.setAttribute('role', 'status');
-    foot.append(note);
+    const actions = el('div', 'ctx-actions');
+    foot.append(note, actions);
     const chosen = this.items.filter(item => this.ticked.has(item.id));
     if (chosen.length && !this.error && !busy) {
       const plans = TOGGLES.map(toggle => [toggle, this.#plan(toggle, chosen)]).filter(([, plan]) => plan.items.length);
@@ -304,7 +360,6 @@ export class ContextView {
       note.append(`${chosen.length} selected`);
       if (freed) note.append(`, frees up to ${tokens(freed)}`, el('br'),
         el('span', 'meta', `${share(view)}% becomes ${share({ used: view.used - freed, limit: view.limit })}%`));
-      const actions = el('div', 'ctx-actions');
       for (const [[action, , , set, clear, , letter, about], plan] of plans) {
         const node = act(plan.on ? set : clear, action, () => this.#send(action, plan.items.map(item => item.id), plan.on));
         node.title = `${about} (${letter.toUpperCase()})`;
@@ -312,19 +367,16 @@ export class ContextView {
       }
       const back = chosen.filter(item => item.restorable);
       if (back.length) actions.append(act('Restore the originals', 'restore', () => this.#send('restore', back.map(item => item.id))));
-      foot.append(actions);
     } else {
       const last = this.past.at(-1);
       note.className = this.error ? 'error' : 'meta';
       note.textContent = this.error || (busy === 'run' ? 'You can change this when the run finishes'
         : busy ? 'Compacting the conversation…'
         : last?.freed > 0 ? `Freed about ${tokens(last.freed)}` : last ? 'Changed' : 'Tick items to free space');
-      const actions = el('div', 'ctx-actions');
       if (last) actions.append(act('Undo', 'undo', () => this.#send(last.action, last.items, !last.on, { undo: true })));
       const compact = act(busy === 'compact' ? 'Compacting…' : 'Compact now', 'compact', () => this.#send('compact'), 'button primary');
       compact.title = 'Older messages become a short summary';
       actions.append(compact);
-      foot.append(actions);
     }
     this.root.replaceChildren(total, list, details, foot);
     if (focused) {

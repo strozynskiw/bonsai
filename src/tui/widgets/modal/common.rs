@@ -225,10 +225,10 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows = (providers.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Picker.area(area, Some(rows))
         }
-        PickerModal::ModelPicker { entries, .. } => {
+        PickerModal::ModelPicker { entries, state } => {
             // Measured from the panes' own row counts, so a short catalog gets a
             // short popup instead of inheriting the tier's 92%.
-            let rows = model_picker_rows(area, entries);
+            let rows = model_picker_rows(area, entries, &state.target);
             ModalFootprint::Wide.area(area, Some(rows))
         }
         PickerModal::History(state) if state.confirming => Confirmation::history(state).area(area),
@@ -349,7 +349,11 @@ fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
 /// slot) with the two border rows every pane draws, and the two footer rows,
 /// inside the frame. Capped at the wide tier's percentage so a large catalog
 /// still windows its panes instead of growing past the footprint.
-fn model_picker_rows(area: Rect, entries: &[ModelOption]) -> u16 {
+fn model_picker_rows(
+    area: Rect,
+    entries: &[ModelOption],
+    target: &crate::tui::app::ModelPickerTarget,
+) -> u16 {
     // The same dedupe key the provider pane uses (`model_picker_provider_rows`),
     // counted without cloning the entries on every frame.
     let mut seen = std::collections::HashSet::new();
@@ -362,7 +366,15 @@ fn model_picker_rows(area: Rect, entries: &[ModelOption]) -> u16 {
     let body = models.max(providers).saturating_add(2).max(4) as u16;
     // Keep enough body for the orientation band: a two-model catalog should still
     // explain itself, and the tier cap still bounds the popup.
-    let body = body.max(super::model::MODEL_PICKER_HELP_MIN_BODY_ROWS);
+    let sized = target
+        .panes()
+        .contains(&crate::tui::app::ModelPickerPane::Size);
+    let body = body.max(if sized && area.height >= 30 {
+        // Room for reasoning and the context size, one above the other.
+        super::model::MODEL_PICKER_SPLIT_ROWS
+    } else {
+        super::model::MODEL_PICKER_HELP_MIN_BODY_ROWS
+    });
     // The footer band measures its own orientation lines, so the popup is sized from
     // the same width the picker draws them at.
     let inner_width = ModalFootprint::Wide
@@ -2172,7 +2184,8 @@ mod tests {
         );
         // The measurement must budget each pane's own border rows, or the pane
         // windows out a model the popup was sized to show.
-        let (_, model_capacity, _) = crate::tui::widgets::modal::model_picker_capacities(modal);
+        let [_, model_capacity, _, _] =
+            crate::tui::widgets::modal::model_picker_capacities(modal, &Default::default());
         assert!(
             model_capacity >= 4,
             "all four models fit: capacity {model_capacity}, modal {modal:?}"

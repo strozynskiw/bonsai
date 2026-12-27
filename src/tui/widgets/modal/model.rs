@@ -10,9 +10,9 @@ pub(super) fn render_model_picker(
 ) {
     let panel = theme::frame("Models", true).style(theme::panel());
     f.render_widget(panel, area);
-    let layout = model_picker_layout(area);
+    let layout = model_picker_layout(area, picker);
 
-    // Shape the whole picker once; the three panes read from this view instead
+    // Shape the whole picker once; the panes read from this view instead
     // of re-deriving provider rows and the filtered list per pane.
     let view = picker.view(entries);
     if compact_picker(area) {
@@ -29,7 +29,13 @@ pub(super) fn render_model_picker(
 
     render_provider_pane(f, layout.panes[MODEL_PICKER_PANE_PROVIDER], picker, &view);
     render_model_pane(f, layout.panes[MODEL_PICKER_PANE_MODEL], picker, &view);
-    render_reasoning_pane(f, layout.panes[MODEL_PICKER_PANE_REASONING], picker, &view);
+    // A short popup has room for one of these two; the other is one key away.
+    if !layout.panes[MODEL_PICKER_PANE_REASONING].is_empty() {
+        render_reasoning_pane(f, layout.panes[MODEL_PICKER_PANE_REASONING], picker, &view);
+    }
+    if !layout.panes[MODEL_PICKER_PANE_SIZE].is_empty() {
+        render_size_pane(f, layout.panes[MODEL_PICKER_PANE_SIZE], picker, &view);
+    }
     render_model_footer(f, &layout, picker, &view);
 }
 
@@ -55,24 +61,33 @@ fn render_compact_picker(
         || "Reasoning".to_owned(),
         |e| picker.selected_reasoning(e).to_string(),
     );
+    let size = selected
+        .filter(|_| picker.target == crate::tui::app::ModelPickerTarget::Session)
+        .map(|entry| format!(" / {}", size_name(picker, entry)))
+        .unwrap_or_default();
+    let steps = picker.target.panes().len();
     let pane = layout.panes[0];
     let (step, trail) = match picker.active_pane {
         ModelPickerPane::Provider => {
             render_provider_pane(f, pane, picker, view);
-            ("1/3", format!("Provider / {model} / {effort}"))
+            (1, format!("Provider / {model} / {effort}{size}"))
         }
         ModelPickerPane::Model => {
             render_model_pane(f, pane, picker, view);
-            ("2/3", format!("{provider} / Model / {effort}"))
+            (2, format!("{provider} / Model / {effort}{size}"))
         }
         ModelPickerPane::Reasoning => {
             render_reasoning_pane(f, pane, picker, view);
-            ("3/3", format!("{provider} / {model} / Reasoning"))
+            (3, format!("{provider} / {model} / Reasoning{size}"))
+        }
+        ModelPickerPane::Size => {
+            render_size_pane(f, pane, picker, view);
+            (4, format!("{model} / {effort} / Context size"))
         }
     };
     let width = usize::from(layout.filter.width);
     let mut head = vec![modal_heading(compact_identifier(
-        &format!("{step}   {trail}"),
+        &format!("{step}/{steps}   {trail}"),
         width,
     ))];
     if layout.filter.height > 1 {
@@ -83,6 +98,8 @@ fn render_compact_picker(
     f.render_widget(Paragraph::new(head).style(theme::panel()), layout.filter);
     let info = if view.reset_selected {
         "Clear this model override".into()
+    } else if let Some(entry) = selected.filter(|_| picker.active_pane == ModelPickerPane::Size) {
+        size_note(picker, entry)
     } else if let Some(entry) = selected {
         let mut fields = Vec::new();
         if entry.unverified {
@@ -99,7 +116,9 @@ fn render_compact_picker(
     } else {
         "No matches · Backspace to edit".into()
     };
-    let tip = if picker.active_pane == ModelPickerPane::Reasoning {
+    let tip = if picker.active_pane == ModelPickerPane::Size {
+        "Type a size, like 200k"
+    } else if picker.active_pane == ModelPickerPane::Reasoning {
         if width < 49 {
             "Letter assigns key"
         } else {
@@ -286,6 +305,75 @@ fn render_reasoning_pane(
     );
 }
 
+/// The size the picker would use, as a short name.
+fn size_name(picker: &ModelPickerState, entry: &ModelOption) -> String {
+    match picker.size_choices(entry).get(picker.size_cursor) {
+        Some(choice) => choice.label.clone(),
+        None if picker.typed_size.is_empty() => "Custom".to_string(),
+        None => picker.typed_size.clone(),
+    }
+}
+
+/// What the size under the cursor means, or what is wrong with a typed one.
+fn size_note(picker: &ModelPickerState, entry: &ModelOption) -> String {
+    if let Some(choice) = picker.size_choices(entry).get(picker.size_cursor) {
+        let mark = if choice.caution { "⚠ " } else { "" };
+        return format!("{mark}{}: {}", choice.label, choice.note);
+    }
+    if picker.typed_size.is_empty() {
+        return format!("Type a size: {}", entry.sizes.range_label());
+    }
+    match entry.sizes.parse(&picker.typed_size) {
+        Ok(size) => {
+            let choice = entry.sizes.choice(size, picker.used);
+            let mark = if choice.caution { "⚠ " } else { "" };
+            format!("{mark}{}: {}", choice.label, choice.note)
+        }
+        Err(problem) => problem.to_string(),
+    }
+}
+
+fn render_size_pane(
+    f: &mut Frame,
+    area: Rect,
+    picker: &ModelPickerState,
+    view: &ModelPickerView<'_>,
+) {
+    let active = picker.active_pane == ModelPickerPane::Size;
+    let lines = view.selected_model.map_or_else(Vec::new, |entry| {
+        let choices = picker.size_choices(entry);
+        let width = usize::from(pane_body(area).width.saturating_sub(2));
+        picker_viewport_rows(
+            choices.len() + 1,
+            picker.size_cursor,
+            picker.size_offset,
+            pane_line_budget(area),
+        )
+        .map(|idx| {
+            let (label, detail) = match choices.get(idx) {
+                Some(choice) => (
+                    choice.label.clone(),
+                    if choice.caution {
+                        Some(format!("⚠ {}", choice.note))
+                    } else {
+                        choice.chosen.then(|| "in use".to_string())
+                    },
+                ),
+                None if picker.typed_size.is_empty() => ("Custom…".to_string(), None),
+                None => (format!("Custom: {}", picker.typed_size), None),
+            };
+            let room =
+                width.saturating_sub(unicode_width::UnicodeWidthStr::width(label.as_str()) + 2);
+            let detail = detail
+                .map(|text| truncate_ascii(&text, room))
+                .filter(|text| !text.is_empty());
+            row_line(active && idx == picker.size_cursor, label, detail, true)
+        })
+        .collect()
+    });
+    render_picker_column(f, area, "Context size", active, lines);
+}
+
 fn render_model_footer(
     f: &mut Frame,
     layout: &ModelPickerLayout,
@@ -299,8 +387,10 @@ fn render_model_footer(
         .filter(|_| view.reset_selected)
         .map(|label| format!("{label} · omit this model-chain override"))
         .or_else(|| {
-            selected_model
-                .map(|entry| selected_model_summary(entry, picker.selected_reasoning(entry)))
+            selected_model.map(|entry| match picker.active_pane {
+                ModelPickerPane::Size => size_note(picker, entry),
+                _ => selected_model_summary(entry, picker.selected_reasoning(entry)),
+            })
         })
         .unwrap_or_else(|| {
             if view.provider_rows.is_empty() && picker.filter.is_empty() {
@@ -328,10 +418,10 @@ fn render_model_footer(
             ("Enter", "select"),
             (
                 "letter",
-                if picker.active_pane == ModelPickerPane::Reasoning {
-                    "assign shortcut"
-                } else {
-                    "filter"
+                match picker.active_pane {
+                    ModelPickerPane::Reasoning => "assign shortcut",
+                    ModelPickerPane::Size => "your own size",
+                    ModelPickerPane::Provider | ModelPickerPane::Model => "filter",
                 },
             ),
             ("Esc", "cancel"),
@@ -389,11 +479,18 @@ fn model_picker_help_lines() -> Vec<Line<'static>> {
     ])]
 }
 
-/// Provider, model and reasoning pane indices, in the order [`ModelPickerLayout`]
+/// Provider, model, reasoning and size pane indices, in the order [`ModelPickerLayout`]
 /// stores them.
 pub(super) const MODEL_PICKER_PANE_PROVIDER: usize = 0;
 pub(super) const MODEL_PICKER_PANE_MODEL: usize = 1;
 pub(super) const MODEL_PICKER_PANE_REASONING: usize = 2;
+pub(super) const MODEL_PICKER_PANE_SIZE: usize = 3;
+
+/// Reasoning and size share the last column from this height on: two borders
+/// and four rows each.
+const MODEL_PICKER_SPLIT_MIN_ROWS: u16 = 12;
+/// What the popup asks for on a tall terminal, so that both show.
+pub(super) const MODEL_PICKER_SPLIT_ROWS: u16 = 16;
 
 /// The picker's geometry. The renderer and [`model_picker_capacities`] both read
 /// it, so the panes a list is windowed against are the panes that get drawn — a
@@ -402,9 +499,9 @@ pub(super) const MODEL_PICKER_PANE_REASONING: usize = 2;
 pub(super) struct ModelPickerLayout {
     /// The filter row above the panes.
     pub filter: Rect,
-    /// Provider, model and reasoning panes, left to right, all spanning the full
-    /// body height.
-    pub panes: [Rect; 3],
+    /// Provider and model panes, then the last column with reasoning above the
+    /// context size. A pane without room is empty.
+    pub panes: [Rect; 4],
     /// The footer band: the orientation lines, the selected-model summary and the
     /// hint row.
     pub footer: Rect,
@@ -412,7 +509,7 @@ pub(super) struct ModelPickerLayout {
     pub help: bool,
 }
 
-pub(super) fn model_picker_layout(area: Rect) -> ModelPickerLayout {
+pub(super) fn model_picker_layout(area: Rect, picker: &ModelPickerState) -> ModelPickerLayout {
     let inner = theme::frame("Models", true).inner(area);
     if compact_picker(area) {
         let chunks = Layout::vertical([
@@ -423,7 +520,7 @@ pub(super) fn model_picker_layout(area: Rect) -> ModelPickerLayout {
         .split(inner);
         return ModelPickerLayout {
             filter: chunks[0],
-            panes: [chunks[1]; 3],
+            panes: [chunks[1]; 4],
             footer: chunks[2],
             help: false,
         };
@@ -450,23 +547,31 @@ pub(super) fn model_picker_layout(area: Rect) -> ModelPickerLayout {
             Constraint::Percentage(24),
         ])
         .split(chunks[1]);
+    let settings = columns[2];
+    let (reasoning, size) = if !picker.target.panes().contains(&ModelPickerPane::Size) {
+        (settings, Rect::default())
+    } else if settings.height >= MODEL_PICKER_SPLIT_MIN_ROWS {
+        let halves = Layout::vertical([Constraint::Fill(1); 2]).split(settings);
+        (halves[0], halves[1])
+    } else if picker.active_pane == ModelPickerPane::Size {
+        (Rect::default(), settings)
+    } else {
+        (settings, Rect::default())
+    };
     ModelPickerLayout {
         filter: chunks[0],
-        panes: [columns[0], columns[1], columns[2]],
+        panes: [columns[0], columns[1], reasoning, size],
         footer: chunks[2],
         help,
     }
 }
 
-/// `(provider, model, reasoning)` rows each pane can show: its framed inner height,
+/// `(provider, model, reasoning, size)` rows each pane can show: its framed inner height,
 /// measured by the same layout the renderer uses.
-pub(crate) fn model_picker_capacities(area: Rect) -> (usize, usize, usize) {
-    let layout = model_picker_layout(area);
-    (
-        pane_line_budget(layout.panes[MODEL_PICKER_PANE_PROVIDER]),
-        pane_line_budget(layout.panes[MODEL_PICKER_PANE_MODEL]),
-        pane_line_budget(layout.panes[MODEL_PICKER_PANE_REASONING]),
-    )
+pub(crate) fn model_picker_capacities(area: Rect, picker: &ModelPickerState) -> [usize; 4] {
+    model_picker_layout(area, picker)
+        .panes
+        .map(pane_line_budget)
 }
 
 fn picker_viewport_rows(
@@ -882,15 +987,19 @@ mod tests {
     #[test]
     fn panes_share_one_border_row_and_the_footer_holds_price_and_hints() {
         let area = Rect::new(0, 0, 100, 30);
-        let layout = model_picker_layout(area);
+        let layout = model_picker_layout(area, &ModelPickerState::default());
         let pane_bottom = layout.panes[MODEL_PICKER_PANE_PROVIDER].bottom();
-        for pane in layout.panes {
-            assert_eq!(pane.y, layout.panes[0].y, "every pane starts on one row");
-            assert_eq!(
-                pane.height, layout.panes[0].height,
-                "every pane is one height"
-            );
-            assert_eq!(pane.bottom(), pane_bottom, "every pane ends on one row");
+        for pane in layout.panes[..3].iter() {
+            assert_eq!(pane.y, layout.panes[0].y, "every column starts on one row");
+        }
+        let size = layout.panes[MODEL_PICKER_PANE_SIZE];
+        assert_eq!(
+            size.y,
+            layout.panes[MODEL_PICKER_PANE_REASONING].bottom(),
+            "the context size sits under reasoning"
+        );
+        for pane in [layout.panes[MODEL_PICKER_PANE_MODEL], size] {
+            assert_eq!(pane.bottom(), pane_bottom, "every column ends on one row");
         }
         // The band carries the orientation line here, because 30 rows leave the panes
         // plenty: one help row, the summary and the hint row.
@@ -901,7 +1010,7 @@ mod tests {
             "the footer starts below the panes"
         );
 
-        let cramped = model_picker_layout(Rect::new(0, 0, 60, 12));
+        let cramped = model_picker_layout(Rect::new(0, 0, 60, 12), &ModelPickerState::default());
         assert!(
             !cramped.help,
             "a short terminal gives its rows to the panes instead"

@@ -60,13 +60,17 @@ pub(super) async fn submit_model_picker(app: &mut AppState, deps: Arc<RuntimeAct
         return;
     };
     let reasoning = picker.selected_reasoning(&entry);
+    // The picker shows what is wrong with a typed size, so it stays open.
+    let Ok(size) = picker.size_change(&entry) else {
+        return;
+    };
     match &picker.target {
         ModelPickerTarget::SelfReview => set_review_model(app, &deps, &entry, reasoning).await,
         ModelPickerTarget::Subagent(agent) => {
             let agent = agent.clone();
             override_agent_model(app, agent, entry, reasoning);
         }
-        ModelPickerTarget::Session => select_session_model(app, &deps, entry, reasoning),
+        ModelPickerTarget::Session => select_session_model(app, &deps, entry, reasoning, size),
         ModelPickerTarget::ComposerPrimary(_) | ModelPickerTarget::ComposerBackup(_) => {}
     }
 }
@@ -149,6 +153,7 @@ fn select_session_model(
     deps: &RuntimeActionDeps,
     entry: ModelOption,
     reasoning: crate::provider::ReasoningSelection,
+    size: crate::context_size::SizeChange,
 ) {
     let selection_input = entry.selection_input();
     let selection_label = selection_input
@@ -161,6 +166,7 @@ fn select_session_model(
         model: entry.model,
         selection_input,
         reasoning,
+        size,
     };
     if app.task_state.is_busy() {
         app.reduce(AppAction::Modal(ModalAction::CloseModal));
@@ -533,7 +539,7 @@ pub(super) async fn dispatch(
                 .cloned();
             if let Some(entry) = selected {
                 let reasoning = entry.reasoning;
-                select_session_model(app, deps, entry, reasoning);
+                select_session_model(app, deps, entry, reasoning, Default::default());
             } else {
                 app.set_session_toast("No connected Coding model saved. Choose a model first.");
             }

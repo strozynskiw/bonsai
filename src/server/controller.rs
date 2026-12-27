@@ -159,6 +159,8 @@ impl SessionRuntime {
             &summary.model,
             summary.reasoning,
         );
+        // Another window can have picked a size since this server started.
+        session.context_sizes = self.storage.context_sizes().await?;
         Ok(session)
     }
 }

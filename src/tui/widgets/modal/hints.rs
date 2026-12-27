@@ -526,6 +526,15 @@ const MODEL_PICKER_ASSIGN: &[(&str, &str)] = &[
     ("letter", "assign shortcut"),
     ("Esc", "cancel"),
 ];
+/// The Size pane takes typed digits.
+const MODEL_PICKER_SIZE: &[(&str, &str)] = &[
+    ("Left/Right/Tab", "pane"),
+    ("Up/Down", "move"),
+    ("Enter", "select"),
+    ("digits", "your own size"),
+    ("Esc", "cancel"),
+];
+
 const MEMORY_WIZARD_DETAILS: &[(&str, &str)] = &[
     ("Tab", "body"),
     ("Up/Down", "field"),
@@ -762,10 +771,11 @@ pub(super) fn subtask_hints(
 pub(super) fn model_picker_hints(
     pane: crate::tui::app::ModelPickerPane,
 ) -> &'static [(&'static str, &'static str)] {
-    if pane == crate::tui::app::ModelPickerPane::Reasoning {
-        MODEL_PICKER_ASSIGN
-    } else {
-        MODEL_PICKER_CHOOSE
+    use crate::tui::app::ModelPickerPane::{Model, Provider, Reasoning, Size};
+    match pane {
+        Reasoning => MODEL_PICKER_ASSIGN,
+        Size => MODEL_PICKER_SIZE,
+        Provider | Model => MODEL_PICKER_CHOOSE,
     }
 }
 

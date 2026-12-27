@@ -1429,6 +1429,19 @@ pub(in crate::tui) async fn open_cached_model_picker(
     ))));
 }
 
+/// Open the model picker on the current model's context sizes.
+pub(in crate::tui) async fn open_context_size_picker(
+    app: &mut AppState,
+    session_store: Arc<Mutex<SessionStore>>,
+    registry: Arc<ProviderRegistry>,
+    model_catalog: Arc<ModelCatalog>,
+) {
+    open_cached_model_picker(app, session_store, registry, model_catalog).await;
+    if let Some(picker) = app.picker_state_mut() {
+        picker.active_pane = crate::tui::app::ModelPickerPane::Size;
+    }
+}
+
 /// Build the focused workflow prompt used by `/init`.
 pub(in crate::tui) fn init_workflow_prompt() -> String {
     "Create concise, project-aware root `AGENTS.md` guidance through the normal read/write tools and permission flow. Do not use direct filesystem APIs or invent unverified commands.\n\n\
@@ -2066,6 +2079,7 @@ pub(in crate::tui) fn switch_model_selection(
         let result = async {
             let session = session_store.lock_owned().await;
             let reasoning = selection.reasoning;
+            let size = selection.size;
             let model = resolve_picker_selection(selection, &session, &registry, &model_catalog)?;
             let mut prepared = crate::commands::model_switch::PreparedSelection::new(
                 &registry,
@@ -2073,6 +2087,7 @@ pub(in crate::tui) fn switch_model_selection(
                 Some(&model_catalog),
                 &model,
                 reasoning,
+                size,
                 active_mode,
             )?;
             let messages = std::mem::take(&mut prepared.warnings)

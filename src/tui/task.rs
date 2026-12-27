@@ -199,8 +199,15 @@ async fn apply_run_model(
     if retry.is_none() && model.matches_active(&session, &deps.registry, catalog, reasoning) {
         return Ok(None);
     }
-    let selection =
-        PreparedSelection::new(&deps.registry, &session, catalog, &model, reasoning, None)?;
+    let selection = PreparedSelection::new(
+        &deps.registry,
+        &session,
+        catalog,
+        &model,
+        reasoning,
+        Default::default(),
+        None,
+    )?;
     let next = ProviderRunSelection::from(selection.candidate());
     commit_selection(session, deps.agent.clone(), selection, session_id, None).await?;
     Ok(Some(next))

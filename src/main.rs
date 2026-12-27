@@ -10,6 +10,7 @@ mod completion_report;
 mod completions;
 mod config;
 mod context;
+mod context_size;
 mod context_view;
 mod copy;
 mod db_enum;

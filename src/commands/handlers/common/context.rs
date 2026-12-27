@@ -22,8 +22,22 @@ pub(in crate::commands) fn keys<'a>(context: SharedCommandContext<'a>) -> Comman
 
 pub(in crate::commands) fn ctx<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let SharedCommandContext { agent, .. } = context;
+        let SharedCommandContext { agent, parsed, .. } = context;
         let mut outcome = CommandOutcome::default();
+        if parsed.arg == Some("size") {
+            // The terminal opens its picker instead of coming here.
+            let sizes = agent.context_sizes().unwrap_or_default();
+            let used = agent.context_report().used_tokens();
+            let rows = sizes.choices(Some(used)).into_iter().map(|choice| {
+                let mark = if choice.chosen { ">" } else { " " };
+                format!("{mark} {:<10} {}", choice.label, choice.note)
+            });
+            let rows = rows.collect::<Vec<_>>().join("\n");
+            outcome.messages.push(status(format!(
+                "Context size\n{rows}\nChange it with /ctx size 200k, or /ctx size automatic."
+            )));
+            return Ok(outcome);
+        }
         agent.refresh_read_evidence_freshness().await;
         outcome.modal = Some(CommandModalRequest::ContextReport(Box::new(
             agent.context_report(),

@@ -98,6 +98,8 @@ pub(crate) fn next_compaction_sequence(events: &[CompactionEvent]) -> Option<usi
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContextReport {
     pub budget_tokens: usize,
+    /// What the model allows and the user chose, when that set the budget.
+    pub(crate) sizes: Option<crate::context_size::ContextSizes>,
     /// Prompt size at which the agent compacts by itself.
     pub auto_compaction_tokens: usize,
     pub entries: Vec<ContextEntry>,

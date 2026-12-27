@@ -144,6 +144,11 @@ pub struct SessionStore {
     /// map so modes re-link to the new provider instead of snapping back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) mode_models: BTreeMap<String, String>,
+    /// Context sizes the user picked, by [`crate::context_size::key`]. In
+    /// SQLite they are written one at a time, so another open session never
+    /// overwrites them with what it loaded earlier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) context_sizes: crate::context_size::ChosenSizes,
     #[serde(default, rename = "model_roles", skip_serializing)]
     legacy_model_roles: BTreeMap<LegacyModelRole, ModelShortcutBinding>,
     /// Selected UI theme name; empty means the default theme.
@@ -179,6 +184,7 @@ impl Default for SessionStore {
             providers: HashMap::new(),
             model_shortcuts: BTreeMap::new(),
             mode_models: BTreeMap::new(),
+            context_sizes: BTreeMap::new(),
             legacy_model_roles: BTreeMap::new(),
             theme: String::new(),
             legacy: LegacySessionFields::default(),

@@ -102,6 +102,8 @@ pub struct ModelOption {
     /// Resolved context window (live probe first, then catalog); `None` means
     /// unknown — the runtime assumes the default window.
     pub context_window: Option<u32>,
+    /// The sizes requests to this model can be held to.
+    pub(crate) sizes: crate::context_size::ContextSizes,
     /// Capability badges (tools/vision/reasoning), live probe first.
     pub features: Vec<ModelFeature>,
     /// Per-field provenance after the catalog/live/models.dev merge.
@@ -167,6 +169,7 @@ impl ModelOption {
                 parameter_preview,
                 pricing,
                 context_window,
+                sizes: model_context_sizes(catalog, session_store, provider_id, &model, None),
                 features,
                 metadata_sources: resolved.metadata_sources.clone(),
                 catalog_drift: resolved.catalog_drift.clone(),
@@ -243,6 +246,13 @@ impl ModelOption {
             shortcut_bindings,
             parameter_preview: metadata.parameter_preview_for_model(&model),
             pricing: metadata.pricing,
+            sizes: model_context_sizes(
+                catalog,
+                session_store,
+                provider_id,
+                &model,
+                metadata.context_window,
+            ),
             context_window: live
                 .as_ref()
                 .and_then(|model| model.context_window)
@@ -445,6 +455,23 @@ pub struct ProviderSelection {
     pub provider_id: String,
 }
 
+fn model_context_sizes(
+    catalog: Option<&ModelCatalog>,
+    store: &SessionStore,
+    provider_id: &str,
+    model: &str,
+    assumed: Option<u32>,
+) -> crate::context_size::ContextSizes {
+    crate::model_resolution::context_sizes_for_provider_model(
+        catalog,
+        &store.context_sizes,
+        provider_id,
+        model,
+        assumed,
+    )
+    .1
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSelection {
     pub provider_id: String,
@@ -453,6 +480,7 @@ pub struct ModelSelection {
     pub model: String,
     pub selection_input: Option<String>,
     pub reasoning: ReasoningSelection,
+    pub(crate) size: crate::context_size::SizeChange,
 }
 
 #[cfg(test)]

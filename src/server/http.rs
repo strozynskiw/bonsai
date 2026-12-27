@@ -666,6 +666,9 @@ struct CreateSession {
     /// `default` or an effort the explicitly picked model advertises.
     #[serde(default)]
     reasoning: Option<String>,
+    /// Remembered for the picked model: tokens, or 0 for automatic.
+    #[serde(default)]
+    context_size: Option<u32>,
     autonomy: Option<String>,
 }
 #[derive(Deserialize)]
@@ -679,6 +682,9 @@ struct ModelMutation {
     /// `default` or one of the model's advertised efforts.
     #[serde(default)]
     reasoning: Option<String>,
+    /// Remembered for this model: tokens, or 0 for automatic.
+    #[serde(default)]
+    context_size: Option<u32>,
 }
 /// `POST /sessions/{id}/mode`: the coding agent or the read-only plan agent.
 #[derive(Deserialize)]
@@ -1483,6 +1489,30 @@ fn with_effort(
             .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_effort"))?;
     }
     Ok(next)
+}
+
+/// The size the client asked for as the setting to save, or
+/// `400 context_size_out_of_range`.
+fn wanted_size(
+    api: &Api,
+    next: &SessionRunSelection,
+    size: Option<u32>,
+) -> Result<Option<(String, Option<u32>)>> {
+    let Some(size) = size else { return Ok(None) };
+    let (key, sizes) = crate::model_resolution::context_sizes_for_provider_model(
+        Some(&api.0.catalog),
+        &Default::default(),
+        &next.provider_id,
+        &next.model,
+        None,
+    );
+    if size == 0 {
+        return Ok(Some((key, None)));
+    }
+    let size = sizes
+        .check(size)
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "context_size_out_of_range"))?;
+    Ok(Some((key, Some(size))))
 }
 
 /// Moves `sid` to another model, only while idle. A loaded session changes in

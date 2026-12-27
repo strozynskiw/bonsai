@@ -187,10 +187,11 @@ export class Api {
   /**
    * @param {number} id @param {string} providerId @param {string} model
    * @param {string|null} [reasoning] an effort the model offers, or `default`
+   * @param {number} [size] the context size to keep for this model, 0 for automatic
    */
-  setModel(id, providerId, model, reload = false, reasoning = null) {
+  setModel(id, providerId, model, reload = false, reasoning = null, size) {
     return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model,
-      ...(reload ? {reload} : {}), ...(reasoning ? {reasoning} : {}) });
+      ...(reload ? {reload} : {}), ...(reasoning ? {reasoning} : {}), context_size: size });
   }
 
   /** What the next message sends, largest first. Only a loaded chat knows. */

@@ -174,7 +174,8 @@ where commands do not run yet.
 The **Context** meter at the top of the chat shows how full the model's
 context window is. Select it to see what takes the space, by category. When
 the chat is idle, open a category and tick messages or tool output to keep,
-shorten or leave out together, undo that, or compact the chat. `/context` and `/compact` do the same from
+shorten or leave out together, undo that, or compact the chat. The **Context
+size** row holds the model to a smaller window ([Context](context.md#context-size)). `/context` and `/compact` do the same from
 the message box. The model picker shows each model's context size and
 marks models that are too small for the current chat.
 

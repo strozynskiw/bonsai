@@ -211,6 +211,25 @@ views: the ledger, the request as sent, and per-turn cache figures.
 Leaving out a tool row removes its complete call and result for the next
 request, including reuse pointers that depend on those bytes.
 
+### Context size
+
+A model's context size is the most a request may hold. **Automatic** uses the
+model's own window. A smaller size costs less per message and compacts sooner;
+it never makes a window larger than the model's. Choose it in the last pane of
+`/model`, with `/ctx size`, or directly:
+
+```text
+/ctx size 200k
+/ctx size automatic
+```
+
+In the web app it is under **Effort** in the model picker, and on the
+**Context size** row of the context panel. The choice is saved per model and
+shared by the terminal and the web app. bonsai warns when a size would compact
+the open chat at once, or when larger requests cost more. If the model's
+maximum is unknown, only Automatic and a size of your own are offered. The
+smallest size is 32k.
+
 ## Where this lives in the code
 
 | Concern | Location |
@@ -224,3 +243,4 @@ request, including reuse pointers that depend on those bytes.
 | Smol profile | `src/smol.rs`, `src/agent/controls/smol.rs` |
 | `/ctx` categories (terminal and web) | `src/context_view/overview.rs` |
 | `/ctx` in the terminal | `src/tui/widgets/modal/context_overview.rs`; technical views in `context.rs` |
+| Context size choices | `src/context_size.rs` |

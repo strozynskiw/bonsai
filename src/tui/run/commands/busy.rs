@@ -71,9 +71,19 @@ pub(super) fn execute_immediate<'a, 'state>(
 /// Execute the registered ctx command.
 fn ctx<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let BusyContext { app, .. } = context;
+        let BusyContext {
+            input, app, deps, ..
+        } = context;
 
-        if app.latest_context_report.is_some() {
+        if input.split_whitespace().nth(1) == Some("size") {
+            open_context_size_picker(
+                app,
+                deps.session_store.clone(),
+                deps.registry.clone(),
+                deps.model_catalog.clone(),
+            )
+            .await;
+        } else if app.latest_context_report.is_some() {
             app.reduce(AppAction::Context(ContextAction::OpenContextModal));
         } else {
             push_command_message(app, CommandOutputKind::Status, CTX_UNAVAILABLE_WHILE_BUSY);

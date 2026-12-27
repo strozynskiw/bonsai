@@ -245,7 +245,7 @@ export function createWorkspace({ state, dom, $ }) {
   const { select, refreshModels, refreshAutonomy } = chat;
   const { landWorktree, commitWorktree, settleConflicts } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
   const { spawn, queueAction } = createSpawn({
-    state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn,
+    state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn, refreshModels,
   });
   const views = createSessionViews({
     state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, commitWorktree, settleConflicts, openWaiting,
@@ -748,10 +748,10 @@ export function createWorkspace({ state, dom, $ }) {
         mission.focus();
       } else if (state.session?.id === id && !dom.model.disabled &&
           (current?.provider_id !== choice.provider_id || current.model !== choice.model ||
-            (choice.reasoning ?? 'default') !== (current.reasoning ?? 'default'))) {
-        chat.switchModel(choice.provider_id, choice.model, false, choice.reasoning);
+            (choice.reasoning ?? 'default') !== (current.reasoning ?? 'default') || choice.context_size != null)) {
+        chat.switchModel(choice.provider_id, choice.model, false, choice.reasoning, choice.context_size);
       }
-    }, null, draft ? {} : { used: state.session?.context?.used });
+    }, null, { sized: true, used: draft ? 0 : state.session?.context?.used });
   }
 
   async function removeChats(rows, project = false) {

@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::agent::ContextReport;
+use crate::context_size::{ContextSizes, SizeChoice};
 use crate::context_view::{
     CategoryUsage, ContextHint, ContextItem, ContextOverview, estimate_note,
 };
@@ -28,6 +29,31 @@ pub(crate) struct ContextView {
     pub(crate) hint: Option<Hint>,
     /// Technical facts, as short lines.
     pub(crate) details: Vec<String>,
+    /// The sizes the model can be held to.
+    pub(crate) sizes: Option<Sizes>,
+}
+
+/// The context sizes on offer for one model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Sizes {
+    /// The size in use, in tokens.
+    pub(crate) window: u32,
+    /// The range a typed size must be in.
+    pub(crate) minimum: u32,
+    pub(crate) maximum: Option<u32>,
+    pub(crate) choices: Vec<SizeChoice>,
+}
+
+impl Sizes {
+    pub(crate) fn new(sizes: ContextSizes) -> Self {
+        Self {
+            window: sizes.effective(),
+            minimum: crate::context_size::SMALLEST,
+            maximum: sizes.maximum,
+            // The page adds the warning for the open chat from `compact_at`.
+            choices: sizes.choices(None),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,6 +119,7 @@ impl ContextView {
             on_demand: overview.on_demand,
             hint,
             details: details(report),
+            sizes: report.sizes.map(Sizes::new),
         }
     }
 }

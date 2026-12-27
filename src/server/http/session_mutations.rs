@@ -74,6 +74,15 @@ pub(super) async fn rewind(context: SessionRequest, req: Request) -> Result<Resp
     Ok(response(result))
 }
 
+async fn save_size(api: &Api, key: &str, size: Option<u32>) -> Result<()> {
+    api.0
+        .storage
+        .set_context_size(key, size)
+        .await
+        .map(|_| ())
+        .map_err(|_| Failure(StatusCode::CONFLICT, "context_not_saved"))
+}
+
 pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Control).await?;
     let api = &context.request.api;
@@ -85,6 +94,7 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
     request_id(&input.request_id)?;
     let next = offered(api, &input.provider_id, &input.model).await?;
     let next = with_effort(api, next, input.reasoning.as_deref())?;
+    let size = wanted_size(api, &next, input.context_size)?;
     let mut content = format!("{}\n{}", input.provider_id, input.model);
     if input.reload {
         content.push_str("\nreload");
@@ -92,6 +102,9 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
     if let Some(effort) = &input.reasoning {
         content.push_str("\neffort:");
         content.push_str(effort);
+    }
+    if let Some(size) = input.context_size {
+        content.push_str(&format!("\nsize:{size}"));
     }
     if let Some(result) = prior(api, "model", session, &input.request_id, &content).await? {
         return Ok(response(result));
@@ -103,13 +116,32 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
         model: summary.model,
         reasoning: summary.reasoning,
     };
-    if input.reload {
-        reload_on_model(api, sid, &current, &next).await?;
-    } else if current.provider_id != next.provider_id
+    let previous = match &size {
+        Some((key, size)) => {
+            let saved = api.0.storage.context_sizes().await;
+            let previous = saved.map_err(|_| Failure::internal())?.get(key).copied();
+            save_size(api, key, *size).await?;
+            Some((key, previous))
+        }
+        None => None,
+    };
+    let switched = if input.reload {
+        reload_on_model(api, sid, &current, &next).await
+    } else if size.is_some()
+        || current.provider_id != next.provider_id
         || current.model != next.model
         || (input.reasoning.is_some() && current.reasoning != next.reasoning)
     {
-        switch_model(api, sid, &current, &next).await?;
+        switch_model(api, sid, &current, &next).await
+    } else {
+        Ok(())
+    };
+    if let Err(failure) = switched {
+        // A size that could not be applied is not remembered either.
+        if let Some((key, previous)) = previous {
+            save_size(api, key, previous).await?;
+        }
+        return Err(failure);
     }
     // Clients keep their stream across the change, so say what it carries.
     let supports_images = match api.0.pool.get(sid) {

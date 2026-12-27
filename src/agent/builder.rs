@@ -230,6 +230,7 @@ impl Agent {
             alert_session_active_seconds: builder.alert_session_active_seconds,
             alert_session_cost_micros: builder.alert_session_cost_micros,
             context_budget_tokens: builder.context_budget_tokens.max(1),
+            context_sizes: None,
         }
     }
     // Keep the field mapping explicit. All setup that depends on the builder

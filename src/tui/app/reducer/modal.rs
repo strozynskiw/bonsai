@@ -554,6 +554,10 @@ fn seed_model_picker(
     picker: &mut crate::tui::app::ModelPickerState,
 ) {
     app.choices.cached_model_choices = entries.to_vec();
+    picker.used = app
+        .latest_context_report
+        .as_ref()
+        .map(crate::agent::ContextReport::used_tokens);
     picker.filter.clear();
     picker.active_pane = ModelPickerPane::Model;
     use crate::tui::app::ModelPickerTarget;
@@ -628,7 +632,7 @@ fn select_model_row(
                     picker.first_model_row(entries)
                 }
             });
-        picker.sync_reasoning_cursor(entries);
+        picker.sync_setting_cursors(entries);
         if let Some((_, Some(effort))) = composer_selection
             && let Some(entry) = picker.selected_model(entries)
         {

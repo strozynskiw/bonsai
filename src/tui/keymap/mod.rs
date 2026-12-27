@@ -3340,14 +3340,14 @@ mod tests {
 
     #[test]
     fn tab_accepts_selected_command_completion_without_submitting() {
-        let mut app = input_app_with_text("/ct");
-        select_command_completion(&mut app, "/ctx");
+        let mut app = input_app_with_text("/per");
+        select_command_completion(&mut app, "/perf");
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
 
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement))) if replacement == "/ctx"
+            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement))) if replacement == "/perf"
         ));
     }
 
@@ -3910,6 +3910,7 @@ mod tests {
             parameter_preview: "default parameters".to_string(),
             pricing: None,
             context_window: None,
+            sizes: Default::default(),
             features: Vec::new(),
             metadata_sources: crate::model_catalog::ResolvedModelMetadataSources::default(),
             catalog_drift: Vec::new(),

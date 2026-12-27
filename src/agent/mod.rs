@@ -402,6 +402,8 @@ pub(crate) struct SessionBudget {
     pub(crate) alert_session_active_seconds: Option<u64>,
     pub(crate) alert_session_cost_micros: Option<u64>,
     pub(crate) context_budget_tokens: usize,
+    /// What the model allows and the user chose, when the budget came from it.
+    pub(crate) context_sizes: Option<crate::context_size::ContextSizes>,
 }
 
 /// Volatile advisory strings rendered into the uncached project-context tail.
@@ -2201,6 +2203,7 @@ mod verification;
 
 pub use crate::protocol::wait::{PeerWait, WaitReason};
 use batching::*;
+pub(crate) use compaction::automatic_compaction_at;
 use compaction::*;
 pub use completion::{CompletionFailureOutcome, CompletionGap, CompletionGuardFailure};
 use completion::{CompletionGuardState, CompletionGuardVerdict};

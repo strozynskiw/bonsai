@@ -3,11 +3,12 @@
 //! `/model` (headless and TUI), the model picker, and the local-provider wizard.
 
 use crate::agent::Agent;
+use crate::context_size::{SizeChange, size_label};
 use crate::model_catalog::ModelCatalog;
 use crate::model_resolution::{
     ResolvedModelSelection, active_model_identity, build_provider,
-    context_window_for_current_model_with_catalog, project_info_provider_state,
-    prompt_estimator_for_current_model_with_catalog,
+    context_size_key_for_current_model, context_sizes_for_current_model,
+    project_info_provider_state, prompt_estimator_for_current_model_with_catalog,
 };
 use crate::provider::{ProviderRegistry, ReasoningSelection};
 use crate::session::SessionStore;
@@ -37,7 +38,7 @@ pub(crate) fn rebuild_agent_provider(
 
 struct PreparedProvider {
     provider: Box<dyn crate::provider::Provider>,
-    window: usize,
+    sizes: crate::context_size::ContextSizes,
     estimator: crate::provider::PromptEstimator,
     identity: crate::agent::ActiveModelIdentity,
     project: crate::tool::ProjectInfoProviderState,
@@ -51,8 +52,7 @@ impl PreparedProvider {
     ) -> Self {
         Self {
             provider: build_provider(registry, store, catalog),
-            window: context_window_for_current_model_with_catalog(registry, store, catalog)
-                as usize,
+            sizes: context_sizes_for_current_model(registry, store, catalog),
             estimator: prompt_estimator_for_current_model_with_catalog(registry, store, catalog),
             identity: active_model_identity(store),
             project: project_info_provider_state(registry, store),
@@ -60,7 +60,9 @@ impl PreparedProvider {
     }
 
     fn install(self, agent: &mut Agent) {
-        agent.set_provider(self.provider, self.window, self.estimator, self.identity);
+        let window = self.sizes.effective() as usize;
+        agent.set_provider(self.provider, window, self.estimator, self.identity);
+        agent.set_context_sizes(self.sizes);
         agent.set_project_info_provider(self.project);
     }
 }
@@ -70,6 +72,8 @@ impl PreparedProvider {
 pub(crate) struct PreparedSelection {
     candidate: SessionStore,
     runtime: PreparedProvider,
+    /// The context size to save, by the model's key.
+    size: Option<(String, Option<u32>)>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -88,6 +92,7 @@ impl PreparedSelection {
         catalog: Option<&ModelCatalog>,
         selection: &ResolvedModelSelection,
         requested: ReasoningSelection,
+        size: SizeChange,
         active_mode: Option<crate::agent::AgentMode>,
     ) -> anyhow::Result<Self> {
         let factory = registry
@@ -98,6 +103,14 @@ impl PreparedSelection {
         if let Some(key) = active_mode.and_then(crate::agent::AgentMode::model_key) {
             candidate.record_mode_model(key, Some(current.current_model_selection_input()));
         }
+        let size = match size {
+            SizeChange::Keep => None,
+            SizeChange::Set(size) => {
+                let key = context_size_key_for_current_model(registry, &candidate, catalog);
+                crate::context_size::choose(&mut candidate.context_sizes, &key, size);
+                Some((key, size))
+            }
+        };
         let runtime = PreparedProvider::new(registry, &candidate, catalog);
         let mut warnings = Vec::new();
         if normalized != requested {
@@ -108,14 +121,15 @@ impl PreparedSelection {
                 selection.model
             ));
         }
-        let old_window = context_window_for_current_model_with_catalog(registry, current, catalog);
+        let old_window = context_sizes_for_current_model(registry, current, catalog).effective();
         warnings.extend(context_window_downgrade_warning(
             old_window as usize,
-            runtime.window,
+            runtime.sizes.effective() as usize,
         ));
         Ok(Self {
             candidate,
             runtime,
+            size,
             warnings,
         })
     }
@@ -129,6 +143,9 @@ impl PreparedSelection {
         &self,
         session_id: Option<crate::storage::SessionId>,
     ) -> anyhow::Result<()> {
+        if let Some((key, size)) = &self.size {
+            self.candidate.save_context_size(key, *size).await?;
+        }
         self.candidate.save_selection(session_id).await
     }
 
@@ -195,11 +212,14 @@ pub(crate) fn context_window_downgrade_warning(
     })
 }
 
-/// The only command requests that save a model choice. A bare /model opens a picker.
+/// The only command requests that save a model choice. A bare /model and a bare
+/// /ctx size open a picker.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ModelCommand<'a> {
     Shortcut(ModelShortcutKey),
     Named(&'a str),
+    /// `/ctx size <size>`: the current model at another context size.
+    Size(&'a str),
 }
 
 impl<'a> ModelCommand<'a> {
@@ -207,6 +227,11 @@ impl<'a> ModelCommand<'a> {
         let parsed = super::parse_command(input);
         let command = *parsed.parts.first()?;
         match super::registry::dispatch_spec(command) {
+            Some(spec) if spec.name == "/ctx" => {
+                let size = parsed.arg?.strip_prefix("size")?;
+                (size.starts_with(char::is_whitespace) && !size.trim().is_empty())
+                    .then(|| Self::Size(size.trim()))
+            }
             Some(spec) if spec.name == "/model" => {
                 let input = parsed.arg.filter(|arg| !arg.is_empty())?;
                 Some(input.parse().map_or(Self::Named(input), Self::Shortcut))
@@ -226,7 +251,27 @@ impl<'a> ModelCommand<'a> {
         active_mode: Option<crate::agent::AgentMode>,
     ) -> anyhow::Result<(CommandOutcome, Option<PreparedSelection>)> {
         let mut outcome = CommandOutcome::default();
+        let mut size = SizeChange::Keep;
         let (selection, reasoning) = match self {
+            Self::Size(input) => {
+                let sizes = context_sizes_for_current_model(registry, session_store, catalog);
+                match sizes.parse(input) {
+                    Ok(chosen) => size = SizeChange::Set(chosen),
+                    Err(problem) => {
+                        outcome.messages.push(error(problem.to_string()));
+                        return Ok((outcome, None));
+                    }
+                }
+                let model = session_store.current_model_selection_input();
+                let selection = crate::model_resolution::resolve_model_selection(
+                    registry,
+                    session_store,
+                    catalog,
+                    &model,
+                )
+                .ok_or_else(|| anyhow::anyhow!("Choose a model first with /model."))?;
+                (selection, session_store.current_session().reasoning)
+            }
             Self::Shortcut(key) => {
                 let Some(shortcut) = resolve_model_shortcut(registry, session_store, catalog, key)
                 else {
@@ -279,9 +324,19 @@ impl<'a> ModelCommand<'a> {
             catalog,
             &selection,
             reasoning,
+            size,
             active_mode,
         )?;
         let message = match self {
+            Self::Size(_) => {
+                let sizes = prepared.runtime.sizes;
+                format!(
+                    "Context size for {}: {} ({})",
+                    selection.model,
+                    size_label(sizes.effective()),
+                    sizes.choice(sizes.chosen, None).note
+                )
+            }
             Self::Shortcut(key) => format!(
                 "Model set to {} ({}, reasoning: {})",
                 selection.model,

@@ -722,7 +722,20 @@ impl Agent {
 
     pub fn set_context_budget_tokens(&mut self, context_budget_tokens: usize) {
         self.budget.context_budget_tokens = context_budget_tokens.max(1);
+        self.budget.context_sizes = None;
         self.refresh_effective_smol_profile();
+    }
+
+    /// Hold requests to the size chosen for the current model.
+    pub(crate) fn set_context_sizes(&mut self, sizes: crate::context_size::ContextSizes) {
+        self.set_context_budget_tokens(sizes.effective() as usize);
+        self.budget.context_sizes = Some(sizes);
+    }
+
+    /// What the current model allows and the user chose. `None` when the
+    /// window was set by something else, such as an eval.
+    pub(crate) const fn context_sizes(&self) -> Option<crate::context_size::ContextSizes> {
+        self.budget.context_sizes
     }
 }
 

@@ -9,11 +9,12 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+use crate::context_size::ContextSizes;
 use crate::model_catalog::{
     ConnectionId, ModelCatalog, ModelFeature, ModelId, ResolvedModel, RunTarget,
     connection_id_for_provider_id,
 };
-use crate::provider::{DEFAULT_CONTEXT_WINDOW_TOKENS, PromptEstimator, Provider, ProviderRegistry};
+use crate::provider::{PromptEstimator, Provider, ProviderRegistry};
 use crate::session::SessionStore;
 use crate::tool::{ProjectInfoProviderState, SubagentProviderConfig};
 
@@ -452,10 +453,15 @@ fn run_config_for_selected_model(
             session.context_window,
         );
         let provider = factory.build_target(&session, &target);
-        let context_budget_tokens = resolved
-            .context_window
-            .or(session.context_window)
-            .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS) as usize;
+        let context_budget_tokens = context_sizes_for_session(
+            catalog,
+            selection.provider_id,
+            &session,
+            metadata,
+            Some(&resolved),
+            &session_store.context_sizes,
+        )
+        .effective() as usize;
         let prompt_estimator = PromptEstimator::from_resolved_model(metadata, &session, &resolved);
         (provider, context_budget_tokens, prompt_estimator)
     } else {
@@ -467,11 +473,15 @@ fn run_config_for_selected_model(
             &mut target,
         );
         let provider = factory.build_target(&session, &target);
-        let context_budget_tokens =
-            fallback_context_window_for_provider_model(catalog, selection.provider_id, &session)
-                .or(session.context_window)
-                .or(metadata.context_window)
-                .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS) as usize;
+        let context_budget_tokens = context_sizes_for_session(
+            catalog,
+            selection.provider_id,
+            &session,
+            metadata,
+            None,
+            &session_store.context_sizes,
+        )
+        .effective() as usize;
         let prompt_estimator = PromptEstimator::from_metadata(metadata, &session);
         (provider, context_budget_tokens, prompt_estimator)
     };
@@ -562,18 +572,19 @@ struct CurrentModelResolution<'a> {
 }
 
 impl CurrentModelResolution<'_> {
-    fn context_window(&self, catalog: Option<&ModelCatalog>) -> u32 {
-        if let Some(resolved) = self.resolved.as_ref() {
-            return resolved
-                .context_window
-                .or(self.session.context_window)
-                .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
-        }
-
-        fallback_context_window_for_provider_model(catalog, self.provider_id, self.session)
-            .or(self.session.context_window)
-            .or(self.metadata.context_window)
-            .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS)
+    fn context_sizes(
+        &self,
+        catalog: Option<&ModelCatalog>,
+        chosen: &crate::context_size::ChosenSizes,
+    ) -> ContextSizes {
+        context_sizes_for_session(
+            catalog,
+            self.provider_id,
+            self.session,
+            self.metadata,
+            self.resolved.as_ref(),
+            chosen,
+        )
     }
 
     fn prompt_estimator(&self) -> PromptEstimator {
@@ -683,7 +694,91 @@ pub(crate) fn context_window_for_current_model_with_catalog(
     session_store: &SessionStore,
     catalog: Option<&ModelCatalog>,
 ) -> u32 {
-    current_model_resolution(registry, session_store, catalog).context_window(catalog)
+    context_sizes_for_current_model(registry, session_store, catalog).effective()
+}
+
+/// What the current model allows and what the user chose for it.
+pub(crate) fn context_sizes_for_current_model(
+    registry: &ProviderRegistry,
+    session_store: &SessionStore,
+    catalog: Option<&ModelCatalog>,
+) -> ContextSizes {
+    current_model_resolution(registry, session_store, catalog)
+        .context_sizes(catalog, &session_store.context_sizes)
+}
+
+/// The name the current model's chosen size is saved under.
+pub(crate) fn context_size_key_for_current_model(
+    registry: &ProviderRegistry,
+    session_store: &SessionStore,
+    catalog: Option<&ModelCatalog>,
+) -> String {
+    let resolution = current_model_resolution(registry, session_store, catalog);
+    context_size_key(
+        resolution.provider_id,
+        &resolution.session.model,
+        resolution.resolved.as_ref(),
+    )
+}
+
+/// The same for any model the catalog knows, with the name its size is saved
+/// under. `assumed` is the window to use when the catalog has none.
+pub(crate) fn context_sizes_for_provider_model(
+    catalog: Option<&ModelCatalog>,
+    chosen: &crate::context_size::ChosenSizes,
+    provider_id: &str,
+    model: &str,
+    assumed: Option<u32>,
+) -> (String, ContextSizes) {
+    let resolved = resolved_model_for_provider_model(catalog, provider_id, model);
+    let maximum = match &resolved {
+        Some(resolved) => resolved.context_window,
+        None => live_context_window_for_provider_model(catalog, provider_id, model),
+    };
+    let key = context_size_key(provider_id, model, resolved.as_ref());
+    let sizes = context_sizes(maximum.or(assumed), &key, resolved.as_ref(), chosen);
+    (key, sizes)
+}
+
+fn context_size_key(provider_id: &str, model: &str, resolved: Option<&ResolvedModel>) -> String {
+    let model = resolved.map_or_else(|| model.to_string(), |model| model.model_id.to_string());
+    crate::context_size::key(provider_id, &model)
+}
+
+fn context_sizes(
+    maximum: Option<u32>,
+    key: &str,
+    resolved: Option<&ResolvedModel>,
+    chosen: &crate::context_size::ChosenSizes,
+) -> ContextSizes {
+    ContextSizes {
+        maximum,
+        chosen: chosen
+            .get(key)
+            .map(|size| maximum.map_or(*size, |maximum| maximum.min(*size))),
+        price_rise: resolved
+            .and_then(|resolved| resolved.pricing_schedule.as_ref())
+            .and_then(crate::provider::ModelPricingSchedule::price_rise),
+    }
+}
+
+/// The sizes for a provider's settings and a model resolved from them.
+fn context_sizes_for_session(
+    catalog: Option<&ModelCatalog>,
+    provider_id: &str,
+    session: &crate::session::ProviderSession,
+    metadata: &crate::provider::ProviderMetadata,
+    resolved: Option<&ResolvedModel>,
+    chosen: &crate::context_size::ChosenSizes,
+) -> ContextSizes {
+    let maximum = match resolved {
+        Some(resolved) => resolved.context_window.or(session.context_window),
+        None => fallback_context_window_for_provider_model(catalog, provider_id, session)
+            .or(session.context_window)
+            .or(metadata.context_window),
+    };
+    let key = context_size_key(provider_id, &session.model, resolved);
+    context_sizes(maximum, &key, resolved, chosen)
 }
 
 pub(crate) fn prompt_estimator_for_current_model_with_catalog(
