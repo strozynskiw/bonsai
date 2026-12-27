@@ -1,4 +1,5 @@
 use super::AppState;
+use crate::context_size::{SizeChange, SizeChoice, SizeError};
 use crate::provider::ReasoningSelection;
 use crate::tui::event::{ModalKind, PlanOpenMode};
 use crate::tui::pickers::ModelOption;
@@ -9,6 +10,8 @@ pub enum ModelPickerPane {
     #[default]
     Model,
     Reasoning,
+    /// The context size, saved for the model.
+    Size,
 }
 
 /// Destination for a selection made in the shared model picker.
@@ -31,6 +34,16 @@ impl ModelPickerTarget {
         }
     }
 
+    /// The panes this picker has, left to right. Only the chat's own model has
+    /// a context size to pick here.
+    pub(crate) const fn panes(&self) -> &'static [ModelPickerPane] {
+        use ModelPickerPane::{Model, Provider, Reasoning, Size};
+        match self {
+            Self::Session => &[Provider, Model, Reasoning, Size],
+            _ => &[Provider, Model, Reasoning],
+        }
+    }
+
     pub(crate) const fn is_composer(&self) -> bool {
         self.reset_label().is_some()
     }
@@ -48,32 +61,26 @@ pub struct ModelPickerState {
     pub model_offset: usize,
     pub reasoning_cursor: usize,
     pub reasoning_offset: usize,
+    pub(crate) size_cursor: usize,
+    pub(crate) size_offset: usize,
+    /// What was typed for a size of the user's own.
+    pub(crate) typed_size: String,
+    /// What the open chat holds, to warn about sizes it does not fit.
+    pub(crate) used: Option<usize>,
 }
 
 impl ModelPickerState {
-    pub(crate) fn reconcile_offsets(
-        &mut self,
-        provider_len: usize,
-        provider_capacity: usize,
-        model_len: usize,
-        model_capacity: usize,
-        reasoning_len: usize,
-        reasoning_capacity: usize,
-    ) {
-        self.provider_offset = reconcile_viewport(
-            self.provider_offset,
-            self.provider_cursor,
-            provider_len,
-            provider_capacity,
-        );
-        self.model_offset =
-            reconcile_viewport(self.model_offset, self.cursor, model_len, model_capacity);
-        self.reasoning_offset = reconcile_viewport(
-            self.reasoning_offset,
-            self.reasoning_cursor,
-            reasoning_len,
-            reasoning_capacity,
-        );
+    /// Keep every cursor in view. Rows and capacities come in pane order.
+    pub(crate) fn reconcile_offsets(&mut self, rows: [usize; 4], capacities: [usize; 4]) {
+        let panes = [
+            (&mut self.provider_offset, self.provider_cursor),
+            (&mut self.model_offset, self.cursor),
+            (&mut self.reasoning_offset, self.reasoning_cursor),
+            (&mut self.size_offset, self.size_cursor),
+        ];
+        for (((offset, cursor), rows), capacity) in panes.into_iter().zip(rows).zip(capacities) {
+            *offset = reconcile_viewport(*offset, cursor, rows, capacity);
+        }
     }
 }
 
@@ -112,8 +119,7 @@ pub struct ModelPickerView<'a> {
 }
 
 impl ModelPickerPane {
-    pub(super) fn moved(self, delta: i16) -> Self {
-        let panes = [Self::Provider, Self::Model, Self::Reasoning];
+    pub(super) fn moved(self, delta: i16, panes: &[Self]) -> Self {
         let current = panes.iter().position(|pane| *pane == self).unwrap_or(1);
         let next = if delta.is_negative() {
             current.saturating_sub(delta.unsigned_abs() as usize)
@@ -365,7 +371,40 @@ impl ModelPickerState {
             .unwrap_or(ReasoningSelection::Default)
     }
 
-    pub(super) fn sync_reasoning_cursor(&mut self, entries: &[ModelOption]) {
+    /// The sizes on offer for a model. The last row takes a typed size.
+    pub(crate) fn size_choices(&self, entry: &ModelOption) -> Vec<SizeChoice> {
+        entry.sizes.choices(self.used)
+    }
+
+    /// What submitting does to the model's size.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the typed size is not one this model can use.
+    pub(crate) fn size_change(&self, entry: &ModelOption) -> Result<SizeChange, SizeError> {
+        if self.target != ModelPickerTarget::Session {
+            return Ok(SizeChange::Keep);
+        }
+        match self.size_choices(entry).get(self.size_cursor) {
+            Some(choice) if choice.chosen => Ok(SizeChange::Keep),
+            Some(choice) => Ok(SizeChange::Set(choice.tokens)),
+            None if self.typed_size.is_empty() => Ok(SizeChange::Keep),
+            None => entry.sizes.parse(&self.typed_size).map(SizeChange::Set),
+        }
+    }
+
+    /// Point the reasoning and size panes at what the selected model uses now.
+    pub(super) fn sync_setting_cursors(&mut self, entries: &[ModelOption]) {
+        self.typed_size.clear();
+        self.size_offset = 0;
+        self.size_cursor = self
+            .selected_model(entries)
+            .and_then(|entry| {
+                self.size_choices(entry)
+                    .iter()
+                    .position(|choice| choice.chosen)
+            })
+            .unwrap_or(0);
         let selected = self.selected_model(entries);
         let reasoning = selected.map(|entry| entry.reasoning).unwrap_or_default();
         let choices = selected
@@ -416,6 +455,7 @@ mod tests {
             parameter_preview: "default parameters".to_string(),
             pricing: None,
             context_window: None,
+            sizes: Default::default(),
             features: Vec::new(),
             metadata_sources: crate::model_catalog::ResolvedModelMetadataSources::default(),
             catalog_drift: Vec::new(),
@@ -698,30 +738,30 @@ mod tests {
             cursor: 3,
             ..ModelPickerState::default()
         };
-        state.reconcile_offsets(0, 5, 12, 5, 0, 5);
+        state.reconcile_offsets([0, 12, 0, 0], [5, 5, 5, 5]);
         assert_eq!(
             state.model_offset, 0,
             "movement within the pane must not scroll"
         );
 
         state.cursor = 5;
-        state.reconcile_offsets(0, 5, 12, 5, 0, 5);
+        state.reconcile_offsets([0, 12, 0, 0], [5, 5, 5, 5]);
         assert_eq!(
             state.model_offset, 1,
             "crossing the bottom advances one row"
         );
         state.cursor = 7;
-        state.reconcile_offsets(0, 5, 12, 5, 0, 5);
+        state.reconcile_offsets([0, 12, 0, 0], [5, 5, 5, 5]);
         assert_eq!(state.model_offset, 3);
 
         state.cursor = 4;
-        state.reconcile_offsets(0, 5, 12, 5, 0, 5);
+        state.reconcile_offsets([0, 12, 0, 0], [5, 5, 5, 5]);
         assert_eq!(
             state.model_offset, 3,
             "reverse movement within the pane is stable"
         );
         state.cursor = 2;
-        state.reconcile_offsets(0, 5, 12, 5, 0, 5);
+        state.reconcile_offsets([0, 12, 0, 0], [5, 5, 5, 5]);
         assert_eq!(state.model_offset, 2, "crossing the top retreats one row");
     }
 
@@ -732,26 +772,26 @@ mod tests {
             model_offset: 4,
             ..ModelPickerState::default()
         };
-        state.reconcile_offsets(0, 5, 20, 5, 0, 5);
+        state.reconcile_offsets([0, 20, 0, 0], [5, 5, 5, 5]);
         assert_eq!(
             state.model_offset, 10,
             "page movement makes its result visible"
         );
 
         state.cursor = 0;
-        state.reconcile_offsets(0, 5, 20, 5, 0, 5);
+        state.reconcile_offsets([0, 20, 0, 0], [5, 5, 5, 5]);
         assert_eq!(state.model_offset, 0, "Home reveals the first row");
         state.cursor = 19;
-        state.reconcile_offsets(0, 5, 20, 5, 0, 5);
+        state.reconcile_offsets([0, 20, 0, 0], [5, 5, 5, 5]);
         assert_eq!(state.model_offset, 15, "End reveals the last row");
 
-        state.reconcile_offsets(0, 5, 20, 10, 0, 5);
+        state.reconcile_offsets([0, 20, 0, 0], [5, 10, 5, 5]);
         assert_eq!(
             state.model_offset, 10,
             "a taller terminal clamps the offset"
         );
         state.cursor = 2;
-        state.reconcile_offsets(0, 5, 3, 10, 0, 5);
+        state.reconcile_offsets([0, 3, 0, 0], [5, 10, 5, 5]);
         assert_eq!(state.model_offset, 0, "shrinking results clamps the offset");
     }
 
@@ -798,6 +838,55 @@ mod tests {
         )));
         assert_eq!(app.picker_state().model_offset, 0);
         assert_eq!(app.picker_state().reasoning_offset, 0);
+    }
+
+    #[test]
+    fn the_size_pane_offers_sizes_and_takes_a_typed_one() {
+        use crate::tui::event::ModelPickerAction as Action;
+        let mut app = app();
+        let mut entry = model_entry("codex", "Codex", "test-model");
+        entry.sizes.maximum = Some(500_000);
+        entry.sizes.chosen = Some(200_000);
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+            crate::tui::event::PickerModal::ModelPicker {
+                entries: vec![entry.clone()],
+                state: Default::default(),
+            },
+        ))));
+        let pick = |app: &mut AppState, action| {
+            app.reduce(AppAction::Picker(PickerAction::ModelPicker(action)));
+        };
+        let change = |app: &AppState| app.picker_state().size_change(&entry);
+
+        assert_eq!(change(&app), Ok(SizeChange::Keep), "opens on what is saved");
+        pick(&mut app, Action::MovePane(2));
+        assert_eq!(app.picker_state().active_pane, ModelPickerPane::Size);
+        pick(&mut app, Action::Move(-1));
+        assert_eq!(change(&app), Ok(SizeChange::Set(Some(128_000))));
+        pick(&mut app, Action::Move(i16::MIN));
+        assert_eq!(change(&app), Ok(SizeChange::Set(None)), "automatic");
+
+        for ch in "90k".chars() {
+            pick(&mut app, Action::InputChar(ch));
+        }
+        assert_eq!(app.picker_state().filter, "", "the filter is left alone");
+        assert_eq!(change(&app), Ok(SizeChange::Set(Some(90_000))));
+        for _ in 0..2 {
+            pick(&mut app, Action::InputBackspace);
+        }
+        assert_eq!(change(&app), Err(SizeError::TooSmall(9)));
+        pick(&mut app, Action::InputBackspace);
+        assert_eq!(change(&app), Ok(SizeChange::Keep), "nothing typed");
+    }
+
+    #[test]
+    fn only_the_chats_own_model_has_a_size_pane() {
+        let last = |target: ModelPickerTarget| ModelPickerPane::Model.moved(9, target.panes());
+        assert_eq!(last(ModelPickerTarget::Session), ModelPickerPane::Size);
+        assert_eq!(
+            last(ModelPickerTarget::SelfReview),
+            ModelPickerPane::Reasoning
+        );
     }
 
     #[test]

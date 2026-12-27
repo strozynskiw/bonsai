@@ -416,7 +416,7 @@ impl Agent {
         if request.cancellation_token.is_cancelled() {
             return Err(CompactionCancelled.into());
         }
-        let tool_schema = self.active_tool_schema();
+        let (tool_schema, _) = self.next_request_tools(self.mode);
         let cancellation = &request.cancellation_token;
         let before_messages = self.messages.len();
         let (before_tokens, draft) = self.plan_compaction(&request, &tool_schema).await?;
@@ -807,15 +807,28 @@ impl Agent {
                 .clamp(512, 2_000)
                 .min(budget);
         }
-        // A fixed 16k reserve is larger than an entire small-model window. The
-        // former two-thirds cap avoided a hard budget stall but left only one
-        // third for input, which forced GC and compaction before half of the
-        // advertised context was used. One quarter preserves useful response
-        // headroom while keeping the pressure thresholds in their documented
-        // order: 50% target < 75% GC < 95% compaction.
-        let max_for_window = (budget / SMALL_WINDOW_OUTPUT_RESERVE_DIVISOR).max(1);
-        DEFAULT_OUTPUT_RESERVE_TOKENS
-            .min(max_for_window)
-            .min(budget)
+        standard_output_reserve(budget)
     }
+}
+
+fn standard_output_reserve(window: usize) -> usize {
+    // A fixed 16k reserve is larger than an entire small-model window. The
+    // former two-thirds cap avoided a hard budget stall but left only one
+    // third for input, which forced GC and compaction before half of the
+    // advertised context was used. One quarter preserves useful response
+    // headroom while keeping the pressure thresholds in their documented
+    // order: 50% target < 75% GC < 95% compaction.
+    let max_for_window = (window / SMALL_WINDOW_OUTPUT_RESERVE_DIVISOR).max(1);
+    DEFAULT_OUTPUT_RESERVE_TOKENS
+        .min(max_for_window)
+        .min(window)
+}
+
+/// Where a chat held to `window` tokens compacts by itself. The small-model
+/// profile compacts somewhat earlier.
+pub(crate) fn automatic_compaction_at(window: usize) -> usize {
+    window
+        .saturating_sub(standard_output_reserve(window))
+        .saturating_mul(AUTO_COMPACTION_TRIGGER_PERCENT)
+        / 100
 }

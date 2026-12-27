@@ -49,6 +49,27 @@ impl Agent {
         self.compaction_events = events;
     }
 
+    /// Bring every row in `items` to the outcome `edit` asks for. Returns the
+    /// rows that changed: one already as wanted, gone, or not open to this
+    /// edit is left alone.
+    pub(crate) fn apply_context_edit(
+        &mut self,
+        items: &[String],
+        edit: crate::context_view::ContextEdit,
+    ) -> Vec<String> {
+        items
+            .iter()
+            .filter(|item| {
+                let id = self.canonical_context_control_id_for(item);
+                let state = self.context_controls.get(&id).copied().unwrap_or_default();
+                // Rows edited earlier in this batch can already cover this one:
+                // a tool exchange is left out as a whole.
+                !edit.holds(state) && self.apply_context_control_action(item, edit.action())
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn apply_context_control_action(
         &mut self,
         node_id: &str,

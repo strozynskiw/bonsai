@@ -369,6 +369,18 @@ fn model_picker(app: &mut AppState, action: ModelPickerAction) {
         return;
     };
     match action {
+        ModelPickerAction::InputChar(ch) if picker.active_pane == ModelPickerPane::Size => {
+            if let Some(entry) = picker.selected_model(entries)
+                && ch.is_ascii_alphanumeric()
+                && picker.typed_size.len() < 9
+            {
+                picker.size_cursor = picker.size_choices(entry).len();
+                picker.typed_size.push(ch);
+            }
+        }
+        ModelPickerAction::InputBackspace if picker.active_pane == ModelPickerPane::Size => {
+            picker.typed_size.pop();
+        }
         ModelPickerAction::InputChar(ch) => {
             picker.filter.push(ch);
             reset_filtered_models(picker, entries);
@@ -386,12 +398,12 @@ fn model_picker(app: &mut AppState, action: ModelPickerAction) {
                 picker.cursor = picker.first_model_row(entries);
                 picker.model_offset = 0;
                 picker.reasoning_offset = 0;
-                picker.sync_reasoning_cursor(entries);
+                picker.sync_setting_cursors(entries);
             }
             ModelPickerPane::Model => {
                 let max = picker.model_row_count(entries).saturating_sub(1);
                 picker.cursor = move_index(picker.cursor, delta, max);
-                picker.sync_reasoning_cursor(entries);
+                picker.sync_setting_cursors(entries);
             }
             ModelPickerPane::Reasoning => {
                 if let Some(entry) = picker.selected_model(entries) {
@@ -400,9 +412,15 @@ fn model_picker(app: &mut AppState, action: ModelPickerAction) {
                     picker.reasoning_cursor = move_index(picker.reasoning_cursor, delta, max);
                 }
             }
+            ModelPickerPane::Size => {
+                if let Some(entry) = picker.selected_model(entries) {
+                    let max = picker.size_choices(entry).len();
+                    picker.size_cursor = move_index(picker.size_cursor, delta, max);
+                }
+            }
         },
         ModelPickerAction::MovePane(delta) => {
-            picker.active_pane = picker.active_pane.moved(delta);
+            picker.active_pane = picker.active_pane.moved(delta, picker.target.panes());
         }
         ModelPickerAction::AssignShortcut(_key) => {
             // Runtime effect: persist the selected model/reasoning as a shortcut binding.
@@ -613,5 +631,5 @@ fn reset_filtered_models(
     picker.model_offset = 0;
     picker.reasoning_offset = 0;
     picker.cursor = picker.first_model_row(entries);
-    picker.sync_reasoning_cursor(entries);
+    picker.sync_setting_cursors(entries);
 }

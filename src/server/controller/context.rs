@@ -3,48 +3,18 @@ use anyhow::{Context, Result};
 
 use super::{Controller, SessionBusy, SessionEvent};
 use crate::agent::{CompactionReport, CompactionRequest};
-use crate::context_view::ContextControlAction;
+use crate::context_view::ContextEdit;
 use crate::output::OutputSink;
 use crate::storage::SessionId;
 
 /// The lifecycle state while the operator's compaction runs.
 pub(crate) const COMPACTING: &str = "compacting";
 
-/// One change to one row, stated as the wanted outcome so a repeated request
-/// never flips it back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ContextEdit {
-    Pin(bool),
-    Shorten(bool),
-    LeaveOut(bool),
-    /// Put the originals behind a summary back.
-    Restore,
-}
-
-impl ContextEdit {
-    const fn action(self) -> ContextControlAction {
-        match self {
-            Self::Pin(_) => ContextControlAction::TogglePin,
-            Self::Shorten(_) => ContextControlAction::ToggleStub,
-            Self::LeaveOut(_) => ContextControlAction::ToggleDropNextTurn,
-            Self::Restore => ContextControlAction::RestoreSummarySource,
-        }
-    }
-
-    fn holds(self, control: crate::context_view::ContextControlState) -> bool {
-        match self {
-            Self::Pin(on) => control.pinned == on,
-            Self::Shorten(on) => control.stubbed == on,
-            Self::LeaveOut(on) => control.drop_next_turn == on,
-            Self::Restore => false,
-        }
-    }
-}
-
 /// Whether an edit applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextEditOutcome {
-    Applied,
+    /// The rows that changed, so a client can take exactly this edit back.
+    Applied(Vec<String>),
     /// The row is gone or does not accept this change.
     Refused,
 }
@@ -63,7 +33,8 @@ impl Controller {
             .map(|loaded| loaded.sink.context())
     }
 
-    /// Change one row of an idle session's context and save it.
+    /// Bring rows of an idle session's context to one wanted state and save
+    /// them. Rows that already are as wanted count as applied.
     ///
     /// # Errors
     ///
@@ -72,7 +43,7 @@ impl Controller {
     pub(crate) async fn edit_context(
         &self,
         id: SessionId,
-        item: &str,
+        items: &[String],
         edit: ContextEdit,
     ) -> Result<ContextEditOutcome> {
         let state = self.state.lock().await;
@@ -81,11 +52,18 @@ impl Controller {
         anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
         Self::ensure_idle(&state).await.map_err(|_| SessionBusy)?;
         let mut core = loaded.core.lock().await;
-        if edit.holds(core.agent.context_report().control_for(item)) {
-            return Ok(ContextEditOutcome::Applied);
-        }
-        if !core.agent.apply_context_control_action(item, edit.action()) {
-            return Ok(ContextEditOutcome::Refused);
+        let changed = core.agent.apply_context_edit(items, edit);
+        if changed.is_empty() {
+            let report = core.agent.context_report();
+            let done = items
+                .iter()
+                .all(|item| edit.holds(report.control_for(item)))
+                && items.iter().any(|item| report.controls.contains_key(item));
+            return Ok(if done {
+                ContextEditOutcome::Applied(changed)
+            } else {
+                ContextEditOutcome::Refused
+            });
         }
         crate::runtime::session::persist(
             &self.storage,
@@ -97,7 +75,7 @@ impl Controller {
         )
         .await?;
         loaded.sink.context_updated(core.agent.context_report());
-        Ok(ContextEditOutcome::Applied)
+        Ok(ContextEditOutcome::Applied(changed))
     }
 
     /// Start compacting an idle session and return at once. The summary is a

@@ -6,7 +6,7 @@ fn compaction_history_message(index: usize) -> String {
     format!("old message {index}: {}", "historical detail ".repeat(80))
 }
 
-async fn tool_exchange_control_agent(interleaved: bool) -> Agent {
+pub(super) async fn tool_exchange_control_agent(interleaved: bool) -> Agent {
     let fixture = TestFixture::new();
     let mut agent = Agent::new(
         MockProvider::empty(),

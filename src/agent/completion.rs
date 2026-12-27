@@ -638,12 +638,23 @@ pub(super) enum CompletionGuardVerdict {
     Reject(CompletionGuardFailure),
 }
 
+/// How far the request behind the current contract has come.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RequestProgress {
+    /// No task set the contract in this process, as after a restart. The
+    /// default contract says nothing about the latest request.
+    #[default]
+    Unknown,
+    /// The request is running, or its last run was stopped or rejected.
+    Open,
+    /// A run ended with an accepted answer.
+    Answered,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct CompletionGuardState {
     contract: TaskCompletionContract,
-    /// Whether a task set `contract` in this process. It is lost on restart,
-    /// where the default contract says nothing about the latest request.
-    begun: bool,
+    progress: RequestProgress,
     verification_baseline: usize,
     review_baseline: usize,
     action_observed: bool,
@@ -674,7 +685,7 @@ impl CompletionGuardState {
     ) {
         *self = Self {
             contract,
-            begun: true,
+            progress: RequestProgress::Open,
             verification_baseline,
             review_baseline,
             ..Self::default()
@@ -770,8 +781,34 @@ impl Agent {
         if self.execution_lane.kind == ExecutionLaneKind::Parent && prompt_kind.requests_action() {
             contract = contract.merge(TaskCompletionContract::action());
         }
-        self.begin_completion_task(contract);
+        if self.execution_lane.kind == ExecutionLaneKind::Parent
+            && prompt_kind == TaskPromptKind::Continuation
+            && self.latest_request_is_open()
+        {
+            // The same request goes on, so what it already did still counts.
+            // After an answered request, "continue" asks for new work instead.
+            self.retry_completion_task();
+            self.forget_permission_denials();
+            self.completion.contract = contract;
+        } else {
+            self.begin_completion_task(contract);
+        }
         continuation_goal
+    }
+
+    /// Whether the latest request still lacks an answer the user can rely on.
+    /// An answer that skipped a requested check is reported as unverified.
+    fn latest_request_is_open(&self) -> bool {
+        match self.completion.progress {
+            RequestProgress::Unknown => false,
+            RequestProgress::Open => true,
+            RequestProgress::Answered => self.unconfirmed_requested_verification().is_some(),
+        }
+    }
+
+    /// Record that a run ended with an accepted answer.
+    pub(super) fn note_completion_answered(&mut self) {
+        self.completion.progress = RequestProgress::Answered;
     }
 
     /// Resume the latest request after its run failed or was stopped.
@@ -781,10 +818,9 @@ impl Agent {
     /// [`Self::begin_retry_last_turn`]. The resume wording is not classified,
     /// but any instructions added to it can only make the contract stricter.
     pub(super) fn resume_completion_task(&mut self, prompt: &str) {
-        if self.completion.begun {
+        if self.completion.progress != RequestProgress::Unknown {
             self.retry_completion_task();
-            // Denials describe the stopped attempt, not this one.
-            self.completion.permission_denials.clear();
+            self.forget_permission_denials();
         } else {
             let mut contract = self.latest_explicit_human_goal().as_deref().map_or_else(
                 TaskCompletionContract::action,
@@ -802,6 +838,17 @@ impl Agent {
                 .completion
                 .contract
                 .merge(TaskCompletionContract::inferred(prompt));
+        }
+    }
+
+    /// Let another attempt ask for a refused permission again: a denial
+    /// describes the attempt it stopped. No other call of that attempt shows
+    /// that the refused action was done, so only a workspace change still
+    /// counts as one.
+    pub(super) fn forget_permission_denials(&mut self) {
+        if !self.completion.permission_denials.is_empty() {
+            self.completion.permission_denials.clear();
+            self.completion.action_observed = self.completion.workspace_mutated;
         }
     }
 
@@ -841,6 +888,9 @@ impl Agent {
         self.completion.continuation_used = false;
         self.completion.attempts.clear();
         self.completion.disposition = None;
+        if self.completion.progress == RequestProgress::Answered {
+            self.completion.progress = RequestProgress::Open;
+        }
         self.finalization.begin_task();
     }
 

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub(super) mod support;
 use support::*;
 
+mod context_overview;
 mod details;
 mod invariants;
 mod pickers;

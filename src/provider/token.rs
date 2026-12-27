@@ -274,6 +274,11 @@ impl ModelPricingSchedule {
         }
     }
 
+    /// Where a longer request starts to cost more, outside peak hours.
+    pub(crate) fn price_rise(&self) -> Option<crate::context_size::PriceRise> {
+        crate::context_size::PriceRise::from_tiers(self.standard.base, &self.standard.tiers)
+    }
+
     /// Adds recurring UTC windows with their own base and input-size rates.
     pub fn with_peak_pricing(
         mut self,

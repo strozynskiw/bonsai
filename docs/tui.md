@@ -450,8 +450,10 @@ In the model picker, `←/→` switch the provider/model/reasoning panes, typing
 filters, and a bare letter in the reasoning pane binds a
 [model shortcut](models.md#model-shortcuts); the picker's footer spells these
 keys out and only shows where the model list came from when that matters
-(catalog drift or an unverified live model). In the `/ctx` ledger view:
-`p` pin, `d` drop, `s` stub, `r` restore.
+(catalog drift or an unverified live model). The last pane
+holds the model to a [context size](context.md#context-size); type digits there
+for a size of your own. In `/ctx`, `Space` ticks items, `d` leaves them out,
+`s` shortens, `p` keeps, `u` undoes and `c` compacts.
 
 ## Modals and pickers
 

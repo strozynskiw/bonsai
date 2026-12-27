@@ -18,7 +18,7 @@ use crate::storage::{SessionId, SessionRunSelection, Storage};
 
 mod context;
 mod turn;
-pub(crate) use context::{ContextEdit, ContextEditOutcome};
+pub(crate) use context::ContextEditOutcome;
 use turn::{ServerTurn, execute_turn};
 
 #[cfg(unix)]
@@ -159,6 +159,8 @@ impl SessionRuntime {
             &summary.model,
             summary.reasoning,
         );
+        // Another window can have picked a size since this server started.
+        session.context_sizes = self.storage.context_sizes().await?;
         Ok(session)
     }
 }

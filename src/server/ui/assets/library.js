@@ -1,6 +1,6 @@
 // Settings pages for what a project can use: agents, skills and MCP servers.
 // The server owns the files; every change answers with the refreshed list.
-import { button, el, leaveGuard } from './dom.js';
+import { button, el, leaveGuard, segments } from './dom.js';
 import { modelLabel } from './mission.js';
 import { effortLabel } from './models.js';
 
@@ -79,22 +79,6 @@ function input(value = '', attributes = {}) {
   Object.assign(node, attributes);
   node.value = value;
   return node;
-}
-
-function segments(label, choices, value, changed) {
-  const group = el('div', 'segmented');
-  group.setAttribute('role', 'group');
-  group.setAttribute('aria-label', label);
-  for (const [id, text, disabled] of choices) {
-    const pick = button(text, () => {
-      for (const other of group.children) other.setAttribute('aria-pressed', String(other === pick));
-      changed(id);
-    }, '');
-    pick.disabled = !!disabled;
-    pick.setAttribute('aria-pressed', String(id === value));
-    group.append(pick);
-  }
-  return group;
 }
 
 function facts(rows) {

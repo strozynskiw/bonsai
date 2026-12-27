@@ -219,7 +219,7 @@ mod tests {
     fn completion_matches_command_description_case_insensitively() {
         let mut app = app();
         app.focus = Focus::Input;
-        for ch in "/VISUAL".chars() {
+        for ch in "/FILLS".chars() {
             app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 

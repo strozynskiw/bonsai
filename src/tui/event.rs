@@ -1644,7 +1644,16 @@ pub enum ContextAction {
     ContextStubSelected,
     ContextRestoreSelected,
     ContextToggleView,
-    ContextClick { row_index: usize },
+    ContextPreviousView,
+    /// Tick or untick the selected overview row.
+    ContextTickSelected,
+    /// Tick the rows the overview's hint names.
+    ContextTickHinted,
+    ContextUndo,
+    ContextCompact,
+    ContextClick {
+        row_index: usize,
+    },
     ContextExpandSelected,
     ContextCollapseSelected,
 }

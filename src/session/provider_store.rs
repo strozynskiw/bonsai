@@ -277,6 +277,20 @@ impl SessionStore {
         self.save_async().await
     }
 
+    /// Save one model's context size, which this store already holds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the choice cannot be saved. The earlier choice then stays.
+    pub(crate) async fn save_context_size(&self, key: &str, size: Option<u32>) -> Result<()> {
+        match &self.persistence {
+            SessionPersistence::Sqlite(storage) => {
+                storage.set_context_size(key, size).await.map(|_| ())
+            }
+            SessionPersistence::Toml => self.save_async().await,
+        }
+    }
+
     pub(crate) async fn save_allowing_auth_clear_async(&self) -> Result<()> {
         self.save_with_auth_policy_async(SaveAuthPolicy::AllowClear)
             .await
@@ -419,6 +433,7 @@ impl SessionStore {
             providers,
             model_shortcuts,
             mode_models,
+            context_sizes: Default::default(),
             legacy_model_roles: model_roles,
             theme,
             legacy: LegacySessionFields::default(),
@@ -488,6 +503,7 @@ impl SessionStore {
             providers,
             model_shortcuts: Default::default(),
             mode_models: Default::default(),
+            context_sizes: Default::default(),
             legacy_model_roles: Default::default(),
             theme: String::new(),
             legacy: LegacySessionFields::default(),

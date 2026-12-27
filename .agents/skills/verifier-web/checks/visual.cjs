@@ -214,6 +214,31 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       await page.locator('#side-drawer').waitFor({state:'hidden'});
       assert.equal(await page.evaluate(() => document.activeElement.id), 'ctx-meter');
     }
+    // Tick, leave out and undo by keyboard, then hold the model to a size.
+    await page.setViewportSize({ width: 1440, height: 844 });
+    await page.locator('#ctx-meter').click();
+    const panel = page.locator('#run-context');
+    await panel.locator('[data-focus="group:messages"]').press('Enter');
+    const item = panel.locator('.ctx-row[role=checkbox]').first();
+    await item.press('Space');
+    await panel.locator('[aria-checked=true]').waitFor();
+    assert.match(await panel.locator('[role=status]').innerText(), /^1 selected/);
+    await item.press('d');
+    await panel.locator('[data-out=true]').waitFor();
+    await panel.locator('[data-focus=undo]').press('Enter');
+    await panel.locator('[data-out=true]').waitFor({ state: 'detached' });
+    const size = panel.locator('[data-focus=size]'), automatic = await size.innerText();
+    for (const [next, shown] of [['64', /^64k/], ['', /^Automatic/]]) {
+      await size.press('Enter');
+      if (next) await panel.locator('.ctx-size input').fill(next);
+      else await panel.locator('.ctx-size [aria-pressed]').first().click();
+      await panel.locator('[data-focus=resize]').click();
+      await page.waitForFunction(source => new RegExp(source).test(document.querySelector('#run-context [data-focus=size]')?.innerText), shown.source);
+    }
+    assert.equal((await size.innerText()).slice(0, -1), automatic.slice(0, -1));
+    await page.keyboard.press('Escape');
+    await page.locator('#side-drawer').waitFor({state:'hidden'});
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('#sessions-open').click();
     await page.locator('#side-drawer:modal #session-panel #search-open').waitFor();
     await page.keyboard.press('Escape');

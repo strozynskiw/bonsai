@@ -187,19 +187,19 @@ export class Api {
   /**
    * @param {number} id @param {string} providerId @param {string} model
    * @param {string|null} [reasoning] an effort the model offers, or `default`
+   * @param {number} [size] the context size to keep for this model, 0 for automatic
    */
-  setModel(id, providerId, model, reload = false, reasoning = null) {
+  setModel(id, providerId, model, reload = false, reasoning = null, size) {
     return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model,
-      ...(reload ? {reload} : {}), ...(reasoning ? {reasoning} : {}) });
+      ...(reload ? {reload} : {}), ...(reasoning ? {reasoning} : {}), context_size: size });
   }
 
   /** What the next message sends, largest first. Only a loaded chat knows. */
   context(id) { return this.#call('GET', `/sessions/${id}/context`); }
 
   /** @param {'pin'|'shorten'|'leave_out'|'restore'|'compact'} action */
-  editContext(id, action, item = null, on = true) {
-    return this.#call('POST', `/sessions/${id}/context`, { request_id: requestId(), action,
-      ...(item == null ? {} : {item}), ...(['pin', 'shorten', 'leave_out'].includes(action) ? {on} : {}) });
+  editContext(id, action, items = [], on) {
+    return this.#call('POST', `/sessions/${id}/context`, { request_id: requestId(), action, items, on });
   }
 
   agents() { return this.#call('GET', '/agents'); }

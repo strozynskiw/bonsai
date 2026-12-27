@@ -1,5 +1,6 @@
 use super::*;
 
+const CONTEXT_SIZES: &str = "context_sizes_json";
 const RELEASE_SEEN: &str = "release_notes_seen";
 
 /// How the last release whose notes were shown compares with this build.
@@ -249,6 +250,35 @@ impl Storage {
         Ok(())
     }
 
+    /// The context sizes picked so far.
+    pub(crate) async fn context_sizes(&self) -> Result<crate::context_size::ChosenSizes> {
+        Ok(parse_context_sizes(self.preference(CONTEXT_SIZES).await?))
+    }
+
+    /// Save the context size picked for one model and return all of them.
+    pub(crate) async fn set_context_size(
+        &self,
+        key: &str,
+        size: Option<u32>,
+    ) -> Result<crate::context_size::ChosenSizes> {
+        let mut tx = self
+            .begin_write()
+            .await
+            .context("Failed to begin context size transaction")?;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT value FROM user_preferences WHERE key = ?")
+                .bind(CONTEXT_SIZES)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("Failed to load context sizes")?;
+        let mut sizes = parse_context_sizes(stored);
+        crate::context_size::choose(&mut sizes, key, size);
+        let value = serde_json::to_string(&sizes).context("Failed to serialize context sizes")?;
+        upsert_preference(&mut tx, CONTEXT_SIZES, &value).await?;
+        tx.commit().await.context("Failed to save context size")?;
+        Ok(sizes)
+    }
+
     pub async fn load_session_store_raw(&self) -> Result<Option<SessionStore>> {
         let provider_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider_settings")
             .fetch_one(&self.pool)
@@ -271,18 +301,18 @@ impl Storage {
         let theme = self.preference("theme").await?.unwrap_or_default();
 
         let providers = self.load_provider_sessions().await?;
-        Ok(Some(SessionStore::from_persistent_parts(
-            crate::session::PersistedSession {
-                current_provider,
-                active_connection_id,
-                active_model_id,
-                providers,
-                model_roles: Default::default(),
-                model_shortcuts,
-                theme,
-                mode_models,
-            },
-        )))
+        let mut store = SessionStore::from_persistent_parts(crate::session::PersistedSession {
+            current_provider,
+            active_connection_id,
+            active_model_id,
+            providers,
+            model_roles: Default::default(),
+            model_shortcuts,
+            theme,
+            mode_models,
+        });
+        store.context_sizes = self.context_sizes().await?;
+        Ok(Some(store))
     }
     async fn load_provider_sessions(
         &self,
@@ -619,6 +649,17 @@ fn parse_model_shortcuts(
         return Ok(Default::default());
     };
     serde_json::from_str(&value).context("Failed to parse model_shortcuts_json preference")
+}
+
+/// Unreadable sizes only mean automatic ones, never a chat that cannot open.
+fn parse_context_sizes(value: Option<String>) -> crate::context_size::ChosenSizes {
+    value
+        .and_then(|value| {
+            serde_json::from_str(&value)
+                .inspect_err(|error| tracing::warn!(%error, "ignoring saved context sizes"))
+                .ok()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_mode_models(value: Option<String>) -> Result<std::collections::BTreeMap<String, String>> {

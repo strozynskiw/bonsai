@@ -1786,13 +1786,15 @@ async fn completion_guard_unverified_completes_without_a_retry() {
     );
 }
 
-#[tokio::test]
-async fn completion_guard_blocks_on_the_first_user_denial() {
-    use crate::interaction::{
-        InteractionOutcome, InteractionRequest, InteractionService, PermissionDecision,
-    };
+/// An agent whose `write` tool asks the user first. The task answers each
+/// prompt with the next decision.
+fn agent_asking_before_writes(
+    fixture: &TestFixture,
+    provider: MockProvider,
+    decisions: Vec<crate::interaction::PermissionDecision>,
+) -> (Agent, tokio::task::JoinHandle<()>) {
+    use crate::interaction::{InteractionOutcome, InteractionRequest, InteractionService};
 
-    let fixture = TestFixture::new();
     let (interaction, mut prompts) = InteractionService::new();
     let interaction = Arc::new(interaction);
     let yolo_mode = crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Ask);
@@ -1810,14 +1812,7 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
         crate::tool::WorkspaceLockContext::disabled(fixture.project_root.clone()),
         policy,
     )));
-    let provider = MockProvider::new(vec![
-        write_file_response("first", "notes.txt", "a reminder"),
-        finished_response("The file remains absent."),
-        write_file_response("retry", "notes.txt", "a reminder"),
-        finished_response("The file remains absent."),
-    ]);
-    let requests = provider.requests();
-    let mut agent = Agent::new(
+    let agent = Agent::new(
         Box::new(provider),
         Arc::new(registry),
         empty_registry(),
@@ -1827,17 +1822,35 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
     )
     .unwrap();
     let respond = tokio::spawn(async move {
-        let Some(InteractionRequest::Permission { request_id, .. }) = prompts.recv().await else {
-            panic!("write must ask the user for permission");
-        };
-        interaction
-            .respond(
-                request_id,
-                InteractionOutcome::Permission(PermissionDecision::Deny),
-            )
-            .await
-            .unwrap();
+        for decision in decisions {
+            let Some(InteractionRequest::Permission { request_id, .. }) = prompts.recv().await
+            else {
+                panic!("write must ask the user for permission");
+            };
+            interaction
+                .respond(request_id, InteractionOutcome::Permission(decision))
+                .await
+                .unwrap();
+        }
     });
+    (agent, respond)
+}
+
+#[tokio::test]
+async fn completion_guard_blocks_on_the_first_user_denial() {
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        write_file_response("first", "notes.txt", "a reminder"),
+        finished_response("The file remains absent."),
+        write_file_response("retry", "notes.txt", "a reminder"),
+        finished_response("The file remains absent."),
+    ]);
+    let requests = provider.requests();
+    let (mut agent, respond) = agent_asking_before_writes(
+        &fixture,
+        provider,
+        vec![crate::interaction::PermissionDecision::Deny],
+    );
 
     let result = agent
         .run(
@@ -2261,6 +2274,232 @@ async fn typed_continue_after_a_browser_resume_keeps_the_original_request() {
             "{request}: {result:?}"
         );
     }
+}
+
+async fn say(agent: &mut Agent, prompt: &str) -> AgentRunResult {
+    agent
+        .run(prompt, CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap()
+}
+
+async fn retry(agent: &mut Agent) -> AgentRunResult {
+    agent.begin_retry_last_turn().await.unwrap();
+    agent
+        .run_current_context(CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn typed_continue_keeps_edits_made_before_the_stop() {
+    let fixture = TestFixture::new();
+    for (edited, rewound, completes) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let mut agent = resumable_agent(
+            &fixture,
+            vec![
+                Ok(StreamedResponse::interrupted()),
+                Ok(StreamedResponse::interrupted()),
+                finished_response("The parser is fixed."),
+            ],
+        );
+        stop_during(&mut agent, "Fix the parser bug").await;
+        if edited {
+            agent.note_completion_workspace_mutation();
+        }
+        if rewound {
+            agent.invalidate_after_code_rewind().await;
+        }
+        stop_during(&mut agent, "continue").await;
+
+        let result = say(&mut agent, "continue").await;
+
+        if completes {
+            assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+        } else {
+            assert_eq!(
+                rejected_gaps(result),
+                vec![crate::agent::CompletionGap::WorkspaceMutationMissing],
+                "edited: {edited}, rewound: {rewound}"
+            );
+        }
+    }
+}
+
+/// A finished request was already answered, so "continue" asks for more work.
+#[tokio::test]
+async fn typed_continue_after_a_finished_change_needs_a_new_one() {
+    let fixture = TestFixture::new();
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            write_file_response("write-1", "parser.txt", "fixed"),
+            finished_response("The parser is fixed."),
+            finished_response("The parser is fixed."),
+        ])),
+        write_registry(&fixture.project_root),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let result = say(&mut agent, "Fix the parser bug").await;
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+
+    assert_eq!(
+        rejected_gaps(say(&mut agent, "continue").await),
+        vec![crate::agent::CompletionGap::WorkspaceMutationMissing]
+    );
+}
+
+/// The surface reports such an answer as unverified, so the request is open.
+#[tokio::test]
+async fn typed_continue_after_a_skipped_check_keeps_the_edit() {
+    let fixture = TestFixture::new();
+    let mut agent = Agent::new(
+        Box::new(MockProvider::new(vec![
+            write_file_response("write-1", "parser.txt", "fixed"),
+            finished_response("The parser is fixed."),
+            finished_response("The parser is fixed. I could not run the check."),
+        ])),
+        write_registry(&fixture.project_root),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let result = say(&mut agent, "Fix the parser bug and run cargo test").await;
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+    assert!(agent.unconfirmed_requested_verification().is_some());
+
+    let result = say(&mut agent, "continue").await;
+
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+    assert!(
+        agent.unconfirmed_requested_verification().is_some(),
+        "the check is still owed"
+    );
+}
+
+#[tokio::test]
+async fn retry_after_a_denied_permission_can_complete() {
+    use crate::interaction::PermissionDecision;
+
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        write_file_response("first", "notes.txt", "a reminder"),
+        finished_response("The file remains absent."),
+        finished_response("The file remains absent."),
+        write_file_response("second", "notes.txt", "a reminder"),
+        finished_response("The file holds the reminder."),
+    ]);
+    let (mut agent, respond) = agent_asking_before_writes(
+        &fixture,
+        provider,
+        vec![PermissionDecision::Deny, PermissionDecision::AllowOnce],
+    );
+    let result = say(&mut agent, "Create notes.txt containing a reminder.").await;
+    assert!(
+        matches!(
+            &result,
+            AgentRunResult::Incomplete { failure, .. }
+                if failure.outcome == crate::agent::CompletionFailureOutcome::Blocked
+        ),
+        "{result:?}"
+    );
+
+    // A retry that does nothing is still rejected, for the missing change.
+    assert_eq!(
+        rejected_gaps(retry(&mut agent).await),
+        vec![crate::agent::CompletionGap::WorkspaceMutationMissing]
+    );
+
+    let result = retry(&mut agent).await;
+    respond.await.unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+    assert!(fixture.project_root.join("notes.txt").exists());
+}
+
+/// Dropping a denial must not let an unrelated call, such as an earlier read,
+/// stand in for the action the user refused.
+#[tokio::test]
+async fn another_attempt_after_a_denial_needs_an_action_of_its_own() {
+    let fixture = TestFixture::new();
+    for way in ["retry", "resume", "continue"] {
+        for (edited, completes) in [(false, false), (true, true)] {
+            let mut agent = resumable_agent(
+                &fixture,
+                vec![
+                    Ok(StreamedResponse::interrupted()),
+                    finished_response("Here is the answer."),
+                ],
+            );
+            stop_during(&mut agent, "Run the deploy script").await;
+            agent.note_completion_action();
+            if edited {
+                agent.note_completion_workspace_mutation();
+            }
+            agent.note_completion_permission_denials(vec!["bash".to_string()]);
+
+            let result = match way {
+                "retry" => retry(&mut agent).await,
+                "resume" => resume_with(&mut agent, RESUME_MESSAGE).await,
+                _ => say(&mut agent, "continue").await,
+            };
+
+            if completes {
+                assert!(
+                    matches!(result, AgentRunResult::Completed(_)),
+                    "{way}: {result:?}"
+                );
+            } else {
+                assert_eq!(
+                    rejected_gaps(result),
+                    vec![crate::agent::CompletionGap::RequestedActionMissing],
+                    "{way}"
+                );
+            }
+        }
+    }
+}
+
+/// Without tools the retry can only report what happened, so a refusal still
+/// describes the result.
+#[tokio::test]
+async fn retry_without_tools_keeps_the_denial() {
+    let fixture = TestFixture::new();
+    let mut agent = resumable_agent(
+        &fixture,
+        vec![
+            Ok(StreamedResponse::interrupted()),
+            finished_response("The script did not run."),
+        ],
+    );
+    stop_during(&mut agent, "Run the deploy script").await;
+    agent.push_message(
+        async_openai::types::chat::ChatCompletionRequestToolMessageArgs::default()
+            .tool_call_id("bash-1")
+            .content("The user denied this command.")
+            .build()
+            .unwrap()
+            .into(),
+    );
+    agent.note_completion_permission_denials(vec!["bash".to_string()]);
+
+    let result = retry(&mut agent).await;
+
+    let AgentRunResult::Incomplete { failure, .. } = result else {
+        panic!("the refused action must not be reported as done: {result:?}");
+    };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Blocked
+    );
 }
 
 #[tokio::test]

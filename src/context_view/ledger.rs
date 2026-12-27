@@ -21,16 +21,12 @@ impl ToolLedgerCalls {
     pub(crate) fn record_input(
         &mut self,
         call: AssistantToolCallContext,
+        inclusion: ContextInclusion,
         row_metadata: ContextTokenMetadata,
         estimator: &PromptEstimator,
         source: ContextSourceRef,
     ) -> usize {
-        let index = self.ensure_call(
-            &call.call_id,
-            &call.name,
-            row_metadata,
-            ContextInclusion::Included,
-        );
+        let index = self.ensure_call(&call.call_id, &call.name, row_metadata, inclusion);
         let input_text = pretty_tool_arguments(&call.arguments);
         let input_tokens = estimator.estimate_text_for_report(&input_text);
         let ledger_call = &mut self.calls[index];
@@ -47,20 +43,20 @@ impl ToolLedgerCalls {
     pub(crate) fn record_output(
         &mut self,
         message: &ChatCompletionRequestMessage,
+        inclusion: ContextInclusion,
         tokens: usize,
-        row_metadata: ContextTokenMetadata,
-        estimator: &PromptEstimator,
-        details: &HashMap<String, ToolContextDetail>,
+        input: &ContextLedgerBuildInput<'_>,
         source: ContextSourceRef,
     ) {
+        let row_metadata = input.row_metadata;
         self.output_count = self.output_count.saturating_add(1);
         let call_id = tool_message_call_id(message)
             .unwrap_or_else(|| format!("tool-result-{}", self.output_count));
-        let detail = details.get(&call_id);
+        let detail = input.tool_context_details.get(&call_id);
         let name = detail
             .map(tool_detail_ledger_name)
             .unwrap_or_else(|| "tool result".to_string());
-        let index = self.ensure_call(&call_id, &name, row_metadata, ContextInclusion::Included);
+        let index = self.ensure_call(&call_id, &name, row_metadata, inclusion);
         let output_text =
             message_content_text(&serde_json::to_value(message).unwrap_or(serde_json::Value::Null));
         if let Some(detail) = detail {
@@ -72,7 +68,7 @@ impl ToolLedgerCalls {
             &output_text,
             detail,
             row_metadata,
-            estimator,
+            input.prompt_estimator,
             source.clone(),
         );
         let call = &mut self.calls[index];
@@ -83,7 +79,7 @@ impl ToolLedgerCalls {
             && let Some(detail) = detail
         {
             let input_text = pretty_tool_arguments(&detail.arguments);
-            call.input_tokens = estimator.estimate_text_for_report(&input_text);
+            call.input_tokens = input.prompt_estimator.estimate_text_for_report(&input_text);
             call.arguments = Some(input_text);
         }
         call.output_tokens = call.output_tokens.saturating_add(tokens);
@@ -190,13 +186,16 @@ impl ToolLedgerCall {
                     arguments,
                     self.row_metadata,
                 )
-                .with_sources(self.input_source.clone().into_iter().chain(
-                    std::iter::once(ContextSourceRef::new(
-                        ContextSourceKind::ToolInput,
-                        self.call_id.clone(),
-                        "assistant tool call",
+                .with_sources(
+                    self.input_source.clone().into_iter().chain(std::iter::once(
+                        ContextSourceRef::new(
+                            ContextSourceKind::ToolInput,
+                            self.call_id.clone(),
+                            "assistant tool call",
+                        )
+                        .with_optional_detail(call_target(arguments)),
                     )),
-                )),
+                ),
             );
         }
         children.extend(self.output_children);

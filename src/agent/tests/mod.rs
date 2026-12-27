@@ -196,6 +196,7 @@ mod background;
 mod batching;
 mod compaction;
 mod context;
+mod context_overview;
 mod episodes;
 mod hook_recovery;
 mod mcp_injection;

@@ -686,6 +686,7 @@ pub(super) fn model_picker_entry(
         parameter_preview: "default parameters".to_string(),
         pricing: None,
         context_window: Some(131_072),
+        sizes: Default::default(),
         features: Vec::new(),
         metadata_sources: crate::model_catalog::ResolvedModelMetadataSources::default(),
         catalog_drift: Vec::new(),

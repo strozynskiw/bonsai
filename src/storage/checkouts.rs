@@ -535,7 +535,7 @@ mod tests {
         let session = fixture.start_session().await;
         let storage = &fixture.storage;
         let (id, _) = add(storage, session, "a").await;
-        let path = fixture.project_path().to_string_lossy().into_owned();
+        let path = crate::storage::canonical_project_path(fixture.project_path());
         sqlx::query("UPDATE sessions SET status = 'completed', last_heartbeat_ms = NULL")
             .execute(&storage.pool)
             .await

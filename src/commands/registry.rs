@@ -191,15 +191,22 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/ctx",
-        description: "Visualize the current context window",
-        usage_hint: None,
+        description: "See and free what fills the context, or set its size",
+        usage_hint: Some("[size [200k|automatic]]"),
         surface: both(),
         submit: None,
-        idle: &[IdleRoute {
-            grammar: IdleGrammar::Exact,
-            action: IdleAction::Ctx,
-            work: IdleWork::Local,
-        }],
+        idle: &[
+            IdleRoute {
+                grammar: IdleGrammar::Exact,
+                action: IdleAction::Ctx,
+                work: IdleWork::Local,
+            },
+            IdleRoute {
+                grammar: IdleGrammar::ExactSuffix(" size"),
+                action: IdleAction::ContextSize,
+                work: IdleWork::Local,
+            },
+        ],
         busy_read: Some(BusyReadAction::Ctx),
         busy_immediate: None,
         persistence: None,
@@ -207,7 +214,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         execution: CommandExecution::Handler {
             handler: common::context::ctx,
-            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+            busy: BusyPolicy::Dynamic(super::busy::ctx),
         },
     },
     CommandSpec {

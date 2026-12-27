@@ -230,6 +230,7 @@ impl Agent {
             alert_session_active_seconds: builder.alert_session_active_seconds,
             alert_session_cost_micros: builder.alert_session_cost_micros,
             context_budget_tokens: builder.context_budget_tokens.max(1),
+            context_sizes: None,
         }
     }
     // Keep the field mapping explicit. All setup that depends on the builder
@@ -314,6 +315,7 @@ impl Agent {
             next_message_id: 1,
             prompt_estimator: PromptEstimator::default(),
             tool_schema_cache: StdMutex::new(HashMap::new()),
+            report_discovery: StdMutex::default(),
             caches: PerfCaches::default(),
             last_background_status_report: None,
             volatile_terminal_context: None,

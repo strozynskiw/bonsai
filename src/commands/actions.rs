@@ -33,6 +33,7 @@ pub(crate) enum IdleAction {
     Autonomy,
     Batch,
     Build,
+    ContextSize,
     ContinuePlan,
     Ctx,
     Episodes,

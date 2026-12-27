@@ -58,6 +58,13 @@ pub(super) fn model(input: &str) -> BusyCommandBehavior {
     }
 }
 
+pub(super) fn ctx(input: &str) -> BusyCommandBehavior {
+    match args(input).as_slice() {
+        ["size", _, ..] => BusyCommandBehavior::DeferUntilIdle,
+        _ => BusyCommandBehavior::ReadOnlyNow,
+    }
+}
+
 pub(super) fn providers(input: &str) -> BusyCommandBehavior {
     if matches!(args(input).as_slice(), [] | ["list"]) {
         BusyCommandBehavior::ReadOnlyNow

@@ -51,30 +51,22 @@ fn reconcile_model_picker_offsets(app: &mut AppState, area: Rect) {
         return;
     };
     let modal_area = crate::tui::widgets::modal::modal_area(area, kind);
-    let capacities = crate::tui::widgets::modal::model_picker_capacities(modal_area);
-    let (provider_len, model_len, reasoning_len) = {
+    let capacities = crate::tui::widgets::modal::model_picker_capacities(modal_area, state);
+    let rows = {
         let view = state.view(entries);
-        let reasoning_len = view
-            .selected_model
-            .map(AppState::model_picker_reasoning_choices)
-            .map_or(0, |choices| choices.len());
-        (
+        [
             view.provider_rows.len(),
             view.filtered_models.len() + usize::from(view.reset_label.is_some()),
-            reasoning_len,
-        )
+            view.selected_model.map_or(0, |entry| {
+                AppState::model_picker_reasoning_choices(entry).len()
+            }),
+            view.selected_model
+                .map_or(0, |entry| state.size_choices(entry).len() + 1),
+        ]
     };
-    let Some(picker) = app.picker_state_mut() else {
-        return;
-    };
-    picker.reconcile_offsets(
-        provider_len,
-        capacities.0,
-        model_len,
-        capacities.1,
-        reasoning_len,
-        capacities.2,
-    );
+    if let Some(picker) = app.picker_state_mut() {
+        picker.reconcile_offsets(rows, capacities);
+    }
 }
 
 fn resolve_context_scroll(app: &mut AppState, area: Rect) {

@@ -33,6 +33,7 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::Batch => batch(context),
         IdleAction::Build => build(context),
         IdleAction::ContinuePlan => continue_plan(context),
+        IdleAction::ContextSize => context_size(context),
         IdleAction::Ctx => ctx(context),
         IdleAction::Episodes => episodes(context),
         IdleAction::ExternalReview => external_review(context),
@@ -505,6 +506,21 @@ fn model<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
         let IdleContext { app, deps, .. } = context;
 
         open_cached_model_picker(
+            app,
+            deps.session_store.clone(),
+            deps.registry.clone(),
+            deps.model_catalog.clone(),
+        )
+        .await;
+    })
+}
+
+/// `/ctx size`: the model picker, on the current model's context sizes.
+fn context_size<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let IdleContext { app, deps, .. } = context;
+
+        open_context_size_picker(
             app,
             deps.session_store.clone(),
             deps.registry.clone(),

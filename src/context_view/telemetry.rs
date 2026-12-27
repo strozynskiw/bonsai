@@ -519,16 +519,22 @@ impl ContextDriverTotals {
             | ContextNodeKind::VolatileState
             | ContextNodeKind::ProjectInstructions
             | ContextNodeKind::SteeringFile
+            | ContextNodeKind::SkillsIndex
+            | ContextNodeKind::SubagentsIndex
+            | ContextNodeKind::RepoMap
             | ContextNodeKind::MemoryIndex
             | ContextNodeKind::Summary => ContextDriverKind::System,
             ContextNodeKind::ChatRoot
             | ContextNodeKind::ChatMessage
+            | ContextNodeKind::RecalledMemory
+            | ContextNodeKind::HarnessNote
             | ContextNodeKind::Attachment
             | ContextNodeKind::Mention
             | ContextNodeKind::Background => ContextDriverKind::Chat,
             ContextNodeKind::ToolsRoot
             | ContextNodeKind::ToolCall
             | ContextNodeKind::ToolResult
+            | ContextNodeKind::ToolImage
             | ContextNodeKind::Stdout
             | ContextNodeKind::Stderr
             | ContextNodeKind::OutputText

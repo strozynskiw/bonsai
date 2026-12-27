@@ -1,7 +1,7 @@
 // Launch and manage queued agents. Retry state belongs to this workspace.
 import { agentsBusy, rememberBrief } from './mission.js';
 
-export function createSpawn({ state, confirmInPage, refreshSessions, select, openPlan, setConn }) {
+export function createSpawn({ state, confirmInPage, refreshSessions, select, openPlan, setConn, refreshModels }) {
   /** Keep a created session across a lost queue response so retry cannot duplicate work. */
   let pendingSpawn = null;
   async function spawn(text, goal, selection, isolation = 'auto', mode = 'code', autonomy = 'ask') {
@@ -11,6 +11,11 @@ export function createSpawn({ state, confirmInPage, refreshSessions, select, ope
     if (pendingSpawn?.key !== key) pendingSpawn = {key, id: null};
     const pending = pendingSpawn;
     if (!pending.id) pending.id = (await state.api.createSession(selection, autonomy)).session_id;
+    // The size is saved for the model now; the next chat must not set it again.
+    if (selection?.context_size != null) {
+      delete selection.context_size;
+      refreshModels();
+    }
     const id = pending.id;
     const entry = await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
     pendingSpawn = null;

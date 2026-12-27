@@ -38,6 +38,9 @@ pub(super) async fn dispatch(
             )
             .await;
         }
+        AppAction::Context(ContextAction::ContextUndo) => {
+            undo_context_edit(app, deps.agent.clone()).await;
+        }
         action => return ControlFlow::Continue(action),
     }
     ControlFlow::Break(())

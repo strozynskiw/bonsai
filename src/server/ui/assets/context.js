@@ -1,6 +1,7 @@
 // What the next message sends: the header meter and the Context tab.
-import { button, el } from './dom.js';
+import { button, el, segments } from './dom.js';
 import { isCompacting, isRunning } from './store.js';
+import { relative } from './view.js';
 
 /** Whole thousands read faster than exact counts; small amounts stay exact. */
 export function tokens(n) {
@@ -39,10 +40,47 @@ export class ContextSizes {
   }
 }
 
+/** The sizes a model can be held to and what the picked one means.
+ * `changed` gets tokens, 0 for automatic, or null while a typed size is not usable. */
+export function sizePicker({ window, minimum, maximum, choices }, used, changed) {
+  const note = el('span');
+  const say = ({ note: text, caution, compact_at: fits }) => {
+    const over = used >= fits;
+    note.className = over || caution ? 'warn' : 'meta';
+    note.textContent = over ? 'compacts this chat first' : text;
+  };
+  const now = choices.find(pick => pick.chosen);
+  const group = segments('Context size', choices.map(pick => [pick, pick.label]), now, pick => {
+    other.value = '';
+    say(pick);
+    changed(pick.tokens ?? 0);
+  });
+  const other = el('input');
+  other.type = 'number';
+  other.min = minimum / 1000;
+  if (maximum) other.max = maximum / 1000;
+  other.placeholder = 'Other, k';
+  other.setAttribute('aria-label', 'Another size, in thousands of tokens');
+  other.oninput = () => {
+    for (const pick of group.children) pick.setAttribute('aria-pressed', 'false');
+    const size = other.value && other.checkValidity() ? other.value * 1000 : null;
+    say({
+      note: size ? '' : `${tokens(minimum)} ${maximum ? 'to ' + tokens(maximum) : 'or more'}`,
+      // The same share of the window as the size in use.
+      compact_at: size ? size * now.compact_at / window : NaN,
+    });
+    changed(size);
+  };
+  say(now);
+  return [group, other, note];
+}
+
+/** Action, the state it sets, what the row accepts, labels to set and clear
+ * it, the tag on a row, the key, and what it does. */
 const TOGGLES = [
-  ['pin', 'pinned', 'Pin', 'Keep this when the chat is compacted', 'p'],
-  ['shorten', 'shortened', 'Shorten', 'Send a short version from now on', 's'],
-  ['leave_out', 'left_out', 'Leave out once', 'Skip it in the next message only', 'd'],
+  ['leave_out', 'left_out', 'can_leave_out', 'Leave out once', 'Send again', 'left out', 'd', 'Skipped in the next message only'],
+  ['shorten', 'shortened', 'can_shorten', 'Shorten', 'Send in full', 'shortened', 's', 'Replaced by a short note from now on'],
+  ['pin', 'pinned', 'can_pin', 'Keep', 'Stop keeping', 'kept', 'p', 'Stays when the chat is compacted'],
 ];
 
 const REFUSED = {
@@ -55,11 +93,11 @@ const REFUSED = {
 export class ContextView {
   /**
    * @param {{ root: HTMLElement, meter: HTMLElement, label: HTMLElement, sizes?: ContextSizes,
-   *   api: () => any, live: () => Promise<boolean>, changed: () => void }} parts
+   *   api: () => any, live: () => Promise<boolean>, changed: () => void, resize: (size: number) => Promise<void> }} parts
    *   `live` loads the open chat when it was opened from history.
    */
-  constructor({ root, meter, label, api, live, changed, sizes = new ContextSizes() }) {
-    Object.assign(this, { root, meter, label, api, live, changed, sizes });
+  constructor({ root, meter, label, api, live, changed, resize, sizes = new ContextSizes() }) {
+    Object.assign(this, { root, meter, label, api, live, changed, resize, sizes });
     this.reset(null);
     root.addEventListener('keydown', event => this.#keys(event));
   }
@@ -67,8 +105,8 @@ export class ContextView {
   reset(id) {
     this.id = id;
     this.view = null;
-    this.open = null;
-    this.all = false;
+    this.open = new Set();
+    this.ticked = new Set();
     this.past = [];
     this.error = '';
     this.loading = null;
@@ -120,26 +158,32 @@ export class ContextView {
     }).finally(() => this.changed());
   }
 
+  get items() { return this.view?.categories.flatMap(group => group.items) ?? []; }
+
   #take(answer) {
     this.view = answer.context;
     this.error = '';
-    if (!this.view.items.some(item => item.id === this.open)) this.open = null;
+    const known = new Set(this.items.map(item => item.id));
+    this.ticked = new Set([...this.ticked].filter(id => known.has(id)));
   }
 
-  async #send(action, item, on, { undo = false } = {}) {
-    if (this.saving) return;
+  async #send(action, items, on, { undo = false } = {}) {
+    if (this.locked || this.saving) return;
     const id = this.id;
     this.saving = true;
     this.error = '';
     this.changed();
     try {
-      const answer = await this.api().editContext(id, action, item, on);
+      const answer = await this.api().editContext(id, action, items, on);
       if (this.id !== id) return;
+      const before = this.view.used;
+      this.ticked.clear();
       this.#take(answer);
-      if (action === 'compact') this.past = [];
-      else if (action === 'restore') this.past = this.past.filter(change => change.item !== item);
-      else if (undo) this.past.pop();
-      else this.past.push({ action, item, on });
+      if (undo) this.past.pop();
+      else if (on == null) this.past = [];
+      else if (answer.changed.length) {
+        this.past.push({ action, items: answer.changed, on, freed: before - this.view.used });
+      }
     } catch (error) {
       if (this.id !== id) return;
       this.error = REFUSED[error.code] ?? 'Not changed. Try again.';
@@ -150,28 +194,37 @@ export class ContextView {
     }
   }
 
+  /** What a toggle would do to these rows: set it, or clear it when every row
+   * that accepts it already has it. */
+  #plan([action, field, can], items) {
+    const open = items.filter(item => item[can]);
+    const left = open.filter(item => !item[field]);
+    return { action, on: left.length > 0, items: left.length ? left : open };
+  }
+
   #keys(event) {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const rows = [...this.root.querySelectorAll('.ctx-row')];
     const at = rows.indexOf(document.activeElement);
     if (at < 0) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    const toggle = TOGGLES.find(entry => entry[6] === event.key.toLowerCase());
+    if (!step && !toggle) return;
     if (step) {
       event.preventDefault();
-      rows[at + step]?.focus();
-      return;
+      return rows[at + step]?.focus();
     }
-    const toggle = TOGGLES.find(([, , , , key]) => key === event.key.toLowerCase());
-    const item = this.view?.items.find(entry => entry.id === rows[at].dataset.item);
-    if (!toggle || !item || this.locked || (toggle[0] === 'shorten' && !item.can_shorten)) return;
+    const items = this.items.filter(item => this.ticked.size ? this.ticked.has(item.id) : item.id === rows[at].dataset.item);
+    const plan = this.#plan(toggle, items);
+    if (!plan.items.length) return;
     event.preventDefault();
     event.stopPropagation();
-    this.#send(toggle[0], item.id, !item[toggle[1]]);
+    this.#send(plan.action, plan.items.map(item => item.id), plan.on);
   }
 
   #draw({ busy, readOnly }) {
     this.locked = !!busy || readOnly || this.saving;
-    const key = JSON.stringify([this.view, this.open, this.all, this.past.length, this.error, this.locked, busy, readOnly, !!this.loading]);
+    const key = JSON.stringify([this.view, [...this.open], [...this.ticked], this.past.length, this.error, this.locked, busy, readOnly, !!this.loading]);
     if (key === this.drawn) return;
     this.drawn = key;
     const focused = this.root.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
@@ -181,108 +234,179 @@ export class ContextView {
         (readOnly ? 'Open this chat where it runs to see its context.' : 'Reading the context…')));
       return;
     }
-    const mark = (node, name) => { node.dataset.focus = name; return node; };
-    const percent = share(view) + '%';
+    const act = (label, name, run, className) => {
+      const node = button(label, run, className);
+      node.dataset.focus = name;
+      node.disabled = this.locked;
+      return node;
+    };
+    const part = n => {
+      const percent = n / view.limit * 100;
+      return !view.limit ? '' : percent && percent < 1 ? '<1%' : Math.round(percent) + '%';
+    };
+
     const total = el('section');
-    const sum = el('div', 'ctx-sum');
-    sum.append(el('strong', '', tokens(view.used)), el('span', 'meta', `of ${tokens(view.limit)} tokens`), el('span', '', percent));
+    const sum = el('div', 'ctx-line');
+    sum.append(el('strong', '', `${share(view)}% used`), el('span', 'meta', `~${tokens(view.used)} of ${tokens(view.limit)} tokens`));
     const bar = el('span', 'ctx-bar big');
-    const fill = el('i');
-    fill.style.width = percent;
-    bar.append(fill);
-    const line = el('div', 'ctx-line');
-    const compact = mark(button(busy === 'compact' ? 'Compacting…' : 'Compact now', () => this.#send('compact'), 'link-button'), 'compact');
-    compact.disabled = this.locked;
-    line.append(el('span', 'meta', view.compact_at && view.limit
-      ? `Compacts by itself at ${Math.round(view.compact_at / view.limit * 100)}%` : 'Does not compact by itself'), compact);
+    for (const group of view.categories) {
+      const fill = el('i');
+      fill.dataset.cat = group.id;
+      fill.style.flexGrow = group.tokens;
+      bar.append(fill);
+    }
+    const free = Math.max(0, view.limit - view.used);
+    const rest = el('i');
+    rest.style.flexGrow = free;
+    bar.append(rest);
+    const room = view.compact_at - view.used;
+    const ago = view.compacted_at_ms && relative(Date.now() - view.compacted_at_ms);
+    const line = el('div', 'ctx-line meta');
+    line.append(el('span', '', !view.compact_at ? 'Does not compact by itself'
+      : room > 0 ? `${tokens(room)} left until automatic compaction` : 'Compacts before the next message'));
+    if (ago) line.append(el('span', '', ago === 'now' ? 'Compacted just now' : `Compacted ${ago} ago`));
     total.append(sum, bar, line);
+    if (view.sizes) {
+      const open = this.open.has('size');
+      const { label, tokens: size } = view.sizes.choices.find(pick => pick.chosen);
+      const pick = act(`${label}${size ? '' : ', ' + tokens(view.sizes.window)} ${open ? '⌃' : '⌄'}`, 'size', () => {
+        if (!this.open.delete('size')) this.open.add('size');
+        this.changed();
+      }, 'link-button');
+      pick.setAttribute('aria-expanded', String(open));
+      const row = el('div', 'ctx-line meta');
+      row.append('Context size', pick);
+      total.append(row);
+      if (open) {
+        let next = null;
+        const use = act('Use this size', 'resize', () => { this.open.delete('size'); this.resize(next); });
+        use.disabled = true;
+        const box = el('div', 'ctx-size');
+        box.append(...sizePicker(view.sizes, view.used, size => { next = size; use.disabled = this.locked || size == null; }), use);
+        total.append(box);
+      }
+    }
+    if (view.hint) {
+      const hint = el('div', 'ctx-line ctx-hint');
+      hint.append(el('span', '', view.hint.text));
+      if (view.hint.items.length) {
+        hint.append(act('Show them', 'hint', () => {
+          for (const group of view.categories) {
+            if (group.items.some(item => view.hint.items.includes(item.id))) this.open.add(group.id);
+          }
+          this.ticked = new Set(view.hint.items);
+          this.changed();
+        }, 'link-button'));
+      }
+      total.append(hint);
+    }
 
-    const chat = el('section');
     const list = el('ul', 'ctx-list');
-    const rows = [...view.items];
-    if (view.messages?.tokens) rows.push({ id: '', label: 'Messages and replies', tokens: view.messages.tokens, count: view.messages.count });
-    rows.sort((a, b) => b.tokens - a.tokens);
-    const some = this.all ? rows : rows.filter((item, i) => i < 8 || item.id === this.open || item.pinned || item.shortened || item.left_out);
-    for (const item of some) list.append(this.#row(item, mark));
-    const rest = rows.length - some.length;
-    if (rest) {
-      const more = el('li');
-      more.append(mark(button(`Show ${rest} smaller`, () => { this.all = true; this.changed(); }, 'link-button'), 'all'));
-      list.append(more);
-    }
-    chat.append(el('h2', 'label', 'In this chat'), rows.length ? list : el('p', 'meta', 'Nothing yet.'));
-
-    const always = el('section');
-    const fixed = el('ul', 'plain-list');
-    for (const row of view.always) {
+    const row = (id, name, size, percent, inside) => {
       const li = el('li');
-      li.append(el('span', '', row.label), el('span', 'meta', tokens(row.tokens)));
-      fixed.append(li);
+      const open = this.open.has(id);
+      const head = el(inside ? 'button' : 'div', 'ctx-row');
+      const mark = el('span', 'marker', inside ? open ? '⌄' : '›' : '');
+      mark.setAttribute('aria-hidden', 'true');
+      const dot = el('i', 'ctx-dot');
+      dot.dataset.cat = id;
+      head.append(mark, dot, el('span', 'ctx-name', name), el('span', 'size', size), el('span', 'size part', percent));
+      li.append(head);
+      if (inside) {
+        head.dataset.focus = 'group:' + id;
+        head.setAttribute('aria-expanded', String(open));
+        head.onclick = () => { if (!this.open.delete(id)) this.open.add(id); this.changed(); };
+        if (open) li.append(...inside());
+      }
+      list.append(li);
+    };
+    for (const group of view.categories) {
+      row(group.id, group.label, tokens(group.tokens), part(group.tokens), () => {
+        const items = el('ul', 'ctx-list');
+        for (const item of group.items) items.append(this.#item(item));
+        const { count, tokens: small } = group.smaller;
+        if (count) {
+          const li = el('li', 'ctx-row meta');
+          li.append(el('span', 'ctx-name', `${count} smaller`), el('span', 'size', tokens(small)));
+          items.append(li);
+        }
+        return [el('p', 'meta ctx-about', group.about), items];
+      });
     }
-    always.append(el('h2', 'label', 'Always sent'), fixed);
+    if (view.on_demand.length) {
+      row('on_demand', `${view.on_demand.length} more tools, sent when needed`, '—', '',
+        () => [el('p', 'meta ctx-about', view.on_demand.join(', '))]);
+    }
+    row('free', 'Free space', tokens(free), part(free));
+
+    const details = el('details', 'ctx-details meta');
+    details.open = this.open.has('details');
+    details.ontoggle = () => details.open ? this.open.add('details') : this.open.delete('details');
+    const summary = el('summary', '', 'Details');
+    summary.dataset.focus = 'details';
+    details.append(summary, ...view.details.map(text => el('p', '', text)));
 
     const foot = el('div', 'ctx-foot');
-    foot.setAttribute('role', 'status');
-    const note = this.error || (busy === 'run' ? 'You can change this when the run finishes'
-      : busy === 'compact' ? 'Compacting the conversation…'
-      : this.past.length ? `Next message sends ${tokens(view.used)}` : 'Changes apply to the next message');
-    foot.append(el('span', this.error ? 'error' : '', note));
-    if (this.past.length) {
-      const undo = mark(button('Undo', () => {
-        const last = this.past.at(-1);
-        this.#send(last.action, last.item, !last.on, { undo: true });
-      }, 'link-button'), 'undo');
-      undo.disabled = this.locked;
-      foot.append(undo);
+    const note = el('span');
+    note.setAttribute('role', 'status');
+    const actions = el('div', 'ctx-actions');
+    foot.append(note, actions);
+    const chosen = this.items.filter(item => this.ticked.has(item.id));
+    if (chosen.length && !this.error && !busy) {
+      const plans = TOGGLES.map(toggle => [toggle, this.#plan(toggle, chosen)]).filter(([, plan]) => plan.items.length);
+      const saves = plans.filter(([, plan]) => plan.on && plan.action !== 'pin')
+        .map(([, plan]) => plan.items.reduce((all, item) => all + item.tokens, 0));
+      const freed = Math.max(0, ...saves);
+      note.append(`${chosen.length} selected`);
+      if (freed) note.append(`, frees up to ${tokens(freed)}`, el('br'),
+        el('span', 'meta', `${share(view)}% becomes ${share({ used: view.used - freed, limit: view.limit })}%`));
+      for (const [[action, , , set, clear, , letter, about], plan] of plans) {
+        const node = act(plan.on ? set : clear, action, () => this.#send(action, plan.items.map(item => item.id), plan.on));
+        node.title = `${about} (${letter.toUpperCase()})`;
+        actions.append(node);
+      }
+      const back = chosen.filter(item => item.restorable);
+      if (back.length) actions.append(act('Restore the originals', 'restore', () => this.#send('restore', back.map(item => item.id))));
+    } else {
+      const last = this.past.at(-1);
+      note.className = this.error ? 'error' : 'meta';
+      note.textContent = this.error || (busy === 'run' ? 'You can change this when the run finishes'
+        : busy ? 'Compacting the conversation…'
+        : last?.freed > 0 ? `Freed about ${tokens(last.freed)}` : last ? 'Changed' : 'Tick items to free space');
+      if (last) actions.append(act('Undo', 'undo', () => this.#send(last.action, last.items, !last.on, { undo: true })));
+      const compact = act(busy === 'compact' ? 'Compacting…' : 'Compact now', 'compact', () => this.#send('compact'), 'button primary');
+      compact.title = 'Older messages become a short summary';
+      actions.append(compact);
     }
-    this.root.replaceChildren(total, chat, always, foot);
-    if (focused) [...this.root.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === focused && !node.disabled)
-      ?.focus({ preventScroll: true });
+    this.root.replaceChildren(total, list, details, foot);
+    if (focused) {
+      const again = [...this.root.querySelectorAll('[data-focus]')].filter(node => !node.disabled);
+      (again.find(node => node.dataset.focus === focused) ?? again.find(node => node.dataset.focus === 'undo'))
+        ?.focus({ preventScroll: true });
+    }
   }
 
-  #row(item, mark) {
-    const open = this.open === item.id;
+  #item(item) {
     const li = el('li');
-    li.dataset.open = String(open);
-    li.dataset.out = String(!!item.left_out);
-    const row = mark(button('', () => { this.open = open ? null : item.id; this.changed(); }, 'ctx-row'), 'row:' + item.id);
-    row.dataset.item = item.id;
-    row.setAttribute('aria-expanded', String(open));
+    const usable = item.restorable || TOGGLES.some(([, , can]) => item[can]);
+    const row = el(usable ? 'button' : 'div', 'ctx-row');
+    if (usable) {
+      const on = this.ticked.has(item.id);
+      row.dataset.focus = 'item:' + item.id;
+      row.dataset.item = item.id;
+      row.setAttribute('role', 'checkbox');
+      row.setAttribute('aria-checked', String(on));
+      row.onclick = () => { if (!this.ticked.delete(item.id)) this.ticked.add(item.id); this.changed(); };
+      row.append(el('i', 'ctx-tick', on ? '✓' : ''));
+    }
+    row.dataset.out = String(item.left_out);
     row.title = item.label;
-    // Two rows can be about the same file, so the tool comes first.
     const name = el('span', 'ctx-name');
-    if (item.id && item.kind !== 'message' && item.kind !== 'summary') name.append(el('span', 'meta', item.kind + ' '));
+    if (item.kind && item.kind !== item.label) name.append(el('span', 'meta', item.kind + ' '));
     name.append(item.label);
-    const marker = el('span', 'marker', '>');
-    marker.setAttribute('aria-hidden', 'true');
-    row.append(marker, name,
-      el('span', 'tag', item.left_out ? 'Left out once' : item.shortened ? 'Shortened' : item.pinned ? 'Pinned' : ''),
+    row.append(name, el('span', 'tag', TOGGLES.filter(entry => item[entry[1]]).map(entry => entry[5]).join(', ')),
       el('span', 'size', tokens(item.tokens)));
     li.append(row);
-    if (!open) return li;
-    const more = el('div', 'ctx-more');
-    if (!item.id) {
-      more.append(el('span', 'meta', `${item.count} ${item.count === 1 ? 'message' : 'messages'}. Use Compact now to shorten them.`));
-      li.append(more);
-      return li;
-    }
-    more.append(el('span', 'meta', { message: 'A long message', summary: 'Stands in for older messages' }[item.kind] ?? 'Output of ' + item.kind));
-    const actions = el('div', 'ctx-actions');
-    for (const [action, field, label, title, key] of TOGGLES) {
-      if (action === 'shorten' && !item.can_shorten) continue;
-      const toggle = mark(button(label, () => this.#send(action, item.id, !item[field])), action + ':' + item.id);
-      toggle.setAttribute('aria-pressed', String(!!item[field]));
-      toggle.title = `${title} (${key.toUpperCase()} on the row)`;
-      toggle.disabled = this.locked;
-      actions.append(toggle);
-    }
-    if (item.restorable) {
-      const restore = mark(button('Restore the originals', () => this.#send('restore', item.id)), 'restore:' + item.id);
-      restore.disabled = this.locked;
-      actions.append(restore);
-    }
-    more.append(actions);
-    li.append(more);
     return li;
   }
 }

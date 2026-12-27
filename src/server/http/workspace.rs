@@ -234,6 +234,7 @@ pub(super) async fn create_session(
         _ => return Err(Failure(StatusCode::BAD_REQUEST, "unknown_model")),
     };
     let selection = with_effort(api, selection, input.reasoning.as_deref())?;
+    let size = wanted_size(api, &selection, input.context_size)?;
     // An explicit pick is part of the request; the default keeps the old digest.
     let mut content = match (&input.provider_id, &input.model) {
         (Some(provider_id), Some(model)) => format!("{provider_id}\n{model}"),
@@ -241,6 +242,9 @@ pub(super) async fn create_session(
     };
     if let Some(effort) = input.reasoning.as_deref() {
         content.push_str(&format!("\nreasoning:{effort}"));
+    }
+    if let Some(size) = input.context_size {
+        content.push_str(&format!("\nsize:{size}"));
     }
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, "control", None).await?;
@@ -269,6 +273,10 @@ pub(super) async fn create_session(
     }
     admit(api, id, "create", 0, &input.request_id, &content).await?;
     authorize(api, id, "control", None).await?;
+    if let Some((key, size)) = size {
+        let saved = api.0.storage.set_context_size(&key, size).await;
+        saved.map_err(|_| Failure(StatusCode::CONFLICT, "context_not_saved"))?;
+    }
     let session = match level {
         Some(level) => api.0.pool.create_with_autonomy(&selection, level).await,
         None => api.0.pool.create(&selection).await,
@@ -285,6 +293,8 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
     authorize(api, id, "read", None).await?;
     let models = api.models().await;
     let selection = api.selection().await;
+    let chosen = api.0.storage.context_sizes().await;
+    let chosen = chosen.map_err(|_| Failure::internal())?;
     let groups: Vec<_> = models
         .iter()
         .map(|g| {
@@ -292,7 +302,11 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
                 let model = crate::model_resolution::resolved_model_for_provider_model(
                     Some(&api.0.catalog), &g.provider_id, id,
                 )?;
+                let (_, sizes) = crate::model_resolution::context_sizes_for_provider_model(
+                    Some(&api.0.catalog), &chosen, &g.provider_id, id, None,
+                );
                 Some((id, json!({"context": model.context_window, "output": model.output_limit,
+                    "sizes": crate::server::context::Sizes::new(sizes),
                     "features": model.features, "unverified": model.unverified,
                     "efforts": crate::server::models::efforts(&api.0.catalog, &g.provider_id, id)
                         .iter().map(|level| level.as_str()).collect::<Vec<_>>()})))

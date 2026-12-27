@@ -2108,6 +2108,57 @@ async fn model_command_records_selection_against_the_active_mode() {
 }
 
 #[tokio::test]
+async fn ctx_size_holds_the_current_model_to_a_size() {
+    let mut agent = agent();
+    let mut store = session_store();
+    let dir = tempdir().unwrap();
+    let registry = registry();
+    let catalog = catalog_with_live_models("opencode", ["model-one"]);
+    let model = store.current_session().model.clone();
+    // Prepared and installed, but not saved: this store would write to the
+    // home folder of whoever runs the tests.
+    let mut set = |input: &str| {
+        let command = super::model_switch::ModelCommand::parse(input).unwrap();
+        let (outcome, prepared) = command
+            .prepare(&registry, &store, Some(&catalog), None)
+            .unwrap();
+        if let Some(prepared) = prepared {
+            prepared.install(&mut store, &mut agent);
+        }
+        let budget = agent.context_report().budget_tokens;
+        (outcome.messages[0].text.clone(), budget)
+    };
+
+    let (text, budget) = set("/ctx size 64k");
+    assert!(text.contains("64k (compacts at about "), "{text}");
+    assert_eq!(budget, 64_000);
+
+    let (text, budget) = set("/ctx size 5k");
+    assert_eq!(text, "5k is too small. The smallest size is 32k.");
+    assert_eq!(budget, 64_000, "a refused size changes nothing");
+
+    let (_, budget) = set("/ctx size automatic");
+    assert!(budget > 64_000);
+    assert!(store.context_sizes.is_empty());
+    assert!(store.current_session().model.ends_with(&model));
+
+    for other in ["/ctx", "/ctx size", "/ctx sizes 5"] {
+        assert!(super::model_switch::ModelCommand::parse(other).is_none());
+    }
+    let list = handle_command_with_model_catalog(
+        "/ctx size",
+        &mut agent,
+        &mut store,
+        dir.path(),
+        registry,
+        &catalog,
+    )
+    .await
+    .unwrap();
+    assert!(list.messages[0].text.contains("> Automatic"), "{list:?}");
+}
+
+#[tokio::test]
 async fn model_canonical_argument_switches_to_matching_connection() {
     let mut agent = agent();
     let mut store = session_store();

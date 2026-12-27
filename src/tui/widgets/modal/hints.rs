@@ -526,6 +526,14 @@ const MODEL_PICKER_ASSIGN: &[(&str, &str)] = &[
     ("letter", "assign shortcut"),
     ("Esc", "cancel"),
 ];
+/// The Size pane takes typed digits.
+const MODEL_PICKER_SIZE: &[(&str, &str)] = &[
+    ("Left/Right/Tab", "pane"),
+    ("Up/Down", "move"),
+    ("Enter", "select"),
+    ("digits", "your own size"),
+    ("Esc", "cancel"),
+];
 
 const MEMORY_WIZARD_DETAILS: &[(&str, &str)] = &[
     ("Tab", "body"),
@@ -763,10 +771,11 @@ pub(super) fn subtask_hints(
 pub(super) fn model_picker_hints(
     pane: crate::tui::app::ModelPickerPane,
 ) -> &'static [(&'static str, &'static str)] {
-    if pane == crate::tui::app::ModelPickerPane::Reasoning {
-        MODEL_PICKER_ASSIGN
-    } else {
-        MODEL_PICKER_CHOOSE
+    use crate::tui::app::ModelPickerPane::{Model, Provider, Reasoning, Size};
+    match pane {
+        Reasoning => MODEL_PICKER_ASSIGN,
+        Size => MODEL_PICKER_SIZE,
+        Provider | Model => MODEL_PICKER_CHOOSE,
     }
 }
 
@@ -784,25 +793,105 @@ pub(super) fn api_key_hints(
     }
 }
 
+const CONTEXT_OVERVIEW: &[(&str, &str)] = &[
+    ("Enter", "open"),
+    ("c", "compact now"),
+    ("Tab", "details"),
+    ("Esc", "close"),
+];
+const CONTEXT_OVERVIEW_UNDO: &[(&str, &str)] = &[
+    ("Enter", "open"),
+    ("u", "undo"),
+    ("c", "compact now"),
+    ("Tab", "details"),
+    ("Esc", "close"),
+];
+const CONTEXT_ITEM: &[(&str, &str)] = &[
+    ("Space", "tick"),
+    ("s", "shorten"),
+    ("d", "leave out"),
+    ("p", "keep"),
+    ("c", "compact"),
+    ("Esc", "close"),
+];
+const CONTEXT_ITEM_UNDO: &[(&str, &str)] = &[
+    ("Space", "tick"),
+    ("s", "shorten"),
+    ("d", "leave out"),
+    ("p", "keep"),
+    ("u", "undo"),
+    ("Esc", "close"),
+];
+const CONTEXT_MESSAGE: &[(&str, &str)] = &[
+    ("Space", "tick"),
+    ("d", "leave out"),
+    ("p", "keep"),
+    ("c", "compact"),
+    ("Esc", "close"),
+];
+const CONTEXT_MESSAGE_UNDO: &[(&str, &str)] = &[
+    ("Space", "tick"),
+    ("d", "leave out"),
+    ("p", "keep"),
+    ("u", "undo"),
+    ("Esc", "close"),
+];
+const CONTEXT_SUMMARY: &[(&str, &str)] = &[
+    ("Space", "tick"),
+    ("r", "restore"),
+    ("d", "leave out"),
+    ("p", "keep"),
+    ("Esc", "close"),
+];
+
 pub(super) fn context_hints(app: &AppState) -> &'static [(&'static str, &'static str)] {
-    match app.context_state().view_mode {
+    let state = app.context_state();
+    match state.view_mode {
+        crate::tui::app::ContextViewMode::Overview => {
+            let targets = app
+                .inspector()
+                .map(|view| view.overview_targets())
+                .unwrap_or_default();
+            let undo = !state.overview.undo.is_empty();
+            if targets.iter().any(|item| item.controls.restore) {
+                CONTEXT_SUMMARY
+            } else if targets.iter().any(|item| item.controls.leave_out)
+                && !targets.iter().any(|item| item.controls.shorten)
+            {
+                if undo {
+                    CONTEXT_MESSAGE_UNDO
+                } else {
+                    CONTEXT_MESSAGE
+                }
+            } else if targets.iter().any(|item| item.controls.any()) {
+                if undo {
+                    CONTEXT_ITEM_UNDO
+                } else {
+                    CONTEXT_ITEM
+                }
+            } else if undo {
+                CONTEXT_OVERVIEW_UNDO
+            } else {
+                CONTEXT_OVERVIEW
+            }
+        }
         crate::tui::app::ContextViewMode::Wire => &[
             ("Up/Down", "move"),
             ("Enter", "expand/collapse"),
-            ("Tab/Shift+Tab", "turns"),
+            ("Tab", "turns"),
             ("Esc", "close"),
         ],
         crate::tui::app::ContextViewMode::Turns => &[
             ("Up/Down", "move"),
             ("Enter", "expand/collapse"),
-            ("Tab/Shift+Tab", "ledger"),
+            ("Tab", "overview"),
             ("Esc", "close"),
         ],
         crate::tui::app::ContextViewMode::Ledger => &[
             ("Up/Down", "move"),
             ("Enter", "expand/collapse"),
             ("p/d/s/r", "edit"),
-            ("Tab/Shift+Tab", "wire"),
+            ("Tab", "request"),
             ("Esc", "close"),
         ],
     }

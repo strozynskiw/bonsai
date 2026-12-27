@@ -286,6 +286,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 TurnOutcome::Continue => {}
                 TurnOutcome::Finished(result) => {
                     if matches!(result, AgentRunResult::Completed(_)) {
+                        self.agent.note_completion_answered();
                         self.agent.apply_episode_completion_boundary();
                     }
                     return Ok(result);

@@ -72,7 +72,11 @@ export function createConsole({
   const deck = new ApprovalDeck({ box: dom.approval, cards: dom.pending, list: dom.pendingQueue,
     leave: () => (state.finding ? $('find-text') : dom.conversation).focus({ preventScroll: true }) });
   const context = new ContextView({ root: dom.runContext, meter: dom.ctxMeter, label: dom.ctxShare,
-    api: () => state.api, live: () => ensureLive(), changed: schedule });
+    api: () => state.api, live: () => ensureLive(), changed: schedule,
+    resize(size) {
+      const row = state.sessions.find(row => row.id === state.session?.id), pick = sessionSelection(row);
+      if (pick) switchModel(pick.provider_id, pick.model, false, row.reasoning, size);
+    } });
 
   function renderDetails(s) {
     if (!s || !inContext() || details.hidden) return;
@@ -1021,10 +1025,11 @@ export function createConsole({
         : summary.model;
   }
 
-  const switchModel = (providerId, model, reload = false, reasoning = null) => changeModel(state, {
+  const switchModel = (providerId, model, reload = false, reasoning = null, size) => changeModel(state, {
     refresh: refreshSessions, select, ensureLive, detachStream, schedule, hint: flashHint, reopen: stream,
     blocked: id => rewind.flow.blocked(id),
-  }, { provider_id: providerId, model, ...(reasoning ? { reasoning } : {}) }, reload);
+  }, { provider_id: providerId, model, ...(reasoning ? { reasoning } : {}), ...(size == null ? {} : { context_size: size }) }, reload)
+    .then(() => { if (size != null) return refreshModels(); });
 
   /**
    * Ends the open session's stream on purpose before an action that unloads
@@ -1426,6 +1431,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
 const MODEL_REFUSALS = {
   session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy',
+  context_size_out_of_range: 'This model cannot use that size',
   unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one',
 };
 
@@ -1443,7 +1449,7 @@ export async function changeModel(state, ui, selection, reload = false) {
   ui.schedule();
   const detached = reload && ui.detachStream(s.id);
   try {
-    const changed = await state.api.setModel(s.id, selection.provider_id, selection.model, reload, selection.reasoning);
+    const changed = await state.api.setModel(s.id, selection.provider_id, selection.model, reload, selection.reasoning, selection.context_size);
     if (open()) state.session.supportsImages = changed?.supports_images ?? null;
     // Correct here even when the list cannot be read again right now.
     state.sessions = state.sessions.map(row => row.id === s.id
@@ -1451,7 +1457,7 @@ export async function changeModel(state, ui, selection, reload = false) {
     await ui.refresh().catch(() => {});
     if (open() && reload) await ui.select(s.id, { live: true });
     else if (open()) await ui.ensureLive();
-    ui.hint(['Now on ' + selection.model, effortLabel(changed?.reasoning)].filter(Boolean).join(' · '));
+    ui.hint(selection.context_size != null ? 'Context size changed' : ['Now on ' + selection.model, effortLabel(changed?.reasoning)].filter(Boolean).join(' · '));
   } catch (e) {
     if (detached && open() && !state.stream) ui.reopen(s.id);
     ui.hint(`Model not changed: ${MODEL_REFUSALS[e.code] ?? e.code ?? e.message}`);

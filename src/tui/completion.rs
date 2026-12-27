@@ -265,6 +265,19 @@ fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
             ["preview", "target=", "provider", "deterministic"],
         ),
         "/copy" => literal_arg_completion(cmd, &lower, "scope", ["all"]),
+        "/ctx" => argument_completion(
+            [
+                ("size", "choose how much the context may hold"),
+                ("size automatic", "use the model's own maximum"),
+            ]
+            .into_iter()
+            .filter(|(value, _)| value.starts_with(&lower))
+            .map(|(value, detail)| ArgumentCandidate {
+                label: value.to_string(),
+                detail: detail.to_string(),
+                replacement: format!("{cmd} {value}"),
+            }),
+        ),
         "/review" => literal_arg_completion(cmd, &lower, "reviewer", ["external"]),
         "/goal" => literal_arg_completion(
             cmd,
@@ -1220,6 +1233,7 @@ mod tests {
             "/autonomy",
             "/compact",
             "/copy",
+            "/ctx",
             "/doctor",
             "/forget",
             "/model",

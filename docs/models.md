@@ -125,11 +125,12 @@ Consider a new transport only for a reproducible protocol incompatibility.
 
 ## Selecting a model
 
-`/model` opens **Provider → Model → Reasoning**. In a narrow window, the
-active list fills the picker and a breadcrumb shows the other selections.
-Wider windows show all three panes together. Move with `←`, `→` or `Tab`.
+`/model` opens **Provider → Model → Reasoning → Context size**. In a narrow
+window, the active list fills the picker and a breadcrumb shows the other
+selections. Wider windows show the panes together. Move with `←`, `→` or `Tab`.
 Type in the provider or model list to filter. The reasoning pane lists the
-supported efforts and marks recommended and discouraged choices. The picker's data
+supported efforts and marks recommended and discouraged choices. The last pane
+holds the model to a smaller [context size](context.md#context-size). The picker's data
 is the resolved catalog: live-discovered models first, then the connection's
 target list, then seed fallbacks.
 

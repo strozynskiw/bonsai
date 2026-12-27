@@ -41,6 +41,32 @@ export function glyph(path) {
   return svg;
 }
 
+/** A row of choices with one pressed. The arrow keys move along it.
+ * @param {[any, string, boolean?][]} choices value, text, and whether it is off */
+export function segments(label, choices, value, changed) {
+  const group = el('div', 'segmented');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', label);
+  for (const [id, text, disabled] of choices) {
+    const pick = button(text, () => {
+      for (const other of group.children) other.setAttribute('aria-pressed', String(other === pick));
+      changed(id);
+    }, '');
+    pick.disabled = !!disabled;
+    pick.setAttribute('aria-pressed', String(id === value));
+    group.append(pick);
+  }
+  group.addEventListener('keydown', event => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const next = group.children[[...group.children].indexOf(document.activeElement) + step];
+    next?.focus();
+    next?.click();
+  });
+  return group;
+}
+
 // The desktop bridge can add actions after startup. Resolve the visible
 // buttons when moving focus so a hidden action is never a keyboard stop.
 export function wireOptions(trigger, list) {

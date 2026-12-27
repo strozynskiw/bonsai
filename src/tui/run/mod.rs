@@ -30,10 +30,7 @@ use crate::background::{
 use crate::diff::FileDiff;
 use crate::interaction::{InteractionRequest, InteractionService};
 use crate::model_catalog::ModelCatalog;
-use crate::model_resolution::{
-    build_provider, context_window_for_current_model_with_catalog,
-    prompt_estimator_for_current_model_with_catalog,
-};
+use crate::model_resolution::{build_provider, prompt_estimator_for_current_model_with_catalog};
 use crate::output::{OutputSink, SharedSink, ToolCallStart};
 use crate::plan::SharedPlanStore;
 use crate::provider::ProviderRegistry;
@@ -80,10 +77,10 @@ pub(super) use commands::{
 pub(super) use commands::{
     apply_context_control_action, apply_non_idle_read_only_command, implement_plan,
     implement_plan_with_context, mark_started_saved_plan, non_empty_trimmed,
-    open_cached_model_picker, open_context_modal_with_preview, open_start_plan_choice,
-    open_theme_picker, persist_current_theme, push_command_message, push_transient_notice,
-    review_changes, run_build_profile, run_plan_in_parallel, run_test_profile,
-    switch_model_selection,
+    open_cached_model_picker, open_context_modal_with_preview, open_context_size_picker,
+    open_start_plan_choice, open_theme_picker, persist_current_theme, push_command_message,
+    push_transient_notice, review_changes, run_build_profile, run_plan_in_parallel,
+    run_test_profile, switch_model_selection, undo_context_edit,
 };
 pub(super) use event_loop::{
     local_model_wizard_state_for_input, open_background_task_list,

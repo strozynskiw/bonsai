@@ -73,7 +73,7 @@ impl Agent {
     ///   provider summary call.
     pub(in crate::agent) fn build_compaction_draft(&self, target_tokens: usize) -> CompactionDraft {
         let groups = message_groups(&self.messages);
-        let tool_schema = self.active_tool_schema();
+        let (tool_schema, _) = self.next_request_tools(self.mode);
         let (message_tokens, estimate) = self.payload_message_token_estimate(
             &self.messages,
             &self.message_ids_for_messages(self.messages.len()),

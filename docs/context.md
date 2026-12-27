@@ -186,22 +186,49 @@ how headless runs and evals select it.
 
 ## `/ctx`
 
-The context modal breaks the window down node by node with three views
-(ledger / wire / turns): token counts, inclusion state, stub reasons,
-compaction events, and episode reports, reconciled against actual provider
-usage. Keys in the ledger view: `p` pin (never GC), `d` drop, `s` stub,
-`r` restore, Enter/arrows expand. The header's context chip (fill bar +
-percent) is the always-visible summary; click it to open `/ctx`.
+`/ctx` shows what the next request holds: how full the window is, how much is
+left before automatic compaction, and one row per category, largest first. The
+web app shows the same categories and numbers, because both read
+`src/context_view/overview.rs`. Sizes are estimates, so the total is marked `~`.
 
-Native reasoning and local opaque allowances have separate ledger entries on
-their source assistant row. A framing/tokenizer delta explains differences
-between local row allocations and the prepared request total. A previous count
-is reused only when the actual request and native budget evidence match.
+Open a category to see its largest items. Tick the ones you don't need; the
+footer says what that frees before you do it, as in "62% becomes 49%". Then:
 
-Dropping a tool row removes its complete call/result exchange for the next
-request, including reuse pointers that depend on those bytes. The stored
-transcript remains intact. Use `s` to shorten just one tool output while keeping
-the exchange in context.
+| Key | Action | What it does |
+| --- | --- | --- |
+| `Space` | tick | choose items to act on together |
+| `d` | leave out | skip the items in the next request only |
+| `s` | shorten | send a short note instead of a tool's output |
+| `p` | keep | never remove or shorten the items automatically |
+| `r` | restore | put back messages that a summary replaced |
+| `u` | undo | reverse the last change |
+| `c` | compact now | replace older messages with a summary |
+
+Nothing here deletes the saved chat. The header's context meter is the
+always-visible summary; click it to open `/ctx`. `Tab` opens the technical
+views: the ledger, the request as sent, and per-turn cache figures.
+
+Leaving out a tool row removes its complete call and result for the next
+request, including reuse pointers that depend on those bytes.
+
+### Context size
+
+A model's context size is the most a request may hold. **Automatic** uses the
+model's own window. A smaller size costs less per message and compacts sooner;
+it never makes a window larger than the model's. Choose it in the last pane of
+`/model`, with `/ctx size`, or directly:
+
+```text
+/ctx size 200k
+/ctx size automatic
+```
+
+In the web app it is under **Effort** in the model picker, and on the
+**Context size** row of the context panel. The choice is saved per model and
+shared by the terminal and the web app. bonsai warns when a size would compact
+the open chat at once, or when larger requests cost more. If the model's
+maximum is unknown, only Automatic and a size of your own are offered. The
+smallest size is 32k.
 
 ## Where this lives in the code
 
@@ -214,4 +241,6 @@ the exchange in context.
 | Estimators | `src/provider/token.rs` |
 | Prepared request and native cost evidence | `src/provider/prepared.rs`, `src/provider/native_replay.rs` |
 | Smol profile | `src/smol.rs`, `src/agent/controls/smol.rs` |
-| `/ctx` report & modal | `src/context_view/`, `src/tui/widgets/modal/context.rs` |
+| `/ctx` categories (terminal and web) | `src/context_view/overview.rs` |
+| `/ctx` in the terminal | `src/tui/widgets/modal/context_overview.rs`; technical views in `context.rs` |
+| Context size choices | `src/context_size.rs` |

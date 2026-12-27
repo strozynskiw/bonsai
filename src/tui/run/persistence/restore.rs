@@ -34,7 +34,7 @@ pub(in crate::tui::run) async fn resume_latest_prior_session(
 struct PreparedProvider {
     session: SessionStore,
     provider: Box<dyn crate::provider::Provider>,
-    context_window: usize,
+    context_sizes: crate::context_size::ContextSizes,
     prompt_estimator: crate::provider::PromptEstimator,
 }
 
@@ -49,7 +49,7 @@ struct PreparedResume {
 struct PreparedAgent {
     conversation_cache_key: String,
     provider: Box<dyn crate::provider::Provider>,
-    context_window: usize,
+    context_sizes: crate::context_size::ContextSizes,
     prompt_estimator: crate::provider::PromptEstimator,
     model_identity: crate::agent::ActiveModelIdentity,
     project_info_provider: crate::tool::ProjectInfoProviderState,
@@ -251,11 +251,11 @@ async fn prepare_resume_provider(
         summary.reasoning,
     );
     let provider = build_provider(&deps.registry, &session, Some(&deps.model_catalog));
-    let context_window = context_window_for_current_model_with_catalog(
+    let context_sizes = crate::model_resolution::context_sizes_for_current_model(
         &deps.registry,
         &session,
         Some(&deps.model_catalog),
-    ) as usize;
+    );
     let prompt_estimator = prompt_estimator_for_current_model_with_catalog(
         &deps.registry,
         &session,
@@ -264,7 +264,7 @@ async fn prepare_resume_provider(
     Ok(Some(PreparedProvider {
         session,
         provider,
-        context_window,
+        context_sizes,
         prompt_estimator,
     }))
 }
@@ -289,7 +289,7 @@ impl PreparedResume {
             ),
             lost_terminal_ids,
             provider: provider.provider,
-            context_window: provider.context_window,
+            context_sizes: provider.context_sizes,
             prompt_estimator: provider.prompt_estimator,
         };
         Ok(Self {
@@ -320,7 +320,7 @@ impl PreparedResume {
         } = self;
         let summary = &snapshot.summary;
         let session_id = summary.id;
-        let context_window = agent.context_window;
+        let context_window = agent.context_sizes.effective() as usize;
         let plan = snapshot.plan.clone();
         let todos = snapshot.todos.clone();
         // The durable switch is complete. Publish the fully prepared state in memory.
@@ -436,10 +436,11 @@ impl PreparedAgent {
         let mut agent = deps.agent.lock().await;
         agent.set_provider(
             self.provider,
-            self.context_window,
+            self.context_sizes.effective() as usize,
             self.prompt_estimator,
             self.model_identity,
         );
+        agent.set_context_sizes(self.context_sizes);
         agent.set_conversation_cache_key(&self.conversation_cache_key);
         agent.set_project_info_provider(self.project_info_provider);
         if let Some(service) = agent.interaction() {

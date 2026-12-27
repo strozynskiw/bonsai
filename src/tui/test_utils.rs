@@ -75,6 +75,7 @@ pub(crate) fn model_option(provider_id: &str, provider_label: &str, model: &str)
         parameter_preview: "default parameters".to_string(),
         pricing: None,
         context_window: None,
+        sizes: Default::default(),
         features: Vec::new(),
         metadata_sources: crate::model_catalog::ResolvedModelMetadataSources::default(),
         catalog_drift: Vec::new(),

@@ -1,11 +1,11 @@
-import { el, button } from './dom.js';
-import { tokens as short } from './context.js';
+import { el, button, segments } from './dom.js';
+import { sizePicker, tokens as short } from './context.js';
 
 // Model choices from `GET /models`: every model of every authorized
 // connection. Shared by both composers and the command palette.
 
 /**
- * @typedef {{ provider_id: string, model: string, reasoning?: string }} Selection
+ * @typedef {{ provider_id: string, model: string, reasoning?: string, context_size?: number }} Selection
  * @typedef {{ default: Selection, groups: { provider_id: string, label: string, models: string[] }[] }} Models
  */
 
@@ -56,14 +56,15 @@ export function modelChoices(models, current, choose, used = 0) {
     return models.map(model => {
       const spec = capabilities?.[model];
       const chosen = current?.provider_id === provider_id && current.model === model;
-      const tight = !chosen && spec?.context > 0 && spec.context < used;
+      const window = spec?.sizes?.window ?? spec?.context;
+      const tight = !chosen && window > 0 && window < used;
       return {
       id: provider_id + '/' + model,
       group: label,
       label: pickerLabel(provider_id, model, offered),
       spec, tight,
       choice: { provider_id, model },
-      size: spec?.context ? short(spec.context) : '',
+      size: spec?.context ? short(window) : '',
       keywords: [provider_id, model, ...capabilityLabels(spec)].join(' '),
       detail: chosen ? 'current' : tight ? 'compacts this chat' : '',
       run: () => choose({ provider_id, model }),
@@ -90,22 +91,31 @@ export function modelFacts(spec) {
 /**
  * The one model picker: chats, new chats, defaults and agents all use it.
  * `none` adds a first row that stands for having no model of its own.
+ * `sized` also offers the context size, which belongs to the model, not the chat.
  */
-export function browseModels({palette, $, groups, current, choose, preferences, save, notice, scope, used = 0, none = ''}) {
+export function browseModels({palette, $, groups, current, choose, preferences, save, notice, scope, used = 0, none = '', sized}) {
   const tools = $('model-tools'), preview = $('model-spec');
   const remember = (key, id, remove = false) => save({key, value:{id, remove}, project:false});
   // One effort for the whole visit: moving to another model keeps it when
   // that model has it too.
   let effort = current?.reasoning ?? 'default';
+  // A size not saved yet, for the model on screen only.
+  let size = null;
   const offered = item => item?.spec?.efforts ?? [];
   const all = modelChoices({groups}, current, pick => {
     const levels = offered({ spec: groups.find(group => group.provider_id === pick.provider_id)?.capabilities?.[pick.model] });
-    choose(levels.length ? { ...pick, reasoning: levels.includes(effort) ? effort : 'default' } : pick);
+    if (levels.length) pick.reasoning = levels.includes(effort) ? effort : 'default';
+    if (size != null) pick.context_size = size;
+    choose(pick);
     remember('recentModels', pick.provider_id + '/' + pick.model).catch(() => notice('Could not save recent models.'));
   }, used);
   const adjustable = all.some(item => offered(item).length);
   if (none) all.unshift({ id: '', group: 'Default', label: none, keywords: 'none inherit', detail: current ? '' : 'current', run: () => choose(null) });
-  const tabs = el('div', 'segmented');
+  const tabs = segments('Models', [[0, 'All'], [1, 'Favorites'], [2, 'Recent']], 0, i => {
+    filter = i;
+    update();
+    palette.input.focus();
+  });
   let filter = 0, selected, anchor;
   const star = button('Favorite', async () => {
     if (!selected || star.disabled) return;
@@ -140,6 +150,7 @@ export function browseModels({palette, $, groups, current, choose, preferences, 
   };
   function show(item) {
     selected = item;
+    size = null;
     star.hidden = !item?.id;
     compare.hidden = !anchor && !item?.id;
     compare.textContent = anchor ? 'End comparison' : 'Compare';
@@ -154,55 +165,35 @@ export function browseModels({palette, $, groups, current, choose, preferences, 
     }
     // The row stays for models without a choice, so the list does not jump.
     if (item?.id && adjustable) preview.append(effortPicker(item));
+    const sizes = sized && item?.spec?.sizes;
+    if (sizes) preview.append(setting(item, 'Context', ...sizePicker(sizes, used, next => { size = next; })));
     if (anchor && anchor === item) preview.append(el('span', 'meta', 'Move to another model to compare.'));
+  }
+  /** A labelled row under the facts. Enter means "use this model" on it too. */
+  function setting(item, label, ...parts) {
+    const row = el('div', 'effort');
+    row.append(el('span', 'meta', label), ...parts);
+    row.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (document.activeElement.localName === 'button') document.activeElement.click();
+      palette.close();
+      item.run();
+    });
+    return row;
   }
   function effortPicker(item) {
     const levels = offered(item);
-    const row = el('div', 'effort');
-    if (!levels.length) {
-      row.append(el('span', 'meta', 'No effort setting'));
-      return row;
-    }
-    const group = el('div', 'segmented');
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'Effort');
-    const on = levels.includes(effort) ? effort : 'default';
-    for (const id of ['default', ...levels]) {
-      const pick = button(effortName(id), () => {
-        effort = id;
-        for (const other of group.children) other.setAttribute('aria-pressed', String(other === pick));
-      }, '');
-      pick.setAttribute('aria-pressed', String(id === on));
-      group.append(pick);
-    }
-    group.addEventListener('keydown', event => {
-      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-      if (event.key === 'Enter') {
-        // Enter always means "use this model", wherever the focus is.
-        event.preventDefault();
-        document.activeElement.click();
-        palette.close();
-        item.run();
-      } else if (step) {
-        event.preventDefault();
-        const next = group.children[[...group.children].indexOf(document.activeElement) + step];
-        next?.focus();
-        next?.click();
-      }
-    });
-    row.append(el('span', 'meta', 'Effort'), group);
-    return row;
+    if (!levels.length) return setting(item, 'No effort setting');
+    return setting(item, 'Effort', segments('Effort', ['default', ...levels].map(id => [id, effortName(id)]),
+      levels.includes(effort) ? effort : 'default', id => { effort = id; }));
   }
   function update() {
     decorate();
     const ids = filter === 1 ? favorites() : preferences().recentModels ?? [];
     const lookup = new Map(all.map(c => [c.id, c]));
     const items = filter ? ids.map(id => lookup.get(id)).filter(Boolean) : all;
-    [...tabs.children].forEach((tab,i) => tab.setAttribute('aria-pressed', String(i === filter)));
     palette.replaceModels(items, items.length ? '' : filter === 1 ? 'Favorite a model in All to see it here.' : 'No recent models available.');
-  }
-  for (const [i, label] of ['All', 'Favorites', 'Recent'].entries()) {
-    tabs.append(button(label, () => { filter = i; update(); palette.input.focus(); }, ''));
   }
   tools.replaceChildren(tabs, star, compare);
   palette.choices.preview = show;

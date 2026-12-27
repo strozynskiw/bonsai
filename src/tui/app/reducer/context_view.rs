@@ -1,7 +1,7 @@
 use crate::tui::event::ContextAction;
 use crate::tui::event::ModalKind;
 
-use super::super::{AppState, ContextInspector, ModalReturn};
+use super::super::{AppState, ContextInspector, ContextViewMode, ModalReturn, OverviewKey};
 
 pub(super) fn handle(app: &mut AppState, action: ContextAction) {
     match action {
@@ -34,12 +34,50 @@ pub(super) fn handle(app: &mut AppState, action: ContextAction) {
                 context_collapse_selected(view);
             }
         }
-        ContextAction::ContextToggleView => context_toggle_view(app),
+        ContextAction::ContextToggleView => context_switch_view(app, ContextViewMode::cycled),
+        ContextAction::ContextPreviousView => {
+            context_switch_view(app, ContextViewMode::cycled_back);
+        }
+        ContextAction::ContextTickSelected => {
+            if let Some(view) = overview_mut(app) {
+                view.toggle_overview_tick();
+            }
+        }
+        ContextAction::ContextTickHinted => {
+            if let Some(view) = overview_mut(app) {
+                view.tick_hinted_rows();
+            }
+        }
+        ContextAction::ContextCompact => {
+            if let Some(view) = overview_mut(app) {
+                view.state.overview.confirm_compact = true;
+                view.state.overview.notice = Some(
+                    "Press c again to compact: older messages become a short summary.".to_string(),
+                );
+            }
+        }
         ContextAction::ContextPinSelected
         | ContextAction::ContextDropSelected
         | ContextAction::ContextStubSelected
-        | ContextAction::ContextRestoreSelected => {}
+        | ContextAction::ContextRestoreSelected
+        | ContextAction::ContextUndo => {}
     }
+}
+
+/// The inspector when it shows the overview. Whatever the user does next
+/// replaces the last notice.
+fn overview_mut(app: &mut AppState) -> Option<&mut ContextInspector> {
+    let view = app
+        .inspector_mut()
+        .filter(|view| view.state.view_mode.is_overview())?;
+    clear_notice(view);
+    Some(view)
+}
+
+fn clear_notice(view: &mut ContextInspector) {
+    view.state.manual_scroll = false;
+    view.state.overview.notice = None;
+    view.state.overview.confirm_compact = false;
 }
 
 fn open_context_modal(app: &mut AppState) {
@@ -77,16 +115,15 @@ fn refresh_context_modal(app: &mut AppState, report: crate::agent::ContextReport
     if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(current))) =
         &mut app.modal
     {
-        current.report = report;
-        current.clamp_context_cursor();
-        current.clamp_context_wire_cursor();
-        current.clamp_context_turns_cursor();
+        current.refresh(report);
     }
 }
 
 fn context_move(view: &mut ContextInspector, delta: i16) {
-    view.state.manual_scroll = false;
-    if view.state.view_mode.is_wire() {
+    clear_notice(view);
+    if view.state.view_mode.is_overview() {
+        view.move_overview_cursor(delta);
+    } else if view.state.view_mode.is_wire() {
         view.move_context_wire_cursor(delta);
     } else if view.state.view_mode.is_turns() {
         view.move_context_turns_cursor(delta);
@@ -95,8 +132,18 @@ fn context_move(view: &mut ContextInspector, delta: i16) {
     }
 }
 
+fn toggle_overview_row(view: &mut ContextInspector) {
+    if let Some(key) = view.selected_overview_row() {
+        let open = view.state.overview.open.contains(&key);
+        view.set_overview_open(key, !open);
+    }
+}
+
 fn context_toggle_selected(view: &mut ContextInspector) {
-    if view.state.view_mode.is_wire() {
+    if view.state.view_mode.is_overview() {
+        clear_notice(view);
+        toggle_overview_row(view);
+    } else if view.state.view_mode.is_wire() {
         if let Some(id) = view.selected_context_wire_row_id() {
             view.state.manual_scroll = false;
             if !view.state.wire_expanded.remove(&id) {
@@ -124,6 +171,13 @@ fn context_toggle_selected(view: &mut ContextInspector) {
 }
 
 fn context_click(view: &mut ContextInspector, row_index: usize) {
+    if view.state.view_mode.is_overview() {
+        clear_notice(view);
+        let max = view.overview_rows().len().saturating_sub(1);
+        view.state.overview.cursor = row_index.min(max);
+        toggle_overview_row(view);
+        return;
+    }
     if view.state.view_mode.is_wire() {
         let max = view.visible_context_wire_row_ids().len().saturating_sub(1);
         view.state.wire_cursor = row_index.min(max);
@@ -162,7 +216,12 @@ fn context_click(view: &mut ContextInspector, row_index: usize) {
 }
 
 fn context_expand_selected(view: &mut ContextInspector) {
-    if view.state.view_mode.is_wire() {
+    if view.state.view_mode.is_overview() {
+        clear_notice(view);
+        if let Some(key) = view.selected_overview_row() {
+            view.set_overview_open(key, true);
+        }
+    } else if view.state.view_mode.is_wire() {
         if let Some(id) = view.selected_context_wire_row_id() {
             view.state.manual_scroll = false;
             view.state.wire_expanded.insert(id);
@@ -181,8 +240,33 @@ fn context_expand_selected(view: &mut ContextInspector) {
     }
 }
 
+/// Close the selected row; on one already closed, go up to its category.
+fn collapse_overview_row(view: &mut ContextInspector) {
+    let Some(key) = view.selected_overview_row() else {
+        return;
+    };
+    if let OverviewKey::Item(id) = &key
+        && !view.state.overview.open.contains(&key)
+    {
+        let parent = view
+            .overview
+            .categories
+            .iter()
+            .find(|group| group.items.iter().any(|item| item.id == *id))
+            .map(|group| OverviewKey::Category(group.category));
+        if let Some(parent) = parent {
+            view.select_overview_row(&parent);
+        }
+        return;
+    }
+    view.set_overview_open(key, false);
+}
+
 fn context_collapse_selected(view: &mut ContextInspector) {
-    if view.state.view_mode.is_wire() {
+    if view.state.view_mode.is_overview() {
+        clear_notice(view);
+        collapse_overview_row(view);
+    } else if view.state.view_mode.is_wire() {
         if let Some(id) = view.selected_context_wire_row_id() {
             view.state.manual_scroll = false;
             view.state.wire_expanded.remove(&id);
@@ -200,10 +284,10 @@ fn context_collapse_selected(view: &mut ContextInspector) {
     }
 }
 
-fn context_toggle_view(app: &mut AppState) {
+fn context_switch_view(app: &mut AppState, next: fn(ContextViewMode) -> ContextViewMode) {
     if let Some(view) = app.inspector_mut() {
-        view.state.view_mode = view.state.view_mode.cycled();
-        view.state.manual_scroll = false;
+        view.state.view_mode = next(view.state.view_mode);
+        clear_notice(view);
         app.modal_ui.modal_scroll = 0;
     }
 }

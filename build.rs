@@ -7,13 +7,17 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
-    ExportAllDeclaration, ExportFromDeclaration, Expression, ImportDeclaration, ImportExpression,
+    Argument, CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression,
+    ImportDeclaration, ImportExpression, StaticMemberExpression,
 };
-use oxc::ast_visit::Visit;
+use oxc::ast_visit::{
+    Visit,
+    walk::{walk_call_expression, walk_static_member_expression},
+};
 use oxc::codegen::{Codegen, CodegenOptions, CommentOptions};
 use oxc::minifier::{CompressOptions, CompressOptionsUnused, Minifier, MinifierOptions};
 use oxc::parser::Source;
-use oxc::span::SourceType;
+use oxc::span::{GetSpan, SourceType};
 
 // Includes the chat timeline, split review, sidebar, Mission Control, Settings,
 // context editing, responsive planning and the agent, skill and MCP pages.
@@ -191,7 +195,90 @@ fn bundle(source: &Path) -> Result<String> {
         CompressOptionsUnused::Remove,
     )?;
     ensure!(imports.is_empty(), "Unresolved UI imports: {imports:?}");
-    Ok(body)
+    share_property_names(&body)
+}
+
+/// Long browser names the page reads hundreds of times, with the constant that
+/// holds each: `node.textContent` becomes `node[$_c]`, which means the same.
+const SHARED_NAMES: [(&str, &str); 13] = [
+    ("addEventListener", "$_a"),
+    ("setAttribute", "$_b"),
+    ("textContent", "$_c"),
+    ("replaceChildren", "$_d"),
+    ("preventDefault", "$_e"),
+    ("disabled", "$_f"),
+    ("querySelector", "$_g"),
+    ("querySelectorAll", "$_h"),
+    ("classList", "$_i"),
+    ("toLowerCase", "$_j"),
+    ("isSafeInteger", "$_k"),
+    ("defaultPrevented", "$_l"),
+    ("getBoundingClientRect", "$_m"),
+];
+
+#[derive(Debug, Default)]
+struct Rewrites {
+    /// Start, end and what to write instead. They never overlap.
+    edits: Vec<(usize, usize, String)>,
+}
+
+impl<'a> Visit<'a> for Rewrites {
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        let name = member.property.name.as_str();
+        if let Some((_, constant)) = SHARED_NAMES.iter().find(|(long, _)| *long == name) {
+            let optional = if member.optional { "?." } else { "" };
+            self.edits.push((
+                member.object.span().end as usize,
+                member.property.span.end as usize,
+                format!("{optional}[{constant}]"),
+            ));
+        }
+        walk_static_member_expression(self, member);
+    }
+
+    /// `setAttribute` turns its value into text by itself.
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(callee) = &call.callee
+            && callee.property.name == "setAttribute"
+            && let [_, Argument::CallExpression(value)] = call.arguments.as_slice()
+            && value.callee.is_specific_id("String")
+            && let [text] = value.arguments.as_slice()
+        {
+            let (outer, inner) = (value.span, text.span());
+            for (start, end) in [(outer.start, inner.start), (inner.end, outer.end)] {
+                self.edits
+                    .push((start as usize, end as usize, String::new()));
+            }
+        }
+        walk_call_expression(self, call);
+    }
+}
+
+/// Shorten what the minifier leaves alone, without changing what runs.
+fn share_property_names(body: &str) -> Result<String> {
+    ensure!(!body.contains("$_"), "The UI already uses a shared name");
+    let allocator = Allocator::default();
+    let parsed = Source::from_str(body, SourceType::mjs(), &allocator).parse();
+    ensure!(
+        parsed.diagnostics.is_empty(),
+        "JavaScript parse errors: {:?}",
+        parsed.diagnostics
+    );
+    let mut rewrites = Rewrites::default();
+    rewrites.visit_program(&parsed.program);
+    rewrites.edits.sort_unstable();
+    let constants = SHARED_NAMES
+        .map(|(long, constant)| format!("{constant}=`{long}`"))
+        .join(",");
+    let mut output = format!("const {constants};");
+    let mut kept = 0;
+    for (start, end, read) in rewrites.edits {
+        output.push_str(&body[kept..start]);
+        output.push_str(&read);
+        kept = end;
+    }
+    output.push_str(&body[kept..]);
+    Ok(output)
 }
 
 // Trim between rules and declarations and before ordinary values. In particular,
@@ -209,17 +296,32 @@ fn compact_stylesheet(source: &str) -> String {
         let mut between = true;
         let mut group = false;
         let mut trim_space = false;
+        // Whether an ordinary declaration's value is being read.
+        let mut value = false;
+        // Whether only whitespace followed the last semicolon.
+        let mut closed = false;
+        let mut space = None;
         loop {
             let start = parser.position().byte_index();
             let Ok(token) = parser.next_including_whitespace_and_comments() else {
+                // The last declaration of a block needs no semicolon.
+                if closed && !rules {
+                    output.push_str(&source[*kept..start]);
+                    *kept = start;
+                    output.pop();
+                }
                 break;
             };
+            let before = space.take();
+            if !matches!(token, Token::WhiteSpace(_)) {
+                closed = matches!(token, Token::Semicolon);
+            }
             let trim = std::mem::take(&mut trim_space);
             match token {
                 Token::WhiteSpace(_) if between || trim => {}
-                // Selector lists can break across lines. Keep spaces inside
-                // selectors and leave commas in declaration values alone.
-                Token::Comma if rules => {
+                // No space counts after the comma of a selector list or of an
+                // ordinary value. Keep the other spaces inside both.
+                Token::Comma if rules || value => {
                     trim_space = true;
                     continue;
                 }
@@ -228,12 +330,32 @@ fn compact_stylesheet(source: &str) -> String {
                 Token::Ident(name) if between && !rules && !name.starts_with("--") => {
                     between = false;
                     trim_space = parser.try_parse(|p| p.expect_colon()).is_ok();
+                    value = trim_space;
                     continue;
                 }
                 Token::Comment(comment)
                     if rules && between && !comment.starts_with(['!', '#', '@']) => {}
                 Token::Comment(_) => continue,
+                Token::WhiteSpace(text) if rules => {
+                    // Counted from the end: a `[…]` before the space is only
+                    // skipped on the way to it, so `start` is inside it.
+                    space = Some(text.len());
+                    continue;
+                }
+                Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock
+                    if rules || value =>
+                {
+                    between = false;
+                    parser
+                        .parse_nested_block(|inner| compact_inside(inner, source, output, kept))?;
+                    continue;
+                }
                 Token::CurlyBracketBlock if rules => {
+                    // A selector or condition ends at the brace by itself.
+                    if let Some(length) = before {
+                        output.push_str(&source[*kept..start - length]);
+                        *kept = start;
+                    }
                     parser
                         .parse_nested_block(|inner| compact(inner, source, output, kept, group))?;
                     group = false;
@@ -242,6 +364,7 @@ fn compact_stylesheet(source: &str) -> String {
                 }
                 Token::Semicolon => {
                     group = false;
+                    value = false;
                     between = true;
                     continue;
                 }
@@ -260,6 +383,46 @@ fn compact_stylesheet(source: &str) -> String {
         Ok(())
     }
 
+    /// Arguments and attribute selectors: no space after a comma or colon and
+    /// no quotes around a plain name.
+    fn compact_inside(
+        parser: &mut Parser<'_>,
+        source: &str,
+        output: &mut String,
+        kept: &mut usize,
+    ) -> Result<(), ParseError<()>> {
+        let mut trim = false;
+        loop {
+            let start = parser.position().byte_index();
+            let Ok(token) = parser.next_including_whitespace_and_comments() else {
+                return Ok(());
+            };
+            let name = match token {
+                Token::WhiteSpace(_) if std::mem::take(&mut trim) => String::new(),
+                Token::QuotedString(text)
+                    if source[..start].ends_with('=')
+                        && text.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+                {
+                    text.to_string()
+                }
+                Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock => {
+                    trim = false;
+                    parser
+                        .parse_nested_block(|inner| compact_inside(inner, source, output, kept))?;
+                    continue;
+                }
+                other => {
+                    trim = matches!(other, Token::Comma | Token::Colon);
+                    continue;
+                }
+            };
+            output.push_str(&source[*kept..start]);
+            output.push_str(&name);
+            *kept = parser.position().byte_index();
+        }
+    }
+
     let mut output = String::with_capacity(source.len());
     let mut kept = 0;
     if compact(
@@ -274,6 +437,55 @@ fn compact_stylesheet(source: &str) -> String {
         return source.to_owned();
     }
     output.push_str(&source[kept..]);
+    group_declarations(&output)
+}
+
+/// Orders the declarations of every plain rule by property family, so that
+/// rules repeat each other's text and compress better. Declarations that can
+/// override one another are of one family and keep their order.
+fn group_declarations(css: &str) -> String {
+    fn family(declaration: &str) -> &str {
+        let name = declaration.split(':').next().unwrap_or_default();
+        let name = name.strip_prefix("-webkit-").unwrap_or(name);
+        match name.split('-').next().unwrap_or_default() {
+            "line" | "letter" => "font",
+            "top" | "right" | "bottom" | "left" => "inset",
+            "row" | "column" | "columns" => "gap",
+            "align" | "justify" => "place",
+            "inline" => "width",
+            "block" => "height",
+            "white" => "text",
+            family => family,
+        }
+    }
+
+    let mut output = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(open) = rest.find(['{', '}']) {
+        let (head, tail) = rest.split_at(open + 1);
+        output.push_str(head);
+        rest = tail;
+        if !head.ends_with('{') {
+            continue;
+        }
+        let end = rest.find(['{', '}']).unwrap_or(rest.len());
+        let block = &rest[..end];
+        // Leave nested rules, custom properties, text and `all` as they are.
+        if rest[end..].starts_with('}')
+            && !block.contains(['"', '\'', '\\'])
+            && !block
+                .split(';')
+                .any(|part| part.starts_with("--") || part.contains("url("))
+            && !block.contains("all:")
+            && !block.contains("/*")
+        {
+            let mut declarations = block.split(';').collect::<Vec<_>>();
+            declarations.sort_by_key(|declaration| family(declaration));
+            output.push_str(&declarations.join(";"));
+            rest = &rest[end..];
+        }
+    }
+    output.push_str(rest);
     output
 }
 

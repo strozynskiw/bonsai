@@ -24,7 +24,7 @@ session, so it only explains what to use instead. See
 | --- | --- | --- | --- |
 | `/help` | — | command list popup | yes |
 | `/keys` | — | keyboard-shortcut popup | yes |
-| `/ctx` | — | context-window breakdown (see [Context](context.md#ctx)) | yes |
+| `/ctx` | `[size [200k\|automatic]]` | see and free what fills the context, or set its size (see [Context](context.md#ctx)) | yes |
 | `/episodes` | — | inspect task history and outcomes, press **r** on an archive to draft a recall request | no |
 | `/perf`, `/cost` | — | session performance and usage report; `/cost` puts usage and cost first | yes |
 | `/work` | — | the session's tasks, file changes, checks and results (also `F9`) | no |

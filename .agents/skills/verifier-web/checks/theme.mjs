@@ -22,14 +22,14 @@ assert.equal(resolveTheme('invalid', false), 'light');
 assert.equal(resolveTheme('light', true), 'light', 'a manual choice overrides the system');
 assert.equal(resolveTheme('dark', false), 'dark');
 const css = await readFile(`${dir}/style.css`, 'utf8');
+// The packed stylesheet drops spaces, quotes and last semicolons.
 const readTokens = selector => {
-  const start = css.indexOf(selector);
-  assert.ok(start >= 0, `missing theme tokens: ${selector}`);
-  const block = css.slice(start + selector.length).split('}')[0];
-  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6});/g)].map(([,name,value]) => [name,value]));
+  const block = css.match(selector)?.[1];
+  assert.ok(block, `missing theme tokens: ${selector}`);
+  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6})(?:;|$)/g)].map(([,name,value]) => [name,value]));
 };
-const dark = readTokens(':root {');
-const light = readTokens(':root[data-theme="light"] {');
+const dark = readTokens(/:root\s*{([^}]*)}/);
+const light = readTokens(/:root\[data-theme="?light"?\]\s*{([^}]*)}/);
 function luminance(hex) {
   const rgb = hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);

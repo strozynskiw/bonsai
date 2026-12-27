@@ -83,8 +83,8 @@ css = """/*! license */
 @media screen { .c { color: red } }
 """.replace("\n", "\r\n")
 compiled = build({**base, "style.css": css})[0]["style.css"].decode()
-assert compiled == ('/*! license */.a/**/.b {content:"/* literal */";--theme: /**/ green;}'
-                    '@media screen {.c {color:red }}')
+assert compiled == ('/*! license */.a/**/.b{content:"/* literal */";--theme: /**/ green}'
+                    '@media screen{.c{color:red }}')
 nested = """@container (width > 20px) {
   .a .b:hover,
   .c .d {
@@ -98,9 +98,25 @@ nested = """@container (width > 20px) {
 }
 """
 assert build({**base, "style.css": nested})[0]["style.css"].decode() == (
-    '@container (width > 20px) {.a .b:hover,.c .d {--tokens: { one; two } three, four;--empty: ;color:var(--theme);'
-    'padding:calc(2px + 3px);content:"; }";background:url("data:text/plain; hello");}}'
+    '@container (width > 20px){.a .b:hover,.c .d{--tokens: { one; two } three, four;--empty: ;color:var(--theme);'
+    'padding:calc(2px + 3px);content:"; }";background:url("data:text/plain; hello")}}'
 )
+# Only quotes and spaces that mean nothing go. Properties move next to their
+# family, and those that override one another keep their order.
+packed = '''.a [data-level="high"] .b, .a [data-level="75%"] { color: rgb(1, 2, 3); margin: 0 auto; border: 0; margin-top: 1px; }
+.c:is(.d, .e) .f { transition: color .1s, margin .2s; }
+'''
+assert build({**base, "style.css": packed})[0]["style.css"].decode() == (
+    '.a [data-level=high] .b,.a [data-level="75%"]{border:0;color:rgb(1,2,3);margin:0 auto;margin-top:1px}'
+    '.c:is(.d,.e) .f{transition:color .1s,margin .2s}'
+)
+# Long browser names are read through one constant each, also after `?.`.
+names = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": '''
+const node = { textContent: "a", setAttribute(name, value) { this[name] = `${value}`; } }, none = null;
+node.setAttribute("open", String(1 > 2));
+if (node.textContent + node.open + none?.textContent !== "afalseundefined") throw Error("renamed property");
+'''})
+subprocess.run(["node", "--input-type=module"], input=names[0]["app.js"], check=True, timeout=10)
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
 probe = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": """

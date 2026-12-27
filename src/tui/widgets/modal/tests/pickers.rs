@@ -288,6 +288,30 @@ fn model_picker_shows_shortcut_badges_for_assigned_letters() {
 }
 
 #[test]
+fn the_context_size_pane_says_what_a_size_means() {
+    let mut entry = super::support::model_picker_entry("codex", "Codex", "big");
+    entry.sizes.maximum = Some(500_000);
+    entry.sizes.price_rise = Some(crate::context_size::PriceRise {
+        above: 272_000,
+        percent: 200,
+    });
+    // Wide shows it under reasoning, a short popup in its place, and a narrow
+    // one as the fourth step.
+    for (width, height, step) in [(120, 34, ""), (100, 16, ""), (78, 20, "4/4")] {
+        let text = buffer_text(&super::support::render_model_picker_pane_to_buffer(
+            Rect::new(0, 0, width, height),
+            std::slice::from_ref(&entry),
+            0,
+            crate::tui::app::ModelPickerPane::Size,
+        ));
+        for part in ["Context size", "> Automatic", "128k", step] {
+            assert!(text.contains(part), "{part} at {width}x{height}: {text}");
+        }
+        assert!(text.contains("the model's maximum, 500k"), "{text}");
+    }
+}
+
+#[test]
 fn compact_permission_shows_both_commands_and_the_decision_keys() {
     let area = Rect::new(0, 0, 40, 10);
     let text = buffer_text(&render_to_buffer(

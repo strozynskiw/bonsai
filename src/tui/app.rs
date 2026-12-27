@@ -88,13 +88,19 @@ impl PlanSelection {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ContextViewMode {
+    /// What fills the window, by category. The rest are technical details.
     #[default]
+    Overview,
     Ledger,
     Wire,
     Turns,
 }
 
 impl ContextViewMode {
+    pub const fn is_overview(self) -> bool {
+        matches!(self, Self::Overview)
+    }
+
     pub const fn is_ledger(self) -> bool {
         matches!(self, Self::Ledger)
     }
@@ -109,9 +115,19 @@ impl ContextViewMode {
 
     pub const fn cycled(self) -> Self {
         match self {
+            Self::Overview => Self::Ledger,
             Self::Ledger => Self::Wire,
             Self::Wire => Self::Turns,
-            Self::Turns => Self::Ledger,
+            Self::Turns => Self::Overview,
+        }
+    }
+
+    pub const fn cycled_back(self) -> Self {
+        match self {
+            Self::Overview => Self::Turns,
+            Self::Ledger => Self::Overview,
+            Self::Wire => Self::Ledger,
+            Self::Turns => Self::Wire,
         }
     }
 }
@@ -120,7 +136,38 @@ impl ContextViewMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextInspector {
     pub report: crate::agent::ContextReport,
+    /// Derived from `report` whenever that changes, not on every frame.
+    pub(crate) overview: crate::context_view::ContextOverview,
     pub state: ContextModalState,
+}
+
+/// Navigation inside the overview, and what the user did there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ContextOverviewState {
+    pub(crate) cursor: usize,
+    pub(crate) open: HashSet<OverviewKey>,
+    /// Rows ticked to be changed together, by item id.
+    pub(crate) ticked: HashSet<String>,
+    pub(crate) notice: Option<String>,
+    /// Edits that can be taken back, newest last.
+    pub(crate) undo: Vec<ContextUndo>,
+    /// The first press of "compact" asks, the second one starts it.
+    pub(crate) confirm_compact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContextUndo {
+    pub(crate) items: Vec<String>,
+    pub(crate) edit: crate::context_view::ContextEdit,
+}
+
+/// A row the cursor can rest on. It outlives a refresh, unlike an index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum OverviewKey {
+    Category(crate::context_view::ContextCategory),
+    Item(String),
+    /// Tools whose definitions are sent only once needed.
+    OnDemand,
 }
 
 /// Per-view state for the context inspector modal (ledger + wire + turns
@@ -137,6 +184,7 @@ pub struct ContextModalState {
     pub turns_cursor: usize,
     /// Turns expanded to their per-turn detail, keyed by turn `seq`.
     pub turns_expanded: HashSet<usize>,
+    pub(crate) overview: ContextOverviewState,
     pub manual_scroll: bool,
     /// One-shot: set when a row was just expanded so the next scroll pass
     /// brings the opened content into view (not only the selected row).
@@ -1887,7 +1935,7 @@ mod tests {
             matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(ref modal_report))) if modal_report.report == report)
         );
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Todo));
-        assert_eq!(app.context_state().view_mode, ContextViewMode::Ledger);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Overview);
     }
 
     #[test]
@@ -1967,7 +2015,7 @@ mod tests {
             matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(ref modal_report))) if modal_report.report == preview)
         );
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Todo));
-        assert_eq!(app.context_state().view_mode, ContextViewMode::Ledger);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Overview);
     }
 
     #[test]
@@ -2061,7 +2109,11 @@ mod tests {
 
         app.reduce(AppAction::Context(ContextAction::ContextToggleView));
 
-        assert_eq!(app.context_state().view_mode, ContextViewMode::Ledger);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Overview);
+
+        app.reduce(AppAction::Context(ContextAction::ContextPreviousView));
+
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Turns);
     }
 
     #[test]
