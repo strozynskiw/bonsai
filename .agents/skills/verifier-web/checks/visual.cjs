@@ -90,7 +90,17 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     async function fingerprint() {
       return hash(JSON.stringify(await page.evaluate(() => {
         const props = ['display','visibility','position','color','backgroundColor','borderTopWidth','borderTopColor','borderTopStyle','borderRightWidth','borderRightColor','borderBottomWidth','borderBottomColor','borderLeftWidth','borderLeftColor','borderRadius','padding','margin','fontFamily','fontSize','fontWeight','lineHeight','letterSpacing','boxShadow','opacity','textDecoration','overflowX','overflowY','gap','alignItems','justifyContent','content'];
-        const style = (node,pseudo) => {const css=getComputedStyle(node,pseudo);return props.map(key=>css[key]);};
+        const style = (node, pseudo) => {
+          const css = getComputedStyle(node, pseudo);
+          // Chrome can resolve an open modal's auto margin as either zero
+          // or the space left by the viewport after a stylesheet swap.
+          // Compare its four computed margins, including auto, and keep
+          // checking the actual position and size in the box below.
+          const modal = !pseudo && node.matches('dialog:modal') && node.computedStyleMap();
+          return props.map(key => modal && key === 'margin'
+            ? ['top', 'right', 'bottom', 'left'].map(side => String(modal.get('margin-' + side)))
+            : css[key]);
+        };
         return [...document.querySelectorAll('body *')].filter(n => n.getClientRects().length).map(n => {
           const box=n.getBoundingClientRect();
           return [[box.x,box.y,box.width,box.height],style(n),style(n,'::before'),style(n,'::after'),n.childElementCount?null:n.textContent,n.value??null];
@@ -165,21 +175,47 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     const now = Date.now();
     await page.clock.setFixedTime(now);
     await matrix('chat', async () => page.locator('#conversation').evaluate(n => { n.scrollTop = 0; }));
-    async function openDetails() {
-      if (await page.locator('#side-drawer').evaluate(n => n.open)) return;
-      if (await page.locator('#context-open').isVisible()) return page.locator('#context-open').click();
-      await page.locator('#ctx-meter').click();
-      await page.locator('#run-tabs').getByRole('button', {name:'Activity'}).click();
+    async function openDetails(section) {
+      // The media change can arrive after the next frame. Never reuse a
+      // drawer still waiting to close as it crosses the docking breakpoint.
+      await page.waitForFunction(() => {
+        const drawer = document.querySelector('#side-drawer');
+        return !drawer.open || drawer.matches(':modal') !== matchMedia('(min-width: 1160px)').matches;
+      });
+      if (!await page.locator('#side-drawer').evaluate(n => n.open)) {
+        const details = page.locator('#context-open');
+        if (await details.isVisible()) await details.click();
+        else await page.locator('#ctx-meter').click();
+      }
+      await page.locator('#side-drawer[open] #context-panel').waitFor();
+      const tab = page.locator('#run-tabs').getByRole('button', { name: section, exact: true });
+      if (await tab.getAttribute('aria-pressed') !== 'true') await tab.click();
+      assert.equal(await tab.getAttribute('aria-pressed'), 'true');
     }
     await matrix('context', async () => {
-      // Crossing the docking breakpoint closes the old panel on media change.
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
-      await openDetails();
-      await page.locator('#side-drawer[open] #context-panel').waitFor();
+      await openDetails('Context');
+      assert.ok(await page.locator('#run-context').isVisible(), 'The context scene must show token usage');
+      await page.locator('#run-context .ctx-line strong').waitFor();
+    });
+    await matrix('activity', async () => {
+      await openDetails('Activity');
+      await page.locator('#run-activity').waitFor();
+      if (!report.marginControl) {
+        // At this width a fixed margin can give exactly the same geometry
+        // as auto. The fingerprint must still distinguish the two styles.
+        const drawer = page.locator('#side-drawer:modal');
+        await apply(baseline);
+        const box = await drawer.boundingBox();
+        const automatic = await fingerprint();
+        await apply(baseline + `\n#side-drawer:modal { margin-left: ${box.x}px !important; }`);
+        assert.deepEqual(await drawer.boundingBox(), box);
+        assert.notEqual(await fingerprint(), automatic, 'A fixed margin must differ from auto');
+        report.marginControl = true;
+        await apply(current);
+      }
     });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
-    await openDetails();
+    await openDetails('Activity');
     const closeDrawer = page.locator('#drawer-close');
     await closeDrawer.press('Shift+Tab');
     await page.locator('#run-details summary:focus').waitFor();

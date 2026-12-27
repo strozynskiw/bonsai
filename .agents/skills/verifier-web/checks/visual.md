@@ -28,12 +28,13 @@ BONSAI_PLAYWRIGHT_MODULE=/tmp/bonsai-visual/node_modules/playwright-core \
 Use `--baseline-css /path/to/captured.css` instead of `--baseline-ref` for a
 captured accepted stylesheet. `--run` selects another verifier-owned mock run
 under `target/web-verification`. `--quick` limits the matrix to dark,
-comfortable, phone and desktop cases. The full matrix has 224 comparisons:
+comfortable, phone and desktop cases. The full matrix has 308 comparisons:
 
 - seven window sizes, including 320 px width and a 320 px high window;
 - light/dark and comfortable/compact;
-- empty chat, launch, settings, completed chat, context drawer,
-  unified Review, split Review (with its narrow-screen fallback), and busy board.
+- empty chat, launch, settings, completed chat, context usage, run activity,
+  unified Review, split Review (with its narrow-screen fallback), busy agents,
+  board and timeline.
 
 The chat and Review scenes use a real isolated mock-agent edit workflow and
 answer its normal write prompts with Allow once. Busy-board metadata uses
@@ -45,8 +46,13 @@ errors, and the script writes no authentication state to its report.
 Open `index.html` to choose a scene and switch Accepted / Current / Side by side.
 Every pair also saves `*-before.png` and `*-after.png`. `report.json` records browser
 version, stylesheet hashes, per-scene pixel/geometry/style results and errors.
-An intentional opacity change must be detected before comparisons begin. A
-second baseline capture checks scene stability. Exact pixel matches pass;
+The detector must notice a deliberate opacity change. It must also distinguish
+automatic and fixed margins on a modal with identical geometry. Chrome can
+return inconsistent pixel values for automatic margins on an open dialog after
+a stylesheet change. The comparison uses the computed values for all four
+modal margins and checks the rendered position and size separately.
+
+A second baseline capture checks scene stability. Exact pixel matches pass;
 otherwise at most 32 native-control raster edge pixels are allowed only when
 all captured boxes, text, control values and drawn styles, including pseudo
 styles, match. Larger differences or an unstable scene fail. Review the report
