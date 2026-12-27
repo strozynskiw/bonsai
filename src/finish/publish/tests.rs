@@ -236,6 +236,40 @@ async fn a_moved_branch_or_destination_needs_a_new_yes() {
 }
 
 #[tokio::test]
+async fn changing_the_pull_request_invalidates_publication_approval() {
+    let fixture = Fixture::new();
+    let publisher = fixture.publisher();
+    let before = fixture.pushed();
+    let draft = publisher.preview("feat/x").await.unwrap();
+    let opened = |number| {
+        serde_json::json!([{
+            "number":number,"url":format!("https://github.com/ada/project/pull/{number}"),
+            "title":"New feature","state":"OPEN","headRepositoryOwner":{"login":"ada"}
+        }])
+        .to_string()
+    };
+
+    fixture.answer("list", &opened(4));
+    let update = publisher.preview("feat/x").await.unwrap();
+    assert!(matches!(
+        approved(&publisher, &draft).await,
+        Err(FinishError::Changed)
+    ));
+    fixture.answer("list", &opened(5));
+    assert!(matches!(
+        approved(&publisher, &update).await,
+        Err(FinishError::Changed)
+    ));
+    fixture.answer("list", "[]");
+    assert!(matches!(
+        approved(&publisher, &update).await,
+        Err(FinishError::Changed)
+    ));
+    assert_eq!(fixture.pushed(), before);
+    assert!(!fixture.calls().contains("pr create"));
+}
+
+#[tokio::test]
 async fn an_open_pull_request_is_updated() {
     let fixture = Fixture::new();
     fixture.answer(

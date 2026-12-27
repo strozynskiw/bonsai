@@ -44,7 +44,9 @@ Pass `--isolation off` to work in the checkout itself.
   confirm it. Before the push, Bonsai records approval for the branch,
   destination and commit in the session. If the record cannot be saved,
   publication stops. Approval remains visible in the authorization log
-  even if GitHub later refuses the draft.
+  even if GitHub later refuses the draft. If the open pull request
+  changes or disappears while the form is open, review the new destination
+  and confirm again.
 
 When the work is done, `/finish` commits it and `/pr` opens a draft pull
 request. The commit message and branch start from the issue's title. The

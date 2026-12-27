@@ -329,6 +329,12 @@ impl Publisher {
                 Some(address),
                 Some(&target.url),
                 Some(&target.base),
+                // Updating a specific PR and opening a new draft are different
+                // approvals, even if the Git branch and head have not moved.
+                pull_request
+                    .as_ref()
+                    .map(|pr| pr.number.to_string())
+                    .as_deref(),
             ]),
             branch: branch.to_string(),
             commit,
