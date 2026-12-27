@@ -196,6 +196,11 @@ be checked off even if it made no edits. Your project must stay unchanged
 until `/finish`. Stop one run halfway
 with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
 use **Split for agents** in a plan.
+
+To try the scheduler, set **parallel agents** to two in a session without
+shared token or cost limits. Put two independent docs tasks before a chain of
+three code changes. The first code change should start alongside the first
+docs task. The report keeps the order of the plan.
 [Details](../docs/agents.md#split-a-goal-with-batch)
 
 ### Subagents that write at the same time

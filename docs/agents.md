@@ -83,9 +83,11 @@ Mechanics:
     prerequisite, a cycle or an unavailable tool stops it before anything
     starts.
   - A task that writes works in [a worktree of its own](#tasks-that-write).
-  - Tasks start as soon as the ones they wait for succeed, up to the
-    `parallel agents` setting. The batch divides the remaining session
-    limits, and what a task leaves unused goes to the tasks still waiting.
+  - Tasks start once their prerequisites succeed, up to the
+    `parallel agents` setting. With several slots and no shared token or cost
+    limit, Bonsai starts the longest chains first. Ties follow plan order.
+    With a spending limit, ready tasks start in plan order and share the
+    remaining budget. Unused shares go to the tasks still waiting.
   - Answers reach the next task as data, shortened to 40,000 characters in
     total.
   - When a task fails, only the tasks behind it are skipped. Stopping the

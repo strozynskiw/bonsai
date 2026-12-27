@@ -460,6 +460,71 @@ async fn unused_shares_go_to_the_tasks_still_waiting() {
 }
 
 #[tokio::test]
+async fn batch_prioritizes_the_longest_dependency_chain_without_reordering_reports() {
+    // At width two the three independent jobs can run alongside the three
+    // stages of the pipeline. Both tasks in the first pair meet at a barrier.
+    let bench = Bench::new(2);
+    let tasks = vec![
+        task("docs", "docs meets", &[]),
+        task("notes", "notes", &[]),
+        task("labels", "labels", &[]),
+        task("check", "check", &["api"]),
+        task("api", "api", &["base"]),
+        task("base", "base meets", &[]),
+    ];
+    let budget = ChildBudget {
+        width: Some(2),
+        ..Default::default()
+    };
+    let (text, status, usage, turns) = run(&bench.plain(), tasks, budget).await.unwrap();
+    let log = bench.log();
+    assert_eq!(status, ToolExecutionStatus::Succeeded);
+    assert_eq!(
+        (turns, usage.prompt_tokens, usage.completion_tokens),
+        (6, 60, 12)
+    );
+    assert!(log[..2].iter().any(|entry| entry == "+base"), "{log:?}");
+    assert!(log[..2].iter().any(|entry| entry == "+docs"), "{log:?}");
+    let headings: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("## ")?.split_whitespace().next())
+        .collect();
+    assert_eq!(
+        headings,
+        ["docs", "notes", "labels", "check", "api", "base"]
+    );
+}
+
+#[tokio::test]
+async fn batch_prioritizes_declaration_order_when_dividing_a_budget() {
+    for budget in [
+        ChildBudget {
+            width: Some(2),
+            billed_tokens: Some(1000),
+            ..Default::default()
+        },
+        ChildBudget {
+            width: Some(2),
+            cost_micros: Some(1000),
+            ..Default::default()
+        },
+    ] {
+        let bench = Bench::new(2);
+        let tasks = vec![
+            task("left", "left meets", &[]),
+            task("right", "right meets", &[]),
+            task("api", "api", &["base"]),
+            task("base", "base", &[]),
+        ];
+        let (_, status, ..) = run(&bench.plain(), tasks, budget).await.unwrap();
+        assert_eq!(status, ToolExecutionStatus::Succeeded);
+        let log = bench.log();
+        assert!(log[..2].iter().any(|entry| entry == "+left"), "{log:?}");
+        assert!(log[..2].iter().any(|entry| entry == "+right"), "{log:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_batch_respects_the_parallel_setting() {
     let bench = Bench::new(1);
     let tasks = (0..4)

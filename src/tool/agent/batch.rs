@@ -984,6 +984,7 @@ async fn run_tasks(
         .collect();
     let count = tasks.len();
     let after: Vec<Vec<usize>> = tasks.iter().map(|task| task.after.clone()).collect();
+    let order = launch_order(&after, budget);
     let mut work: Vec<Option<TaskWork>> = std::iter::repeat_with(|| None).take(count).collect();
     let mut folders: Vec<Option<PathBuf>> = vec![None; count];
     let mut passed: Vec<Vec<PassedCheck>> = vec![Vec::new(); count];
@@ -1011,7 +1012,7 @@ async fn run_tasks(
         loop {
             drop_unreachable(&mut waiting, &mut outcomes, &labels, &cancellation);
             while running.len() < allowance.width()
-                && let Some((index, task)) = next_ready(&mut waiting, &held, &outcomes)
+                && let Some((index, task)) = next_ready(&mut waiting, &held, &outcomes, &order)
             {
                 let grounds = sites
                     .get(&task.folder)
@@ -1373,21 +1374,41 @@ fn did(label: &str) -> String {
     }
 }
 
-/// The first declared task whose prerequisites have all succeeded, except those
-/// `held` back.
+/// Start long dependency chains early so independent tasks can fill the
+/// other slots. Keep declaration order for ties and for budgets whose
+/// rounding or unused shares depend on which tasks start first.
+fn launch_order(after: &[Vec<usize>], budget: ChildBudget) -> Vec<usize> {
+    let mut order: Vec<_> = (0..after.len()).collect();
+    if !(2..after.len()).contains(&Allowance(budget).width())
+        || budget.billed_tokens.is_some()
+        || budget.cost_micros.is_some()
+    {
+        return order;
+    }
+    let mut depth = vec![0usize; after.len()];
+    for task in in_order(after).into_iter().rev() {
+        for &before in &after[task] {
+            depth[before] = depth[before].max(depth[task] + 1);
+        }
+    }
+    order.sort_by_key(|&task| std::cmp::Reverse(depth[task]));
+    order
+}
+
+/// The first ready task in launch order, except those held back by conflicts.
 fn next_ready(
     waiting: &mut [Option<PlannedTask>],
     held: &[bool],
     outcomes: &[Option<Outcome>],
+    order: &[usize],
 ) -> Option<(usize, PlannedTask)> {
-    let index = waiting.iter().zip(held).position(|(task, held)| {
-        task.as_ref().is_some_and(|task| {
-            !held
-                && task
-                    .after
+    let index = order.iter().copied().find(|&index| {
+        !held[index]
+            && waiting[index].as_ref().is_some_and(|task| {
+                task.after
                     .iter()
                     .all(|&after| matches!(outcomes[after], Some(Outcome::Succeeded(_))))
-        })
+            })
     })?;
     waiting[index].take().map(|task| (index, task))
 }
