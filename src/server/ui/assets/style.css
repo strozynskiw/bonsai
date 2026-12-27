@@ -1641,6 +1641,10 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .prompt .actions > .button { height: auto; padding: 8px 10px; }
   .prompt .actions > .button.primary { grid-column: 1 / -1; min-height: 48px; }
   .approval .actions { gap: 6px; }
+  /* Keep the immediate decision together, above longer grants. */
+  .approval .target ~ .actions { reading-flow: grid-rows; }
+  .approval .target ~ .actions > .button.primary { grid-column: 1; min-height: 44px; }
+  .approval .target ~ .actions:has(> .primary) > .button.quiet { grid-area: 1 / 2; }
   .approval .actions > .button { padding: 6px; font-size: var(--type-small); white-space: normal; text-wrap: balance; }
   .permission-options[open] { grid-column: 1 / -1; }
   .permission-options summary { display: list-item; padding-block: 10px; }
@@ -1701,6 +1705,13 @@ li[data-out="true"] :is(.ctx-name, .size) { color: var(--meta); text-decoration:
   .plan-tabs { margin: 0; }
   .plan-actions { gap: 4px; }
   .plan-doc { padding: 16px 14px; }
+}
+/* Shorten the scrollable preview while the keyboard takes up space. */
+@media (max-width: 600px) and (max-height: 600px) {
+  .approval { padding: 8px; }
+  .approval .prompt { gap: 6px; }
+  .approval .attention-label { display: none; }
+  .approval .prompt .target { max-height: clamp(44px, 100dvh - 360px, 150px); }
 }
 @media (max-width: 380px) {
   .inbox .prompt .actions { grid-template-columns: minmax(0, 1fr); }

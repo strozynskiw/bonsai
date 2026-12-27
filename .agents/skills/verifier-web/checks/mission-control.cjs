@@ -32,13 +32,19 @@ async function check() {
     await page.click('#new-session');
     await send('write example.txt');
     await page.waitForSelector('.pending .button.primary');
-    for (const [width, height] of [[355,700], [320,568], [390,844]]) {
+    for (const [width, height] of [[355,700], [390,430], [320,410], [320,568], [390,844]]) {
       await page.setViewportSize({width, height});
       const stop = await page.locator('#stop').boundingBox();
       const attach = await page.locator('#attach-image').boundingBox();
       assert.ok(stop && stop.y + stop.height <= height, 'The approval must leave Stop fully visible');
       assert.ok(attach && Math.abs(attach.y - stop.y) < 3, 'Chat controls share one row');
       assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+      const box = await page.locator('#approval').boundingBox();
+      for (const name of ['Allow once', 'Deny']) {
+        const button = await page.locator('#pending').getByRole('button', {name, exact:true}).boundingBox();
+        assert.ok(box && button && button.y >= box.y && button.y + button.height <= box.y + box.height,
+          name + ' should fit without scrolling at ' + width + '×' + height);
+      }
     }
     await page.press('#chat-menu-open', 'Enter');
     const menu = page.locator('#chat-menu-list');

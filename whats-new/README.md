@@ -43,7 +43,8 @@ the same browser test now fails.
 
 Open **⋯** for search, commands and settings. Try **Find in chat** and press
 Escape to return to the menu button. Ask for a file edit at phone width.
-Check that you can review the change, deny it or reach Stop without zooming out.
+With the keyboard open, check that **Allow once** and **Deny** sit together
+and that Stop stays within reach. Scroll the preview to read a long change.
 
 ## Issues and pull requests
 

@@ -67,7 +67,9 @@ streaming with Authorization, not credential-less EventSource.
 
 The server also serves its own browser client ([desktop.md](desktop.md)).
 In a narrow chat, open **⋯** for **Find in chat**, **Command palette** and
-**Settings**. Send and Stop share the right end of the message box.
+**Settings**. Send and Stop share the right end of the message box. For
+file edits, **Allow once** and **Deny** sit side by side above longer grants.
+On short screens, scroll the preview to see the rest of the change.
 
 These paths are outside `/api/experimental/v0` and grant no API access:
 
