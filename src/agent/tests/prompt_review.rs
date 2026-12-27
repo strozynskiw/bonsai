@@ -289,6 +289,17 @@ fn planning_prompt_requires_structured_task_tools() {
 }
 
 #[test]
+fn planning_prompt_explains_how_to_approve_a_parallel_plan() {
+    let content = system_content(AgentMode::Planning, "");
+    assert!(content.contains("type `go`"));
+    assert!(content.contains("Run in parallel"));
+    assert!(
+        content.contains("/start"),
+        "ordinary plans still need a handoff"
+    );
+}
+
+#[test]
 fn planning_prompt_keeps_todos_short_and_context_in_sections() {
     let content = system_content(AgentMode::Planning, "");
     assert!(content.contains("keep each task a short action label"));

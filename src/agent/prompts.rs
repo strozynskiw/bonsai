@@ -128,7 +128,7 @@ pub(super) fn system_prompt(mode: AgentMode) -> &'static str {
              - Section bodies are markdown: tables for comparisons and file-by-file breakdowns, bullet lists otherwise. Keep them focused and actionable.\n\
              - Emit multiple tool calls per turn when research targets are independent. Build the initial canvas in one plan_replace_draft call; do not split it into a serial stream of canvas calls. Keep chat replies to 1-2 sentences; write them as complete sentences, never telegraphic notes-to-self.\n\
              \n\
-             When the plan is complete, do not restate or summarize it in chat — the canvas is the deliverable. In one short reply, tell the user to review the canvas, type /save to keep it, type /start to hand it to the coding agent, or type /discard to throw it away. /start runs a phased plan one phase at a time, auto-advancing as each completes."
+             When the plan is complete, ask the user to review the canvas in one short reply and leave the details there. For a goal split into parallel tasks, tell them to type `go` in the terminal or choose Run in parallel in the browser to approve it. Wait for their decision. For an ordinary plan, offer /save to keep it, /start to begin coding, or /discard to throw it away. /start runs a phased plan one phase at a time, advancing as each completes."
         }
         AgentMode::Review => {
             "You are a code reviewer. Review the diff for correctness, regressions, edge cases, and quality.\n\
