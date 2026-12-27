@@ -396,11 +396,17 @@ def cmd_compare(args: argparse.Namespace) -> int:
     diffs = [rate(tb[t]) - rate(ta[t]) for t in common]
     if diffs:
         mean = sum(diffs) / len(diffs)
-        sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (len(diffs) - 1)) if len(diffs) > 1 else 0.0
-        half = 1.96 * sd / math.sqrt(len(diffs))
-        print(f"\npaired Δ pass (B−A) over {len(common)} tasks: {mean * 100:+.1f} pp  "
-              f"[95% CI {(mean - half) * 100:+.1f}, {(mean + half) * 100:+.1f}]")
-        verdict = "non-inferior" if mean - half > -0.02 else "inconclusive or worse"
+        print(f"\npaired Δ pass (B−A) over {len(common)} tasks: {mean * 100:+.1f} pp", end="")
+        if math.isclose(min(diffs), max(diffs), abs_tol=1e-12):
+            # One pair, or identical outcomes on every pair, gives no
+            # estimate of variation for the normal approximation.
+            print("  [interval unavailable, no variation between pairs]")
+            verdict = "inconclusive"
+        else:
+            sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (len(diffs) - 1))
+            half = 1.96 * sd / math.sqrt(len(diffs))
+            print(f"  [95% CI {(mean - half) * 100:+.1f}, {(mean + half) * 100:+.1f}]")
+            verdict = "non-inferior" if mean - half > -0.02 else "inconclusive or worse"
         print(f"non-inferiority at −2 pp: {verdict}")
         moved = [(t, d) for t, d in zip(common, diffs) if d]
         for t, d in sorted(moved, key=lambda x: x[1]):
