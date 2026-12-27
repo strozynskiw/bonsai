@@ -79,6 +79,8 @@ struct Assembly {
 
 /// What came of combining.
 pub(super) struct Combined {
+    /// Replaces the worker count when it could suggest a verified result.
+    pub(super) warning: Option<&'static str>,
     pub(super) text: String,
     /// Tasks whose changes made it into the saved result.
     pub(super) accepted: Vec<String>,
@@ -359,10 +361,11 @@ impl<'a> Combiner<'a> {
         } = assembly;
         if accepted.is_empty() {
             workspace.abandon().await?;
-            let mut text = "Nothing could be combined.".to_owned();
+            let mut text = String::new();
             describe_left_out(&mut text, &self.left_out);
             return Ok(Some(Combined {
-                text,
+                warning: Some("Nothing could be combined."),
+                text: text.trim_start().to_owned(),
                 accepted,
                 complete: false,
             }));
@@ -396,7 +399,20 @@ impl<'a> Combiner<'a> {
             .await?;
         let work = TaskWork { settled, checks };
         let mut text = format!("Combined the results of {}.", quoted(&accepted));
-        let _ = write!(text, " {}", work.summary());
+        let warning = if passed {
+            None
+        } else if work.checks.is_empty() {
+            Some("Combined checks were skipped.")
+        } else if work
+            .checks
+            .iter()
+            .any(|check| check.result == FinalResult::Failed)
+        {
+            Some("Combined checks failed.")
+        } else {
+            Some("The combined checks are out of date.")
+        };
+        text.push_str(&work.check_summary());
         if let Some(note) = note {
             let _ = write!(text, " {note}");
         }
@@ -410,15 +426,19 @@ impl<'a> Combiner<'a> {
         describe_left_out(&mut text, &self.left_out);
         match &work.settled.id {
             Some(id) => {
+                // Keep the command for scripts and the full change list in
+                // the tool report. The reply stops at the first heading.
                 let _ = write!(
                     text,
-                    "\n\nNothing is applied to the project yet. Look at the combined result and \
-apply it with `/finish`, in the browser with Review, or with `bonsai recovery merge {id}`."
+                    "\n\nReview {} with `/finish`.\n\n## Combined change\n\n{}\n\n`bonsai recovery merge {id}`",
+                    counted(work.settled.changes.len(), "file"),
+                    work.change_summary()
                 );
             }
             None => text.push_str("\n\nTogether they change nothing."),
         }
         Ok(Some(Combined {
+            warning,
             text,
             accepted: if work.settled.id.is_some() {
                 accepted

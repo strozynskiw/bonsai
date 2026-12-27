@@ -1221,7 +1221,11 @@ async fn run_tasks(
         usage_turns.append(&mut combiner.turns);
     }
     let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
-    let mut text = heading;
+    // Task success does not imply the combined checkout passed.
+    let mut text = combined
+        .as_ref()
+        .and_then(|result| result.warning)
+        .map_or(heading, str::to_owned);
     if results != Results::Separate {
         text.push_str(&not_done(&labels, &outcomes));
     }
@@ -1477,42 +1481,49 @@ fn not_done(labels: &[(String, String)], outcomes: &[Option<Outcome>]) -> String
 impl TaskWork {
     /// What the task left, for the parent.
     pub(super) fn summary(&self) -> String {
-        let SettledCheckout {
-            id,
-            baseline,
-            changes,
-            ..
-        } = &self.settled;
-        let mut text = match id {
-            Some(id) => {
-                let (added, removed) = changes.iter().fold((0, 0), |(added, removed), file| {
-                    (added + file.added, removed + file.removed)
-                });
-                let mut text = format!(
-                    "Recovery {id}: {} changed (+{added} -{removed}) since {}: ",
-                    counted(changes.len(), "file"),
-                    baseline.get(..12).unwrap_or(baseline),
-                );
-                for (index, file) in changes.iter().take(MAX_REPORTED_FILES).enumerate() {
-                    let separator = if index == 0 { "" } else { ", " };
-                    let _ = write!(
-                        text,
-                        "{separator}`{}` +{} -{}",
-                        file.path, file.added, file.removed
-                    );
-                }
-                if let Some(more) = changes
-                    .len()
-                    .checked_sub(MAX_REPORTED_FILES)
-                    .filter(|more| *more > 0)
-                {
-                    let _ = write!(text, " and {more} more");
-                }
-                text.push('.');
-                text
-            }
+        let mut text = match &self.settled.id {
+            Some(id) => format!("Recovery {id}: {}", self.change_summary()),
             None => "It changed no files.".to_owned(),
         };
+        text.push_str(&self.check_summary());
+        text
+    }
+
+    /// The file list and baseline, kept in the expandable tool report.
+    pub(super) fn change_summary(&self) -> String {
+        let SettledCheckout {
+            changes, baseline, ..
+        } = &self.settled;
+        let (added, removed) = changes.iter().fold((0, 0), |(added, removed), file| {
+            (added + file.added, removed + file.removed)
+        });
+        let mut text = format!(
+            "{} changed (+{added} -{removed}) since {}: ",
+            counted(changes.len(), "file"),
+            baseline.get(..12).unwrap_or(baseline),
+        );
+        for (index, file) in changes.iter().take(MAX_REPORTED_FILES).enumerate() {
+            let separator = if index == 0 { "" } else { ", " };
+            let _ = write!(
+                text,
+                "{separator}`{}` +{} -{}",
+                file.path, file.added, file.removed
+            );
+        }
+        if let Some(more) = changes
+            .len()
+            .checked_sub(MAX_REPORTED_FILES)
+            .filter(|more| *more > 0)
+        {
+            let _ = write!(text, " and {more} more");
+        }
+        text.push('.');
+        text
+    }
+
+    /// Verification shown with the result as well as each task.
+    pub(super) fn check_summary(&self) -> String {
+        let mut text = String::new();
         if self.checks.is_empty() {
             text.push_str(" It ran no checks.");
         } else {

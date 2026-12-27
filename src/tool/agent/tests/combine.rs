@@ -464,6 +464,17 @@ async fn failing_project_checks_are_reported_with_the_result() {
     );
     let [combined] = project.settled(1).await.try_into().unwrap();
     assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+    let summary = crate::tool::batch_summary(&report.text);
+    assert!(summary.starts_with("Combined checks failed."), "{summary}");
+    assert!(summary.contains(&format!("`{CHECK}` failed")), "{summary}");
+    assert!(summary.contains("/finish"), "{summary}");
+    assert!(!summary.contains("tasks succeeded"), "{summary}");
+    assert!(!summary.contains("recovery merge"), "{summary}");
+    assert!(
+        report
+            .text
+            .contains(&format!("bonsai recovery merge {}", combined.recovery_id))
+    );
     discard(&project.db.storage, &combined.recovery_id)
         .await
         .unwrap();

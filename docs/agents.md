@@ -248,6 +248,9 @@ for a revision before you start work.
   in dependency order in one more worktree. After each one, it repeats the checks that
   passed for the tasks so far. The final [checks](configuration.md#verification)
   cover the project unless the combined checkout covers only some packages.
+  If those checks fail, the reply leads with the failure even when every
+  task succeeded. Expand the agent tool for file totals, the baseline and
+  the recovery command. Review the diff before applying the changes.
 - **What doesn't fit goes back.** When a result conflicts with the others or
   breaks a check, the agent that wrote it gets two attempts to fix that.
   A repair needing wider package access stays separate for review.

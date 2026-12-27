@@ -16,7 +16,7 @@ import { RewindDialog } from './rewind.js';
 import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } from './checks.js';
-import { activityText, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { activityText, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, combinedNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -272,7 +272,7 @@ export function createConsole({
     const wait = rewindBlocked ? { text: rewind.flow.notice(s.id), canMove: false }
       : queued ? {text: `${queued.state === 'held' ? holdReason(queued.reason) : 'Queued on the server. It starts when a slot is free.'} Manage this start from Mission control.`, canMove:false}
       : s && state.readOnly ? waitNotice(state.waitCode)
-      : s && !running && summary?.worktree?.combined ? { text: 'The combined result is ready. Your project has not changed yet.', combined: true } : null;
+      : s && !running && summary?.worktree?.combined ? combinedNotice(summary.worktree.checks) : null;
     dom.waitBar.hidden = !wait;
     dom.rewindCheck.hidden = !rewindBlocked;
     if (wait) {

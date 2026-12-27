@@ -1750,6 +1750,13 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   }
 }
 
+// A combined checkout has its own checks. A successful scoped check
+// only proves that command passed, not that the whole project is verified.
+export function combinedNotice(checks) {
+  const { label, detail, tone } = verificationSummary(checks);
+  return { text: (tone === 'verified' ? detail : label) + '. Changes not applied.', combined: true };
+}
+
 /**
  * What the read-only bar says for the server's reason, and whether the
  * session may continue in its own worktree instead of waiting.

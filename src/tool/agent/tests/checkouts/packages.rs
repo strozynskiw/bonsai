@@ -354,6 +354,12 @@ async fn package_batch_repairs_conflicts_but_never_expands_a_missing_manifest() 
     assert_eq!(report.status, ToolExecutionStatus::Failed);
     let [combined] = project.settled(1).await.try_into().unwrap();
     assert_eq!(combined.checks[0].result, FinalResult::Failed);
+    let summary = crate::tool::batch_summary(&report.text);
+    assert!(summary.starts_with("Combined checks failed."), "{summary}");
+    assert!(summary.contains("Partial verification"), "{summary}");
+    assert!(summary.contains("missing manifest"), "{summary}");
+    assert!(summary.contains("/finish"), "{summary}");
+    assert!(!summary.contains("recovery merge"), "{summary}");
     let point = project
         .db
         .storage
