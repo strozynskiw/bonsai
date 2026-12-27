@@ -126,10 +126,10 @@ impl Agent {
                 let checkpoint = durable && delegate;
                 let context =
                     crate::tool::AuthorizationCallContext::new(call.id.clone(), sink.clone());
-                let execution = crate::tool::with_authorization_call_context(
-                    context,
-                    Self::execute_single_tool_call(task_env, call, parallel),
-                );
+                // A foreground child polls its tools on the parent's stack.
+                // Keep the large execution future out of both nested scopes.
+                let tool = Box::pin(Self::execute_single_tool_call(task_env, call, parallel));
+                let execution = crate::tool::with_authorization_call_context(context, tool);
                 let (result, denial) = if checkpoint {
                     CHILD_PROGRESS.scope(sender.clone(), execution).await
                 } else {

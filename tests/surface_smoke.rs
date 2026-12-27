@@ -1103,16 +1103,77 @@ async fn scenario_on_path(
     exhaust: bool,
     search_path: &str,
 ) -> Result<(std::process::Output, Vec<Value>)> {
-    let server = MockServer::start().await;
-    let count = Arc::new(AtomicUsize::new(0));
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(move |_: &Request| {
-            let body = if count.fetch_add(1, Ordering::SeqCst) == 0 || exhaust {
+    scripted_scenario(
+        project,
+        home,
+        autonomy,
+        isolation,
+        search_path,
+        move |turn| {
+            if turn == 0 || exhaust {
                 first_response.clone()
             } else {
                 COMPLETION_RESPONSE.to_owned()
-            };
+            }
+        },
+    )
+    .await
+}
+
+// Unit tests run with a larger stack. Exercise the real main thread while
+// a foreground child's read is polled inside the parent tool call.
+#[tokio::test]
+async fn foreground_child_can_read_on_the_cli_stack() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    std::fs::write(project.path().join("routing.txt"), "route=/health")?;
+    let (output, requests) = scripted_scenario(
+        project.path(),
+        home.path(),
+        "balanced",
+        "off",
+        &inherited_path(),
+        |turn| match turn {
+            0 => tool_response(
+                "agent",
+                serde_json::json!({
+                    "agent": "explore", "prompt": "Read routing.txt and report the route."
+                }),
+            ),
+            1 => tool_response("read", serde_json::json!({"path": "routing.txt"})),
+            _ => COMPLETION_RESPONSE.to_owned(),
+        },
+    )
+    .await?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(requests.len(), 4);
+    assert!(
+        feedback(&requests[1..3])
+            .iter()
+            .any(|text| text.contains("route=/health"))
+    );
+    assert!(
+        feedback(&requests[2..])
+            .iter()
+            .any(|text| text.contains("fixture complete"))
+    );
+    Ok(())
+}
+
+async fn scripted_scenario(
+    project: &Path,
+    home: &Path,
+    autonomy: &str,
+    isolation: &str,
+    search_path: &str,
+    response: impl Fn(usize) -> String + Send + Sync + 'static,
+) -> Result<(std::process::Output, Vec<Value>)> {
+    let server = MockServer::start().await;
+    let count = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &Request| {
+            let body = response(count.fetch_add(1, Ordering::SeqCst));
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(body)
