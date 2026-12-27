@@ -198,26 +198,45 @@ fn bundle(source: &Path) -> Result<String> {
     share_property_names(&body)
 }
 
-/// Long browser names the page reads hundreds of times, with the constant that
-/// holds each: `node.textContent` becomes `node[$_c]`, which means the same.
-const SHARED_NAMES: [(&str, &str); 13] = [
-    ("addEventListener", "$_a"),
-    ("setAttribute", "$_b"),
-    ("textContent", "$_c"),
-    ("replaceChildren", "$_d"),
-    ("preventDefault", "$_e"),
-    ("disabled", "$_f"),
-    ("querySelector", "$_g"),
-    ("querySelectorAll", "$_h"),
-    ("classList", "$_i"),
-    ("toLowerCase", "$_j"),
-    ("isSafeInteger", "$_k"),
-    ("defaultPrevented", "$_l"),
-    ("getBoundingClientRect", "$_m"),
+/// Frequently used property names in the linked page, with the constant that
+/// holds each: `node.textContent` becomes `node[$c]`, which means the same.
+const SHARED_NAMES: [(&str, &str); 31] = [
+    ("addEventListener", "$a"),
+    ("setAttribute", "$b"),
+    ("textContent", "$c"),
+    ("replaceChildren", "$d"),
+    ("preventDefault", "$e"),
+    ("disabled", "$f"),
+    ("querySelector", "$g"),
+    ("querySelectorAll", "$h"),
+    ("classList", "$i"),
+    ("toLowerCase", "$j"),
+    ("isSafeInteger", "$k"),
+    ("defaultPrevented", "$l"),
+    ("getBoundingClientRect", "$m"),
+    ("append", "$n"),
+    ("length", "$o"),
+    ("dataset", "$p"),
+    ("includes", "$q"),
+    ("scrollIntoView", "$r"),
+    ("stringify", "$s"),
+    ("filter", "$t"),
+    ("firstChild", "$u"),
+    ("isComposing", "$v"),
+    ("placeholder", "$w"),
+    ("isConnected", "$x"),
+    ("pending_interactions", "$y"),
+    ("provider_id", "$z"),
+    ("activeElement", "$A"),
+    ("getAttribute", "$B"),
+    ("startsWith", "$C"),
+    ("replace", "$D"),
+    ("scrollTop", "$E"),
 ];
 
 #[derive(Debug, Default)]
 struct Rewrites {
+    names: Vec<(&'static str, &'static str)>,
     /// Start, end and what to write instead. They never overlap.
     edits: Vec<(usize, usize, String)>,
 }
@@ -225,7 +244,7 @@ struct Rewrites {
 impl<'a> Visit<'a> for Rewrites {
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let name = member.property.name.as_str();
-        if let Some((_, constant)) = SHARED_NAMES.iter().find(|(long, _)| *long == name) {
+        if let Some((_, constant)) = self.names.iter().find(|(long, _)| *long == name) {
             let optional = if member.optional { "?." } else { "" };
             self.edits.push((
                 member.object.span().end as usize,
@@ -256,7 +275,6 @@ impl<'a> Visit<'a> for Rewrites {
 
 /// Shorten what the minifier leaves alone, without changing what runs.
 fn share_property_names(body: &str) -> Result<String> {
-    ensure!(!body.contains("$_"), "The UI already uses a shared name");
     let allocator = Allocator::default();
     let parsed = Source::from_str(body, SourceType::mjs(), &allocator).parse();
     ensure!(
@@ -264,11 +282,25 @@ fn share_property_names(body: &str) -> Result<String> {
         "JavaScript parse errors: {:?}",
         parsed.diagnostics
     );
-    let mut rewrites = Rewrites::default();
+    // Never shadow a name the linked code already uses. A match in a
+    // string or comment just leaves that property uncompressed.
+    let mut rewrites = Rewrites {
+        names: SHARED_NAMES
+            .into_iter()
+            .filter(|(name, key)| body.contains(name) && !body.contains(key))
+            .collect(),
+        ..Default::default()
+    };
+    if rewrites.names.is_empty() {
+        return Ok(body.to_owned());
+    }
     rewrites.visit_program(&parsed.program);
     rewrites.edits.sort_unstable();
-    let constants = SHARED_NAMES
+    let constants = rewrites
+        .names
+        .into_iter()
         .map(|(long, constant)| format!("{constant}=`{long}`"))
+        .collect::<Vec<_>>()
         .join(",");
     let mut output = format!("const {constants};");
     let mut kept = 0;

@@ -117,6 +117,16 @@ node.setAttribute("open", String(1 > 2));
 if (node.textContent + node.open + none?.textContent !== "afalseundefined") throw Error("renamed property");
 '''})
 subprocess.run(["node", "--input-type=module"], input=names[0]["app.js"], check=True, timeout=10)
+# An alias must not shadow a real global of the same name. Computed and
+# optional accesses must retain the receiver and short-circuit as before.
+short = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": """
+const box = { values: [], append(value) { this.values.push(value); } };
+globalThis.$_a = "real"; globalThis.$a = "!";
+box.append($_a + $a);
+const missing = box.absent;
+if (box.values.length !== 1 || box.values[0] !== "real!" || missing?.append(0)) throw Error("alias collision");
+"""})
+subprocess.run(["node", "--input-type=module"], input=short[0]["app.js"], check=True, timeout=10)
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
 probe = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": """
