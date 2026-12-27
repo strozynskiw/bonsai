@@ -164,15 +164,19 @@ that usually change along. There is nothing to turn on.
 Drafts a plan of separate tasks. After your approval, each agent works in its own
 copy. Bonsai combines and checks the results for a single project. Across
 repositories you review each change separately. Each agent also reads your goal
-in your own words. In a first small test it was about as fast as one agent and
-cost about twice as much, so it stays experimental.
+in your own words. Planners and writers now load some tools on demand.
+[Three paired Terra runs](../eval/evidence/terra.md#four-independent-decoders)
+used fewer tokens than earlier parallel runs. One agent still finished
+faster on this small task.
 
 ```
 /batch add a --json option to the list, show and export commands
 go
 ```
 
-**Test:** your project must stay unchanged until `/finish`. Stop one run halfway
+Before `go`, check the files and dependencies. A successful inspection should
+be checked off even if it made no edits. Your project must stay unchanged
+until `/finish`. Stop one run halfway
 with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
 use **Split for agents** in a plan.
 [Details](../docs/agents.md#split-a-goal-with-batch)

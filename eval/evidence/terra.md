@@ -74,3 +74,56 @@ both runs. The sample is small and the models chose different tool
 sequences. These are whole-task measurements, including turns before
 verification. One setup check on the cache task passed before the paired
 run and is excluded from both groups.
+
+## Four independent decoders
+
+On [row-formats](../interactive/README.md#compare-a-single-agent-with-a-parallel-plan),
+one agent finished faster in each of the six pairs. All twelve results
+passed the smoke test and 17 hidden tests. Each run used the Codex connection
+and `gpt-6.1-terra`. The provider reported no prices, so the cost criterion
+in [#29](https://github.com/strozynskiw/bonsai/issues/29) is still open.
+
+### With on-demand tools for parallel plans
+
+The planning agent inspected the starter project directly in all three
+runs. Each approved plan used four independent worktrees. Median parallel
+requests fell from 42 to 26, uncached input from 31,888 to 20,208 tokens
+and wall time from 147.2 to 104.0 seconds. A single agent still used
+only 5,087 uncached input tokens and took 69.6 seconds in the same round.
+
+| Pair | Mode | Seconds | Wait (s) | Requests | Uncached input | Cached input | Output |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Solo | 92.145 | 19.149 | 13 | 5,087 | 44,784 | 1,077 |
+| 1 | Parallel | 147.698 | 60.479 | 26 | 20,208 | 76,016 | 2,186 |
+| 2 | Solo | 69.621 | 17.121 | 13 | 5,089 | 44,890 | 1,100 |
+| 2 | Parallel | 104.032 | 58.685 | 26 | 20,591 | 77,153 | 2,227 |
+| 3 | Solo | 59.368 | 10.559 | 13 | 5,058 | 44,632 | 1,032 |
+| 3 | Parallel | 90.430 | 47.739 | 28 | 19,959 | 81,122 | 2,222 |
+
+This round used the performance changes on top of 8cd96125 in isolation.
+The initial planner and each writer saw fewer tool schemas. Their grants
+were unchanged. Each parallel run required separate approvals for the
+workers’ Python checks and the combined smoke test. The operator reviewed
+these while doing other work. Approval latency, provider speed and the
+small sample make the timing difference hard to attribute to one change.
+
+For both rounds, seconds are the sum of task-run wall times including
+planning and recorded waits. Time between prompts, local commits and
+hidden grading are excluded. In parallel runs some agents can keep working
+while others wait, so subtracting waits can understate execution time.
+
+### Before on-demand tools for parallel plans
+
+| Trial | Mode | Seconds | Wait (s) | Requests | Uncached input | Cached input | Output |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Solo | 68.157 | 20.148 | 13 | 5,119 | 44,972 | 1,063 |
+| 1 | Parallel | 124.790 | 67.021 | 34 | 30,148 | 124,765 | 2,468 |
+| 2 | Solo | 54.755 | 9.045 | 13 | 4,691 | 44,101 | 720 |
+| 2 | Parallel | 147.232 | 49.722 | 42 | 31,888 | 163,097 | 3,887 |
+| 3 | Solo | 60.679 | 8.810 | 13 | 5,021 | 44,564 | 1,038 |
+| 3 | Parallel | 162.864 | 50.236 | 54 | 33,787 | 280,228 | 3,727 |
+
+These trials preceded the approval guidance in 3d1346bd and 8cd96125.
+Trial 3 needed a second planning turn to separate module checks and run the smoke test once after combining.
+On each parallel attempt the planner delegated inspection of the two starter
+files, then tried to read both again. The inspection alone took 14–20 seconds.

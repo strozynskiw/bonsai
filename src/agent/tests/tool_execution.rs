@@ -706,6 +706,74 @@ async fn multi_tool_response_starts_and_records_calls_as_one_batch() {
 }
 
 #[tokio::test]
+async fn batch_setup_advertises_the_draft_first_and_loads_delegation_on_request() {
+    let fixture = TestFixture::new();
+    let done = || {
+        Ok(StreamedResponse {
+            content: "Review the plan.".into(),
+            ..StreamedResponse::default()
+        })
+    };
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "find",
+                "discover_tools",
+                r#"{"query":"agent"}"#,
+            )],
+            ..StreamedResponse::default()
+        }),
+        done(),
+        done(),
+    ]);
+    let names = provider.tool_names();
+    let planning = mock_registry(&[
+        "read",
+        "question",
+        "agent",
+        "plan_replace_draft",
+        "plan_tasks",
+        "plan_findings",
+    ]);
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        planning,
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent.set_mode(AgentMode::Planning);
+    for prompt in [
+        crate::plan::split_goal_prompt("Four decoders"),
+        "Review the draft".into(),
+    ] {
+        agent
+            .run(&prompt, CancellationToken::new(), Arc::new(StdoutSink))
+            .await
+            .unwrap();
+    }
+    let names = names.lock().await;
+    assert_eq!(
+        names[0],
+        ["read", "question", "plan_replace_draft", "discover_tools"]
+    );
+    assert!(names[1].iter().any(|name| name == "agent"));
+    assert_eq!(
+        names[2],
+        [
+            "read",
+            "question",
+            "agent",
+            "plan_replace_draft",
+            "plan_tasks",
+            "plan_findings"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn planning_research_budget_rejects_repeated_read_only_calls() {
     let fixture = TestFixture::new();
     let read_tool = Arc::new(MockTool::new("read", "read result"));

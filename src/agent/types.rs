@@ -52,6 +52,7 @@ pub struct UserInput {
     pub(crate) external_dirs: Vec<std::path::PathBuf>,
     pub(crate) checkpoint_position: Option<usize>,
     pub(crate) completion: CompletionSource,
+    pub(crate) discovery: crate::tool::discovery::DiscoveryMode,
 }
 
 impl UserInput {
@@ -60,10 +61,7 @@ impl UserInput {
         Self {
             external_dirs: crate::mention::external_directory_mentions(&text),
             text,
-            images: Vec::new(),
-            references: Vec::new(),
-            checkpoint_position: None,
-            completion: CompletionSource::Prompt,
+            ..Self::default()
         }
     }
 

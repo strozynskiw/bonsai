@@ -17,9 +17,15 @@ frontmatter is narrower and lives in `src/tool/agent/catalog.rs`.
 Search by `query` for a tool name, server or advertised capability such as
 `background jobs`. Up to eight matching schemas load on the next model turn.
 Discovery covers `webfetch`, `tasks`, `terminal`, `question`, `recall`,
-`memory_write`, `peers`, `plan_*` and MCP tools when present. Planning
+`memory_write`, `peers`, `plan_*` and MCP tools when present. Ordinary planning
 exposes `question` and the plan tools up front. Granted tools remain callable
 by name even before discovery. Discovery never expands the registry.
+
+The initial `/batch` draft starts with `question`, `plan_replace_draft` and
+direct inspection. The planner can discover `agent` for broader research
+and load the other plan tools for revisions. Both the draft and its writers
+load Git and symbol inspection tools on demand. Writers can also discover
+`project_info`. This keeps each worker's first request smaller.
 
 ## Concepts
 

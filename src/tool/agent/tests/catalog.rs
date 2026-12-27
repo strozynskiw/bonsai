@@ -1,5 +1,51 @@
 use super::*;
 
+#[tokio::test]
+async fn batch_setup_sends_smaller_schemas_with_the_same_grants() {
+    use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
+    use crate::tool::registry_assembly::{build_tool_registries, tests::fixture};
+
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let mut deps = fixture(&db);
+    deps.subagent_provider_factory = Some(factory());
+    let (_, planner, _, runner) = build_tool_registries(deps);
+    let writer = writing_registry(runner.unwrap().full_registry());
+    let estimator =
+        PromptEstimator::for_tests("gpt-4o", crate::provider::TokenCounterKind::Tiktoken, None);
+    let tokens = |registry: &ToolRegistry| {
+        let bytes = serde_json::to_vec(&registry.to_openai_tools()).unwrap();
+        estimator.estimate_tool_schema_tokens_for_report_from_bytes(&bytes)
+    };
+    for (role, registry) in [("planner", planner), ("writer", writer)] {
+        let (_, standard) = ToolDiscovery::default().project(registry.clone()).unwrap();
+        let mut discovery = ToolDiscovery::new(DiscoveryMode::Batch);
+        let (dispatch, initial) = discovery.project(registry.clone()).unwrap();
+        let (before, after) = (tokens(&standard), tokens(&initial));
+        eprintln!("{role} schema tokens: {before} -> {after}");
+        assert!(
+            after * 4 < before * 3,
+            "{role} schema tokens: {before} -> {after}"
+        );
+        for name in registry.names() {
+            assert!(Arc::ptr_eq(
+                &registry.get(&name).unwrap(),
+                &dispatch.get(&name).unwrap()
+            ));
+        }
+        assert!(initial.get("read").is_some());
+        assert!(initial.get("git").is_none());
+        dispatch
+            .get("discover_tools")
+            .unwrap()
+            .execute(serde_json::json!({"query":"git"}))
+            .await
+            .unwrap();
+        let (_, updated) = discovery.project(registry).unwrap();
+        assert!(updated.get("git").is_some());
+        assert!(updated.get("read_symbol").is_none());
+    }
+}
+
 #[test]
 fn delegated_capabilities_default_to_serializing_external_and_internal_effects() {
     let read_only = sub_registry_with(&["read"]);

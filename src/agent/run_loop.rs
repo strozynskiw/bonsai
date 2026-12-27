@@ -309,6 +309,7 @@ fn build_assistant_message(response: &StreamedResponse) -> Result<ChatCompletion
 /// compact older turns, so an index or a saved history length is not enough.
 struct OpeningPrompt {
     policy: SessionTitleRunPolicy,
+    discovery: crate::tool::discovery::DiscoveryMode,
     ids: Vec<String>,
     previously_retryable: bool,
 }
@@ -411,6 +412,13 @@ impl Agent {
         self.inject_recalled_memory(&input.text).await;
         self.emit_context_updated(sink);
         Ok(OpeningPrompt {
+            discovery: if self.mode == AgentMode::Planning
+                && crate::plan::goal_to_split(&input.text).is_some()
+            {
+                crate::tool::discovery::DiscoveryMode::Batch
+            } else {
+                input.discovery
+            },
             policy: if resumes_request {
                 SessionTitleRunPolicy::ContinuationOrAutomatic
             } else {

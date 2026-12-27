@@ -8,20 +8,9 @@ pub(super) async fn run(
     queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
     opening: Option<OpeningPrompt>,
 ) -> Result<AgentRunResult> {
-    let session_title_policy = opening
-        .as_ref()
-        .map_or(SessionTitleRunPolicy::ContinuationOrAutomatic, |prompt| {
-            prompt.policy
-        });
-    TurnCoordinator::new(
-        agent,
-        cancellation,
-        sink,
-        queued_messages,
-        session_title_policy,
-    )?
-    .run(opening)
-    .await
+    TurnCoordinator::new(agent, cancellation, sink, queued_messages, opening.as_ref())?
+        .run(opening)
+        .await
 }
 
 /// Owns the mutable state and policy decisions for one agent run.
@@ -158,8 +147,12 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         cancellation: RunCancellation,
         sink: SharedSink,
         queued_messages: Option<&'receiver mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
-        session_title_policy: SessionTitleRunPolicy,
+        opening: Option<&OpeningPrompt>,
     ) -> Result<Self> {
+        let session_title_policy = opening
+            .map_or(SessionTitleRunPolicy::ContinuationOrAutomatic, |prompt| {
+                prompt.policy
+            });
         let state = TurnState {
             reply_only: std::mem::take(&mut agent.completion.reply_only_retry),
             policies: TurnPolicies::new(session_title_policy),
@@ -182,7 +175,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             &mut goal_registry_cache,
         )?;
         let tool_registry = state.policies.session_title.project_registry(base);
-        let mut tool_discovery = crate::tool::discovery::ToolDiscovery::default();
+        let mut tool_discovery = crate::tool::discovery::ToolDiscovery::new(
+            opening.map(|prompt| prompt.discovery).unwrap_or_default(),
+        );
         let (tool_registry, advertised) = tool_discovery.project(tool_registry)?;
         let tool_schema = agent.tool_schema_for_registry(&advertised);
         agent.set_run_tool_schema(Some(tool_schema.clone()));
@@ -1254,7 +1249,7 @@ mod tests {
             RunCancellation::split(),
             sink.clone(),
             Some(&mut receiver),
-            SessionTitleRunPolicy::ContinuationOrAutomatic,
+            None,
         )
         .unwrap();
         let _ = coordinator.advance_turn().await.unwrap();
@@ -1308,7 +1303,7 @@ mod tests {
             RunCancellation::split(),
             sink,
             Some(&mut receiver),
-            SessionTitleRunPolicy::ContinuationOrAutomatic,
+            None,
         )
         .unwrap();
         let mut finish = Box::pin(coordinator.finish_or_continue_without_tools(

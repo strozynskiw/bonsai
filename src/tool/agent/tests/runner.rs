@@ -1,6 +1,30 @@
 use super::*;
 
 #[tokio::test]
+async fn batch_setup_defers_specialized_inspectors_only_for_builtin_writers() {
+    let tools = sub_registry_with(&["read", "git", "read_symbol", "write", "edit", "bash"]);
+    let runner = test_runner(tools.clone());
+    for label in ["custom", "batch"] {
+        let mut spec = test_run_spec(
+            label,
+            "Work in one module.",
+            "Implement it.",
+            tools.clone(),
+            custom_subagent_limits(None),
+        );
+        spec.batch_task = Some("module".into());
+        let (answer, _, turns, _) = runner.run_new(spec, CancellationToken::new()).await;
+        answer.unwrap();
+        let names = &turns[0].tool_schema_names;
+        if label == "batch" {
+            assert_eq!(names, &["read", "write", "edit", "bash", "discover_tools"]);
+        } else {
+            assert_eq!(*names, tools.names().collect::<Vec<_>>());
+        }
+    }
+}
+
+#[tokio::test]
 async fn delegated_runs_can_load_a_skill_listed_in_their_system_prompt() {
     struct SkillProvider {
         expected_tools: Vec<&'static str>,

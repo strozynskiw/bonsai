@@ -12,6 +12,32 @@ use super::{
 const DISCOVERY_NAME: &str = "discover_tools";
 const MAX_MATCHES: usize = 8;
 
+/// Which schemas to put on the first request. Grants stay with the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DiscoveryMode {
+    #[default]
+    Standard,
+    /// A fresh parallel draft or one of its built-in writers.
+    Batch,
+}
+
+impl DiscoveryMode {
+    fn defer(self, name: &str, planning: bool) -> bool {
+        // The first pass needs a draft and direct inspection. Each writer
+        // pays separately for the schemas on its first request.
+        if self == Self::Batch
+            && (matches!(
+                name,
+                "agent" | "git" | "read_region" | "read_symbol" | "symbol_search"
+            ) || (!planning && name == "project_info")
+                || (name.starts_with("plan_") && name != "plan_replace_draft"))
+        {
+            return true;
+        }
+        is_discoverable(name) && !(planning && (name.starts_with("plan_") || name == "question"))
+    }
+}
+
 fn is_discoverable(name: &str) -> bool {
     name.starts_with("mcp__")
         || name.starts_with("plan_")
@@ -30,6 +56,7 @@ struct DiscoverArgs {
 /// registry and permission rules, including for previously known tool names.
 #[derive(Default)]
 pub(crate) struct ToolDiscovery {
+    mode: DiscoveryMode,
     enabled: Arc<Mutex<BTreeSet<String>>>,
     projection: Option<DiscoveryProjection>,
 }
@@ -77,6 +104,13 @@ fn discovery_description(available: &[String], enabled: &BTreeSet<String>) -> St
 }
 
 impl ToolDiscovery {
+    pub(crate) fn new(mode: DiscoveryMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn project(
         &mut self,
         base: Arc<ToolRegistry>,
@@ -94,14 +128,10 @@ impl ToolDiscovery {
             return Ok((projection.dispatch.clone(), projection.advertised.clone()));
         }
 
-        // The planning surface drives its canvas through plan_* and question;
-        // hiding them there costs the planner a discovery turn before it can
-        // draft. Its registry is the only one that carries plan_replace_draft.
+        // Only a planning registry carries plan_replace_draft.
         let planning = base.get("plan_replace_draft").is_some();
-        let hidden = move |name: &str| {
-            is_discoverable(name)
-                && !(planning && (name.starts_with("plan_") || name == "question"))
-        };
+        let mode = self.mode;
+        let hidden = move |name: &str| mode.defer(name, planning);
         let available: Vec<_> = base.names().filter(|name| hidden(name)).collect();
         if available.is_empty() || base.get(DISCOVERY_NAME).is_some() {
             return Ok((base.clone(), base));

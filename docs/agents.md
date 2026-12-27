@@ -206,9 +206,11 @@ There is no combined check or single commit across repositories.
 
 ### Split a goal with `/batch`
 
-`/batch` is experimental. In a first small test, four separate parts took about
-as long as with one agent or slightly less, and cost about twice as much. For a
-small goal, one agent is the better choice.
+`/batch` is experimental. Use one agent for small tasks. In
+[three paired GPT Terra runs](../eval/evidence/terra.md#four-independent-decoders),
+four parallel tasks took a median of 104 seconds against 70 for one agent.
+Both passed all 17 hidden tests. The parallel plan used about four times as
+many uncached input tokens.
 
 `/batch <goal>` asks the plan agent to look into the goal and draft it as
 separate tasks, each with an id, its files and the tasks it waits for. Nothing

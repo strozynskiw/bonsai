@@ -1050,7 +1050,13 @@ impl SubagentRunner {
     ) {
         let timeout = spec.limits.timeout;
         let initial_cancellation = run_cancellation.child_token();
-        let run = Box::pin(subagent.run(&spec.task, initial_cancellation.clone(), sink.clone()));
+        let mut input = crate::agent::UserInput::from_text(&spec.task);
+        if spec.batch_task.is_some()
+            && spec.label == crate::subagent::BuiltinSubagentId::Batch.as_str()
+        {
+            input.discovery = crate::tool::discovery::DiscoveryMode::Batch;
+        }
+        let run = Box::pin(subagent.run_input(input, initial_cancellation.clone(), sink.clone()));
         let mut outcome = tokio::time::timeout(timeout, run).await;
         if outcome.is_err() {
             initial_cancellation.cancel();

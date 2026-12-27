@@ -213,21 +213,18 @@ pub(crate) fn split_goal_prompt(goal: &str) -> String {
         "{BEFORE_GOAL}{goal}{AFTER_GOAL} The user reviews it and starts it; nothing runs \
 before that.
 
-- Split where the work touches different files. Two to eight tasks are usual, {MAX_PARALLEL_TASKS} \
-are the most. If `project_info` lists packages, split along them: a package that others use comes \
-first.
-- Give every task an `id`, and in `files` every file and folder it may change, with its tests. Its \
-agent cannot write anywhere else.
-- For a task in another repository the user opened, give its `folder` and list `files` relative \
-to it. Omit `folder` for this project. Results across repositories wait separately for review.
-- Name in `depends_on` the tasks whose changes a task needs. If two tasks change the same file, \
-one of them depends on the other.
-- An agent knows the plan but not what the others are doing. Put the names, signatures and formats \
-they have to agree on in `Implementation details`.
-- Settle nothing else, and keep the plan short: every agent waits for it. How a task does its own \
-part is for its agent, which reads the goal and the code itself.
-- Every task leaves the project building and its tests passing.
-- If the goal does not split into at least two such tasks, say so and draft an ordinary plan."
+- For a small change, inspect a few files yourself in one turn. Delegate only broad research.
+- Split along packages listed by `project_info` or independent files. Group tiny changes that \
+share setup. Aim for 2–8 tasks (maximum {MAX_PARALLEL_TASKS}). If the goal cannot split, explain why \
+and draft an ordinary plan.
+- Give each task an `id` and list all files it may change in `files`, including tests. In another \
+opened repository, set `folder` and use paths relative to it. Each repository gets its own review.
+- In `depends_on`, list changes a task needs first, such as a package API it uses. Order tasks \
+that edit the same file.
+- Each agent reads the goal and code. Keep `Implementation details` to shared contracts and checks.
+- Give each task targeted checks. In a single repository Bonsai runs configured project tests \
+on the combined result. If these already fail because several parts are missing, keep the parts \
+independent. Avoid temporary implementations and extra tasks to run those same checks."
     )
 }
 
@@ -368,6 +365,16 @@ mod tests {
         let mut invalid = restored;
         invalid.tasks[0].files.clear();
         assert!(invalid.validate_task_graph().is_err());
+    }
+
+    #[test]
+    fn batch_setup_separates_task_checks_from_checks_that_need_all_parts() {
+        let prompt = split_goal_prompt("Implement the missing modules and run the smoke test");
+        assert!(prompt.contains("inspect a few files yourself"));
+        assert!(prompt.contains("targeted checks"));
+        assert!(prompt.contains("combined result"));
+        assert!(prompt.contains("temporary implementations"));
+        assert!(!prompt.contains("Every task leaves the project building and its tests passing"));
     }
 
     #[test]

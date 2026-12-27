@@ -1,0 +1,7 @@
+id = "row-formats"
+language = "python"
+surface = "tui"
+about = "Four independent text decoders. Compare one agent with an approved /batch."
+turns = [
+  "Implement all four missing decoders in README.md, one module each. Keep the existing public API. Use only the Python standard library. Run the existing smoke check and leave the tests unchanged.",
+]
