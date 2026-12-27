@@ -19,6 +19,7 @@ mod checkout;
 mod combine;
 mod conflicts;
 mod finish;
+mod sparse;
 pub(crate) use checkout::{BatchBaseline, Checkout, CheckoutTask, SettledCheckout, StartingPoint};
 pub(crate) use combine::Combination;
 use combine::release_parts;
@@ -278,12 +279,11 @@ impl RecoveryWorkspace {
                 format!("Failed to create recovery directory {}", parent.display())
             })?;
         }
-        let add = [
-            "add".as_ref(),
-            "--detach".as_ref(),
-            worktree_path.as_os_str(),
-            baseline_commit.as_ref(),
-        ];
+        let mut add: Vec<&OsStr> = vec!["add".as_ref(), "--detach".as_ref()];
+        if sparse::scoped(worktree_path) {
+            add.push("--no-checkout".as_ref());
+        }
+        add.extend([worktree_path.as_os_str(), baseline_commit.as_ref()]);
         if let Err(err) = run_git_worktree(repository_path, &add).await {
             if let Err(err) = delete_ref(repository_path, baseline_ref).await {
                 tracing::warn!(%err, "failed to clean up baseline ref after worktree creation error");
@@ -1301,7 +1301,7 @@ pub(crate) async fn preview(storage: &Storage, id: &RecoveryId) -> Result<Worktr
         files.push(diff);
     }
     let index = managed_index_path(storage.home_dir(), id, &format!("preview-source-{call}"));
-    let current_tree = snapshot_tree(repository, &index).await?;
+    let current_tree = snapshot_source(&point, &index).await?;
     let merge = merge_outlook(&point, &current_tree, &baseline_tree, &result_tree).await?;
     Ok(WorktreePreview {
         files,
@@ -1563,7 +1563,7 @@ async fn verify_source_state(
     result_ref: &str,
 ) -> Result<SourceMatch> {
     let index_path = managed_index_path(home_dir, &point.id, "verify");
-    let current_tree = snapshot_tree(&point.repository_path, &index_path).await?;
+    let current_tree = snapshot_source(point, &index_path).await?;
     let baseline_tree = run_git_stdout(
         &point.repository_path,
         &["rev-parse", &format!("{}^{{tree}}", point.baseline_ref)],
@@ -1696,6 +1696,15 @@ async fn commit_snapshot(
     message: &str,
 ) -> Result<String> {
     let tree = snapshot_tree(repository_path, index_path).await?;
+    commit_tree(repository_path, tree, parent, message).await
+}
+
+async fn commit_tree(
+    repository_path: &Path,
+    tree: String,
+    parent: Option<&str>,
+    message: &str,
+) -> Result<String> {
     let mut args = vec![OsString::from("commit-tree"), OsString::from(tree)];
     if let Some(parent) = parent {
         args.push(OsString::from("-p"));
@@ -1727,6 +1736,23 @@ fn recovery_identity() -> [(&'static str, OsString); 4] {
 ///
 /// Fails when the private index cannot be written or Git fails.
 pub(crate) async fn snapshot_tree(repository_path: &Path, index_path: &Path) -> Result<String> {
+    let selection = sparse::listed(repository_path).await?;
+    snapshot_paths(repository_path, index_path, selection).await
+}
+
+async fn snapshot_source(point: &RecoveryPoint, index_path: &Path) -> Result<String> {
+    let selection = match &point.worktree_path {
+        Some(worktree) => sparse::listed(worktree).await?,
+        None => None,
+    };
+    snapshot_paths(&point.repository_path, index_path, selection).await
+}
+
+async fn snapshot_paths(
+    repository_path: &Path,
+    index_path: &Path,
+    selection: Option<Vec<String>>,
+) -> Result<String> {
     if let Some(parent) = index_path.parent() {
         tokio::fs::create_dir_all(parent).await.with_context(|| {
             format!(
@@ -1745,17 +1771,16 @@ pub(crate) async fn snapshot_tree(repository_path: &Path, index_path: &Path) -> 
     };
     let result = async {
         run_git(repository_path, initialize, &index_env).await?;
-        run_git(
-            repository_path,
-            [
-                OsString::from("add"),
-                OsString::from("-A"),
-                OsString::from("--"),
-                OsString::from("."),
-            ],
-            &index_env,
-        )
-        .await?;
+        if let Some(paths) = selection {
+            sparse::stage(repository_path, paths, &index_env).await?;
+        } else {
+            run_git(
+                repository_path,
+                ["add", "-A", "--", "."].map(OsString::from),
+                &index_env,
+            )
+            .await?;
+        }
         run_git_stdout_os(repository_path, [OsString::from("write-tree")], &index_env).await
     }
     .await;

@@ -247,6 +247,23 @@ that project's notes and gets its own sandboxed Rust diagnostics when available.
 `bonsai recovery inspect <id>`. Merge one and check that only its repository
 changes. [Details](../docs/agents.md#tasks-in-another-repository)
 
+### Limit a parallel plan to Cargo packages
+
+In a temporary Git repository with a Cargo workspace, try:
+
+```
+/batch Add a unit test for parsing prices and a regression test for discounts in crates/shop.
+```
+
+Check that each task names its files before approving. Include a crate that
+uses `shop` and an independent one with a failing test. Use a member glob
+such as `crates/*`. The report should show `cargo test -p shop -p …` for the
+affected packages and label the result as partial. The independent crate
+should stay outside the worktrees. Repeat with an explicit member list.
+If Cargo requires a missing manifest, the check should fail and leave the
+changes ready to inspect.
+[Details](../docs/agents.md#split-a-goal-with-batch)
+
 ### Tests of the affected packages first
 
 In a Cargo workspace, the agent learns after its first edit which packages use the

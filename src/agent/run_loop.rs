@@ -1261,7 +1261,16 @@ impl Agent {
             scoped_contexts,
         )
         .await;
-        if self.self_review.baseline_pending()
+        // An approved plan reports only worktree results. A shared-project
+        // fingerprint would read unrelated dirty package files before any
+        // writer starts. Keep ordinary snapshots when a hook can redirect
+        // the call to work directly in the project.
+        let isolated = tool_decisions.started_by == crate::tool::StartedBy::Bonsai
+            && matches!(batch, [call] if call.name == "agent"
+                && tools::is_batch_call(call)
+                && tool_registry.get(&call.name).is_some_and(|tool| !self.hooks.tool_may_rewrite(tool.hook_match_name())));
+        if !isolated
+            && self.self_review.baseline_pending()
             && batch.iter().any(|call| {
                 tool_decisions.message_for(call).is_none()
                     && may_mutate_workspace_for_self_review(call, tool_registry)
@@ -1274,7 +1283,13 @@ impl Agent {
             .bind_batch_verification(batch, tool_decisions, queued_messages, cancellation_token)
             .await?;
         let baselines = self
-            .capture_batch_baselines(batch, &eligible_calls, queued_messages, batch_context)
+            .capture_batch_baselines(
+                batch,
+                &eligible_calls,
+                isolated,
+                queued_messages,
+                batch_context,
+            )
             .await?;
         // Preflight above can await filesystem and tool work. Recheck the
         // queue immediately before launching this batch as well as after
@@ -1373,6 +1388,7 @@ impl Agent {
         &mut self,
         batch: &[ToolCall],
         eligible_calls: &[ToolCall],
+        isolated: bool,
         queued_messages: &mut QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
     ) -> std::result::Result<BatchBaselines, BatchStop> {
@@ -1404,9 +1420,10 @@ impl Agent {
             } else {
                 None
             };
-            let delegated = if eligible_calls
-                .iter()
-                .any(|call| tools::is_delegation_call(tool_registry, call))
+            let delegated = if !isolated
+                && eligible_calls
+                    .iter()
+                    .any(|call| tools::is_delegation_call(tool_registry, call))
             {
                 capture_worktree_snapshot(&self.project_root, capture).await
             } else {

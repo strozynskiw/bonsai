@@ -8,6 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::{Table, Value};
 
+mod scope;
+pub(crate) use scope::{PackageBatch, PackageScope};
+
 /// Larger workspaces are not mapped.
 const MAX_PACKAGES: usize = 1_000;
 /// The most folders a member pattern may match, packages or not.
@@ -71,15 +74,17 @@ impl PackageMap {
     /// it cannot be read: a map with holes would call a package unaffected
     /// that is not.
     pub(crate) fn read(root: &Path) -> Option<Self> {
+        Self::read_workspace(root).filter(|map| map.len() >= 2)
+    }
+
+    fn read_workspace(root: &Path) -> Option<Self> {
         let root = root.canonicalize().ok()?;
         let top = manifest(&root)?;
         let workspace = top.get("workspace")?.as_table()?;
         let excluded = strings(workspace.get("exclude"))?;
         let mut found: BTreeMap<String, Table> = BTreeMap::new();
-        let mut open: VecDeque<String> = members(&root, &strings(workspace.get("members"))?)?
-            .into_iter()
-            .filter(|folder| !is_excluded(folder, &excluded))
-            .collect();
+        let mut open: VecDeque<String> =
+            members(&root, &strings(workspace.get("members"))?, &excluded)?.into();
         if top.contains_key("package") {
             open.push_back(String::new());
         }
@@ -102,9 +107,6 @@ impl PackageMap {
             );
             found.insert(folder, own);
         }
-        if found.len() < 2 {
-            return None;
-        }
         let position: BTreeMap<&str, usize> = found
             .keys()
             .enumerate()
@@ -124,7 +126,8 @@ impl PackageMap {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self { root, packages })
+        let names: BTreeSet<_> = packages.iter().map(|package| &package.name).collect();
+        (names.len() == packages.len()).then_some(Self { root, packages })
     }
 
     /// [`Self::read`] without blocking the caller's thread.
@@ -162,16 +165,21 @@ impl PackageMap {
                 return Affected::Everything { because: plain };
             }
             // A folder above packages holds all of them.
-            let below = self.packages.iter().enumerate().filter(|(_, package)| {
-                !package.folder.is_empty() && is_under(&package.folder, &plain)
-            });
-            let count = changed.len();
+            let mut below = self
+                .packages
+                .iter()
+                .enumerate()
+                .filter(|(_, package)| {
+                    !package.folder.is_empty() && is_under(&package.folder, &plain)
+                })
+                .peekable();
+            let has_packages = below.peek().is_some();
             changed.extend(below.map(|(index, _)| index));
             match self.owner(&plain) {
                 Some(index) => {
                     changed.insert(index);
                 }
-                None if changed.len() == count => outside.push(path.clone()),
+                None if !has_packages => outside.push(path.clone()),
                 None => {}
             }
         }
@@ -267,43 +275,43 @@ struct Shared {
 
 impl Shared {
     fn new(top: &Table, workspace: &Table) -> Self {
-        let folders = |table: &Table| -> BTreeMap<String, String> {
-            table
-                .iter()
-                .filter_map(|(name, wanted)| Some((name.clone(), path_of(wanted, "")?)))
-                .collect()
-        };
         let patches = top
             .get("patch")
             .and_then(Value::as_table)
             .into_iter()
             .flat_map(|sources| sources.values())
             .filter_map(Value::as_table)
-            .flat_map(folders)
-            .collect();
+            .flatten()
+            .filter_map(|(alias, wanted)| {
+                let name = wanted
+                    .get("package")
+                    .and_then(Value::as_str)
+                    .unwrap_or(alias);
+                Some((name.to_owned(), path_of(wanted, "")?))
+            })
+            .collect::<BTreeMap<_, _>>();
         Self {
             dependencies: workspace
                 .get("dependencies")
                 .and_then(Value::as_table)
-                .map(folders)
-                .unwrap_or_default(),
+                .into_iter()
+                .flatten()
+                .filter_map(|(alias, wanted)| {
+                    let name = wanted
+                        .get("package")
+                        .and_then(Value::as_str)
+                        .unwrap_or(alias);
+                    let folder = path_of(wanted, "").or_else(|| patches.get(name).cloned())?;
+                    Some((alias.clone(), folder))
+                })
+                .collect(),
             patches,
         }
     }
 
     /// The folders of the packages that the manifest `own` in `folder` uses.
     fn used_folders(&self, folder: &str, own: &Table) -> BTreeSet<String> {
-        let for_targets = own
-            .get("target")
-            .and_then(Value::as_table)
-            .into_iter()
-            .flat_map(|targets| targets.values())
-            .filter_map(Value::as_table);
-        std::iter::once(own)
-            .chain(for_targets)
-            .flat_map(|table| DEPENDENCY_TABLES.iter().filter_map(|name| table.get(*name)))
-            .filter_map(Value::as_table)
-            .flatten()
+        dependencies(own)
             .filter_map(|(name, wanted)| {
                 let inherited = wanted.get("workspace").and_then(Value::as_bool) == Some(true);
                 if inherited {
@@ -321,17 +329,32 @@ impl Shared {
     }
 }
 
+fn dependencies(own: &Table) -> impl Iterator<Item = (&String, &Value)> {
+    let for_targets = own
+        .get("target")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values())
+        .filter_map(Value::as_table);
+    std::iter::once(own)
+        .chain(for_targets)
+        .flat_map(|table| DEPENDENCY_TABLES.iter().filter_map(|name| table.get(*name)))
+        .filter_map(Value::as_table)
+        .flatten()
+}
+
 /// The folder a dependency's `path` names, from the root.
 fn path_of(wanted: &Value, folder: &str) -> Option<String> {
-    plain_path(&format!(
-        "{folder}/{}",
-        wanted.get("path").and_then(Value::as_str)?
-    ))
+    let path = wanted.get("path").and_then(Value::as_str)?;
+    if Path::new(path).is_absolute() || path.contains(['*', '?', '[', '\\']) {
+        return None;
+    }
+    plain_path(&format!("{folder}/{path}"))
 }
 
 fn manifest(folder: &Path) -> Option<Table> {
     let path = folder.join(MANIFEST);
-    let metadata = std::fs::metadata(&path).ok()?;
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
         return None;
     }
@@ -412,10 +435,14 @@ fn strings(value: Option<&Value>) -> Option<Vec<String>> {
 }
 
 /// The folders that the member patterns name.
-fn members(root: &Path, patterns: &[String]) -> Option<Vec<String>> {
+fn members(root: &Path, patterns: &[String], excluded: &[String]) -> Option<Vec<String>> {
     let mut folders = Vec::new();
     let mut candidates = 0;
     for pattern in patterns {
+        if Path::new(pattern).is_absolute() || pattern.contains('\\') {
+            return None;
+        }
+        // Cargo honors literal members even when an exclusion also matches.
         if !pattern.contains(['*', '?', '[']) {
             let folder = plain_path(pattern)?;
             if !is_inside(root, &folder) {
@@ -429,39 +456,51 @@ fn members(root: &Path, patterns: &[String]) -> Option<Vec<String>> {
             "{}/{pattern}",
             glob::Pattern::escape(&root.to_string_lossy())
         );
+        let before = candidates;
         for found in glob::glob(&full).ok()? {
             candidates += 1;
             if candidates > MAX_CANDIDATES {
                 return None;
             }
             let found = found.ok()?;
-            // Cargo skips files here. A folder without a manifest makes it
-            // stop, so no check can pass while the map lacks one.
-            if !found.join(MANIFEST).is_file() {
+            // Cargo skips files. Keep every folder here so that, once
+            // exclusions have been applied, a missing manifest makes the
+            // map fail rather than silently dropping a workspace member.
+            let folder = found.strip_prefix(root).ok()?.to_str()?.to_owned();
+            if is_excluded(&folder, excluded) {
                 continue;
             }
-            let folder = plain_path(&found.strip_prefix(root).ok()?.to_string_lossy())?;
-            if !is_inside(root, &folder) {
+            let metadata = found.symlink_metadata().ok()?;
+            if !metadata.is_dir() && !metadata.is_symlink() {
+                continue;
+            }
+            if folder.contains(['*', '?', '[', '\\']) || !is_inside(root, &folder) {
                 return None;
             }
             folders.push(folder);
+        }
+        // An unmatched glob makes Cargo look for a manifest at the
+        // literal path. It must not silently disappear from the map.
+        if candidates == before {
+            return None;
         }
     }
     Some(folders)
 }
 
 fn is_excluded(folder: &str, excluded: &[String]) -> bool {
+    // Exclusions are literal prefixes. Path comparison ignores redundant
+    // separators and dot components, but preserves parent components.
+    let folder = Path::new(".").join(folder);
     excluded
         .iter()
-        .filter_map(|path| plain_path(path))
-        .any(|path| !path.is_empty() && is_under(folder, &path))
+        .any(|path| folder.starts_with(Path::new(".").join(path)))
 }
 
 /// Whether `folder` is still in the project with its links followed.
 fn is_inside(root: &Path, folder: &str) -> bool {
-    root.join(folder)
-        .canonicalize()
-        .is_ok_and(|path| path.starts_with(root))
+    let candidate = root.join(folder);
+    candidate.canonicalize().is_ok_and(|path| path == candidate)
 }
 
 fn is_under(path: &str, folder: &str) -> bool {
@@ -803,6 +842,157 @@ mod tests {
         ]);
         let map = PackageMap::read(root.path()).unwrap();
         assert_eq!(reach(&map, &["b/src/lib.rs"]).1, ["a"]);
+    }
+
+    #[test]
+    fn package_batch_tracks_renamed_workspace_dependencies_and_patches() {
+        let root = project(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = ['a','b']\n[workspace.dependencies]\nimported = {package = 'b', version = '1'}\n[patch.crates-io]\nlocal = { package = 'b', path = 'b' }\n",
+            ),
+            (
+                "a/Cargo.toml",
+                &package("a", "[dependencies]\nimported.workspace = true\n"),
+            ),
+            ("b/Cargo.toml", &package("b", "")),
+        ]);
+        let map = PackageMap::read(root.path()).unwrap();
+        assert_eq!(reach(&map, &["b/src/lib.rs"]).1, ["a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_batch_never_follows_a_symlinked_manifest() {
+        let other = project(&[("Cargo.toml", &package("b", ""))]);
+        let root = project(&[
+            ("Cargo.toml", "[workspace]\nmembers = ['a','b']\n"),
+            ("a/Cargo.toml", &package("a", "")),
+            ("b/src/lib.rs", ""),
+        ]);
+        std::os::unix::fs::symlink(
+            other.path().join("Cargo.toml"),
+            root.path().join("b/Cargo.toml"),
+        )
+        .unwrap();
+        assert_eq!(PackageMap::read(root.path()), None);
+    }
+
+    #[test]
+    fn package_batch_requires_each_member_glob_to_resolve() {
+        let root = project(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = ['app', 'api', 'missing/*']\n",
+            ),
+            ("app/Cargo.toml", &package("app", "")),
+            ("api/Cargo.toml", &package("api", "")),
+        ]);
+        assert_eq!(PackageMap::read(root.path()), None);
+    }
+
+    #[test]
+    fn package_batch_distinguishes_literal_members_from_globs_when_excluding_folders() {
+        for (members, exclude, count) in [
+            ("crates/api", "crates/api", 2),
+            ("crates/*", "crates/api", 1),
+            ("crates/*", "./crates/api/", 1),
+            ("crates/*", "crates/old/../api", 2),
+            ("crates/*", "crates/a?i", 2),
+        ] {
+            let root = project(&[
+                (
+                    "Cargo.toml",
+                    &format!(
+                        "[workspace]\nmembers = ['app', '{members}']\nexclude = ['{exclude}']\n"
+                    ),
+                ),
+                ("app/Cargo.toml", &package("app", "")),
+                ("crates/api/Cargo.toml", &package("api", "")),
+            ]);
+            assert_eq!(
+                PackageMap::read_workspace(root.path()).unwrap().len(),
+                count,
+                "{members} {exclude}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn package_batch_rejects_an_unmapped_nested_manifest_in_the_checkout() {
+        let root = shop();
+        let selected = BTreeMap::from([(
+            "one".to_owned(),
+            Some(vec!["crates/api/src/lib.rs".to_owned()]),
+        )]);
+        let batch = PackageBatch::load(root.path(), selected).await.unwrap();
+        let scope = batch.combined.unwrap();
+        let folder = root.path().join("crates/api/private");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(MANIFEST), package("private", "")).unwrap();
+        let error = scope.validate_checkout(root.path()).await.unwrap_err();
+        assert!(format!("{error:#}").contains("nested"), "{error:#}");
+    }
+
+    #[test]
+    fn package_batch_exclude_does_not_remove_the_prefix_of_a_pattern() {
+        // Cargo matches workspace.exclude as paths. It expands globs only
+        // in members. A wildcard exclusion must not hide all of crates/.
+        let root = project(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = ['crates/*']\nexclude = ['crates/o*']\n",
+            ),
+            ("crates/api/Cargo.toml", &package("api", "")),
+            ("crates/other/Cargo.toml", &package("other", "")),
+        ]);
+        assert_eq!(PackageMap::read(root.path()).unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn package_batch_refuses_a_linked_target_before_cargo_can_read_another_package() {
+        use std::os::unix::fs::symlink;
+
+        let root = project(&[
+            ("Cargo.toml", "[workspace]\nmembers = ['api', 'other']\n"),
+            (
+                "api/Cargo.toml",
+                &package("api", "[lib]\npath = 'src/special.rs'\n"),
+            ),
+            ("api/src/local.rs", "// own"),
+            ("other/Cargo.toml", &package("other", "")),
+            ("other/src/lib.rs", "// unrelated"),
+        ]);
+        let selected =
+            BTreeMap::from([("one".to_owned(), Some(vec!["api/src/local.rs".to_owned()]))]);
+        let batch = PackageBatch::load(root.path(), selected).await.unwrap();
+        let scope = batch.combined.unwrap();
+        symlink(
+            root.path().join("other/src"),
+            root.path().join("api/src/alias"),
+        )
+        .unwrap();
+        symlink("alias/lib.rs", root.path().join("api/src/special.rs")).unwrap();
+        let error = scope.validate_checkout(root.path()).await.unwrap_err();
+        assert!(format!("{error:#}").contains("linked"), "{error:#}");
+    }
+
+    #[test]
+    fn package_batch_never_treats_a_broken_glob_as_a_complete_workspace() {
+        let root = project(&[
+            ("Cargo.toml", "[workspace]\nmembers = ['crates/*']\n"),
+            ("crates/a/Cargo.toml", &package("a", "")),
+            ("crates/b/Cargo.toml", &package("b", "")),
+            ("crates/broken/src/lib.rs", "// missing manifest"),
+        ]);
+        assert_eq!(PackageMap::read(root.path()), None);
+        std::fs::write(
+            root.path().join(MANIFEST),
+            "[workspace]\nmembers = ['crates/*']\nexclude = ['crates/broken']\n",
+        )
+        .unwrap();
+        assert_eq!(PackageMap::read(root.path()).unwrap().len(), 2);
     }
 
     #[test]

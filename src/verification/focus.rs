@@ -131,7 +131,7 @@ fn names<'a>(packages: &[&'a Package]) -> Vec<&'a str> {
 
 /// `command` without the flags that select the whole workspace, when it is
 /// `cargo test` with nothing that would change its meaning for fewer packages.
-fn plain_cargo_test(command: &str) -> Option<String> {
+pub(crate) fn plain_cargo_test(command: &str) -> Option<String> {
     let mut words = command.split_whitespace();
     if (words.next(), words.next()) != (Some("cargo"), Some("test")) {
         return None;

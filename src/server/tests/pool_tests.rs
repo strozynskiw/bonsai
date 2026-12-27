@@ -732,6 +732,7 @@ async fn combined_result(
             id,
             agent: "batch",
             setup: SetupState::None,
+            scope: None,
         };
         base.open(task, start).await.unwrap()
     };

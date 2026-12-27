@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::config::{WorktreeConfig, worktree::CheckoutPlace};
+use crate::packages::{PackageBatch, PackageScope};
 use crate::storage::{
     CheckoutCheck, CheckoutOutcome, CheckoutUsage, NewSubagentCheckout, SessionId, SetupState,
 };
@@ -28,6 +29,7 @@ pub(crate) struct BatchBaseline {
     source_index_tree: String,
     commit: String,
     config: WorktreeConfig,
+    pub(crate) packages: PackageBatch,
 }
 
 /// Where the next task of a batch starts.
@@ -54,6 +56,7 @@ pub(crate) struct CheckoutTask<'a> {
     pub id: &'a str,
     pub agent: &'a str,
     pub setup: SetupState,
+    pub scope: Option<&'a PackageScope>,
 }
 
 /// A worktree in use. Dropping it only ends the lease: the files stay, and
@@ -149,6 +152,7 @@ impl BatchBaseline {
     /// # Errors
     ///
     /// Fails when separate worktrees cannot work here, saying why.
+    #[cfg(test)]
     pub(crate) async fn record(
         storage: Storage,
         session: SessionId,
@@ -156,6 +160,35 @@ impl BatchBaseline {
         project_path: &Path,
         config: &WorktreeConfig,
     ) -> Result<Self> {
+        Self::record_scoped(
+            storage,
+            session,
+            batch,
+            project_path,
+            config,
+            PackageBatch::default(),
+        )
+        .await
+    }
+
+    /// Capture the working files selected by an approved batch, preserving
+    /// committed versions of everything else.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the baseline cannot be isolated or the project is not usable.
+    pub(crate) async fn record_scoped(
+        storage: Storage,
+        session: SessionId,
+        batch: &str,
+        project_path: &Path,
+        config: &WorktreeConfig,
+        packages: PackageBatch,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            packages.tasks.is_empty() || config.setup.is_empty(),
+            "Package batches cannot run arbitrary workspace setup commands. Start these tasks separately."
+        );
         if let Some(problem) = &config.problem {
             anyhow::bail!("[worktree] in .bonsai/config.toml is not usable: {problem}");
         }
@@ -171,9 +204,6 @@ impl BatchBaseline {
             "Bonsai's folder {} is inside the repository. Move BONSAI_HOME out of it",
             home_dir.display()
         );
-        let source_index_tree = run_git_stdout(&repository_path, &["write-tree"])
-            .await
-            .context("The Git index has unresolved conflicts")?;
         let head =
             optional_git_stdout(&repository_path, &["rev-parse", "--verify", "HEAD"]).await?;
         // The index is private to this call. The commit needs no ref: every
@@ -184,9 +214,20 @@ impl BatchBaseline {
             &generated_recovery_id(&repository_path),
             "batch",
         );
-        let commit = commit_snapshot(
+        let selected = packages
+            .combined
+            .as_ref()
+            .map(|scope| sparse::selected(&relative, scope))
+            .transpose()?;
+        let source_index_tree = match &selected {
+            Some(paths) => sparse::index_tree(&repository_path, &home_dir, paths).await,
+            None => run_git_stdout(&repository_path, &["write-tree"]).await,
+        }
+        .context("Cannot snapshot the Git index. Check for unresolved conflicts")?;
+        let tree = snapshot_paths(&repository_path, &index, selected).await?;
+        let commit = commit_tree(
             &repository_path,
-            &index,
+            tree,
             head.as_deref(),
             "Bonsai batch: baseline",
         )
@@ -201,6 +242,7 @@ impl BatchBaseline {
             source_index_tree,
             commit,
             config: config.clone(),
+            packages,
         })
     }
 
@@ -294,10 +336,14 @@ impl BatchBaseline {
         task: CheckoutTask<'_>,
         start: StartingPoint,
     ) -> Result<Checkout> {
+        let scope = task.scope;
         let id = generated_recovery_id(&self.repository_path);
         let baseline_ref = format!("{RECOVERY_REF_ROOT}/{id}/baseline");
-        let worktree_path =
+        let mut worktree_path =
             managed_worktree_path(self.storage.home_dir(), &self.repository_path, &id);
+        if scope.is_some() {
+            worktree_path.set_extension("packages");
+        }
         let lease = CheckoutLease::take(self.storage.home_dir(), &id)?;
         let slot = self
             .storage
@@ -321,7 +367,7 @@ impl BatchBaseline {
             )
             .await?;
         let point = self.storage.recovery_point(&id).await?;
-        let prepared = self.fill(&point, &worktree_path, slot, &start).await;
+        let prepared = self.fill(&point, &worktree_path, slot, &start, scope).await;
         let (root, build, environment) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -347,10 +393,11 @@ impl BatchBaseline {
         worktree_path: &Path,
         slot: u32,
         start: &StartingPoint,
+        scope: Option<&PackageScope>,
     ) -> Result<(PathBuf, Option<PathBuf>, BTreeMap<String, String>)> {
         let root = project_in(worktree_path, &self.relative);
         let build = build_folder(worktree_path);
-        let environment = self
+        let mut environment = self
             .config
             .environment(CheckoutPlace {
                 slot,
@@ -371,10 +418,18 @@ impl BatchBaseline {
             &point.baseline_ref,
         )
         .await?;
+        if let Some(scope) = scope {
+            sparse::populate(worktree_path, &self.relative, scope).await?;
+            // No target directory or build lock shared with the source tree.
+            environment.insert(
+                "CARGO_TARGET_DIR".into(),
+                build.to_string_lossy().into_owned(),
+            );
+        }
         tokio::fs::create_dir_all(&root)
             .await
             .with_context(|| format!("Failed to create {}", root.display()))?;
-        let build = if self.config.uses_build_folder() {
+        let build = if scope.is_some() || self.config.uses_build_folder() {
             tokio::fs::create_dir_all(&build)
                 .await
                 .with_context(|| format!("Failed to create {}", build.display()))?;
@@ -760,6 +815,7 @@ mod tests {
                 id,
                 agent: "writer",
                 setup,
+                scope: None,
             };
             self.base.open(task, start).await.unwrap()
         }
@@ -983,6 +1039,7 @@ mod tests {
             id: "one",
             agent: "writer",
             setup: SetupState::None,
+            scope: None,
         };
         let error = bench.base.open(task, start).await.unwrap_err();
         assert!(error.to_string().contains("no ports are left"), "{error:#}");

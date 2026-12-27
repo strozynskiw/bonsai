@@ -9,7 +9,7 @@ use crate::provider::ReasoningSelection;
 mod focus;
 mod history;
 
-pub(crate) use focus::Focus;
+pub(crate) use focus::{Focus, plain_cargo_test};
 pub(crate) use history::{CheckHistory, Instability, PastCheck, PastOutcome, about};
 
 /// Why a check run is unstable. Earlier runs are recognised by these texts too,

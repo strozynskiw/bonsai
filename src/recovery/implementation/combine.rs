@@ -89,7 +89,7 @@ impl Combination {
     /// Fails when the files cannot be written.
     pub(crate) async fn tidy(&self, checkout: &Checkout) -> Result<()> {
         match &self.candidate {
-            Some(candidate) => self.show(checkout, &candidate.latest).await,
+            Some(candidate) => self.show(checkout, &candidate.latest).await.map(drop),
             None => Ok(()),
         }
     }
@@ -176,7 +176,27 @@ impl Combination {
     /// Fails when the files cannot be written.
     pub(crate) async fn step_back(&mut self, checkout: &Checkout) -> Result<()> {
         self.candidate = None;
-        self.show(checkout, &self.accepted).await
+        self.show(checkout, &self.accepted).await.map(drop)
+    }
+
+    /// Restore the accepted files after a successful Cargo check. A build
+    /// script can rewrite or delete sources before the compiler sees them.
+    /// A newly generated lockfile is normal for a library. Changes to a
+    /// lockfile that was already present invalidate the check too.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the checkout cannot be captured, compared or restored.
+    pub(crate) async fn finish_package_check(&self, checkout: &Checkout) -> Result<bool> {
+        let worktree = checkout.worktree()?;
+        let actual = self.show(checkout, &self.accepted).await?;
+        if actual == tree_of(worktree, &self.accepted).await? {
+            return Ok(true);
+        }
+        let changes = changed_files_between(worktree, &self.accepted, Some(&actual)).await?;
+        let lockfile = checkout.root().join("Cargo.lock");
+        Ok(matches!(changes.as_slice(), [file]
+            if file.kind == ChangeKind::Added && worktree.join(&file.path) == lockfile))
     }
 
     /// Mark the results taken in as parts of the finished `checkout`. Their
@@ -197,10 +217,11 @@ impl Combination {
         Ok(())
     }
 
-    async fn show(&self, checkout: &Checkout, commit: &str) -> Result<()> {
+    async fn show(&self, checkout: &Checkout, commit: &str) -> Result<String> {
         let worktree = checkout.worktree()?;
         let on_disk = snapshot_tree(worktree, &self.index(checkout)).await?;
-        show_in_worktree(worktree, &on_disk, &self.accepted, commit).await
+        show_in_worktree(worktree, &on_disk, &self.accepted, commit).await?;
+        Ok(on_disk)
     }
 
     fn index(&self, checkout: &Checkout) -> PathBuf {

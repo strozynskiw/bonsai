@@ -37,7 +37,7 @@ pub const LEGACY_PROJECT_STATE_UPDATE_PREFIX: &str = "Context update for the req
 pub const PROJECT_STATE_CLEARED_BODY: &str = "## Volatile state\nNo volatile project-state advisories are active; earlier snapshots are historical only.";
 
 /// Steering file names, in priority order within a directory.
-const STEERING_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", ".cursorrules"];
+pub(crate) const STEERING_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", ".cursorrules"];
 /// Cap each steering file so a long one can't blow up the prompt budget.
 const MAX_STEERING_BYTES: usize = 16 * 1024;
 

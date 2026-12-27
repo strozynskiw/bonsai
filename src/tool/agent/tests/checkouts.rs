@@ -20,6 +20,8 @@ use crate::tool::ToolWorkspaceEffect;
 use crate::tool::registry_assembly::{ToolRegistryDeps, build_tool_registries, tests::fixture};
 use crate::verification::FinalResult;
 
+mod packages;
+
 const WRITER: &str = "---\nname: writer\ndescription: Write\n\
     tools: [read, write, edit, grep, glob, git, bash]\n---\nWrite.";
 const CHECKER: &str = "---\nname: checker\ndescription: Check\ntools: [read, bash]\n---\nCheck.";
@@ -34,8 +36,8 @@ pub(super) struct Script {
     position: Mutex<HashMap<String, usize>>,
     /// The latest tool results each task was sent.
     results: Mutex<HashMap<String, Vec<String>>>,
-    /// The latest policy message each task was sent.
-    requests: Mutex<HashMap<String, String>>,
+    /// The latest complete provider request for each task.
+    pub(super) requests: Mutex<HashMap<String, String>>,
     policies: Mutex<HashMap<String, String>>,
     signals: Mutex<HashSet<String>>,
     signalled: Notify,
@@ -186,6 +188,7 @@ impl crate::output::OutputSink for Notices {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct Report {
     pub(super) text: String,
     pub(super) status: ToolExecutionStatus,
@@ -1102,8 +1105,7 @@ async fn a_task_works_only_in_a_folder_that_is_open_and_trusted() {
             let error = project
                 .try_run(tasks, CancellationToken::new())
                 .await
-                .err()
-                .expect("nothing may start");
+                .expect_err("nothing may start");
             format!("{error:#}")
         }
     };

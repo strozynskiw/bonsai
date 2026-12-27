@@ -411,7 +411,7 @@ impl Comparison {
         };
         let repository = &point.repository_path;
         let result = result_tree(point, &index("conflicts-result")).await?;
-        let source = snapshot_tree(repository, &index("conflicts-source")).await?;
+        let source = snapshot_source(point, &index("conflicts-source")).await?;
         let baseline = tree_of(repository, &point.baseline_ref).await?;
         let output = merge_tree_output(point, &source, &result, "-z").await?;
         if !matches!(output.status.code(), Some(0 | 1)) {

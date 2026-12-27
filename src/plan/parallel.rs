@@ -112,10 +112,20 @@ impl PlanDoc {
     ) -> Result<Vec<ParallelTask>, NotParallel> {
         let open = self.validate_parallel_tasks()?;
         let across = self.has_folder_tasks();
-        // A task receives only its own repository's file list. Cross-project
-        // prerequisites send their answer through the scheduler.
-        let plan = self.to_markdown_for_handoff();
-        let findings = self.findings_handoff_block();
+        // For package or multi-root plans each writer gets only the files
+        // of its task. Prerequisite answers arrive through the scheduler.
+        let scoped = across || focus.is_some();
+        let (plan, findings) = if scoped {
+            // Generated sections, open questions and findings may include
+            // data from unrelated packages. Send the task itself, the
+            // user's own request and any explicit prerequisite answers.
+            (String::new(), String::new())
+        } else {
+            (
+                self.to_markdown_for_handoff(),
+                self.findings_handoff_block(),
+            )
+        };
         let mut tasks = Vec::with_capacity(open);
         let mut before: Vec<PlanTaskId> = Vec::new();
         let phases =
@@ -135,15 +145,6 @@ impl PlanDoc {
                     task.depends_on.iter().filter(open).cloned().collect()
                 };
                 here.push(id.clone());
-                let local;
-                let (plan, findings) = if across {
-                    local = self
-                        .for_folder(task.folder.as_deref())
-                        .to_markdown_for_handoff();
-                    (local.as_str(), "")
-                } else {
-                    (plan.as_str(), findings.as_str())
-                };
                 tasks.push(ParallelTask {
                     folder: task.folder.clone(),
                     prompt: prompt(
@@ -153,10 +154,10 @@ impl PlanDoc {
                             .filter(|_| !across)
                             .and_then(|focus| focus.advice(&task.files)),
                         request,
-                        plan,
-                        findings,
+                        &plan,
+                        &findings,
                     ),
-                    paths: paths(task),
+                    paths: paths(task, scoped),
                     id,
                     after,
                 });
@@ -166,17 +167,6 @@ impl PlanDoc {
             }
         }
         Ok(tasks)
-    }
-
-    fn for_folder(&self, folder: Option<&str>) -> Self {
-        let mut plan = self.clone();
-        let here = |task: &PlanTask| task.folder.as_deref() == folder;
-        plan.tasks.retain(here);
-        for phase in &mut plan.phases {
-            phase.tasks.retain(here);
-        }
-        plan.phases.retain(|phase| !phase.tasks.is_empty());
-        plan
     }
 
     /// The files that the open tasks change, of `phase` or of the whole plan.
@@ -221,9 +211,11 @@ and draft an ordinary plan.
 opened repository, set `folder` and use paths relative to it. Each repository gets its own review.
 - In `depends_on`, list changes a task needs first, such as a package API it uses. Order tasks \
 that edit the same file.
-- Each agent reads the goal and code. Keep `Implementation details` to shared contracts and checks.
+- Each agent reads the goal and code. Package and repository tasks get no other plan sections. \
+Include the contracts and checks each task needs in that task.
 - Give each task targeted checks. In a single repository Bonsai runs configured project tests \
-on the combined result. If these already fail because several parts are missing, keep the parts \
+on the combined result. In a Cargo workspace, name any shared files explicitly. Package-only \
+workers have file tools and Bonsai attempts targeted tests. If these already fail because several parts are missing, keep the parts \
 independent. Avoid temporary implementations and extra tasks to run those same checks."
     )
 }
@@ -237,7 +229,7 @@ fn prompt(
     findings: &str,
 ) -> String {
     let mut text = format!(
-        "The user approved the plan below. Your task is '{}': {}\n",
+        "The user approved this plan. Your task is '{}': {}\n",
         id.as_str(),
         task.text.trim()
     );
@@ -250,7 +242,7 @@ can and say what is missing.\n",
     }
     if let Some(check) = check {
         text.push_str(&format!(
-            "{check} Bonsai runs the project's own checks on the combined result.\n"
+            "{check} Bonsai runs the project's checks on the combined result where they can be limited to these packages.\n"
         ));
     }
     if let Some(request) = request {
@@ -259,8 +251,10 @@ can and say what is missing.\n",
 plan decides otherwise, the plan counts.\n\n{request}\n"
         ));
     }
-    text.push_str("\nThe plan for this repository:\n\n");
-    text.push_str(plan);
+    if !plan.is_empty() {
+        text.push_str("\nThe plan for this repository:\n\n");
+        text.push_str(plan);
+    }
     if !findings.is_empty() {
         text.push_str("\n\n");
         text.push_str(findings);
@@ -269,7 +263,7 @@ plan decides otherwise, the plan counts.\n\n{request}\n"
 }
 
 /// The task's files, and the lock files that change with them.
-fn paths(task: &PlanTask) -> Option<Vec<String>> {
+fn paths(task: &PlanTask, scoped: bool) -> Option<Vec<String>> {
     if task.files.is_empty() {
         return None;
     }
@@ -281,6 +275,12 @@ fn paths(task: &PlanTask) -> Option<Vec<String>> {
             .filter(|(manifest, _)| *manifest == name)
             .flat_map(|(_, locks)| *locks);
         for lock in locks {
+            // A synthetic root Cargo.lock would turn a package manifest
+            // into a declaration that all packages are affected. Shared
+            // lock changes need to be named in the approved plan.
+            if scoped && name == "Cargo.toml" && !folder.is_empty() {
+                continue;
+            }
             for path in [(*lock).to_owned(), format!("{folder}/{lock}")] {
                 let path = path.trim_start_matches('/').to_owned();
                 if !paths.contains(&path) {
@@ -409,6 +409,46 @@ mod tests {
         let tasks = plan.parallel_tasks().unwrap();
         assert_eq!(after(&tasks, "d"), ["a", "b"]);
         assert_eq!(after(&tasks, "e"), ["a"]);
+    }
+
+    #[test]
+    fn package_batch_keeps_other_tasks_and_implicit_workspace_locks_out_of_scope() {
+        let root = crate::packages::test_utils::shop();
+        let packages = crate::packages::PackageMap::read(root.path()).unwrap();
+        let profile = crate::verification::VerificationProfile::resolve(
+            root.path(),
+            &crate::config::VerificationConfig::default(),
+        );
+        let focus = Focus::new(packages, &profile);
+        let plan = PlanDoc {
+            sections: vec![crate::plan::PlanSection {
+                heading: "Implementation details".into(),
+                body: "crates/docs-tool/hidden.rs depends on private-docs".into(),
+            }],
+            questions: vec!["Refer to the other package's config?".into()],
+            tasks: vec![
+                task("web", &["crates/web/Cargo.toml"], &[]),
+                task("private-docs", &["crates/docs-tool/private.rs"], &[]),
+            ],
+            ..PlanDoc::default()
+        };
+        let tasks = plan
+            .parallel_tasks_in(Some(&focus), Some("Keep public API behavior"))
+            .unwrap();
+        let web = &tasks[0];
+        let files = web.paths.as_deref().unwrap();
+        assert!(files.iter().any(|file| file == "crates/web/Cargo.toml"));
+        assert!(!files.iter().any(|file| file == "Cargo.lock"), "{files:?}");
+        assert!(
+            !web.prompt.contains("private-docs") && !web.prompt.contains("private.rs"),
+            "{}",
+            web.prompt
+        );
+        assert!(
+            !web.prompt.contains("hidden.rs") && !web.prompt.contains("other package's config")
+        );
+        assert!(web.prompt.contains("Keep public API behavior"));
+        assert!(web.prompt.contains("shop-web"));
     }
 
     #[test]

@@ -15,7 +15,7 @@ const TOGETHER: &str =
     "[verification]\ntest = [\"test ! -e one.txt || test ! -e two.txt || test -e fix.txt\"]\n";
 const CHECK: &str = "test ! -e one.txt || test ! -e two.txt || test -e fix.txt";
 
-fn answer() -> Value {
+pub(super) fn answer() -> Value {
     step("@answer", Value::Null)
 }
 
@@ -23,7 +23,7 @@ fn on_line(text: &str) -> Vec<Value> {
     vec![read("tracked.txt"), write("tracked.txt", text)]
 }
 
-fn limited(mut task: Value, paths: &[&str]) -> Value {
+pub(super) fn limited(mut task: Value, paths: &[&str]) -> Value {
     task["paths"] = json!(paths);
     task
 }
@@ -546,6 +546,68 @@ fn plan_agent(project: &Project) -> crate::agent::Agent {
 }
 
 #[tokio::test]
+async fn package_batch_parent_does_not_fingerprint_other_working_files() {
+    let project = Project::new("[verification]\ntest = ['true']\n").await;
+    crate::packages::test_utils::write_shop(&project.root);
+    let unrelated = "crates/docs-tool/private";
+    std::fs::write(project.root.join(unrelated), "private\n").unwrap();
+    std::fs::write(
+        project.root.join(".gitattributes"),
+        format!("{unrelated} filter=observed\n"),
+    )
+    .unwrap();
+    project.git(&["add", ".gitattributes", unrelated]);
+    project.git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.net",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    std::fs::write(project.root.join(unrelated), "changed privately\n").unwrap();
+    // Git runs this filter when diff or staging reads the dirty file.
+    project.git(&[
+        "config",
+        "--local",
+        "filter.observed.clean",
+        r#"echo checked >> "$(git rev-parse --git-common-dir)/read-private"; cat"#,
+    ]);
+    let tasks = ["first", "second"].map(|id| {
+        let path = format!("crates/api/{id}");
+        let mut task = planned(id, &[], vec![write(&path, "ok")]);
+        task.files = vec![path];
+        task
+    });
+    let plan = crate::plan::PlanDoc {
+        tasks: tasks.to_vec(),
+        ..Default::default()
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(plan.clone()));
+    let result = plan_agent(&project)
+        .run_plan_in_parallel(
+            &plan,
+            &store,
+            CancellationToken::new(),
+            Arc::new(crate::output::StdoutSink),
+        )
+        .await
+        .unwrap();
+    let crate::agent::AgentRunResult::Completed(text) = result else {
+        panic!("{result:?}")
+    };
+    assert!(text.contains("Combined the results"), "{text}");
+    let marker = project.root.join(".git/read-private");
+    assert!(!marker.exists(), "Bonsai read an unrelated file");
+    project.git(&["diff", "--name-only", "HEAD"]);
+    assert!(
+        marker.exists(),
+        "the filter must observe an ordinary Git diff"
+    );
+}
+
+#[tokio::test]
 async fn an_approved_plan_of_clean_checks_finishes_without_recovery_points() {
     let project = Project::new("").await;
     let plan = crate::plan::PlanDoc {
@@ -645,4 +707,63 @@ async fn the_model_cannot_start_the_agents_of_an_approved_plan() {
         error.contains("Only the user starts 'batch' agents"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn package_batch_keeps_unrelated_plan_details_out_of_follow_up_context() {
+    let project = Project::new("").await;
+    crate::packages::test_utils::write_shop(&project.root);
+    let mut tasks: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|id| {
+            let path = "crates/api/Cargo.toml";
+            let mut job = planned(id, &[], vec![read(path)]);
+            job.files = vec![path.into()];
+            job
+        })
+        .collect();
+    let mut done = planned("private-docs", &[], vec![read("crates/docs-tool/secret")]);
+    done.status = crate::plan::PlanTaskStatus::Done;
+    done.files = vec!["crates/docs-tool/secret".into()];
+    tasks.push(done);
+    let plan = crate::plan::PlanDoc {
+        tasks,
+        sections: vec![crate::plan::PlanSection {
+            heading: "Background".into(),
+            body: "private-docs needs an unrelated-marker".into(),
+        }],
+        ..Default::default()
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(plan.clone()));
+    let mut agent = plan_agent(&project);
+    let result = agent
+        .run_plan_in_parallel(
+            &plan,
+            &store,
+            CancellationToken::new(),
+            Arc::new(crate::output::StdoutSink),
+        )
+        .await
+        .unwrap();
+    let crate::agent::AgentRunResult::Completed(text) = result else {
+        panic!("{result:?}")
+    };
+    let messages = serde_json::to_string(&agent.context_messages()).unwrap();
+    assert!(messages.contains("crates/api/Cargo.toml"));
+    for marker in ["unrelated-marker", "private-docs", "docs-tool/secret"] {
+        assert!(!messages.contains(marker), "parent retained {marker}");
+        for request in project.script.requests.lock().unwrap().values() {
+            assert!(!request.contains(marker), "worker received {marker}");
+        }
+    }
+    let saved = store.lock().await;
+    assert!(saved.all_tasks().all(|task| task.is_done()));
+    assert_eq!(saved.sections, plan.sections);
+    assert_eq!(saved.tasks[2], plan.tasks[2]);
+    assert!(text.contains("2 of 2 tasks succeeded"), "{text}");
+    assert!(
+        text.contains("shop-api") && text.contains("not run"),
+        "{text}"
+    );
+    assert!(project.settled(0).await.is_empty());
 }

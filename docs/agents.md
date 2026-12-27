@@ -149,6 +149,11 @@ stays as it is.
   File tools refuse anything else. A task whose commands changed another of
   the project's files counts as failed, and its files are kept. New files that
   commands leave behind, such as caches, are only listed.
+  In a Cargo workspace, declaring files for one writer means every writer
+  in that repository needs its own file list. The [package
+  boundaries](#partial-cargo-verification) apply even to tasks whose
+  results stay separate. Ordinary delegation without file lists keeps
+  the full checkout.
 - **Databases, ports and setup** come from
   [`[worktree]`](configuration.md#worktrees-of-subagents) in the project's
   settings.
@@ -227,16 +232,25 @@ for a revision before you start work.
   only the files its task names, plus the lock files that go with them. Tasks that wait for each other run in order. In a plan with phases, a
   phase waits for the one before it unless its tasks say what they need. A plan
   needs 2–16 open tasks, each with an id.
-- **Only the packages it touches.** In a Cargo workspace, each agent learns
-  which packages its files belong to, which others use them, and the
-  `cargo test -p …` command that covers just those.
+- **Cargo package worktrees.** List the files of every task. For a change
+  affecting part of a workspace, a writer gets those packages, their users,
+  dependencies needed to build them and shared workspace inputs. It can use
+  file tools on this checkout. Shell and Git tools stay unavailable because
+  they can reach files outside it. Each repository keeps its own trust,
+  memories and permission rules. Explicitly name shared files such as the
+  workspace lockfile when needed. These can affect every package. A wildcard
+  such as `crates/api/**` must identify a package first. For package or
+  multi-repository plans put each required contract in the task itself.
+  Its writer receives that task, your request and the answers to its
+  prerequisites, without other generated plan sections.
 - **One result for a single project.** [Plans across repositories](#tasks-in-another-repository)
   keep the results separate. In a single project, Bonsai puts them together
   in dependency order in one more worktree. After each one, it repeats the checks that
-  passed for the tasks so far, and at the end your project's own
-  [checks](configuration.md#verification) on everything.
+  passed for the tasks so far. The final [checks](configuration.md#verification)
+  cover the project unless the combined checkout covers only some packages.
 - **What doesn't fit goes back.** When a result conflicts with the others or
   breaks a check, the agent that wrote it gets two attempts to fix that.
+  A repair needing wider package access stays separate for review.
   Otherwise the result is left out, together with everything that builds on it,
   and waits under its own recovery id. New files outside a task's own, such as
   caches that a check wrote, are not part of the combined result. The report
@@ -250,6 +264,32 @@ for a revision before you start work.
   `inspect` and `diff` show its own report and changes until you commit, merge
   or discard the combined result. Discarding it discards its tasks' results too.
   The plan still shows those tasks as done. Open them again to rerun them.
+
+#### Partial Cargo verification
+
+Bonsai reads workspace manifests to resolve the package graph before making
+a worktree. A partial checkout keeps unrelated sources out of the working
+files. The Git repository still contains its history. Trusted project code
+such as build scripts follows the command sandbox and can read beyond the
+checkout.
+
+For a partial combined checkout, Bonsai narrows a plain Cargo test profile
+to affected packages, including reverse dependencies. It keeps compatible
+flags such as `--locked` and uses a private target directory. The report
+calls this **Partial verification**. A custom command that cannot be narrowed
+stays unrun. Explicit member lists can make Cargo require a manifest outside
+the checkout. Bonsai reports that failure and leaves the change for review.
+It never expands the checkout or rewrites the manifest to make tests pass.
+If a check changes a source file, Bonsai restores the proposed change
+and marks the check as stale. A newly generated Cargo.lock is discarded.
+Changes to an existing lockfile also invalidate the check. Separate results,
+including those from different repositories, report package checks as
+pending. Run the full suite separately before shipping.
+
+Bonsai stops before starting package worktrees for an unreadable workspace,
+a package nested in another selected package, a selected root package,
+a custom target outside its package, or a worktree setup command that could
+run across the repository. Split the plan or handle that change separately.
 
 ## Defining your own
 

@@ -45,8 +45,14 @@ impl Agent {
         } else {
             STARTED
         };
-        let prompt = format!("{started}\n\n{}", plan.to_markdown_for_handoff());
-        self.push_user_message_raw(&prompt);
+        // The tool call below records all active tasks. In a scoped plan
+        // the rest of the document stays on the canvas, out of later
+        // provider requests as well as the workers' prompts.
+        if across || focus.is_some() {
+            self.push_user_message_raw(started);
+        } else {
+            self.push_user_message_raw(&format!("{started}\n\n{}", plan.to_markdown_for_handoff()));
+        }
         self.open_episode_for_seeded_message(started);
         self.last_retryable_turn = false;
 

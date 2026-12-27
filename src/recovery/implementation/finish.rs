@@ -46,14 +46,9 @@ struct Replay {
 
 impl Replay {
     /// The change on top of the branch `onto`, else of the checked-out commit.
-    async fn read(
-        storage: &Storage,
-        point: &RecoveryPoint,
-        result_tree: String,
-        onto: Option<&str>,
-    ) -> Result<Self> {
+    async fn read(point: &RecoveryPoint, result_tree: String, onto: Option<&str>) -> Result<Self> {
         let repository = &point.repository_path;
-        let checkout = Checkout::read(storage.home_dir(), &point.project_path).await?;
+        let checkout = Checkout::read(&point.project_path).await?;
         let head = match onto {
             Some(branch) => branch_tip(repository, branch)
                 .await?
@@ -195,9 +190,9 @@ pub(crate) async fn preview_worktree(
     let point = storage.recovery_point(id).await?;
     let index = managed_index_path(storage.home_dir(), id, &format!("finish-{call}"));
     let result_tree = result_tree(&point, &index).await?;
-    let replay = Replay::read(storage, &point, result_tree, None).await?;
+    let replay = Replay::read(&point, result_tree, None).await?;
     let continues = match session_branch {
-        Some(branch) => continuation(storage, &point, &replay, branch).await?,
+        Some(branch) => continuation(&point, &replay, branch).await?,
         None => None,
     };
     let files: Vec<FinishFile> = replay
@@ -243,7 +238,6 @@ pub(crate) async fn preview_worktree(
 /// The same change as another commit on `branch`, unless that is the
 /// checked-out branch or it no longer exists.
 async fn continuation(
-    storage: &Storage,
     point: &RecoveryPoint,
     replay: &Replay,
     branch: &str,
@@ -254,7 +248,7 @@ async fn continuation(
     {
         return Ok(None);
     }
-    let onto = Replay::read(storage, point, replay.result_tree.clone(), Some(branch)).await?;
+    let onto = Replay::read(point, replay.result_tree.clone(), Some(branch)).await?;
     let blocked = match checked_out_at(repository, branch).await? {
         Some(path) => Some(in_use(branch, &path)),
         None => onto.blocked(),
@@ -309,7 +303,7 @@ pub(crate) async fn commit_worktree(
         Destination::Existing(branch) => Some(branch.as_str()),
         Destination::Current | Destination::New(_) => None,
     };
-    let replay = Replay::read(storage, &point, result_tree, onto).await?;
+    let replay = Replay::read(&point, result_tree, onto).await?;
     if replay.revision() != request.revision {
         return Err(FinishError::Changed);
     }
@@ -494,7 +488,7 @@ pub(super) async fn result_tree(point: &RecoveryPoint, index: &Path) -> Result<S
 async fn switch_worktree(worktree: &Path, on_disk: &str, head: &str, tree: &str) -> Result<()> {
     run_git_stdout(worktree, &["read-tree", on_disk]).await?;
     run_git_stdout(worktree, &["update-ref", "--no-deref", "HEAD", head]).await?;
-    run_git_stdout(worktree, &["read-tree", "--reset", "-u", tree]).await?;
+    sparse::reset(worktree, tree).await?;
     Ok(())
 }
 
@@ -507,7 +501,7 @@ pub(super) async fn show_in_worktree(
     shown: &str,
 ) -> Result<()> {
     switch_worktree(worktree, on_disk, head, shown).await?;
-    run_git_stdout(worktree, &["read-tree", head]).await?;
+    sparse::unstage(worktree, head).await?;
     Ok(())
 }
 
@@ -518,11 +512,11 @@ pub(super) async fn restore_worktree(
     baseline: &str,
     result_tree: &str,
 ) -> Result<()> {
-    run_git_stdout(worktree, &["read-tree", "--reset", "-u", result_tree]).await?;
+    sparse::reset(worktree, result_tree).await?;
     let baseline =
         run_git_stdout(worktree, &["rev-parse", &format!("{baseline}^{{commit}}")]).await?;
     run_git_stdout(worktree, &["update-ref", "--no-deref", "HEAD", &baseline]).await?;
-    run_git_stdout(worktree, &["read-tree", &baseline]).await?;
+    sparse::unstage(worktree, &baseline).await?;
     Ok(())
 }
 

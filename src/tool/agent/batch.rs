@@ -506,6 +506,12 @@ impl AgentTool {
         let sites = self.prepare_checkouts(&mut tasks, results).await?;
         if results == Results::AcrossRepositories {
             for task in &mut tasks {
+                if sites
+                    .get(&task.folder)
+                    .is_some_and(|grounds| grounds.base.packages.tasks.contains_key(&task.id))
+                {
+                    continue;
+                }
                 task.spec.task.push_str(
                     "\n\nThis plan spans repositories. Each change is reviewed separately. \
 Run the checks for your own change and report any cross-repository checks still needed.",
@@ -519,13 +525,53 @@ Run the checks for your own change and report any cross-repository checks still 
                 else {
                     continue;
                 };
-                for task in tasks.iter_mut().filter(|task| task.folder == *folder) {
+                for task in tasks.iter_mut().filter(|task| {
+                    task.folder == *folder && !grounds.base.packages.tasks.contains_key(&task.id)
+                }) {
                     if let Some(advice) =
                         task.paths.as_deref().and_then(|paths| focus.advice(paths))
                     {
                         let _ = write!(task.spec.task, "\n\n{advice}");
                     }
                 }
+            }
+        }
+        for task in &mut tasks {
+            if let Some(scope) = sites
+                .get(&task.folder)
+                .and_then(|grounds| grounds.base.packages.tasks.get(&task.id))
+            {
+                // A shell or Git command can reach the original checkout and
+                // objects outside a sparse working tree even when read-only.
+                task.spec.registry = Arc::new(task.spec.registry.filtered(|name| {
+                    matches!(
+                        name,
+                        "read"
+                            | "read_region"
+                            | "read_symbol"
+                            | "glob"
+                            | "grep"
+                            | "symbol_search"
+                            | "write"
+                            | "edit"
+                            | "apply_patch"
+                    )
+                }));
+                task.spec.instructions.push_str(
+                    " In this package checkout use only the supplied file tools. Shell and Git \
+are unavailable. Report outstanding checks instead of attempting to run them.",
+                );
+                let verification = if results == Results::Combined {
+                    "Bonsai will attempt package checks on the combined change."
+                } else {
+                    "Each change needs separate review and package checks."
+                };
+                let _ = write!(
+                    task.spec.task,
+                    "\n\nPackage checkout. Affected packages: {}. Their dependencies are also present. \
+{verification} Do not claim the whole workspace was checked.",
+                    scope.tests.join(", ")
+                );
             }
         }
         let count = tasks.len();
@@ -675,7 +721,18 @@ Run the checks for your own change and report any cross-repository checks still 
             if sites.contains_key(&task.folder) {
                 continue;
             }
-            let grounds = self.grounds(task.folder.as_deref()).await;
+            // Ordinary delegation does not require file declarations.
+            // When any writer names its files, keep the same package
+            // boundaries as a plan. Do not mix scoped and unscoped writers.
+            let mut paths: BTreeMap<_, _> = tasks
+                .iter()
+                .filter(|other| other.in_checkout && other.folder == task.folder)
+                .map(|other| (other.id.clone(), other.paths.clone()))
+                .collect();
+            if results == Results::Separate && paths.values().all(Option::is_none) {
+                paths.clear();
+            }
+            let grounds = self.grounds(task.folder.as_deref(), paths).await;
             let mut grounds = grounds.with_context(|| match &task.folder {
                 Some(folder) => format!(
                     "Nothing was started. Task '{}' cannot work in {}",
@@ -684,7 +741,7 @@ Run the checks for your own change and report any cross-repository checks still 
                 ),
                 None => NEEDS_WORKTREES.to_owned(),
             })?;
-            if results != Results::Separate {
+            if results != Results::Separate || !grounds.base.packages.tasks.is_empty() {
                 Arc::make_mut(&mut grounds.host).reads = super::ReadScope::Checkout;
             }
             sites.insert(task.folder.clone(), grounds);
@@ -693,7 +750,11 @@ Run the checks for your own change and report any cross-repository checks still 
     }
 
     /// Record what tasks start from in `folder`, or in the project.
-    async fn grounds(&self, folder: Option<&Path>) -> Result<Grounds> {
+    async fn grounds(
+        &self,
+        folder: Option<&Path>,
+        paths: BTreeMap<String, Option<Vec<String>>>,
+    ) -> Result<Grounds> {
         let mut host = self
             .runner
             .checkouts()
@@ -703,7 +764,9 @@ Run the checks for your own change and report any cross-repository checks still 
             host = Arc::new(host.for_folder(folder).await?);
         }
         let root = folder.unwrap_or(&self.runner.project_root);
-        let base = host.baseline(root, self.runner.workspace_trust()).await?;
+        let base = host
+            .baseline(root, self.runner.workspace_trust(), paths)
+            .await?;
         Ok(Grounds {
             host,
             base: Arc::new(base),
@@ -1147,7 +1210,12 @@ async fn run_tasks(
     if results != Results::Separate {
         text.push_str(&not_done(&labels, &outcomes));
     }
-    if results == Results::AcrossRepositories {
+    if results == Results::AcrossRepositories
+        || (results == Results::Separate
+            && sites
+                .values()
+                .any(|site| !site.base.packages.tasks.is_empty()))
+    {
         text.push_str("\n\nReview each change separately. Nothing has been applied.");
         for index in in_order(&after) {
             if let Some(id) = work[index].as_ref().and_then(|w| w.settled.id.as_ref()) {
@@ -1157,8 +1225,32 @@ async fn run_tasks(
                     "\n- {} in {name} · `bonsai recovery inspect {id}`",
                     labels[index].0
                 );
+                if let Some(scope) = sites[&homes[index]]
+                    .base
+                    .packages
+                    .tasks
+                    .get(&labels[index].0)
+                {
+                    let _ = write!(
+                        text,
+                        " · Package checks pending for {}. No full workspace tests ran here.",
+                        scope.tests.join(", ")
+                    );
+                }
             }
         }
+    }
+    if results == Results::Combined
+        && combined.is_none()
+        && let Some(scope) = sites
+            .get(&None)
+            .and_then(|site| site.base.packages.combined.as_ref())
+    {
+        let _ = write!(
+            text,
+            " Combined package tests were not run for {}.",
+            scope.tests.join(", ")
+        );
     }
     let mut completed_plan_tasks = Vec::new();
     if let Some(combined) = combined {

@@ -224,6 +224,7 @@ impl CheckoutHost {
         &self,
         project_root: &Path,
         trust: WorkspaceTrust,
+        tasks: BTreeMap<String, Option<Vec<String>>>,
     ) -> Result<BatchBaseline> {
         ensure!(
             trust == WorkspaceTrust::Trusted,
@@ -233,12 +234,14 @@ impl CheckoutHost {
         let session = session.context("this session is not saved")?;
         let batch =
             crate::tool::current_tool_call_id().unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-        BatchBaseline::record(
+        let packages = crate::packages::PackageBatch::load(project_root, tasks).await?;
+        BatchBaseline::record_scoped(
             self.storage.clone(),
             session,
             &batch,
             project_root,
             &self.config.worktree,
+            packages,
         )
         .await
     }
@@ -366,6 +369,52 @@ pub(super) struct Shell {
 }
 
 impl Shell {
+    /// Never replace a custom verification profile with a guessed command,
+    /// or retry a targeted failure by opening the rest of the repository.
+    pub(super) async fn check_packages(
+        &self,
+        scope: &crate::packages::PackageScope,
+        root: &Path,
+        profile: &crate::verification::VerificationProfile,
+    ) -> (Vec<CheckoutCheck>, String) {
+        use crate::verification::{FinalResult, VerificationKind, plain_cargo_test};
+
+        let mut note = format!(
+            "Partial verification for {}. Full workspace checks were not run.",
+            scope.tests.join(", ")
+        );
+        if let Err(error) = scope.validate_checkout(root).await {
+            note.push_str(&format!(" Skipped package tests. {error:#}"));
+            return (Vec::new(), note);
+        }
+        let [test] = profile.checks(VerificationKind::Test) else {
+            note.push_str(" No single Cargo test profile could be narrowed.");
+            return (Vec::new(), note);
+        };
+        let Some(mut command) = plain_cargo_test(&test.command) else {
+            note.push_str(" The configured test command cannot be limited to these packages.");
+            return (Vec::new(), note);
+        };
+        for package in &scope.tests {
+            command.push_str(" -p ");
+            command.push_str(package);
+        }
+        let result = match self.run(&command, Path::new("")).await {
+            Ok(()) => FinalResult::Passed,
+            Err(error) => {
+                if error.contains("failed to load manifest")
+                    || error.contains("failed to read") && error.contains("Cargo.toml")
+                {
+                    note.push_str(" Cargo needs a missing manifest. Run the full check in a separate, approved checkout.");
+                } else {
+                    note.push_str(" The package check failed or was blocked.");
+                }
+                FinalResult::Failed
+            }
+        };
+        (vec![CheckoutCheck { command, result }], note)
+    }
+
     /// Run one command in `folder` of the project. The error is the end of
     /// what it printed.
     pub(super) async fn run(&self, command: &str, folder: &Path) -> Result<(), String> {
@@ -422,6 +471,10 @@ impl Workspace {
                 id: &placement.task,
                 agent: &placement.agent,
                 setup,
+                scope: match placement.leftover {
+                    Leftover::Keep => base.packages.tasks.get(&placement.task),
+                    Leftover::Discard => base.packages.combined.as_ref(),
+                },
             };
             let checkout = base.open(task, start).await?;
             let paths = placement

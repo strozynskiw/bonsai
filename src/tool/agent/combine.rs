@@ -263,6 +263,22 @@ impl<'a> Combiner<'a> {
         } else {
             Some(Problem::Conflicts(added.conflicts.clone()))
         };
+        // Repairs run in the combined checkout. Never give a writer the
+        // sources of another package by retrying it on a wider scope.
+        let packages = &self.grounds.base.packages;
+        if let Some(found) = &problem
+            && let Some(scope) = packages.tasks.get(&part.id)
+            && packages
+                .combined
+                .as_ref()
+                .is_none_or(|all| all.paths != scope.paths)
+        {
+            combination.step_back(workspace.checkout()?).await?;
+            return Ok(Some(format!(
+                "{}. Repair would require wider package access. Review its separate result",
+                found.describe()
+            )));
+        }
         let mut gave_up = None;
         for attempt in 1..=MAX_REPAIRS {
             let Some(found) = problem.take() else {
@@ -343,11 +359,24 @@ impl<'a> Combiner<'a> {
                 complete: false,
             }));
         }
-        let checks = self.check_all(&workspace, &known).await?;
-        combination.step_back(workspace.checkout()?).await?;
-        let passed = checks
-            .iter()
-            .all(|check| check.result == FinalResult::Passed);
+        let (mut checks, mut note) = self.check_all(&workspace, &known).await?;
+        let checkout = workspace.checkout()?;
+        if let (Some(note), [check]) = (&mut note, checks.as_mut_slice())
+            && check.result == FinalResult::Passed
+        {
+            if !combination.finish_package_check(checkout).await? {
+                check.result = FinalResult::FilesChanged;
+                note.push_str(" The check changed project files. Its result does not cover the restored files.");
+            }
+        } else {
+            combination.step_back(checkout).await?;
+        }
+        // An unsupported package profile produced no checks. Keep this
+        // distinct from a project with no configured verification.
+        let passed = (note.is_none() || !checks.is_empty())
+            && checks
+                .iter()
+                .all(|check| check.result == FinalResult::Passed);
         let outcome = if passed {
             CheckoutOutcome::Succeeded
         } else {
@@ -360,6 +389,9 @@ impl<'a> Combiner<'a> {
         let work = TaskWork { settled, checks };
         let mut text = format!("Combined the results of {}.", quoted(&accepted));
         let _ = write!(text, " {}", work.summary());
+        if let Some(note) = note {
+            let _ = write!(text, " {note}");
+        }
         if !self.left_behind.is_empty() {
             let files = named(self.left_behind.iter().map(String::as_str));
             let _ = write!(
@@ -456,9 +488,24 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
     }
 
     /// The project's own checks on the combined files.
-    async fn check_all(&self, workspace: &Workspace, known: &Known) -> Result<Vec<CheckoutCheck>> {
+    async fn check_all(
+        &self,
+        workspace: &Workspace,
+        known: &Known,
+    ) -> Result<(Vec<CheckoutCheck>, Option<String>)> {
         let profile =
             VerificationProfile::resolve(workspace.root(), self.grounds.host.verification());
+        if let Some(scope) = &self.grounds.base.packages.combined {
+            self.say(&format!(
+                "Checking affected packages: {}",
+                scope.tests.join(", ")
+            ));
+            let (checks, note) = self
+                .shell(workspace)?
+                .check_packages(scope, workspace.root(), &profile)
+                .await;
+            return Ok((checks, Some(note)));
+        }
         let mut wanted = profile.checks(VerificationKind::Test);
         if wanted.is_empty() {
             wanted = profile.checks(VerificationKind::Build);
@@ -484,7 +531,7 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
                 },
             });
         }
-        Ok(checks)
+        Ok((checks, None))
     }
 
     fn shell(&self, workspace: &Workspace) -> Result<Shell> {

@@ -142,19 +142,21 @@ pub(crate) struct Checkout {
     prefix: PathBuf,
     pub(crate) head: Option<String>,
     pub(crate) branch: Option<String>,
-    /// Every file on disk, as a tree object.
+}
+
+/// Only finishing the source checkout needs its working files. Replaying a
+/// worktree commit depends on the branch tip and its saved baseline instead.
+#[derive(Debug)]
+struct Snapshot {
     tree: String,
-    pub(crate) revision: String,
+    revision: String,
 }
 
 impl Checkout {
     /// # Errors
     ///
     /// Fails outside a Git repository or when Git fails.
-    pub(crate) async fn read(home_dir: &Path, project: &Path) -> anyhow::Result<Self> {
-        // Each read gets its own private index: two clients can ask at once.
-        static READS: AtomicU64 = AtomicU64::new(0);
-        let read = READS.fetch_add(1, Ordering::Relaxed);
+    pub(crate) async fn read(project: &Path) -> anyhow::Result<Self> {
         let project = project
             .canonicalize()
             .with_context(|| format!("Failed to resolve {}", project.display()))?;
@@ -171,28 +173,44 @@ impl Checkout {
         let head = optional_git_stdout(&repository, &["rev-parse", "--verify", "HEAD"]).await?;
         let branch =
             optional_git_stdout(&repository, &["symbolic-ref", "--short", "-q", "HEAD"]).await?;
-        let index = home_dir
-            .join("recovery/indexes")
-            .join(format!("finish-{}-{read}.index", std::process::id()));
-        let tree = snapshot_tree(&repository, &index).await?;
         Ok(Self {
-            revision: revision_of([head.as_deref(), branch.as_deref(), Some(tree.as_str())]),
             repository,
             prefix,
             head,
             branch,
+        })
+    }
+
+    async fn snapshot(&self, home_dir: &Path) -> anyhow::Result<Snapshot> {
+        // Each read gets its own private index: two clients can ask at once.
+        static READS: AtomicU64 = AtomicU64::new(0);
+        let read = READS.fetch_add(1, Ordering::Relaxed);
+        let index = home_dir
+            .join("recovery/indexes")
+            .join(format!("finish-{}-{read}.index", std::process::id()));
+        let tree = snapshot_tree(&self.repository, &index).await?;
+        Ok(Snapshot {
+            revision: revision_of([
+                self.head.as_deref(),
+                self.branch.as_deref(),
+                Some(tree.as_str()),
+            ]),
             tree,
         })
     }
 
     /// Uncommitted files inside the project. Files elsewhere in the
     /// repository belong to work this project's session cannot see.
-    async fn files(&self, owned: &BTreeSet<PathBuf>) -> anyhow::Result<Vec<FinishFile>> {
+    async fn files(
+        &self,
+        snapshot: &Snapshot,
+        owned: &BTreeSet<PathBuf>,
+    ) -> anyhow::Result<Vec<FinishFile>> {
         let base = match &self.head {
             Some(head) => head.clone(),
             None => empty_tree(&self.repository).await?,
         };
-        let changed = changed_files_between(&self.repository, &base, Some(&self.tree)).await?;
+        let changed = changed_files_between(&self.repository, &base, Some(&snapshot.tree)).await?;
         Ok(changed
             .into_iter()
             .filter(|file| Path::new(&file.path).starts_with(&self.prefix))
@@ -399,8 +417,11 @@ pub(crate) async fn preview(
     owned: &BTreeSet<String>,
     title: &str,
 ) -> anyhow::Result<FinishPreview> {
-    let checkout = Checkout::read(home_dir, project).await?;
-    let files = checkout.files(&checkout.owned_paths(owned)).await?;
+    let checkout = Checkout::read(project).await?;
+    let snapshot = checkout.snapshot(home_dir).await?;
+    let files = checkout
+        .files(&snapshot, &checkout.owned_paths(owned))
+        .await?;
     let (message, suggested_branch) = draft(&checkout, title, &files).await?;
     Ok(FinishPreview {
         source: FinishSource::Checkout,
@@ -408,7 +429,7 @@ pub(crate) async fn preview(
         builds_on: Vec::new(),
         conflicts: Vec::new(),
         continues: None,
-        revision: checkout.revision,
+        revision: snapshot.revision,
         branch: checkout.branch,
         files,
         message,
@@ -431,8 +452,9 @@ pub(crate) async fn commit(
     request: &CommitRequest,
 ) -> Result<CommitReceipt, FinishError> {
     let message = checked_message(&request.message)?;
-    let checkout = Checkout::read(home_dir, project).await?;
-    if checkout.revision != request.revision {
+    let checkout = Checkout::read(project).await?;
+    let snapshot = checkout.snapshot(home_dir).await?;
+    if snapshot.revision != request.revision {
         return Err(FinishError::Changed);
     }
     if let Some(reason) = checkout.blocked().await? {
@@ -442,7 +464,7 @@ pub(crate) async fn commit(
         return Err(FinishError::Invalid(format!("Check out {name} first.")));
     }
     let available: BTreeSet<String> = checkout
-        .files(&BTreeSet::new())
+        .files(&snapshot, &BTreeSet::new())
         .await?
         .into_iter()
         .map(|file| file.path)
