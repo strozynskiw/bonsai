@@ -169,8 +169,12 @@ fn strip_trailing_stderr_merge(command: &str) -> &str {
 /// rather than risking two unrelated jobs sharing — or two related jobs not
 /// sharing — one build lock.
 pub(crate) fn cargo_target_directory(worktree_root: &Path, cwd: &Path) -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("CARGO_TARGET_DIR") {
-        let value = PathBuf::from(value);
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    target_directory(worktree_root, cwd, target)
+}
+
+fn target_directory(worktree_root: &Path, cwd: &Path, target: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(value) = target {
         if value.as_os_str().is_empty() {
             return None;
         }
@@ -369,14 +373,29 @@ mod tests {
         let nested = temp.path().join("crates/member");
         std::fs::create_dir_all(&nested).unwrap();
 
-        let from_member = cargo_target_directory(temp.path(), &nested).expect("default target dir");
+        let from_member = target_directory(temp.path(), &nested, None).expect("default target dir");
         let from_root =
-            cargo_target_directory(temp.path(), temp.path()).expect("default target dir");
+            target_directory(temp.path(), temp.path(), None).expect("default target dir");
 
         assert_eq!(from_member, from_root);
         assert_eq!(
             from_member,
             canonicalize_allow_missing(&temp.path().join("target"))
+        );
+    }
+
+    #[test]
+    fn an_explicit_cargo_target_is_relative_to_the_invocation_directory() {
+        let temp = root();
+        let member = temp.path().join("member");
+        std::fs::create_dir(&member).unwrap();
+        assert_eq!(
+            target_directory(temp.path(), &member, Some("build".into())),
+            Some(canonicalize_allow_missing(&member.join("build")))
+        );
+        assert_eq!(
+            target_directory(temp.path(), &member, Some(PathBuf::new())),
+            None
         );
     }
 
@@ -401,7 +420,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            cargo_target_directory(temp.path(), temp.path()).is_none(),
+            target_directory(temp.path(), temp.path(), None).is_none(),
             "an ambiguous relative override must disable coordination"
         );
     }
