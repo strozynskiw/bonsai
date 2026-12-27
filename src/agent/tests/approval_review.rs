@@ -101,6 +101,41 @@ async fn an_allowed_request_runs_unasked_and_its_usage_is_in_the_cost_report() {
 }
 
 #[tokio::test]
+async fn a_review_without_a_price_keeps_its_tokens_but_has_no_dollar_amount() {
+    let fixture = TestFixture::new();
+    let (mut agent, _interaction, _prompts) = writing_agent(&fixture, Script::Reply(ALLOW));
+    run(&mut agent).await;
+    let turns = Arc::make_mut(&mut agent.usage.usage_turns);
+    let review = turns
+        .iter_mut()
+        .find(|turn| turn.lane_id == crate::agent::SideCallUsage::REVIEWER_LANE)
+        .unwrap();
+    review.turn_cost_micros = None;
+    let report = agent.cost_report_text();
+    assert!(
+        report.contains("approval reviewer 1 call | ↑400 ↓20 | cost n/a"),
+        "{report}"
+    );
+
+    // A genuinely free review is priced at zero, even when another has no price.
+    let turns = Arc::make_mut(&mut agent.usage.usage_turns);
+    let mut free = turns
+        .iter()
+        .find(|turn| turn.lane_id == crate::agent::SideCallUsage::REVIEWER_LANE)
+        .unwrap()
+        .clone();
+    free.turn_cost_micros = Some(0);
+    turns.push(free);
+    let report = agent.cost_report_text();
+    assert!(
+        report.contains(
+            "approval reviewer 2 calls | ↑800 ↓40 | $0 in the totals above | 1 with unknown cost"
+        ),
+        "{report}"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_review_asks_the_user_and_its_cost_is_unknown() {
     for (script, unknown) in [(Script::Reply(ASK), false), (Script::Fail, true)] {
         let fixture = TestFixture::new();
@@ -137,7 +172,7 @@ async fn a_failed_review_asks_the_user_and_its_cost_is_unknown() {
         let report = agent.cost_report_text();
         assert!(report.contains("approval reviewer 1 call"), "{report}");
         assert_eq!(
-            report.contains("| 1 with unknown cost"),
+            report.contains("approval reviewer 1 call | ↑n/a ↓n/a | cost n/a"),
             unknown,
             "{report}"
         );

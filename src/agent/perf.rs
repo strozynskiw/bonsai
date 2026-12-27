@@ -470,23 +470,38 @@ fn reviewer_summary(turns: &[UsageTurn]) -> Option<String> {
     if calls.is_empty() {
         return None;
     }
-    let sum =
-        |count: fn(&UsageTurn) -> Option<u64>| calls.iter().filter_map(|turn| count(turn)).sum();
-    let unknown = calls
-        .iter()
-        .filter(|turn| turn.turn_cost_micros.is_none())
-        .count();
-    let unknown = match unknown {
-        0 => String::new(),
-        calls => format!(" | {calls} with unknown cost"),
+    let sum = |count: fn(&UsageTurn) -> Option<u64>| {
+        calls
+            .iter()
+            .filter_map(|turn| count(turn))
+            .reduce(u64::saturating_add)
+    };
+    let tokens = |total: Option<u64>| {
+        total
+            .map(format_u64_tokens)
+            .unwrap_or_else(|| "n/a".to_owned())
+    };
+    let cost = match sum(|turn| turn.turn_cost_micros) {
+        None => "cost n/a".to_owned(),
+        Some(total) => {
+            let known = format_cost_micros(total);
+            let mut cost = format!("{known} in the totals above");
+            let unknown = calls
+                .iter()
+                .filter(|turn| turn.turn_cost_micros.is_none())
+                .count();
+            if unknown > 0 {
+                cost.push_str(&format!(" | {unknown} with unknown cost"));
+            }
+            cost
+        }
     };
     Some(format!(
-        "\napproval reviewer {} call{} | ↑{} ↓{} | {} in the totals above{unknown}",
+        "\napproval reviewer {} call{} | ↑{} ↓{} | {cost}",
         calls.len(),
         if calls.len() == 1 { "" } else { "s" },
-        format_u64_tokens(sum(|turn| turn.prompt_tokens)),
-        format_u64_tokens(sum(|turn| turn.completion_tokens)),
-        format_cost_micros(sum(|turn| turn.turn_cost_micros)),
+        tokens(sum(|turn| turn.prompt_tokens)),
+        tokens(sum(|turn| turn.completion_tokens)),
     ))
 }
 
