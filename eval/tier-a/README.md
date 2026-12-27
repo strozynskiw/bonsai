@@ -28,7 +28,9 @@ API providers use `<PROVIDER>_API_KEY` from the environment or the repository
 `.env`. Self-review is forced off unless `--self-review`.
 
 See [the GPT Terra results](../evidence/terra.md) for all 43 tasks, the
-paired checks and the delegation attempts.
+paired checks and the delegation attempts. The
+[code mode experiment](../evidence/code-mode.md) compares the same tasks
+and three MCP workloads.
 
 ## Codex plan runs
 
