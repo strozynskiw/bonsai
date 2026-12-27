@@ -3,7 +3,6 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use directories::{BaseDirs, ProjectDirs};
 use serde::Deserialize;
 use tracing::{info, warn};
 
@@ -517,13 +516,13 @@ impl SessionStore {
     }
 
     fn legacy_session_path() -> Result<PathBuf> {
-        Ok(Self::project_dirs()?.config_dir().join(SESSION_FILE))
+        Ok(Self::legacy_config_dir()?.join(SESSION_FILE))
     }
 
     fn legacy_config_paths() -> Result<Vec<PathBuf>> {
         let paths = vec![
             Self::bonsai_home_dir()?.join(LEGACY_CONFIG_FILE),
-            Self::project_dirs()?.config_dir().join(LEGACY_CONFIG_FILE),
+            Self::legacy_config_dir()?.join(LEGACY_CONFIG_FILE),
         ];
         Ok(paths)
     }
@@ -543,13 +542,20 @@ impl SessionStore {
         Ok(())
     }
 
-    fn project_dirs() -> Result<ProjectDirs> {
-        ProjectDirs::from("", "", "bonsai").context("Failed to determine config directory")
+    #[cfg(not(test))]
+    fn legacy_config_dir() -> Result<PathBuf> {
+        directories::ProjectDirs::from("", "", "bonsai")
+            .map(|dirs| dirs.config_dir().to_path_buf())
+            .context("Failed to determine config directory")
+    }
+
+    #[cfg(test)]
+    fn legacy_config_dir() -> Result<PathBuf> {
+        Ok(crate::util::home::user_home()?.join(".config/bonsai"))
     }
 
     fn bonsai_home_dir() -> Result<PathBuf> {
-        let dirs = BaseDirs::new().context("Failed to determine home directory")?;
-        Ok(home_bonsai_dir(dirs.home_dir()))
+        Ok(home_bonsai_dir(&crate::util::home::user_home()?))
     }
 }
 
