@@ -2789,9 +2789,8 @@ async fn concurrent_resume_reads_keep_context_and_native_provenance_in_one_snaps
     let fixture = TestStorage::new().await;
     let session_id = fixture.start_session().await;
     let storage = &fixture.storage;
-    let barrier = tokio::sync::Barrier::new(2);
+    let first_commit = tokio::sync::Barrier::new(2);
     let write = async {
-        barrier.wait().await;
         for generation in 0..40 {
             let response_id = crate::provider::ResponseId::new();
             let row_id = format!("assistant-{generation}");
@@ -2842,22 +2841,23 @@ async fn concurrent_resume_reads_keep_context_and_native_provenance_in_one_snaps
                 })
                 .await
                 .unwrap();
+            // A fast reader could previously finish all 120 reads before
+            // the first commit and never exercise a populated snapshot.
+            if generation == 0 {
+                first_commit.wait().await;
+            }
             tokio::task::yield_now().await;
         }
     };
     let read = async {
-        barrier.wait().await;
-        let mut observed = 0;
+        first_commit.wait().await;
         for _ in 0..120 {
             let snapshot = storage
                 .load_session_snapshot(session_id)
                 .await
                 .unwrap()
                 .unwrap();
-            if snapshot.native_replay.live_bindings.is_empty() {
-                continue;
-            }
-            observed += 1;
+            assert_eq!(snapshot.native_replay.live_bindings.len(), 1);
             snapshot
                 .native_replay
                 .validate(
@@ -2881,7 +2881,6 @@ async fn concurrent_resume_reads_keep_context_and_native_provenance_in_one_snaps
                     .contains_key(&source_key)
             );
         }
-        assert!(observed > 0);
     };
     tokio::join!(write, read);
 }
