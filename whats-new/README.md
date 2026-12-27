@@ -43,6 +43,13 @@ After an edit, type a draft and open **Review changes**. Go back and
 confirm that your draft is still there. Tap the context percentage to
 open **Checks**.
 
+## Pick up work from the terminal welcome screen
+
+Once you connect a model, open a fresh chat. Type a task such as
+“Explain the last change” or use `/sessions` to resume a conversation.
+Try a 49-column terminal. You should see `/sessions`, `/work` and `/changes`
+above the input. Press the key shown beside `/work` to open the work panel.
+
 ## Watch one pull request
 
 In the terminal, open `/pr` and press `w`. Bonsai watches for up to ten

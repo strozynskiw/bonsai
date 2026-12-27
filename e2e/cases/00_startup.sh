@@ -44,6 +44,12 @@ echo "one connected provider: start on it"
 tui_start 140 40 || e2e_done
 expect_meta "the connected provider's model is active" "mock-model"
 forbid "nothing to authorize" "⚠ not authorized"
+tx resize-window -t "$E2E_SESSION" -x 49 -y 18
+expect "a new task is the first action" "Describe a task"
+expect "prior sessions are visible" "/sessions"
+expect "the work panel is visible" "/work"
+expect "diffs are visible" "/changes"
+forbid "provider setup is below the fold" "/authorize"
 tui_quit || e2e_done
 
 echo "short terminal (120x8): authorized model"

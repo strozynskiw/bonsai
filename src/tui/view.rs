@@ -997,6 +997,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn welcome_prioritizes_work_on_a_connected_narrow_terminal() {
+        for (columns, rows) in [(49, 18), (75, 23)] {
+            let mut app = crate::tui::test_utils::app();
+            let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+            app.choices.has_authorized_provider = false;
+            terminal.draw(|frame| draw(frame, &app)).unwrap();
+            let setup = buffer_text(terminal.backend().buffer());
+            assert!(setup.contains("/authorize"), "{setup}");
+            assert!(!setup.contains("/sessions"), "{setup}");
+
+            app.choices.has_authorized_provider = true;
+            terminal.draw(|frame| draw(frame, &app)).unwrap();
+            let ready = buffer_text(terminal.backend().buffer());
+            for label in ["Describe a task", "/sessions", "/work", "/changes"] {
+                assert!(
+                    ready.contains(label),
+                    "missing {label} at {columns}×{rows}\n{ready}"
+                );
+            }
+            assert!(!ready.contains("/authorize"), "{ready}");
+        }
+    }
+
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         let mut text = String::new();
         for y in 0..buffer.area.height {

@@ -925,7 +925,7 @@ fn no_provider_welcome_focuses_on_getting_a_provider() {
     // the local-model hints so adding a second provider stays discoverable.
     app.choices.has_authorized_provider = true;
     let text = welcome_text_for(&app);
-    assert!(text.iter().any(|line| line.contains("token-efficient")));
+    assert!(text.iter().any(|line| line.contains("Describe a task")));
     assert!(
         text.iter().any(|line| line.contains("Local models")),
         "the authorized welcome should still point at local providers"
@@ -938,7 +938,7 @@ fn no_provider_welcome_focuses_on_getting_a_provider() {
 }
 
 #[test]
-fn agent_welcome_shows_bonsai_blurb_and_critical_commands_only() {
+fn agent_welcome_leads_with_work_and_keeps_model_setup_available() {
     use crate::tui::event::View;
     let text = welcome_text(View::Agent);
 
@@ -947,9 +947,19 @@ fn agent_welcome_shows_bonsai_blurb_and_critical_commands_only() {
         "welcome heading should be present"
     );
     assert!(
-        text.iter().any(|line| line.contains("token-efficient")),
-        "a blurb about bonsai should be present"
+        text.iter().any(|line| line.contains("Describe a task")),
+        "a connected user can begin with a task"
     );
+
+    let work = text
+        .iter()
+        .position(|line| line.contains("/sessions"))
+        .unwrap();
+    let setup = text
+        .iter()
+        .position(|line| line.contains("/authorize"))
+        .unwrap();
+    assert!(work < setup);
 
     // `/mode ` keeps its trailing space so the check can't pass on `/model`.
     for command in [

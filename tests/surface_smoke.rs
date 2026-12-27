@@ -1045,8 +1045,8 @@ fn run_tui_smoke(home: &Path, project: &Path) -> Result<Vec<u8>> {
     writer.write_all(b"\x1b")?;
     writer.flush()?;
     // Esc and "/" that arrive together read as Alt+/, so wait until Esc has
-    // closed the trust prompt and the welcome text shows.
-    if let Err(error) = wait_for_tui_text(&output, "quick start", Duration::from_secs(20)) {
+    // closed the trust prompt and the connected welcome screen offers resume.
+    if let Err(error) = wait_for_tui_text(&output, "/sessions", Duration::from_secs(20)) {
         let _ = killer.kill();
         return Err(error);
     }

@@ -710,7 +710,9 @@ cd your-project
 bonsai
 ```
 
-Connect a provider when asked, then describe the task in plain language. For example:
+Connect a provider when asked. After setup the terminal welcome screen lists
+`/sessions` to resume work, `/work` to see tasks and `/changes` to inspect edits.
+You can also type a new task directly.
 
 ```text
 Find the cause of the failing authentication test, fix it, and run the

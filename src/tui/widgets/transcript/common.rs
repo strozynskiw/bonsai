@@ -48,11 +48,8 @@ pub(super) fn fill(text: &str, width: usize) -> String {
     value
 }
 
-/// The welcome screen shown when a view's transcript is empty. The coding agent
-/// gets a bonsai blurb plus the few commands worth surfacing first; the Plan
-/// view gets the plan-authoring commands, which only make sense there. Until a
-/// provider is authorized nothing else works, so that state leads with the two
-/// ways to get one instead of generic controls.
+/// Empty chats show setup until a provider is connected, then common tasks.
+/// The plan view has its own authoring commands.
 pub(super) fn empty_state(app: &AppState) -> Vec<Line<'static>> {
     match app.view {
         View::Agent if !app.choices.has_authorized_provider => no_provider_welcome(),
@@ -99,53 +96,47 @@ fn no_provider_welcome() -> Vec<Line<'static>> {
 }
 
 fn agent_welcome(keys: &KeyBindings) -> Vec<Line<'static>> {
-    let mut lines = welcome_heading(
-        "Welcome to bonsai",
-        "A fast, token-efficient coding agent in a single Rust binary.",
-    );
+    let mut lines = welcome_heading("Welcome to bonsai", "Describe a task or resume a session.");
     welcome_section(
         &mut lines,
-        "Quick start",
+        "Your work",
         &[
-            ("/authorize", "choose a provider to authorize"),
-            ("/model", "search models across providers"),
-        ],
-    );
-    welcome_section(
-        &mut lines,
-        "Local models",
-        &[
+            ("/sessions", "resume a saved session"),
             (
-                "/providers add",
-                "detects LM Studio, Ollama, llama.cpp, vLLM",
+                "/work",
+                &format!("{} · tasks and results", keys.label(KeyAction::Work)),
             ),
-            ("/wizard <id>", "any OpenAI/Anthropic URL, local or LAN"),
+            ("/changes", "inspect edits and diffs"),
+            ("/review", "review pending changes"),
+            (
+                "/find",
+                &format!("{} · search this chat", keys.label(KeyAction::Find)),
+            ),
+            ("/new", "start a fresh session"),
         ],
     );
     welcome_section(
         &mut lines,
         "Controls",
         &[
-            ("/mode", "set approval level (ask … yolo)"),
-            ("/sandbox", "toggle OS-level command confinement"),
-            (
-                "/work",
-                &format!("{} · tasks, edits and results", keys.label(KeyAction::Work)),
-            ),
-            (
-                "/find",
-                &format!("{} · search this session", keys.label(KeyAction::Find)),
-            ),
-            ("/changes", "Code first · review recorded edits"),
-            ("/review", "ask the agent to review pending changes"),
+            ("/mode", "set the approval level"),
+            ("/sandbox", "manage command isolation"),
         ],
     );
     welcome_section(
         &mut lines,
-        "Session",
+        "Models",
         &[
-            ("/sessions", "list saved sessions"),
-            ("/new", "start a fresh session"),
+            ("/model", "switch models"),
+            ("/authorize", "connect another provider"),
+        ],
+    );
+    welcome_section(
+        &mut lines,
+        "Local models",
+        &[
+            ("/providers add", "detect local servers"),
+            ("/wizard <id>", "set up a custom endpoint"),
         ],
     );
     lines

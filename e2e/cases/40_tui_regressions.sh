@@ -79,12 +79,15 @@ expect_meta "local model selected" "Coding · mock-model"
 
 resize_terminal 64 16
 tui_keys "/model" Enter
-expect "compact picker opens on one model pane" "2/3"
+expect "compact picker opens on one model pane" "2/4"
 tui_keys Left
-expect "provider pane is active" "1/3"
+expect "provider pane is active" "1/4"
 tui_keys Right Right
-expect "reasoning pane is active" "3/3"
-tui_keys Left "zzzzzz"
+expect "reasoning pane is active" "3/4"
+tui_keys Right
+expect "context size pane is active" "4/4"
+expect "context size choices are available" "Context size"
+tui_keys Left Left "zzzzzz"
 expect "filter can reach zero results" "No matching models"
 for width in 40 120 64; do
   resize_terminal "$width" 16
