@@ -1488,11 +1488,11 @@ async fn read_codex_auth_keyring(codex_home: &Path) -> Result<Option<CodexCreden
         if crate::session::CredentialStore::native_access_disabled() {
             return Ok(None);
         }
-        let entry = keyring::Entry::new(CODEX_KEYRING_SERVICE, &account)
+        let entry = crate::session::native_entry(CODEX_KEYRING_SERVICE, &account)
             .context("OS credential store is unavailable for Codex")?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(error) => Err(error).context("Failed to load Codex CLI credentials"),
         }
     })

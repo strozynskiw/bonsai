@@ -20,7 +20,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-single-instance = "2"
+# Upstream 2.5.5 still requires zbus 5 on Linux (RUSTSEC-2026-0724).
+tauri-plugin-single-instance = { path = "../vendor/tauri-plugin-single-instance" }
 tauri-plugin-updater = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
@@ -36,7 +37,10 @@ mac-usernotifications = { version = "0.3.1", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-lite = "2"
 gtk = "0.19"
-zbus = { version = "6.6", default-features = false, features = ["proxy", "tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["proxy", "tokio"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 
 [profile.release]
 strip = true

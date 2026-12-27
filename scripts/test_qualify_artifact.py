@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,20 @@ import qualify_artifact as gate
 
 
 class QualificationTests(unittest.TestCase):
+    def test_linux_dbus_clients_have_the_unknown_header_fix(self):
+        # RUSTSEC-2026-0724. Updating notifications alone leaves the keyring
+        # and the desktop single-instance handler on a second copy of zbus.
+        root = Path(__file__).resolve().parents[1]
+        for lock in (root / "Cargo.lock", root / "desktop/Cargo.lock"):
+            packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+            for package in packages:
+                if package["name"] == "zbus":
+                    version = package["version"]
+                    with self.subTest(lock=lock, version=version):
+                        numeric = tuple(map(int, version.split("-")[0].split(".")))
+                        self.assertGreaterEqual(numeric, (6, 9, 0))
+                        self.assertFalse(version.startswith("6.9.0-"))
+
     def test_required_results_fail_closed(self):
         with self.assertRaises(ValueError):
             gate.validate_results({})

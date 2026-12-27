@@ -92,7 +92,9 @@ sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio
 toml = "1.2.3"
 directories = "6.0.0"
 jiff = "1.1.0"
-keyring = "4.2.0"
+# Select the native stores directly. The keyring 4 wrapper pins the
+# Secret Service store to a version requiring zbus 5 (RUSTSEC-2026-0724).
+keyring-core = "1.1"
 anyhow = "1.0.105"
 thiserror = "2.0.21"
 # The Unix poll backend returns to the frame loop on EOF. The mio backend
@@ -171,7 +173,14 @@ tower = { version = "0.5.3", features = ["limit", "util"] }
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1"
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["crypto-rust", "rt-tokio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"

@@ -585,11 +585,14 @@ impl CredentialStore {
             );
             let guard = KeyringReadGuard(self.keyring_read_active.clone());
             let (sender, receiver) = tokio::sync::oneshot::channel();
+            let runtime = tokio::runtime::Handle::current();
             // A native keyring may block indefinitely. A detached OS thread
             // avoids keeping Tokio's blocking pool alive during shutdown.
             std::thread::Builder::new()
                 .name("bonsai-keyring-read".into())
                 .spawn(move || {
+                    // Secret Service starts its D-Bus driver on the caller's runtime.
+                    let _entered = runtime.enter();
                     let result = backend.get(&provider_id);
                     drop(guard);
                     let _ = sender.send(result);
@@ -698,12 +701,46 @@ fn native_credential_backend() -> Arc<dyn CredentialBackend> {
     Arc::new(MemoryCredentialBackend::default())
 }
 
+fn open_native_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(windows)]
+    let store = windows_native_keyring_store::Store::new()?;
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    let store = zbus_secret_service_keyring_store::Store::new()?;
+
+    #[cfg(all(any(unix, windows), not(any(target_os = "ios", target_os = "android"))))]
+    {
+        Ok(store)
+    }
+    #[cfg(not(all(any(unix, windows), not(any(target_os = "ios", target_os = "android")))))]
+    {
+        Err(keyring_core::Error::NoDefaultStore)
+    }
+}
+
+/// Share one native store between provider and Codex CLI entries without
+/// altering the process-wide keyring default.
+pub(crate) fn native_entry(service: &str, account: &str) -> Result<keyring_core::Entry> {
+    use std::sync::LazyLock;
+    static STORE: LazyLock<keyring_core::Result<Arc<keyring_core::CredentialStore>>> =
+        LazyLock::new(open_native_store);
+
+    if CredentialStore::native_access_disabled() {
+        anyhow::bail!("OS credential store access is disabled");
+    }
+    let store = STORE
+        .as_ref()
+        .map_err(|_| keyring_core::Error::NoDefaultStore)?;
+    Ok(keyring_core::Entry::new_in_store(store, service, account)?)
+}
+
 impl NativeCredentialBackend {
-    fn entry(provider_id: &str) -> Result<keyring::Entry> {
-        if CredentialStore::native_access_disabled() {
-            anyhow::bail!("OS credential store access is disabled");
-        }
-        keyring::Entry::new(KEYRING_SERVICE, provider_id)
+    fn entry(provider_id: &str) -> Result<keyring_core::Entry> {
+        native_entry(KEYRING_SERVICE, provider_id)
             .with_context(|| format!("OS credential store is unavailable for {provider_id}"))
     }
 }
@@ -718,7 +755,7 @@ impl CredentialBackend for NativeCredentialBackend {
     fn get(&self, provider_id: &str) -> Result<Option<String>> {
         match Self::entry(provider_id)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(error) => {
                 Err(error).with_context(|| format!("Failed to load credentials for {provider_id}"))
             }
@@ -728,7 +765,7 @@ impl CredentialBackend for NativeCredentialBackend {
     fn delete(&self, provider_id: &str) -> Result<CredentialDeleteOutcome> {
         match Self::entry(provider_id)?.delete_credential() {
             Ok(()) => Ok(CredentialDeleteOutcome::Deleted),
-            Err(keyring::Error::NoEntry) => Ok(CredentialDeleteOutcome::NotFound),
+            Err(keyring_core::Error::NoEntry) => Ok(CredentialDeleteOutcome::NotFound),
             Err(error) => Err(error)
                 .with_context(|| format!("Failed to delete credentials for {provider_id}")),
         }
@@ -812,6 +849,8 @@ mod tests {
             Ok(())
         }
         fn get(&self, _: &str) -> Result<Option<String>> {
+            // Secret Service needs to spawn its D-Bus driver on this runtime.
+            tokio::runtime::Handle::try_current().context("missing keyring runtime")?;
             self.calls.fetch_add(1, Ordering::SeqCst);
             let (lock, wake) = &*self.released;
             let released = lock.lock().unwrap();
@@ -842,6 +881,15 @@ mod tests {
         let (lock, wake) = &**released;
         *lock.lock().unwrap() = true;
         wake.notify_all();
+    }
+
+    #[tokio::test]
+    async fn detached_keyring_reader_can_start_the_native_transport() {
+        let (mut store, released, _) = blocked_store();
+        store.keyring_read_timeout = Duration::from_secs(5);
+        release_backend(&released);
+        let value = store.get(&CredentialSource::Keyring, "test").await.unwrap();
+        assert_eq!(value.as_deref(), Some("synthetic-secret"));
     }
 
     #[tokio::test]

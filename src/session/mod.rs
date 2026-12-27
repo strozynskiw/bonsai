@@ -14,8 +14,8 @@ mod normalize;
 mod provider_store;
 pub(crate) use provider_store::PersistedSession;
 
-pub(crate) use credentials::CredentialStore;
 pub use credentials::{CredentialPersistence, CredentialSource};
+pub(crate) use credentials::{CredentialStore, native_entry};
 
 pub const DEFAULT_PROVIDER_ID: &str = "opencode";
 
