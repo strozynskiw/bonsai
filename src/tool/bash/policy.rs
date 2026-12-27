@@ -13,11 +13,14 @@ use super::command::CommandAnalysis;
 use super::planning::{PlanningCommand, PlanningCommandKind};
 use super::reach::{Reach, reach};
 use super::session::EscapeApproval;
+use crate::approval_review::{ReviewKind, ReviewRequest};
 use crate::interaction::{
     EscalationDecision, InteractionOutcome, InteractionStatus, PermissionDecision, SandboxAccess,
     SandboxEscalationKind,
 };
-use crate::permissions::{Permission, PermissionMatch, PermissionMatchSource};
+use crate::permissions::{
+    CommandPermissionCheck, Permission, PermissionMatch, PermissionMatchSource,
+};
 use crate::tool::risk::{
     ApprovalLevel, Confinement, RiskTier, arguments_tier, segment_structural_tier,
 };
@@ -33,6 +36,8 @@ pub(super) type GateVerdict = AuthorizationVerdict;
 /// into the same user decision.
 pub(super) enum CommandApprovalRequest<'a> {
     CommandOnly(Option<&'a super::family::Family>),
+    /// Also only the command, but an earlier approval lets it leave the sandbox.
+    EscapedCommand(Option<&'a super::family::Family>),
     CommandAndSandbox,
 }
 
@@ -223,10 +228,38 @@ struct PromptContext<'a> {
     reach: Option<Reach>,
     /// The setting that would let this command run unasked, if one would.
     remedy: Option<&'static str>,
+    /// The approval reviewer may look at this command first.
+    reviewable: bool,
 }
 
 /// Added to the reason on an always-ask card when only the open network asks.
 const BLOCKED_NETWORK_REMEDY: &str = "would not ask with /sandbox net auto";
+
+/// Whether the approval reviewer may decide about a command. It gets only what
+/// Balanced runs unasked: that leaves out pushes, deploys, deletions, unread
+/// code, and files that are protected or outside the project. A saved rule
+/// keeps the command for the user.
+fn is_reviewable(
+    check: &CommandPermissionCheck,
+    analysis: &CommandAnalysis,
+    reach: Option<Reach>,
+) -> bool {
+    let (_, verdict) = permission_gate(
+        &check.permissions,
+        analysis,
+        check.exact_approval,
+        ApprovalLevel::Balanced,
+    );
+    reach.is_none()
+        && !check.asks_by_rule()
+        && matches!(
+            verdict,
+            GateVerdict::AutoApproved {
+                matched_allow_rule: false,
+                ..
+            }
+        )
+}
 
 impl BashTool {
     /// The permission/risk gate: refuse a denied command, run an approved or
@@ -254,9 +287,12 @@ impl BashTool {
         let tier = confinement
             .classify(analysis)
             .max(reach.map_or(RiskTier::ReadOnly, |_| Reach::TIER));
+        let stays_confined = matches!(request, CommandApprovalRequest::CommandOnly(_));
         // A grant for similar commands names no place outside the project.
         let request = match request {
-            CommandApprovalRequest::CommandOnly(_) if reach.is_some() => {
+            CommandApprovalRequest::CommandOnly(_) | CommandApprovalRequest::EscapedCommand(_)
+                if reach.is_some() =>
+            {
                 CommandApprovalRequest::CommandOnly(None)
             }
             request => request,
@@ -264,6 +300,7 @@ impl BashTool {
         let plan =
             ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
         let mut remedy = None;
+        let mut reviewable = false;
         let (permission, verdict) = match self.permissions.check_command_detailed(
             cwd,
             command,
@@ -292,6 +329,7 @@ impl BashTool {
                 {
                     remedy = Some(BLOCKED_NETWORK_REMEDY);
                 }
+                reviewable = stays_confined && is_reviewable(&check, analysis, reach);
                 gate(confinement)
             }
             Err(denied) => (denied, GateVerdict::Deny),
@@ -306,6 +344,7 @@ impl BashTool {
             confinement,
             reach,
             remedy,
+            reviewable,
         };
         self.apply_gate_verdict(analysis, request, prompt, verdict)
             .await
@@ -362,7 +401,8 @@ impl BashTool {
                 Ok(CommandDecision::Standard(EscapeApproval::None))
             }
             GateVerdict::NeedsPrompt => match request {
-                CommandApprovalRequest::CommandOnly(family) => {
+                CommandApprovalRequest::CommandOnly(family)
+                | CommandApprovalRequest::EscapedCommand(family) => {
                     let family =
                         family.filter(|_| self.family_rules_permit(prompt.cwd, command, analysis));
                     if let Some(family) = family
@@ -464,8 +504,20 @@ impl BashTool {
             confinement,
             reach,
             remedy,
+            reviewable,
         } = prompt;
-        let request_command = if plan.tier() == RiskTier::Destructive {
+        let review = self
+            .authorization_ledger
+            .review(&self.interaction, || {
+                reviewable
+                    .then(|| {
+                        let text = format!("In {}\n{command}", cwd.display());
+                        ReviewRequest::new(ReviewKind::Command, text)
+                    })
+                    .flatten()
+            })
+            .await;
+        let mut request_command = if plan.tier() == RiskTier::Destructive {
             let segments = super::command::split_command_segments(command);
             let detail = segments
                 .iter()
@@ -494,6 +546,7 @@ impl BashTool {
         } else {
             command.to_owned()
         };
+        review.explain(&mut request_command);
         let scope = if plan.tier() == RiskTier::Destructive {
             crate::interaction::ApprovalScope::Once
         } else if let Some(family) = family {
@@ -506,17 +559,21 @@ impl BashTool {
             crate::interaction::ApprovalScope::ExactCommand
         };
         let origin = origin.map(str::to_string);
-        let outcome = self
-            .interaction
-            .request(
-                move |id| crate::interaction::InteractionRequest::Permission {
-                    scope,
-                    request_id: id,
-                    command: request_command,
-                    origin,
-                },
-            )
-            .await;
+        let outcome = match review.outcome() {
+            Some(outcome) => Ok(outcome),
+            None => {
+                self.interaction
+                    .request(
+                        move |id| crate::interaction::InteractionRequest::Permission {
+                            scope,
+                            request_id: id,
+                            command: request_command,
+                            origin,
+                        },
+                    )
+                    .await
+            }
+        };
         let answer = PermissionAnswer::from_outcome(&outcome);
         if matches!(
             answer,
@@ -540,7 +597,13 @@ impl BashTool {
                 &self.yolo_mode,
             )?;
             self.authorization_ledger
-                .record(plan, permission, level, decision, reason)
+                .record(
+                    plan,
+                    permission,
+                    level,
+                    decision,
+                    &review.audit_reason(reason),
+                )
                 .await?;
             return Ok(CommandDecision::Similar(family.key.clone()));
         }
@@ -570,7 +633,13 @@ impl BashTool {
             _ => reason,
         };
         self.authorization_ledger
-            .record(plan, permission, level, decision, reason)
+            .record(
+                plan,
+                permission,
+                level,
+                decision,
+                &review.audit_reason(reason),
+            )
             .await?;
         match answer.refusal(command) {
             Some(refusal) => Err(anyhow::anyhow!(refusal)),

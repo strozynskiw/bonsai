@@ -4,8 +4,13 @@
 //! manager modal (search + delete); `list` and `remove <id>` are the scriptable
 //! text forms parsed here.
 
+use crate::approval_review::Review;
 use crate::permissions::RuleView;
 use crate::storage::AuthorizationDecisionRecord;
+
+/// How many requests the reviewer looked at, and how many others, are listed.
+const REVIEWED_DECISIONS: usize = 50;
+const RECENT_DECISIONS: usize = 10;
 
 pub(crate) const PERMISSIONS_USAGE: &str = "Usage: /permissions [list|remove <id>]";
 
@@ -37,6 +42,7 @@ pub(crate) fn parse_permissions_command(
 /// Render the active rules: a one-line built-in summary, the custom command
 /// rules in the order `check` walks them (session, then persisted
 /// project/global), and built-in web-tool domain rules as a separate section.
+/// `decisions` are the session's, newest first.
 pub(crate) fn format_permission_rules(
     user_rules: &[RuleView],
     deny_floor: usize,
@@ -69,24 +75,61 @@ pub(crate) fn format_permission_rules(
     if decisions.is_empty() {
         out.push_str("\nNo authorization decisions recorded for this session yet.");
     } else {
-        out.push_str("\nRecent authorization decisions (newest first):");
-        for decision in decisions {
-            out.push_str(&format!(
-                "\n  #{} {} {} [{}; {}; {}; autonomy={}; {}] {} — {}",
-                decision.id,
-                decision.decision,
-                decision.surface,
-                decision.risk_tier,
-                decision.effects.join(","),
-                decision.rule_source,
-                decision.autonomy_level,
-                decision.sandbox_posture,
-                decision.subject,
-                decision.reason,
-            ));
-        }
+        // Someone who checks what the reviewer let through needs all of it, not
+        // only what is among the newest decisions.
+        let (reviewed, others): (Vec<_>, Vec<_>) = decisions
+            .iter()
+            .partition(|decision| Review::is_audit_reason(&decision.reason));
+        let shown = match reviewed.len() {
+            all if all > REVIEWED_DECISIONS => format!("newest {REVIEWED_DECISIONS} of {all}"),
+            _ => "newest first".to_owned(),
+        };
+        append_decisions(
+            &mut out,
+            &format!("Approval reviewer ({shown}):"),
+            &reviewed,
+            REVIEWED_DECISIONS,
+        );
+        append_decisions(
+            &mut out,
+            "Recent authorization decisions (newest first):",
+            &others,
+            RECENT_DECISIONS,
+        );
     }
     out
+}
+
+fn append_decisions(
+    out: &mut String,
+    title: &str,
+    decisions: &[&AuthorizationDecisionRecord],
+    limit: usize,
+) {
+    if decisions.is_empty() {
+        return;
+    }
+    out.push('\n');
+    out.push_str(title);
+    for decision in decisions.iter().take(limit) {
+        append_decision_line(out, decision);
+    }
+}
+
+fn append_decision_line(out: &mut String, decision: &AuthorizationDecisionRecord) {
+    out.push_str(&format!(
+        "\n  #{} {} {} [{}; {}; {}; autonomy={}; {}] {} — {}",
+        decision.id,
+        decision.decision,
+        decision.surface,
+        decision.risk_tier,
+        decision.effects.join(","),
+        decision.rule_source,
+        decision.autonomy_level,
+        decision.sandbox_posture,
+        decision.subject,
+        decision.reason,
+    ));
 }
 
 pub(crate) fn append_rule_line(out: &mut String, rule: &RuleView) {
@@ -157,5 +200,53 @@ mod tests {
         assert!(text.contains("#3 [project] git push * → allow"));
         assert!(text.contains("Web domains (WebSearch/WebFetch):"));
         assert!(text.contains("#8 [project] example.com → allow"));
+    }
+
+    #[test]
+    fn reviewed_requests_show_their_reason_and_model() {
+        let decision = |id: i64, reason: String| AuthorizationDecisionRecord {
+            id,
+            tool_call_id: None,
+            surface: "bash".to_owned(),
+            subject: format!("command {id}"),
+            effects: vec!["code-execution".to_owned()],
+            risk_tier: "low".to_owned(),
+            rule_source: "fallback".to_owned(),
+            autonomy_level: "ask".to_owned(),
+            sandbox_posture: "disabled".to_owned(),
+            decision: "allow".to_owned(),
+            reason,
+            created_at_ms: 0,
+        };
+        let plain: Vec<_> = (0..30)
+            .map(|id| decision(100 - id, "user allowed once".to_owned()))
+            .collect();
+        let text = format_permission_rules(&[], 9, 70, &[], &plain);
+        assert_eq!(text.matches("user allowed once").count(), RECENT_DECISIONS);
+        assert!(!text.contains("Approval reviewer"));
+
+        let mut decisions = plain;
+        let asked = Review::handed_over("openai:mini", "writes a lot of files");
+        decisions.push(decision(7, asked.audit_reason("user denied").into_owned()));
+        let text = format_permission_rules(&[], 9, 70, &[], &decisions);
+        let (reviewed, others) = text
+            .split_once("Approval reviewer (newest first):")
+            .and_then(|(_, lists)| lists.split_once("Recent authorization decisions"))
+            .unwrap();
+        assert!(reviewed.contains(
+            "command 7 — approval reviewer asked the user · openai:mini · writes a lot of files · user denied"
+        ));
+        assert!(!others.contains("command 7"), "listed once");
+        assert_eq!(
+            others.matches("user allowed once").count(),
+            RECENT_DECISIONS
+        );
+
+        let many: Vec<_> = (0..REVIEWED_DECISIONS as i64 + 3)
+            .map(|id| decision(id, asked.audit_reason("user denied").into_owned()))
+            .collect();
+        let text = format_permission_rules(&[], 9, 70, &[], &many);
+        assert!(text.contains("Approval reviewer (newest 50 of 53):"));
+        assert!(!text.contains("Recent authorization decisions"));
     }
 }

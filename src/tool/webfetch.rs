@@ -30,11 +30,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::output::cap_text;
 use super::risk::WEB_FETCH_TIER;
+use crate::approval_review::{Review, ReviewKind, ReviewRequest};
 use crate::interaction::{
     InteractionOutcome, InteractionRequest, InteractionService, InteractionStatus,
     PermissionDecision,
 };
-use crate::permissions::{PermissionManager, PermissionMatch};
+use crate::permissions::{Permission, PermissionManager, PermissionMatch};
 use crate::sandbox::CommandSandbox;
 use crate::tool::schema::{bounded_integer_property, closed_object, parse_args, string_property};
 use crate::tool::{
@@ -90,6 +91,7 @@ struct WebFetchArgs {
 
 #[derive(Debug, Clone, Copy)]
 struct DomainPromptRequest<'a> {
+    action: &'a str,
     host: &'a str,
     url: &'a Url,
     redirected_from: Option<&'a str>,
@@ -314,6 +316,7 @@ impl WebFetchTool {
         };
         self.prompt_for_domain(
             DomainPromptRequest {
+                action,
                 host,
                 url,
                 redirected_from,
@@ -474,6 +477,27 @@ impl WebFetchTool {
         request: DomainPromptRequest<'_>,
         once_approved: &mut HashSet<String>,
     ) -> Result<()> {
+        let review = self
+            .authorization_ledger
+            .review(&self.interaction, || {
+                // The prompt for a search names only the search service, so
+                // the reviewer could not see what is sent there.
+                let shown = request.action == "webfetch" && is_plain_page(request.url);
+                (shown && !request.permission.asks_by_rule())
+                    .then(|| {
+                        let mut text = request.url.to_string();
+                        if let Some(from) = request.redirected_from {
+                            text.push_str(&format!("\nRedirected from {from}"));
+                        }
+                        ReviewRequest::new(ReviewKind::WebDomain, text)
+                    })
+                    .flatten()
+            })
+            .await;
+        if review.outcome().is_some() {
+            return self.allow_reviewed_domain(&request, &review).await;
+        }
+        self.authorization_ledger.announce(&review);
         let outcome = self.request_domain_permission(&request).await;
         let DomainPromptRequest {
             host,
@@ -486,14 +510,26 @@ impl WebFetchTool {
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowOnce)) => {
                 once_approved.insert(host.to_string());
                 self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed once")
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "allow",
+                        &review.audit_reason("user allowed once"),
+                    )
                     .await?;
                 Ok(())
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowMatching)) => {
                 self.domain_permissions.allow_for_session(host);
                 self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed for session")
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "allow",
+                        &review.audit_reason("user allowed for session"),
+                    )
                     .await?;
                 Ok(())
             }
@@ -505,7 +541,13 @@ impl WebFetchTool {
                     "user allowed for project",
                 );
                 self.authorization_ledger
-                    .record(plan, permission, level, "allow", reason)
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "allow",
+                        &review.audit_reason(reason),
+                    )
                     .await?;
                 Ok(())
             }
@@ -517,19 +559,37 @@ impl WebFetchTool {
                     "user denied for project",
                 );
                 self.authorization_ledger
-                    .record(plan, permission, level, "deny", reason)
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "deny",
+                        &review.audit_reason(reason),
+                    )
                     .await?;
                 anyhow::bail!("Permission denied by user to fetch from '{host}'.")
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => {
                 self.authorization_ledger
-                    .record(plan, permission, level, "deny", "user denied")
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "deny",
+                        &review.audit_reason("user denied"),
+                    )
                     .await?;
                 anyhow::bail!("Permission denied by user to fetch from '{host}'.")
             }
             Err(InteractionStatus::Noninteractive) => {
                 self.authorization_ledger
-                    .record(plan, permission, level, "deny", "prompt unavailable")
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "deny",
+                        &review.audit_reason("prompt unavailable"),
+                    )
                     .await?;
                 anyhow::bail!(
                     "Domain '{host}' is not allowed and prompting is unavailable in noninteractive mode. Approve it in the TUI (allow for project), or run with a higher --autonomy level."
@@ -537,7 +597,13 @@ impl WebFetchTool {
             }
             Err(_) => {
                 self.authorization_ledger
-                    .record(plan, permission, level, "deny", "prompt cancelled")
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "deny",
+                        &review.audit_reason("prompt cancelled"),
+                    )
                     .await?;
                 anyhow::bail!("Permission request cancelled for '{host}'.")
             }
@@ -555,6 +621,37 @@ impl WebFetchTool {
             }
         }
     }
+
+    /// The reviewer allows one URL, not the whole host: a redirect is a new
+    /// request, and nothing is remembered.
+    async fn allow_reviewed_domain(
+        &self,
+        request: &DomainPromptRequest<'_>,
+        review: &Review,
+    ) -> Result<()> {
+        let DomainPromptRequest {
+            host,
+            plan,
+            permission,
+            level,
+            ..
+        } = *request;
+        let current = self.domain_permissions.check_one_detailed(host);
+        anyhow::ensure!(
+            current.permission != Permission::Deny,
+            "Fetching from '{host}' was blocked by a permission rule during the review."
+        );
+        self.authorization_ledger
+            .record(
+                plan,
+                permission,
+                level,
+                "allow",
+                &review.audit_reason("user allowed once"),
+            )
+            .await
+    }
+
     async fn request_domain_permission(
         &self,
         request: &DomainPromptRequest<'_>,
@@ -974,6 +1071,29 @@ fn remaining_until(deadline: Instant) -> Result<Duration> {
 pub(super) fn parse_and_validate_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).with_context(|| format!("invalid URL: {raw}"))?;
     validate_url(url)
+}
+
+/// A URL that has no room for data and no sign of a sensitive file. At most it
+/// names a page number, the only query that [`super::bash`] reads accept.
+pub(super) fn is_plain_page(url: &Url) -> bool {
+    let path = url.path();
+    let numbered = url.query().is_none_or(|query| {
+        query.strip_prefix("page=").is_some_and(|page| {
+            (1..=6).contains(&page.len()) && page.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    });
+    numbered
+        && url.port().is_none()
+        && path.len() <= 512
+        && !path.contains(['=', ':', '~'])
+        && !path.contains("//")
+        && path
+            .split('/')
+            .all(|segment| !segment.starts_with('.') && segment.len() <= 96)
+        && !crate::tool::risk::looks_like_sensitive_path(
+            &path.trim_start_matches('/').to_ascii_lowercase(),
+        )
+        && crate::redact::first_secret(url.as_str()).is_none()
 }
 
 fn validate_url(url: Url) -> Result<Url> {
@@ -1714,6 +1834,55 @@ mod tests {
         )
         .await
         .expect("an explicit session allow should not require another prompt");
+    }
+
+    #[tokio::test]
+    async fn the_reviewer_allows_one_page_and_never_a_search_or_a_url_with_data() {
+        use crate::approval_review::test_utils::{ALLOW, Script, reviewer};
+
+        let (reviewer, seen) = reviewer(Script::Reply(ALLOW));
+        let (service, mut prompts) = InteractionService::new();
+        let rules = PermissionManager::memory_only_domains();
+        rules.add_session_rule("ask.example", Permission::Ask);
+        let tool = WebFetchTool::new(
+            rules.clone(),
+            Arc::new(service),
+            YoloMode::with_level(crate::tool::ApprovalLevel::Balanced),
+            CommandSandbox::disabled(),
+            AuthorizationLedger::disabled().with_reviewer(Some(reviewer)),
+        );
+        let mut once_approved = HashSet::new();
+        for (action, raw, reviewed) in [
+            ("webfetch", "https://example.com/docs/guide", true),
+            // Another page on the same host is another request.
+            ("webfetch", "https://example.com/docs/other", true),
+            ("webfetch", "https://example.com/?q=project-notes", false),
+            ("webfetch", "https://example.com/.env", false),
+            ("webfetch", "https://ask.example/docs", false),
+            ("websearch", "https://example.com/search", false),
+        ] {
+            seen.lock().unwrap().clear();
+            let url = Url::parse(raw).unwrap();
+            let request = DomainAuthorizationRequest {
+                action,
+                host: url.host_str().unwrap(),
+                url: &url,
+                redirected_from: None,
+                cancellation: None,
+                origin: None,
+            };
+            let (ran, _) = crate::approval_review::collect_usage(async {
+                tokio::select! {
+                    result = tool.authorize_domain(request, &mut once_approved) => result.is_ok(),
+                    _ = prompts.recv() => false,
+                }
+            })
+            .await;
+            assert_eq!(ran, reviewed, "{action} {raw}");
+            assert_eq!(seen.lock().unwrap().len(), usize::from(reviewed), "{raw}");
+        }
+        assert!(once_approved.is_empty(), "the host itself stays unapproved");
+        assert_eq!(rules.user_rules().len(), 1, "no rule was saved");
     }
 
     #[tokio::test]

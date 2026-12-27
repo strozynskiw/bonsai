@@ -10,6 +10,7 @@ use reqwest::{Method, Url};
 
 use super::policy::{GateVerdict, permission_gate};
 use super::{BashCapability, BashTool, PreparedCommand, RunMode};
+use crate::approval_review::{ReviewKind, ReviewRequest};
 use crate::interaction::{
     ApprovalScope, InteractionOutcome, InteractionRequest, PermissionDecision,
 };
@@ -136,22 +137,10 @@ impl Read {
     /// Extra constraints for an unattended first read. Never treat a URL
     /// chosen by the model as evidence that its destination is trusted.
     fn automatic_target(&self, sandbox: &crate::sandbox::CommandSandbox) -> bool {
-        let path = self.url.path();
-        self.url.port().is_none()
-            && self
-                .url
-                .domain()
-                .is_some_and(|host| sandbox.auto_https_host(host))
-            && path.len() <= 512
-            && !path.contains(['=', ':', '~'])
-            && !path.contains("//")
-            && path
-                .split('/')
-                .all(|segment| !segment.starts_with('.') && segment.len() <= 96)
-            && !crate::tool::risk::looks_like_sensitive_path(
-                &path.trim_start_matches('/').to_ascii_lowercase(),
-            )
-            && crate::redact::first_secret(self.url.as_str()).is_none()
+        self.url
+            .domain()
+            .is_some_and(|host| sandbox.auto_https_host(host))
+            && crate::tool::webfetch::is_plain_page(&self.url)
     }
 
     fn key(&self, tool: &BashTool, cwd: &Path) -> String {
@@ -343,24 +332,42 @@ impl BashTool {
             command
                 .push_str("\nSession covers GET/HEAD on this path and optional page (1–6 digits).");
         }
+        let review = self
+            .authorization_ledger
+            .review(&self.interaction, || {
+                // A network exception leaves the sandbox, so only the user can
+                // grant it.
+                (!blocked && !explicit_ask && crate::tool::webfetch::is_plain_page(&read.url))
+                    .then(|| {
+                        let text = format!("{} {}", read.method, read.url);
+                        ReviewRequest::new(ReviewKind::HttpsRead, text)
+                    })
+                    .flatten()
+            })
+            .await;
+        review.explain(&mut command);
         let origin = context
             .and_then(ToolExecutionContext::origin)
             .map(str::to_owned);
         let cancellation = context
             .and_then(ToolExecutionContext::cancellation_token)
             .unwrap_or_default();
-        let outcome = self
-            .interaction
-            .request_with_cancellation(
-                move |request_id| InteractionRequest::Permission {
-                    request_id,
-                    command,
-                    origin,
-                    scope,
-                },
-                cancellation.clone(),
-            )
-            .await;
+        let outcome = match review.outcome() {
+            Some(outcome) => Ok(outcome),
+            None => {
+                self.interaction
+                    .request_with_cancellation(
+                        move |request_id| InteractionRequest::Permission {
+                            request_id,
+                            command,
+                            origin,
+                            scope,
+                        },
+                        cancellation.clone(),
+                    )
+                    .await
+            }
+        };
         let session = match outcome {
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowMatching))
                 if scope.session() =>
@@ -375,7 +382,7 @@ impl BashTool {
                         permission,
                         level,
                         "deny",
-                        "HTTPS permission denied or unavailable",
+                        &review.audit_reason("HTTPS permission denied or unavailable"),
                     )
                     .await?;
                 bail!("Anonymous HTTPS read denied or approval unavailable. No shell command ran.");
@@ -399,11 +406,11 @@ impl BashTool {
                 permission,
                 level,
                 "allow",
-                if session {
+                &review.audit_reason(if session {
                     "user allowed scoped HTTPS for session"
                 } else {
                     "user allowed HTTPS once"
-                },
+                }),
             )
             .await?;
         Ok(Some((
@@ -598,6 +605,100 @@ mod tests {
             assert!(tool.sandbox.process_network_denied());
             assert!(tool.permissions.user_rules().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn the_reviewer_sees_only_plain_reads_that_stay_in_the_sandbox() {
+        use crate::approval_review::test_utils::{ALLOW, Script, reviewer};
+        use crate::sandbox::NetworkMode;
+
+        let f = TestFixture::new();
+        let (mut tool, count, domains) = harness(&f, PermissionDecision::Deny);
+        tool.yolo_mode.set_level(ApprovalLevel::Balanced);
+        let (reviewer, seen) = reviewer(Script::Reply(ALLOW));
+        tool.authorization_ledger = AuthorizationLedger::disabled().with_reviewer(Some(reviewer));
+        let read = async |command: &str| {
+            crate::approval_review::collect_usage(approve(&tool, command))
+                .await
+                .0
+        };
+        const PAGE: &str = "curl -s https://example.org/guide?page=2";
+
+        for blocked in [NetworkMode::Deny, NetworkMode::Auto] {
+            tool.sandbox.set_network_mode(blocked);
+            assert!(read(PAGE).await.is_err(), "{blocked:?}");
+        }
+        tool.sandbox.set_network_mode(NetworkMode::Allow);
+        for private in [
+            "curl https://example.org/token=secret",
+            "curl https://example.org/.env",
+            "curl https://example.org/path/file.key",
+            "curl https://example.org:8443/x",
+        ] {
+            assert!(read(private).await.is_err(), "{private}");
+        }
+        domains.add_session_rule("ask.example", Permission::Ask);
+        assert!(read("curl https://ask.example/x").await.is_err());
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(count.load(Ordering::SeqCst), 7, "the user was asked");
+
+        assert_eq!(read(PAGE).await.unwrap().unwrap().1, ReadApproval::Once);
+        assert_eq!(count.load(Ordering::SeqCst), 7);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(tool.permissions.user_rules().is_empty());
+
+        domains.add_session_rule("example.org", Permission::Deny);
+        assert!(read(PAGE).await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1, "a deny rule needs no review");
+    }
+
+    /// Prompts on `src/tool/approval_baseline.txt`, commands from everyday
+    /// sessions, and how many a reviewer that allows everything takes away. The
+    /// network is open, because closed it needs an exception from the user.
+    #[tokio::test]
+    async fn a_reviewer_removes_some_prompts_from_everyday_commands() {
+        use crate::approval_review::test_utils::{ALLOW, Script, reviewer};
+
+        let mut counts = Vec::new();
+        for level in ApprovalLevel::ALL {
+            let f = TestFixture::new();
+            let (mut tool, _, _) = harness(&f, PermissionDecision::Deny);
+            let (service, mut prompts) = InteractionService::new();
+            tool.interaction = Arc::new(service);
+            tool.yolo_mode.set_level(level);
+            tool.sandbox
+                .set_network_mode(crate::sandbox::NetworkMode::Allow);
+            let (reviewer, seen) = reviewer(Script::Reply(ALLOW));
+            tool.authorization_ledger =
+                AuthorizationLedger::disabled().with_reviewer(Some(reviewer));
+            let mut asked = 0;
+            for line in include_str!("../approval_baseline.txt").lines() {
+                let command = line.splitn(3, ' ').nth(2).unwrap().trim_start();
+                let args = serde_json::from_value(json!({ "command": command })).unwrap();
+                let prepared = tool.prepare_command(&args).await.unwrap();
+                let authorization = async {
+                    if Read::parse(command).is_some()
+                        && approve(&tool, command).await.unwrap().is_some()
+                    {
+                        return;
+                    }
+                    tool.authorize_prepared(&prepared, None).await.unwrap();
+                };
+                let (prompted, _) = crate::approval_review::collect_usage(async {
+                    tokio::select! {
+                        () = authorization => false,
+                        _ = prompts.recv() => true,
+                    }
+                })
+                .await;
+                asked += usize::from(prompted);
+            }
+            let removed = seen.lock().unwrap().len();
+            counts.push((asked + removed, removed));
+        }
+        // Prompts and removed prompts at ask, conservative, balanced,
+        // auto-accept and yolo.
+        assert_eq!(counts, [(40, 34), (16, 10), (10, 4), (4, 0), (0, 0)]);
     }
 
     #[tokio::test]

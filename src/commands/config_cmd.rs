@@ -73,6 +73,10 @@ pub(crate) fn format_config_view(config: &Config) -> String {
         config.sandbox.writable_roots.len(),
     ));
     lines.push(format!(
+        "Approval reviewer: {}",
+        config.approval_reviewer.as_deref().unwrap_or("off"),
+    ));
+    lines.push(format!(
         "Verification: test={}, build={}, after_edit={}",
         configured_lane_label(config.verification.test.as_deref()),
         configured_lane_label(config.verification.build.as_deref()),

@@ -34,6 +34,7 @@ Merge rules per section:
 | `[mcp.servers.<name>]` | keyed by name, **whole-entry replace** — a project entry replaces a same-named global one wholesale |
 | `[[hooks]]` | concatenated global-first then project, in fire order; a same-**named** project hook shadows the global one (so `enabled = false` in the project disables a global hook) |
 | `[sandbox]` | `writable_roots` union, `deny_network` scalar with higher layer winning, `auto_https_hosts` global only |
+| `[permissions]` | global only |
 | `[verification]` | `test`/`build` whole-list, higher layer wins; same for `after_edit` |
 | `[worktree]` | `setup` whole-list and `first_port`, higher layer wins; `env` and `exclusive` merge by name |
 
@@ -88,6 +89,10 @@ find = "ctrl+r"
 
 [composer]                # message box, global file only
 vim_mode = false          # see tui.md#vim-mode
+
+[permissions]             # global file only
+# reviewer = "openai:gpt-5-mini"  # a model that looks at approval requests first;
+                          # off when unset, see autonomy-and-permissions.md
 
 [mcp.servers.<name>]      # see docs/mcp.md for the full field reference
 transport = "stdio"       # or "http"
@@ -312,8 +317,8 @@ yours included. Waiting doesn't count towards the command's time limit.
 
 - **`/config`** — the merged view: layer paths and provenance, every MCP
   server and hook annotated with the layer that won
-  (`global`/`project`/`env`) and its file, the sandbox and verification
-  summary, plus any load diagnostics.
+  (`global`/`project`/`env`) and its file, the sandbox, approval reviewer and
+  verification summary, plus any load diagnostics.
 - **`/config validate`** — re-parses both layers from disk without
   restarting and prints diagnostics, so you can fix a typo and re-check
   without relaunching. (Configuration changes still take effect on

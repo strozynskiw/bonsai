@@ -30,7 +30,7 @@ pub enum DiffLineKind {
     Removed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub content: String,
@@ -38,7 +38,7 @@ pub struct DiffLine {
     pub new_line: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffHunk {
     pub old_start: u32,
     pub new_start: u32,
@@ -123,6 +123,14 @@ impl FileDiff {
         }
     }
 
+    /// [`Self::render_for_hook`] for a reader that must see the whole change:
+    /// `None` when a line is missing, a secret had to be masked, or the change
+    /// has no line to show, as when only line endings differ.
+    pub(crate) fn render_complete(&self) -> Option<String> {
+        let (rendered, complete) = self.render_own_hunks();
+        complete.then_some(rendered)
+    }
+
     /// Render deterministic, redacted evidence for a file lifecycle hook.
     ///
     /// File hooks fire once per path, so only this diff's own hunks are
@@ -131,9 +139,15 @@ impl FileDiff {
     /// long individual lines. A visible marker reports either structural or
     /// byte truncation together with the full change totals.
     pub(crate) fn render_for_hook(&self) -> String {
+        self.render_own_hunks().0
+    }
+
+    /// The rendered change, and whether it shows every line as it is.
+    fn render_own_hunks(&self) -> (String, bool) {
         let mut redacted = self.clone();
         redacted.additional_files = Box::default();
         redacted.redact_secrets();
+        let unmasked = redacted.path == self.path && redacted.hunks == self.hunks;
 
         let mut renderer = HookDiffRenderer::new();
         let status = match redacted.status {
@@ -171,7 +185,14 @@ impl FileDiff {
         }
 
         let structurally_truncated = redacted.truncated;
-        renderer.finish(structurally_truncated, redacted.own_stats())
+        let complete = unmasked
+            && !redacted.hunks.is_empty()
+            && !structurally_truncated
+            && !renderer.byte_truncated;
+        (
+            renderer.finish(structurally_truncated, redacted.own_stats()),
+            complete,
+        )
     }
 }
 
@@ -837,6 +858,23 @@ mod tests {
             }
         );
         assert_eq!(diff.hunks.len(), 5);
+    }
+
+    #[test]
+    fn a_complete_diff_leaves_nothing_out() {
+        let small = build_file_diff("a.txt".into(), Some("one\n"), "two\n");
+        assert_eq!(small.render_complete(), Some(small.render_for_hook()));
+
+        let token = format!("ghp_{}", "A1b2C3d4E5f6".repeat(3));
+        for (old, new) in [
+            ("one\n", format!("{token}\n")),
+            ("one\n", "x\n".repeat(DIFF_MAX_LINES + 1)),
+            ("one\n", "x".repeat(HOOK_DIFF_MAX_BYTES + 1)),
+            ("one\n", "one\n".to_owned()),
+        ] {
+            let diff = build_file_diff("a.txt".into(), Some(old), &new);
+            assert_eq!(diff.render_complete(), None, "{new:.40}");
+        }
     }
 
     #[test]

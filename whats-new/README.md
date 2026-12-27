@@ -14,6 +14,15 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Optional approval reviewer
+
+In your global config, set `reviewer` under `[permissions]` to a connected
+model, for example `reviewer = "codex:openai/gpt-6.1-terra"`. Restart, use
+`/autonomy ask` and ask the agent to run `git status`. Check `/permissions list`
+and usage in `/cost`. A push must still ask you. The reviewer is off by default
+and each review uses the selected provider.
+[Details](../docs/autonomy-and-permissions.md#approval-reviewer)
+
 ## Work on a Linux host over SSH
 
 Follow the [terminal pilot](../docs/ssh-workspace.md) to pin a remote CLI.

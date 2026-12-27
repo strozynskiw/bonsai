@@ -145,6 +145,8 @@ pub(crate) struct Config {
     pub keys: crate::tui::keymap::bindings::KeyBindings,
     /// Vim editing in the composer, from the global file only.
     pub vim_mode: Option<bool>,
+    /// The approval reviewer's model, from the global file only.
+    pub approval_reviewer: Option<String>,
     pub diagnostics: Vec<ConfigDiagnostic>,
     pub layers: ConfigLayers,
 }
@@ -270,6 +272,11 @@ fn load_with_env_override_and_project_trust(
         update,
         keys: global_file.keys,
         vim_mode: global_file.composer.vim_mode,
+        approval_reviewer: global_file
+            .permissions
+            .reviewer
+            .map(|model| model.trim().to_owned())
+            .filter(|model| !model.is_empty()),
         diagnostics,
         layers: ConfigLayers {
             include_project: trust_project_config,
@@ -318,6 +325,7 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "update",
     "keys",
     "composer",
+    "permissions",
 ];
 const RESERVED_TOP_LEVEL_KEYS: &[&str] = &["skills", "commands", "providers"];
 
@@ -449,6 +457,18 @@ fn parse_config_file(
         });
     }
 
+    let mut permissions =
+        parse_section_lenient(&root, "permissions", source, path, &mut diagnostics);
+    if source != ConfigSource::Global && root.contains_key("permissions") {
+        permissions = schema::PermissionsSection::default();
+        diagnostics.push(ConfigDiagnostic {
+            source,
+            path: path.to_path_buf(),
+            scope: "[permissions]".into(),
+            message: "permission settings are global only, ignoring this section".into(),
+        });
+    }
+
     (
         ConfigFile {
             sandbox,
@@ -461,6 +481,7 @@ fn parse_config_file(
             worktree_problem,
             update,
             composer,
+            permissions,
             keys,
         },
         diagnostics,

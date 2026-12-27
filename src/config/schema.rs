@@ -43,6 +43,8 @@ pub(crate) struct ConfigFile {
     pub update: UpdateSection,
     #[serde(default)]
     pub composer: ComposerSection,
+    #[serde(default)]
+    pub permissions: PermissionsSection,
     /// `[keys]`, already checked. Global only: a project cannot change them.
     #[serde(skip)]
     pub keys: crate::tui::keymap::bindings::KeyBindings,
@@ -103,6 +105,17 @@ pub(crate) struct ComposerSection {
     /// Wins over the choice saved in `/settings` when bonsai starts.
     #[serde(default)]
     pub vim_mode: Option<bool>,
+}
+
+/// `[permissions]`. Global only: a project must not choose who approves its
+/// own commands.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionsSection {
+    /// The model that looks at approval requests before the user does. Takes a
+    /// `/model` shortcut letter or `connection:model`. Unset means off.
+    #[serde(default)]
+    pub reviewer: Option<String>,
 }
 
 /// `[mcp]` — currently just the server table; `servers` is populated entry by

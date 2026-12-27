@@ -1048,6 +1048,8 @@ impl BashTool {
         let command_approval_request = if escape_needed && self.escape_requires_prompt(cwd, command)
         {
             CommandApprovalRequest::CommandAndSandbox
+        } else if escape_needed {
+            CommandApprovalRequest::EscapedCommand(family.as_ref())
         } else {
             CommandApprovalRequest::CommandOnly(family.as_ref())
         };

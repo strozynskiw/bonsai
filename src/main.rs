@@ -1,5 +1,6 @@
 mod acp;
 mod agent;
+mod approval_review;
 mod background;
 mod background_wake;
 mod bootstrap;
@@ -24,6 +25,7 @@ mod headless;
 mod hooks;
 mod image_input;
 mod interaction;
+mod judge;
 mod logging;
 mod lsp;
 #[cfg(target_os = "macos")]
