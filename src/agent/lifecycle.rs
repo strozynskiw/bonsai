@@ -41,8 +41,10 @@ impl Agent {
             self.push_harness_note(
                 "Recover the answer from the recorded tool results. No tools are available on this retry. Report what actually succeeded, any failures, and any remaining work. Do not repeat the actions.",
             );
+            // Nothing can be asked for again without tools: keep the denials.
             return Ok(());
         }
+        self.forget_permission_denials();
         self.arm_self_review_for_coding_task("retry the latest user request")
             .await;
         self.push_harness_note(

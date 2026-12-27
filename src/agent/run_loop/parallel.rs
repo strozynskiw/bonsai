@@ -105,6 +105,7 @@ applied to the project."
         Ok(if outcome.interrupted_mid_tools {
             AgentRunResult::Interrupted(text)
         } else {
+            self.note_completion_answered();
             AgentRunResult::Completed(text)
         })
     }

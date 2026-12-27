@@ -3206,6 +3206,27 @@ async fn an_asked_for_check_reruns_unchanged_failures_without_blocking() {
     assert_eq!(run.status, VerificationRunStatus::Passed);
 }
 
+/// Files a finished check run wrote are not work done for a later "continue".
+#[tokio::test]
+async fn continue_after_a_finished_check_run_needs_an_action() {
+    let fixture = TestFixture::new();
+    let mut agent = check_agent(&fixture, vec![command_result(0)]);
+    run_check_workflow(&mut agent, &check_workflow(&["cargo test"])).await;
+    agent.note_completion_workspace_mutation();
+
+    agent.begin_inferred_completion_task("continue");
+
+    let verdict = agent.completion_guard_verdict("Everything is done.").await;
+    assert!(
+        matches!(
+            &verdict,
+            crate::agent::completion::CompletionGuardVerdict::Reject(failure)
+                if failure.gaps == [crate::agent::CompletionGap::RequestedActionMissing]
+        ),
+        "{verdict:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_stopped_check_run_leaves_a_valid_conversation() {
     let fixture = TestFixture::new();
