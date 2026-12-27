@@ -165,15 +165,21 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     const now = Date.now();
     await page.clock.setFixedTime(now);
     await matrix('chat', async () => page.locator('#conversation').evaluate(n => { n.scrollTop = 0; }));
+    async function openDetails() {
+      if (await page.locator('#side-drawer').evaluate(n => n.open)) return;
+      if (await page.locator('#context-open').isVisible()) return page.locator('#context-open').click();
+      await page.locator('#ctx-meter').click();
+      await page.locator('#run-tabs').getByRole('button', {name:'Activity'}).click();
+    }
     await matrix('context', async () => {
       // Crossing the docking breakpoint closes the old panel on media change.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
-      if (!await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
+      await openDetails();
       await page.locator('#side-drawer[open] #context-panel').waitFor();
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
-    if (!await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
+    await openDetails();
     const closeDrawer = page.locator('#drawer-close');
     await closeDrawer.press('Shift+Tab');
     await page.locator('#run-details summary:focus').waitFor();

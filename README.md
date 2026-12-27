@@ -382,9 +382,14 @@ search. Open a diff and return to the same chat to continue from your
 current match. Switching chats clears the search. Searches stay in this
 window and never go to the agent.
 
-Select **Wrap lines** on a wide code block to read it without scrolling
-sideways. Select it again to restore the original layout. On phones,
-long lines wrap automatically. Swipe across wide tables to see more columns.
+On a phone, **Copy** and **Quote** sit beside the reply heading. Tap the
+context percentage for **Changes**, **Activity**, **Checks** and **Context**.
+Use the sessions button to get back to Mission Control.
+
+Code blocks open with **Wrap lines** on at widths up to 600 px. Toggle it
+on a single block to switch between wrapping and scrolling. Your choice
+survives the rest of the streamed reply. Swipe across wide tables to see
+more columns.
 
 Choose **Copy code** to copy just the snippet, including indentation and
 original line breaks.

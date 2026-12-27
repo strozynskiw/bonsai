@@ -482,7 +482,7 @@ option { background: var(--surface); color: var(--text); }
 /* Keep absolute labels in the scrollable transcript. Otherwise focusing a
    check in a long chat can scroll the entire shell past the composer. */
 .conversation { position: relative; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scroll-padding-block: 20px; }
-.conversation:focus-visible { outline-offset: -2px; }
+.conversation:focus-visible { outline-color: var(--accent); outline-offset: -2px; }
 /* Reserve space below the reading area so the button can't cover output. */
 .chat-dock { position: relative; flex: 0 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .chat-dock :is(.status-line, .jump-latest) { flex: none; }
@@ -720,7 +720,7 @@ option { background: var(--surface); color: var(--text); }
 :is(.completion, .report)[data-status="failed"] h3 { color: var(--error); }
 button.file-count { color: var(--text); font-weight: 600; }
 .completion .mono { margin-left: 10px; font-weight: 400; }
-button.file-count::after { content: ' ›'; color: var(--meta); }
+button.file-count::after { content: '›'; color: var(--meta); margin-left: 6px; }
 button.file-count:hover { color: var(--link); }
 .completion > ul { order: 1; flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--attention); font-size: var(--type-small); }
 
@@ -1662,7 +1662,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .shell .topbar { gap: 0 2px; padding: 4px 10px 6px; }
   .topbar .spacer, .topbar #usage { display: none; }
   .shell.home #session-title { border: 0; padding: 0; font-size: var(--type-body); }
-  .topbar .brand, #settings-open { height: 44px; min-width: 44px; }
+  .topbar :is(.brand, .panel-open, #needs-you) { height: 44px; min-width: 44px; }
   .topbar #session-title { flex: 1 1 5ch; max-width: none; }
   /* Keep the title, panels and context in one row. Other tools move into Chat options. */
   .shell .topbar:has(#chat-menu:not([hidden])) { padding: 4px 6px; min-height: 52px; gap: 0; }
@@ -1672,15 +1672,16 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .topbar:has(#chat-menu:not([hidden])) #session-title { flex: 1 1 0; padding-inline: 5px; }
   .topbar #chat-menu { order: 2; }
   .topbar #chat-menu-open { font-size: 1.25rem; }
-  .topbar #ctx-meter { padding-inline: 6px; font-size: var(--type-meta); }
+  .topbar #ctx-meter { flex-direction: column-reverse; gap: 2px; min-width: 44px; height: 44px; justify-content: center; padding-inline: 6px; font-size: var(--type-meta); }
+  .topbar #ctx-share { text-align: center; }
   .menu { position: fixed; inset: 52px 10px auto auto; max-height: calc(100dvh - 64px); overflow-y: auto; }
   .chat-shortcuts { display: block; border-block: 1px solid var(--hairline); margin-block: 4px; padding-block: 4px; }
-  .topbar .ctx-bar { display: none; }
+  .topbar .ctx-bar { width: 28px; height: 3px; }
   .topbar #ctx-share:empty { display: none; }
   .topbar #ctx-meter:has(#ctx-share:empty) .ctx-word { display: inline; }
-  #needs-you { order: 4; margin-left: auto; }
+  #needs-you { margin-left: auto; }
   /* The meter opens the same drawer as the run panel button. */
-  .shell:has(#approval:not([hidden])) #ctx-meter:not([hidden]) ~ #context-open { display: none; }
+  .topbar:has(#chat-menu:not([hidden])) #ctx-meter:not([hidden]) ~ #context-open { display: none; }
   .shell:has(#approval:not([hidden])) #needs-you { font-size: 0; gap: 0; justify-content: center; }
   .shell:has(#approval:not([hidden])) #needs-you span { margin-left: 5px; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
@@ -1701,11 +1702,16 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .library-back { display: block; min-height: 44px; margin-bottom: 14px; }
   .library-actions { width: 100%; justify-content: flex-end; }
   .main { --inset: 16px; --type-body: .875rem; --type-code: .75rem; --type-small: .78125rem; font-size: var(--type-body); }
-  .transcript { padding: 16px var(--inset); gap: 18px; }
+  .transcript { padding: 16px var(--inset); gap: 16px; --type-body: 1rem; --type-code: .8125rem; --type-small: .8125rem; }
+  .transcript .assistant { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+  .transcript .item.assistant .who { margin: 0; }
+  .assistant .reply-actions { grid-area: 1 / 2; justify-content: end; margin: 0; }
+  .assistant .body { grid-column: 1 / -1; min-width: 0; }
+  .assistant .reply-actions button { min-width: 44px; min-height: 44px; }
   .item.user { max-width: 88%; }
   .item.user .body { padding: 9px 13px; }
   .snippet pre { padding: 10px 12px; }
-  .topbar #session-title { font-size: .8125rem; }
+  .topbar #session-title { font-size: .875rem; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
   .topbar .glyph { width: 18px; height: 18px; }
   .topbar .brand .glyph { width: 21px; height: 21px; }
   .shell #run-summary { font-family: var(--sans); font-size: var(--type-meta); }
@@ -1737,9 +1743,13 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   #message::placeholder { font-size: .875rem; }
   .composer .model-pick { flex: 1 1 44px; text-align: center; }
   .composer #mode-wrap { max-width: 34vw; }
-  .composer :is(#mode, #chat-mode, #model) { font-size: var(--type-meta); padding-inline: 6px 19px; }
+  .composer :is(#mode, #chat-mode, #model) { font-size: .8125rem; padding-inline: 6px 19px; }
   .composer textarea, .spawn textarea { min-height: 44px; max-height: 20dvh; }
-  .completion { gap: 4px 12px; }
+  .completion { gap: 4px 10px; align-items: center; justify-content: space-between; padding: 6px 12px 10px; }
+  .completion .link-button { min-height: 44px; }
+  .completion > .open-review { margin-left: 0; flex: 1 1 45%; border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
+  .completion > .check-actions { flex: 1 1 auto; flex-wrap: wrap; }
+  .completion .check-actions button { flex: 1; }
   .composer :is(#send, #stop) { grid-area: submit; align-self: end; width: 44px; height: 44px; border-radius: 50%; }
   .composer #stop { font-size: 0; border: 1px solid var(--error); padding: 0; }
   .composer #stop::before { content: ''; display: block; width: 14px; height: 14px; margin: auto; border-radius: 3px; background: currentColor; }
@@ -1821,6 +1831,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .approval .prompt .target { max-height: clamp(44px, 100dvh - 360px, 150px); }
 }
 @media (max-width: 380px) {
+  /* Sessions already leads back to Mission Control on small phones. */
+  .topbar:has(#chat-menu:not([hidden])):has(#sessions-open:not([hidden])) .brand { display: none; }
   .inbox .prompt .actions { grid-template-columns: minmax(0, 1fr); }
 }
 

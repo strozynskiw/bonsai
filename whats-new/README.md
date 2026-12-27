@@ -32,6 +32,17 @@ Try **⋯** → **Save**, then open **Saved plans** and check the revision.
 Return to the draft and check that switching views leaves the work unstarted.
 **Start coding** hands the plan to the coding agent.
 
+## Read code and check edits on a phone
+
+Try “Show me a long shell command in a code block.” Lines wrap on phones.
+Turn **Wrap lines** off and back on. **Copy code** keeps the original line
+breaks and indentation. Increase text size in Appearance and check that
+messages grow on desktop and phone.
+
+After an edit, type a draft and open **Review changes**. Go back and
+confirm that your draft is still there. Tap the context percentage to
+open **Checks**.
+
 ## Watch one pull request
 
 In the terminal, open `/pr` and press `w`. Bonsai watches for up to ten
@@ -95,12 +106,6 @@ below your draft, attach a photo on the left and send on the right. Ask for
 a file edit.
 With the keyboard open, check that **Allow once** and **Deny** sit together
 and that Stop stays within reach. Scroll the preview to read a long change.
-
-## Read code on a phone
-
-Ask for a Rust example with a long line. Scroll across the code or choose
-**Wrap lines**. Try **Copy code** and check the indentation. Increase text
-size in Appearance and check that chat messages grow on desktop and phone.
 
 ## Issues and pull requests
 

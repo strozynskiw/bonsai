@@ -198,7 +198,9 @@ function snippet(pre, block) {
   const wrap = button('Wrap lines', () => {
     wrap.ariaPressed = String(wrap.ariaPressed !== 'true');
   }, 'button quiet');
-  wrap.ariaPressed = 'false';
+  // Choose only on creation. Keep an explicit toggle when more code
+  // streams into the same block or the viewport changes.
+  wrap.ariaPressed = String(!!globalThis.matchMedia?.('(max-width: 600px)').matches);
   let reset;
   const copy = button('Copy code', async () => {
     clearTimeout(reset);

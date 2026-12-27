@@ -109,6 +109,18 @@ assert.deepEqual(tags(renderMarkdown('~~~md\n' + tableSource + '\n~~~')), ['pre'
 assert.equal(renderMarkdown('one \\| two').textContent, 'one \\| two');
 assert.equal(renderMarkdown('````md\n```\n\n~~~\n````').childNodes[0].textContent, '```\n\n~~~');
 
+// A phone starts wrapped, then respects the reader's choice while streaming.
+globalThis.matchMedia = query => ({ matches: query === '(max-width: 600px)' });
+const narrow = document.createElement('div');
+patchMarkdown(narrow, '```js\nfoo');
+const narrowToggle = narrow.firstChild.firstChild.childNodes[2];
+assert.equal(narrowToggle.ariaPressed, 'true');
+narrowToggle.click();
+patchMarkdown(narrow, '```js\nfoo.bar()\n```');
+assert.equal(narrow.firstChild.firstChild.childNodes[2], narrowToggle);
+assert.equal(narrowToggle.ariaPressed, 'false');
+delete globalThis.matchMedia;
+
 // Copy exactly the code. Later streamed prose must keep the same button,
 // horizontal scroll position and live feedback.
 const chat = document.createElement('div');

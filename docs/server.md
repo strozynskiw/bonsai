@@ -73,9 +73,10 @@ edits, **Allow once** and **Deny** sit side by side. Open **More options**
 to see any session or project rules before deciding.
 On short screens, scroll the preview to see the rest of the change.
 
-Code blocks keep their indentation on phones and desktop. Scroll sideways
-or choose **Wrap lines**. **Copy code** preserves the original line breaks.
-The chat uses smaller text on phones and follows the text size in Appearance.
+Phone replies use the browser’s base text size and follow Appearance.
+Tap the context percentage to open the run tabs. Code blocks start wrapped
+on phones. Toggle **Wrap lines** to scroll sideways. **Copy code** preserves
+the original indentation and line breaks.
 
 These paths are outside `/api/experimental/v0` and grant no API access:
 

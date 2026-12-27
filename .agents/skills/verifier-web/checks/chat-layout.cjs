@@ -26,15 +26,27 @@ async function check() {
     await page.locator('#stop').waitFor({state:'hidden'});
     const code = page.locator('.snippet pre').first();
     const wrap = page.getByRole('button', {name:'Wrap lines'}).first();
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'true');
+    assert.ok(await code.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+    await wrap.press('Enter');
     const source = await code.textContent();
     assert.match(source, /\n    return subprocess/);
     const size = () => page.locator('.assistant .body').first().evaluate(n => parseFloat(getComputedStyle(n).fontSize));
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-    for (const width of [390,320,1280]) {
+    for (const width of [320,390,600,768,1440]) {
       await page.setViewportSize({width,height:750});
       assert.ok(await wrap.isVisible(), 'Keep the code wrapping control available at ' + width);
       assert.ok(await fits());
-      assert.equal(await size(), width < 600 ? 14 : 15);
+      assert.equal(await size(), width <= 600 ? 16 : 15);
+      if (width <= 600) {
+        const heading = await page.locator('.assistant .who').first().boundingBox();
+        for (const action of await page.locator('.assistant .reply-actions button').all()) {
+          const box = await action.boundingBox();
+          assert.ok(box && box.width >= 44 && box.height >= 44);
+          assert.ok(box.x >= heading.x + heading.width && box.y <= heading.y + heading.height);
+        }
+        assert.ok(await code.evaluate(n => parseFloat(getComputedStyle(n).fontSize) >= 13));
+      }
       if (width < 600) {
         assert.ok(await code.evaluate(n => n.scrollWidth > n.clientWidth));
         const bounds = await wrap.boundingBox();
@@ -47,11 +59,42 @@ async function check() {
       assert.ok(await fits());
       await wrap.press('Enter');
       await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
-      assert.equal(await size(), width < 600 ? 17.5 : 18.75);
+      assert.equal(await size(), width <= 600 ? 20 : 18.75);
       assert.ok(await fits());
       await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     }
-    console.log('PASS chat typography, larger text, keyboard wrap and exact copy');
+    await page.fill('#message', 'write example.txt');
+    await page.press('#message', 'Enter');
+    await page.locator('#pending').getByRole('button', {name:'Allow once', exact:true}).press('Enter');
+    const card = page.locator('.completion:visible').last();
+    const review = card.getByRole('button', {name:'Review changes'});
+    const checks = card.getByRole('button', {name:'Run checks'});
+    await checks.waitFor();
+    for (const width of [390,320]) {
+      await page.setViewportSize({width,height:568});
+      const a = await review.boundingBox(), b = await checks.boundingBox();
+      assert.ok(a && b && a.height >= 44 && b.height >= 44 && Math.abs(a.y - b.y) < 1);
+      assert.ok(a.x + a.width < b.x && b.x + b.width <= width);
+      assert.ok(await card.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+      assert.ok(await card.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
+    }
+    await page.fill('#message', 'Keep this draft');
+    await page.press('#ctx-meter', 'Enter');
+    await page.locator('#side-drawer[open] #run-context').waitFor();
+    await page.locator('#run-tabs').getByRole('button', {name:'Changes'}).press('Enter');
+    await page.locator('#run-files').waitFor();
+    await page.keyboard.press('Escape');
+    await page.press('#sessions-open', 'Enter');
+    await page.locator('#side-drawer[open] #all-sessions').waitFor();
+    await page.keyboard.press('Escape');
+    await review.press('Enter');
+    await page.locator('.review-hunks').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#conversation').waitFor();
+    assert.equal(await page.inputValue('#message'), 'Keep this draft');
+    console.log('PASS chat typography, code copy, change summary, run details, review and draft');
   } finally { await browser.close(); }
 }
 
