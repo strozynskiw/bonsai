@@ -129,14 +129,8 @@ pub(super) fn resolve_position_in_item(
             width: inner_width,
         };
     }
-    let body = crate::copy::body_text_for(item);
-    let body = if matches!(item, TranscriptItem::ReasoningSummary { .. }) {
-        std::borrow::Cow::Owned(strip_html_comments(&body))
-    } else {
-        body
-    };
-    if reasoning_preview && matches!(item, TranscriptItem::ReasoningSummary { .. }) {
-        let rows = folded_reasoning_preview(&body, inner_width).rows;
+    if reasoning_preview && let TranscriptItem::ReasoningSummary { text } = item {
+        let rows = folded_reasoning_preview(&strip_html_comments(text), inner_width).rows;
         if let Some((line, offset)) = rows.get(row_in_item.saturating_sub(2)) {
             let local_col =
                 (column as i32 - area.x as i32 - body_col_offset as i32).max(0) as usize;
@@ -153,7 +147,8 @@ pub(super) fn resolve_position_in_item(
         };
     }
     let local_col = (column as i32 - area.x as i32 - body_col_offset as i32).max(0) as usize;
-    let grapheme = markdown_hit_offset(&body, inner_width, row_in_item, local_col)
+    let lines = selection_lines(item, inner_width);
+    let grapheme = line_hit_offset(&lines, inner_width, row_in_item, local_col)
         .unwrap_or_else(|| selection_graphemes(item, inner_width));
     TranscriptPosition {
         item: item_index,
@@ -162,25 +157,24 @@ pub(super) fn resolve_position_in_item(
     }
 }
 
-fn markdown_hit_offset(
-    body: &str,
+fn line_hit_offset(
+    body_lines: &[Line<'static>],
     inner_width: usize,
     row_in_item: usize,
     local_col: usize,
 ) -> Option<usize> {
     // Walk lines (post-wrap). Each line is at most `inner_width` cells.
     // Item rows: 0=spacer, 1=title, 2+=body lines.
-    let body_lines = render_markdown(body, inner_width);
     let mut grapheme_offset = 0usize;
     let mut rendered_line_idx = 2usize; // spacer=0, title=1, body starts at 2
-    for (line_index, md_line) in body_lines.iter().enumerate() {
+    for (line_index, line) in body_lines.iter().enumerate() {
         if line_index > 0 {
             // Rendered block lines are distinct visible lines. Count their
             // newline in the selection stream even though it occupies no
             // cell inside either line.
             grapheme_offset += 1;
         }
-        let wrapped = wrap_card_line(md_line, inner_width);
+        let wrapped = wrap_card_line(line, inner_width);
         for sub in &wrapped {
             if rendered_line_idx == row_in_item {
                 let grapheme_in_sub = cells_to_grapheme_index(sub, local_col);
@@ -193,20 +187,28 @@ fn markdown_hit_offset(
     None
 }
 
-/// Plain text represented by a transcript card's rendered Markdown. This is
-/// the shared selection/copy coordinate space: formatting markers are absent,
-/// while visible block boundaries remain newlines.
-pub(crate) fn selection_text_for(item: &TranscriptItem, width: usize) -> String {
+/// Hit testing and copying must use the same visible lines as the renderer.
+fn selection_lines(item: &TranscriptItem, width: usize) -> Vec<Line<'static>> {
     let body = crate::copy::body_text_for(item);
-    if matches!(item, TranscriptItem::CompletionReport(_)) {
-        return body.into_owned();
+    match item {
+        TranscriptItem::CommandOutput { .. } | TranscriptItem::CompletionReport(_) => {
+            report_lines(&body)
+        }
+        TranscriptItem::UserMessage { .. }
+        | TranscriptItem::UserImageMessage { .. }
+        | TranscriptItem::ReviewMessage { .. }
+        | TranscriptItem::FollowUpMessage(_)
+        | TranscriptItem::QueuedUserMessage { .. } => user_text_lines(&body, width),
+        TranscriptItem::ReasoningSummary { .. } => {
+            render_markdown(&strip_html_comments(&body), width)
+        }
+        _ => render_markdown(&body, width),
     }
-    let body = if matches!(item, TranscriptItem::ReasoningSummary { .. }) {
-        std::borrow::Cow::Owned(strip_html_comments(&body))
-    } else {
-        body
-    };
-    render_markdown(&body, width.max(8))
+}
+
+/// Plain text with a newline between visible rows and none at soft wraps.
+pub(crate) fn selection_text_for(item: &TranscriptItem, width: usize) -> String {
+    selection_lines(item, width.max(8))
         .iter()
         .map(line_text)
         .collect::<Vec<_>>()

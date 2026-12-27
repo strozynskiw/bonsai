@@ -65,6 +65,40 @@ fn completed_run_with_unconfirmed_files_keeps_evidence_on_separate_lines() {
 }
 
 #[test]
+fn permission_history_keeps_literal_rows_and_copy_positions() {
+    let text = "Approval reviewer (newest first)\n#2 allow git _priv_.rs\n#1 ask  `cargo test`";
+    let area = Rect::new(0, 0, 32, 20);
+    for linear in [false, true] {
+        for item in [
+            TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Status,
+                text: text.into(),
+            },
+            TranscriptItem::UserMessage { text: text.into() },
+        ] {
+            let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+            app.modes.screen_reader_mode = linear;
+            app.transcript.push(item);
+            let rows = rendered_text(transcript_lines(&app, usize::from(area.width - 4)));
+            // The heading wraps, but the two decisions each fit on a line.
+            let index = rows
+                .iter()
+                .position(|row| row.contains("#2 allow git _priv_.rs"))
+                .unwrap_or_else(|| panic!("{rows:?}"));
+            assert!(rows[index + 1].contains("#1 ask  `cargo test`"), "{rows:?}");
+            let column = if linear { 2 } else { 4 };
+            let row = index as u16 + 1;
+            let anchor = position_at(&app, area, column + 13, row).unwrap();
+            let caret = position_at(&app, area, column + 2, row + 1).unwrap();
+            let selected = app
+                .transcript
+                .selected_text(Some(TranscriptSelection { anchor, caret }));
+            assert_eq!(selected.as_deref(), Some("_priv_.rs\n#1"));
+        }
+    }
+}
+
+#[test]
 fn render_block_stays_within_provided_width() {
     let body = "| Col 1 | Col 2 | Col 3 |\n| --- | --- | --- |\n| A | B | C |";
     let lines = render_block(

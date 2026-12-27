@@ -20,6 +20,21 @@ pub(super) fn render_transcript_item(
     let card = |title: &str, text: &str, accent: Color, bg: Color| {
         standard_card(title, text, accent, bg, width, options)
     };
+    let report_card = |title: &str, text: &str, accent: Color, bg: Color| {
+        render_block_lines(
+            title,
+            report_lines(text),
+            BlockStyle {
+                accent,
+                body_style: theme::block(palette.text, bg),
+                block_bg: bg,
+            },
+            width,
+            options.selected,
+            true,
+            options.focused,
+        )
+    };
     let user = |title: &str, text: &str| {
         render_block_lines(
             title,
@@ -73,7 +88,7 @@ pub(super) fn render_transcript_item(
                 )];
             }
             let (title, accent, bg) = command_card_style(kind);
-            card(title, text, accent, bg)
+            report_card(title, text, accent, bg)
         }
         TranscriptItem::CompletionReport(report) => {
             let (title, accent, bg) = if report.status
@@ -84,25 +99,7 @@ pub(super) fn render_transcript_item(
             } else {
                 completion_card_style(report.status)
             };
-            // Report rows are already formatted. Markdown joins them and can
-            // interpret punctuation in filenames as markup.
-            render_block_lines(
-                title,
-                report
-                    .render_compact()
-                    .lines()
-                    .map(|line| Line::from(line.to_owned()))
-                    .collect(),
-                BlockStyle {
-                    accent,
-                    body_style: theme::block(palette.text, bg),
-                    block_bg: bg,
-                },
-                width,
-                options.selected,
-                true,
-                options.focused,
-            )
+            report_card(title, &report.render_compact(), accent, bg)
         }
         TranscriptItem::Error { error } => card(
             &format!("✗ {}", error.title),
@@ -161,10 +158,18 @@ fn standard_card(
     )
 }
 
+/// Reports already have a layout. Markdown joins decision rows and can
+/// hide punctuation in commands and filenames.
+pub(super) fn report_lines(text: &str) -> Vec<Line<'static>> {
+    text.lines()
+        .map(|line| Line::from(line.to_owned()))
+        .collect()
+}
+
 /// What the user typed, line for line. Markdown would join the lines of a
 /// pasted log or snippet and drop their indentation. Closed code fences still
 /// render as code.
-fn user_text_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+pub(super) fn user_text_lines(text: &str, width: usize) -> Vec<Line<'static>> {
     let source: Vec<&str> = text.lines().collect();
     let mut lines = Vec::with_capacity(source.len());
     let mut index = 0;
@@ -439,11 +444,16 @@ fn render_linear_transcript_item(
                 CommandOutputKind::CompactionStatus => "Context compacted",
                 CommandOutputKind::Error => "Command error",
             };
-            linear_block(label, text, width, options)
+            linear_block_lines(label, report_lines(text), width, options)
         }
         TranscriptItem::CompletionReport(report) => {
             let label = linear_completion_label(report.status);
-            linear_block(label, &report.render_compact(), width, options)
+            linear_block_lines(
+                label,
+                report_lines(&report.render_compact()),
+                width,
+                options,
+            )
         }
         TranscriptItem::Error { error } => linear_block(
             &format!("Error: {}", error.title),
@@ -939,7 +949,7 @@ pub(super) fn render_block_lines(
     for (line_index, line) in body_lines.into_iter().enumerate() {
         if line_index > 0 {
             // Match the newline retained by `selection_text_for` between
-            // distinct rendered Markdown block lines.
+            // distinct rendered lines.
             selection_cursor += 1;
         }
         for wrapped in wrap_card_line(&line, card_width) {
