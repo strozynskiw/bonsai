@@ -14,6 +14,14 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Review a file change on a phone
+
+In a chat set to **Ask**, try “Write a one-line greeting to hello.txt.”
+Check the path and diff, then choose **Allow once** or **Deny**. Open
+**More options** to inspect rules for this session or project. Opening
+the list leaves the request pending. Try denying the change and check
+that no file was created.
+
 ## Read a plan on a phone
 
 In the browser, choose **Plan** and ask “Plan a CSV import in two phases.”

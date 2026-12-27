@@ -742,7 +742,7 @@ button.file-count:hover { color: var(--link); }
 .approval:has(.queue:not([hidden])) .target { height: clamp(84px, 14dvh, 120px); }
 @media (max-height: 640px) {
   .queue { display: none; }
-  .approval:has(.queue:not([hidden])) .target { height: 40px; }
+  .approval:has(.queue:not([hidden])) .target { height: auto; }
 }
 .prompt { border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
 .prompt .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
@@ -1679,6 +1679,10 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .topbar #ctx-share:empty { display: none; }
   .topbar #ctx-meter:has(#ctx-share:empty) .ctx-word { display: inline; }
   #needs-you { order: 4; margin-left: auto; }
+  /* The meter opens the same drawer as the run panel button. */
+  .shell:has(#approval:not([hidden])) #ctx-meter:not([hidden]) ~ #context-open { display: none; }
+  .shell:has(#approval:not([hidden])) #needs-you { font-size: 0; gap: 0; justify-content: center; }
+  .shell:has(#approval:not([hidden])) #needs-you span { margin-left: 5px; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
   .palette-open::after { content: '>_'; font: bold 1rem var(--mono); }
   .shell:not(.reviewing) .run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; flex: 1 1 9ch; justify-content: flex-end; white-space: normal; }
@@ -1708,6 +1712,9 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   #run-state { border: 0; padding: 1px 6px; }
   .wait-bar { flex: none; flex-wrap: wrap; margin: 0 18px 10px; }
   .approval { margin-inline: 8px; }
+  .approval:not([hidden]) + .status-line,
+  .approval:has(.queue[hidden]) .attention-label,
+  .shell:has(#approval:not([hidden])) #run-summary { display: none; }
   .composer { margin: 4px 10px max(10px, env(safe-area-inset-bottom)); }
   .spawn { padding: 10px; }
   /* Keep the actions beside the draft and give the pickers a full row. */
@@ -1737,7 +1744,11 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .composer #stop { font-size: 0; border: 1px solid var(--error); padding: 0; }
   .composer #stop::before { content: ''; display: block; width: 14px; height: 14px; margin: auto; border-radius: 3px; background: currentColor; }
   .prompt { padding: 14px; }
-  .approval { padding: 12px; }
+  .approval { padding: 12px 12px 6px; margin-bottom: 8px; border-radius: 14px; }
+  .approval .prompt { gap: 8px; }
+  .approval .target .stats:has(+ .file), .approval .target .stats + .file { display: inline; }
+  .approval .target .stats + .file { margin-left: 1em; }
+  .approval .actions > .button.quiet { color: var(--text); border: 1px solid var(--border); }
   .prompt .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prompt .actions > .button { height: auto; padding: 8px 10px; }
   .prompt .actions > .button.primary { grid-column: 1 / -1; min-height: 48px; }
@@ -1747,7 +1758,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .approval .target ~ .actions > .button.primary { grid-column: 1; min-height: 44px; }
   .approval .target ~ .actions:has(> .primary) > .button.quiet { grid-area: 1 / 2; }
   .approval .actions > .button { padding: 6px; font-size: var(--type-small); white-space: normal; text-wrap: balance; }
-  .permission-options[open] { grid-column: 1 / -1; }
+  .permission-options { grid-column: 1 / -1; }
   .permission-options summary { display: list-item; padding-block: 10px; }
   .permission-choices .button { flex: 1 1 100%; }
   .prompt .option-text { grid-template-columns: minmax(0, 1fr); gap: 2px; }

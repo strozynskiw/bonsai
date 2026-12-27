@@ -51,7 +51,44 @@ async function check() {
         assert.ok(box && button && button.y >= box.y && button.y + button.height <= box.y + box.height,
           name + ' should fit without scrolling at ' + width + '×' + height);
       }
+      if (height >= 568) {
+        const panel = page.locator('#approval');
+        assert.ok(await panel.evaluate(n => n.scrollHeight <= n.clientHeight + 1),
+          'A short file change and its choices should fit at ' + width);
+        assert.equal(await panel.locator('.actions > button:visible').count(), 2);
+        assert.ok(await page.locator('#conversation').evaluate(n => n.clientHeight >= 80));
+        assert.ok(await panel.locator('.target .added').first().isVisible());
+        const options = panel.locator('summary');
+        await options.press('Enter');
+        for (const name of ['Allow in this session', 'Always in this project', 'Never in this project']) {
+          const choice = panel.getByRole('button', {name, exact:true});
+          assert.ok(await choice.isVisible(), name);
+          await choice.focus();
+        }
+        await options.press('Enter');
+        await panel.getByRole('button', {name:'Allow once'}).focus();
+      }
     }
+    await page.setViewportSize({width:320,height:568});
+    // A second pending request must not shrink the diff when its list is hidden.
+    const queuedDiffFits = await page.locator('#approval').evaluate(panel => {
+      const queue = panel.querySelector('.queue'), diff = panel.querySelector('.target');
+      const hidden = queue.hidden;
+      queue.hidden = false;
+      const fits = diff.scrollHeight <= diff.clientHeight + 1;
+      queue.hidden = hidden;
+      return fits;
+    });
+    assert.ok(queuedDiffFits, 'The changed line stays visible with another request waiting');
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+    const panel = page.locator('#approval');
+    for (const name of ['Allow once', 'Deny']) {
+      const choice = panel.getByRole('button', {name, exact:true});
+      const box = await choice.boundingBox(), bounds = await panel.boundingBox();
+      assert.ok(box && box.height >= 44 && box.y + box.height <= bounds.y + bounds.height, name);
+    }
+    await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
+    await page.setViewportSize({width:390,height:844});
     await page.press('#chat-menu-open', 'Enter');
     const menu = page.locator('#chat-menu-list');
     for (const name of ['Find in chat', 'Command palette', 'Settings']) {

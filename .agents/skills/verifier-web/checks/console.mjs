@@ -137,6 +137,18 @@ for (const [kind, scope, access, recommended, expected] of [
     `write: a\n\n[Diff preview] +1 -0\ndiff --bonsai ${change} a\n--- ${before}\n+++ ${after}\n@@ -0 +1 @@\n+x\n`).children).slice(2);
   assert.deepEqual(header('created', '/dev/null', 'a'), ['New file · a', '@@ -0 +1 @@', '+x']);
   assert.equal(header('modified', 'a', 'other').length, 5);
+  // The trusted file scope and exact, matching headers are both required.
+  const write = 'write: "file.txt" [workspace-write]';
+  const diff = '\n\n[Diff preview] +1 -0\ndiff --bonsai created file.txt\n--- /dev/null\n+++ file.txt\n@@ -0 +1 @@\n+hello';
+  const preview = (command, scope = 'files') => labels(renderPrompt({ ...request, scope, command }, assert.fail)
+    .querySelector('.target').children);
+  assert.deepEqual(preview(write + diff), ['New file · file.txt', 'Workspace write · +1 -0', '@@ -0 +1 @@', '+hello']);
+  for (const other of [write.replace('file.txt', 'another.txt'), write.replace('workspace-write', 'outside-write'), 'echo test']) {
+    assert.equal(preview(other + diff)[0], other);
+  }
+  assert.equal(preview(write + diff, 'once')[0], write);
+  assert.equal(preview(write + diff.replace('+++ file.txt', '+++ other.txt'))[0], write);
+  assert.equal(preview(write + diff + '\ndiff --bonsai created another.txt')[0], write);
   const once = renderPrompt({ ...request, scope: 'once', decisions: ['allow_once', 'deny'] }, assert.fail);
   assert.match(once.querySelector('.head').querySelector('.detail').textContent, /Confirmation required every time/);
   assert.deepEqual(labels(once.all('button')), ['Allow once', 'Deny']);

@@ -1502,12 +1502,12 @@ export function renderPrompt(request, onAnswer, response = {}) {
     const target = promptTarget(request);
     // The reason follows the command. Keep it in sight below a long script.
     const [, shown, reason] = /^([^]*)\n((?:Always ask|Needs approval) · .+)$/.exec(target) ?? [, target];
-    if (shown) card.append(renderTarget(shown));
+    if (shown) card.append(renderTarget(shown, request.scope === 'files'));
     if (reason) card.append(el('div', 'question', reason));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
     const decisions = request.decisions ?? [];
-    // Session and project answers stay in reach. Only a lasting refusal, or an
-    // exact command next to its wider rule, waits under More options.
+    // On file edits keep the immediate decision separate from lasting
+    // grants. Leave the advertised choices and their scope intact.
     const extra = el('details', 'permission-options');
     const choices = el('div', 'permission-choices');
     const hasOnce = decisions.includes('allow_once');
@@ -1531,7 +1531,8 @@ export function renderPrompt(request, onAnswer, response = {}) {
         if (decision === 'allow_for_session') label = 'Run this exact command outside this session';
       }
       const choice = button(label ?? decision, style, () => answer({ kind, decision }));
-      if (hasOnce && (decision === 'deny_for_project' || (similar && ['allow_matching', 'allow_for_session'].includes(decision)))) choices.append(choice);
+      const fileRule = request.scope === 'files' && !once && decision !== 'deny';
+      if (hasOnce && (fileRule || decision === 'deny_for_project' || (similar && ['allow_matching', 'allow_for_session'].includes(decision)))) choices.append(choice);
       else actions.append(choice);
     }
     if (choices.childElementCount) {
@@ -1648,20 +1649,30 @@ function promptDetail(request) {
 
 const FILE_CHANGE = {created: 'New file', deleted: 'Deleted file', modified: 'Changed file'};
 
-/** The request verbatim, with its change preview shown as a diff. Only the
- * file headers are reworded; every changed line stays. */
-export function renderTarget(text) {
+/** Keep the request verbatim unless a single file header confirms the
+ * exact workspace write. Every changed line stays. */
+export function renderTarget(text, files = false) {
   const at = text.indexOf('\n\n[Diff preview]');
   if (at < 0) return el('pre', 'target', text);
   const box = el('div', 'target');
   const [stats, ...lines] = text.slice(at + '\n\n[Diff preview]'.length).split('\n');
-  box.append(el('div', '', text.slice(0, at)), el('div', 'stats', stats.trim()));
+  const command = text.slice(0, at);
+  const title = el('div', '', command);
+  const count = el('div', 'stats', stats.trim());
+  box.append(title, count);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const [, change, path] = /^diff --bonsai (created|deleted|modified) (.+)$/.exec(line) ?? [];
     if (path && lines[i + 1] === '--- ' + (change === 'created' ? '/dev/null' : path)
         && lines[i + 2] === '+++ ' + (change === 'deleted' ? '/dev/null' : path)) {
-      box.append(el('div', 'file', FILE_CHANGE[change] + ' · ' + path));
+      const label = FILE_CHANGE[change] + ' · ' + path;
+      if (files && i === 0 && change !== 'deleted' && command === `write: "${path}" [workspace-write]`
+          && !lines.some((s, j) => j && s.startsWith('diff --bonsai '))) {
+        title.textContent = label;
+        count.textContent = 'Workspace write · ' + stats.trim();
+      } else {
+        box.append(el('div', 'file', label));
+      }
       i += 2;
     } else if (line || i < lines.length - 1) {
       box.append(el('div', line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : '', line));

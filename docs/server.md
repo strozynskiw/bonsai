@@ -69,7 +69,8 @@ The server also serves its own browser client ([desktop.md](desktop.md)).
 In a narrow chat, open **⋯** for **Find in chat**, **Command palette** and
 **Settings**. Attach files to the left of the draft and send or stop on the
 right. The agent, model and autonomy controls sit below the draft. For file
-edits, **Allow once** and **Deny** sit side by side above longer grants.
+edits, **Allow once** and **Deny** sit side by side. Open **More options**
+to see any session or project rules before deciding.
 On short screens, scroll the preview to see the rest of the change.
 
 Code blocks keep their indentation on phones and desktop. Scroll sideways
