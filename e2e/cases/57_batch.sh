@@ -21,11 +21,11 @@ import json, sys
 from pathlib import Path
 from mock_batching_provider import BatchingServer, SCRIPT
 
-TASKS = {"maple": 10, "birch": 20, "index": 30}
+TASKS = {"maple": 10, "birch": 20, "index": 30, "check": 40}
 
 
 class SplitServer(BatchingServer):
-    """The planner drafts three tasks. Each agent writes the file of its task."""
+    """Three writers and one final check that needs no edits."""
 
     def record_request(self, payload):
         super().record_request(payload)
@@ -58,15 +58,18 @@ SCRIPT[1] = call(
         task("maple", "maple.txt"),
         task("birch", "birch.txt"),
         task("index", "index.txt", ["maple", "birch"]),
+        {"id": "check", "text": "Check the index", "files": ["index.txt"], "depends_on": ["index"]},
     ],
 )
-SCRIPT[2] = ("Three tasks are ready for review.", [])
+SCRIPT[2] = ("Four tasks are ready for review.", [])
 for name in ("maple", "birch"):
     SCRIPT[TASKS[name]] = call("write", path=f"{name}.txt", content=f"{name}\n")
     SCRIPT[TASKS[name] + 1] = (f"The {name} is planted.", [])
 SCRIPT[30] = call("read", path="index.txt")
 SCRIPT[31] = call("write", path="index.txt", content="trees\nmaple\nbirch\n")
 SCRIPT[32] = ("The index lists both.", [])
+SCRIPT[40] = call("read", path="index.txt")
+SCRIPT[41] = ("Both trees are listed.", [])
 with SplitServer(("127.0.0.1", 0), requests) as server:
     ready.write_text(f"http://127.0.0.1:{server.server_port}/v1")
     server.serve_forever()
@@ -114,5 +117,11 @@ branch="$(git for-each-ref --format='%(refname:short)' refs/heads | grep -v '^ma
   && _pass "one commit holds the work of all three" || _fail "the commit is incomplete"
 [ -z "$(git for-each-ref refs/bonsai)" ] \
   && _pass "nothing else is left behind" || _fail "left: $(git for-each-ref refs/bonsai)"
+tui_quit || e2e_done
+E2E_BONSAI_ARGS=(--continue)
+tui_start 140 48 "Coding ·" || e2e_done
+tui_keys BTab
+expect_meta "resume the plan" "Planning ·"
+expect "the check is done even without a diff" "[x] Check the index"
 tui_quit || e2e_done
 e2e_done

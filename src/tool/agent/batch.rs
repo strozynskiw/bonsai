@@ -399,6 +399,7 @@ struct BatchReport {
     usage: UsageTotals,
     usage_turns: Vec<UsageTurn>,
     evidence: Vec<DelegatedReadEvidence>,
+    completed_plan_tasks: Vec<String>,
     workspace_effect: ToolWorkspaceEffect,
 }
 
@@ -543,6 +544,7 @@ Run the checks for your own change and report any cross-repository checks still 
             usage,
             usage_turns,
             evidence,
+            completed_plan_tasks,
             workspace_effect,
         } = crate::agent::run_wave(budget, count, run).await;
         Ok(ToolOutput::TextWithUsage {
@@ -551,6 +553,7 @@ Run the checks for your own change and report any cross-repository checks still 
             usage,
             usage_turns,
             delegated_read_evidence: evidence,
+            completed_plan_tasks,
             workspace_effect,
         })
     }
@@ -1157,14 +1160,16 @@ async fn run_tasks(
             }
         }
     }
+    let mut completed_plan_tasks = Vec::new();
     if let Some(combined) = combined {
+        completed_plan_tasks = combined.accepted;
         let _ = write!(text, "\n\n{}", combined.text);
         if !combined.complete {
             status = ToolExecutionStatus::Failed;
         }
         text.push_str(&tasks);
     } else {
-        if let Some(error) = unfit {
+        if let Some(error) = &unfit {
             let _ = write!(text, "\n\nThe results could not be combined: {error:#}.");
             status = ToolExecutionStatus::Failed;
         }
@@ -1176,6 +1181,21 @@ async fn run_tasks(
                 .collect();
             let name = grounds.name(runner);
             text.push_str(&outlook(&grounds.base, &name, here, &labels, &outcomes, &work).await);
+        }
+    }
+    // A task that needed no edits leaves no recovery point. It still
+    // finished if the work it relied on made it into the combined result.
+    // In dependency order, that also covers chains of clean worktrees.
+    if results == Results::Combined && unfit.is_none() && !cancellation.is_cancelled() {
+        for index in in_order(&after) {
+            if matches!(outcomes[index], Some(Outcome::Succeeded(_)))
+                && work[index].as_ref().is_some_and(|w| w.settled.id.is_none())
+                && after[index]
+                    .iter()
+                    .all(|&before| completed_plan_tasks.contains(&labels[before].0))
+            {
+                completed_plan_tasks.push(labels[index].0.clone());
+            }
         }
     }
     let finished = |(outcome, work): (&Option<Outcome>, &Option<TaskWork>)| {
@@ -1193,6 +1213,7 @@ async fn run_tasks(
         usage: crate::agent::combined_usage(spent),
         usage_turns,
         evidence,
+        completed_plan_tasks,
         workspace_effect,
     }
 }

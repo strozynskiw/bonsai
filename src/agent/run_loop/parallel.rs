@@ -2,7 +2,6 @@
 use super::*;
 use crate::plan::{ParallelTask, SharedPlanStore};
 use crate::plan::{PlanDoc, PlanTaskConfiguration, PlanTaskId, PlanTaskStatus};
-use crate::storage::RecoveryId;
 use crate::task_intent::TaskPromptKind;
 
 /// What a model may read of the approved plan and of how it is carried out.
@@ -56,7 +55,6 @@ impl Agent {
             name: "agent".to_string(),
             arguments: batch_arguments(&tasks).to_string(),
         };
-        let batch = call.id.clone();
         let response = StreamedResponse {
             tool_calls: vec![call],
             ..StreamedResponse::default()
@@ -88,7 +86,7 @@ impl Agent {
 applied to the project."
                 .to_string()
         } else {
-            self.mark_combined_tasks(&batch, store).await;
+            Self::mark_completed_tasks(outcome.completed_plan_tasks, store).await;
             crate::tool::batch_summary(&self.latest_tool_text()).to_string()
         };
         // Close the tool exchange: the next request may go to a provider that
@@ -133,15 +131,8 @@ applied to the project."
         None
     }
 
-    /// Mark the tasks whose results are in the combined one as done.
-    async fn mark_combined_tasks(&self, batch: &str, store: &SharedPlanStore) {
-        let done = match self.combined_tasks(batch).await {
-            Ok(done) => done,
-            Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "could not read what a batch combined");
-                return;
-            }
-        };
+    /// Update the canvas from the scheduler, including tasks that needed no edits.
+    async fn mark_completed_tasks(done: Vec<String>, store: &SharedPlanStore) {
         let mut plan = store.lock().await;
         for id in done {
             let config = PlanTaskConfiguration {
@@ -156,22 +147,6 @@ applied to the project."
                 tracing::warn!(error = %format!("{error:#}"), %id, "could not mark a task as done");
             }
         }
-    }
-
-    /// The tasks of `batch` whose results wait as one.
-    async fn combined_tasks(&self, batch: &str) -> Result<Vec<String>> {
-        let (Some(storage), Some(session)) = (&self.session_storage, self.parent_session_id())
-        else {
-            return Ok(Vec::new());
-        };
-        let open = storage.open_subagent_checkouts(session).await?;
-        let mut tasks = Vec::new();
-        for checkout in open.iter().filter(|checkout| checkout.batch_id == batch) {
-            let id: &RecoveryId = &checkout.recovery_id;
-            let parts = storage.parts_of(id).await?;
-            tasks.extend(parts.into_iter().map(|part| part.task_id));
-        }
-        Ok(tasks)
     }
 
     /// The latest tool result as the model reads it.

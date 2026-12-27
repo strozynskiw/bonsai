@@ -194,6 +194,8 @@ pub enum ToolOutput {
         usage: UsageTotals,
         usage_turns: Vec<UsageTurn>,
         delegated_read_evidence: Vec<read_evidence::DelegatedReadEvidence>,
+        /// Approved plan tasks completed by this batch. Never parsed from model text.
+        completed_plan_tasks: Vec<String>,
         workspace_effect: ToolWorkspaceEffect,
     },
     TrustedContext {
@@ -1889,6 +1891,7 @@ mod rendered_summary_tests {
                 usage: crate::agent::UsageTotals::default(),
                 usage_turns: Vec::new(),
                 delegated_read_evidence: Vec::new(),
+                completed_plan_tasks: Vec::new(),
                 workspace_effect: ToolWorkspaceEffect::NoMutation,
             }
             .rendered_summary(),

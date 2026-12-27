@@ -253,6 +253,7 @@ Combined the results of 'first'."
         report.text
     );
     assert!(project.script.results("third").is_empty());
+    assert_eq!(report.completed_plan_tasks, ["first"]);
 }
 
 #[tokio::test]
@@ -407,6 +408,7 @@ async fn stopping_while_results_are_combined_keeps_each_of_them() {
     let tasks = vec![
         task("first", "writer", &[], on_line("first\n")),
         task("second", "writer", &[], second),
+        task("clean", "writer", &[], vec![read("tracked.txt")]),
     ];
     let stop = CancellationToken::new();
     let run = {
@@ -415,7 +417,9 @@ async fn stopping_while_results_are_combined_keeps_each_of_them() {
     };
     project.script.wait("repairing").await;
     stop.cancel();
-    let _ = run.await.unwrap();
+    if let Ok(report) = run.await.unwrap() {
+        assert!(report.completed_plan_tasks.is_empty());
+    }
     let open = project.settled(2).await;
     let mut names: Vec<&str> = open.iter().map(|open| &*open.task_id).collect();
     names.sort_unstable();
@@ -432,6 +436,7 @@ async fn failed_tasks_leave_nothing_to_combine() {
         ])
         .await;
     assert_eq!(report.status, ToolExecutionStatus::Failed);
+    assert!(report.completed_plan_tasks.is_empty());
     assert!(
         report.text.starts_with(
             "0 of 2 tasks succeeded.\n
@@ -521,10 +526,7 @@ fn planned(id: &str, after: &[&str], steps: Vec<Value>) -> crate::plan::PlanTask
     }
 }
 
-#[tokio::test]
-async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
-    let project = Project::new("").await;
-    let before = project.state();
+fn plan_agent(project: &Project) -> crate::agent::Agent {
     let mut agent = crate::agent::Agent::builder(
         // Asking the session's own model anything would panic: no steps for it.
         Box::new(ScriptProvider(project.script.clone())),
@@ -540,14 +542,53 @@ async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
     agent.set_execution_lane(crate::agent::ExecutionLane::parent(
         project.session.as_i64().to_string(),
     ));
+    agent
+}
+
+#[tokio::test]
+async fn an_approved_plan_of_clean_checks_finishes_without_recovery_points() {
+    let project = Project::new("").await;
+    let plan = crate::plan::PlanDoc {
+        title: "Check existing files".into(),
+        // Declare the dependent first so completion must follow the graph.
+        tasks: vec![
+            planned("second", &["first"], vec![read("untracked.txt")]),
+            planned("first", &[], vec![read("tracked.txt")]),
+        ],
+        ..Default::default()
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(plan.clone()));
+    let result = plan_agent(&project)
+        .run_plan_in_parallel(
+            &plan,
+            &store,
+            CancellationToken::new(),
+            Arc::new(crate::output::StdoutSink),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, crate::agent::AgentRunResult::Completed(_)));
+    assert!(store.lock().await.all_tasks().all(|task| task.is_done()));
+    assert!(project.settled(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
+    let project = Project::new("").await;
+    let before = project.state();
+    let mut agent = plan_agent(&project);
     let base = vec![read("tracked.txt"), write("tracked.txt", "first\n")];
     let plan = crate::plan::PlanDoc {
         title: "Two files".into(),
         tasks: vec![
             planned("base", &[], base),
             planned("next", &["base"], vec![write("next.txt", "1\n")]),
+            // The prerequisite already made the change this task needed.
+            planned("inspect", &["base"], vec![read("tracked.txt")]),
             // Never fits, so it is left out.
             planned("clash", &[], on_line("clash\n")),
+            // Its worktree is also clean, but the result it checked was left out.
+            planned("inspect-clash", &["clash"], vec![read("tracked.txt")]),
         ],
         ..Default::default()
     };
@@ -577,7 +618,7 @@ async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
         .all_tasks()
         .map(|task| task.is_done())
         .collect();
-    assert_eq!(done, [true, true, false]);
+    assert_eq!(done, [true, true, true, false, false]);
 
     // The chat holds the plan, one closed tool exchange, and the outcome.
     let shape: Vec<String> = agent

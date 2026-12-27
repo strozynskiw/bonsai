@@ -80,6 +80,8 @@ struct Assembly {
 /// What came of combining.
 pub(super) struct Combined {
     pub(super) text: String,
+    /// Tasks whose changes made it into the saved result.
+    pub(super) accepted: Vec<String>,
     /// Every result is in, and the project's checks passed on all of it.
     pub(super) complete: bool,
 }
@@ -337,6 +339,7 @@ impl<'a> Combiner<'a> {
             describe_left_out(&mut text, &self.left_out);
             return Ok(Some(Combined {
                 text,
+                accepted,
                 complete: false,
             }));
         }
@@ -377,6 +380,11 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
         }
         Ok(Some(Combined {
             text,
+            accepted: if work.settled.id.is_some() {
+                accepted
+            } else {
+                Vec::new()
+            },
             complete: passed && self.left_out.is_empty(),
         }))
     }

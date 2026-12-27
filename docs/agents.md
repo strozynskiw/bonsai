@@ -238,12 +238,13 @@ parallel** in the plan.
   names them.
 - **You apply it.** Your project stays as it is. `/finish` shows the combined
   change, [settles conflicts](recovery.md#resolve-conflicts) with your own edits
-  and commits it. In the browser, the same is in Review. The plan's tasks that
-  made it into the result are marked as done.
-- **Each task stays readable.** `bonsai recovery list` names every task, and
+  and commits it. In the browser, the same is in Review. Bonsai checks off the
+  tasks in the combined result. A successful task that needed no edits also
+  counts once all its prerequisites are done.
+- **Each change stays readable.** `bonsai recovery list` names tasks with changes, and
   `inspect` and `diff` show its own report and changes until you commit, merge
   or discard the combined result. Discarding it discards its tasks' results too.
-  The plan still shows those tasks as done; open them again to run them once more.
+  The plan still shows those tasks as done. Open them again to rerun them.
 
 ## Defining your own
 

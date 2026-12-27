@@ -159,6 +159,7 @@ impl AgentTool {
             usage,
             usage_turns,
             delegated_read_evidence,
+            completed_plan_tasks: Vec::new(),
             workspace_effect: if grants_mutation {
                 crate::tool::ToolWorkspaceEffect::Unscoped
             } else {

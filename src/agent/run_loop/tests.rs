@@ -648,6 +648,7 @@ fn completed_effect_uses_observed_delegation_effect() {
         usage: UsageTotals::default(),
         usage_turns: Vec::new(),
         delegated_read_evidence: Vec::new(),
+        completed_plan_tasks: Vec::new(),
         workspace_effect,
     };
 
@@ -685,6 +686,7 @@ fn delegated_effect_refinement_only_proves_a_lone_noop() {
             usage: UsageTotals::default(),
             usage_turns: Vec::new(),
             delegated_read_evidence: Vec::new(),
+            completed_plan_tasks: Vec::new(),
             workspace_effect: crate::tool::ToolWorkspaceEffect::Unscoped,
         },
         status: crate::output::ToolExecutionStatus::Succeeded,

@@ -190,6 +190,7 @@ pub(super) struct Report {
     pub(super) text: String,
     pub(super) status: ToolExecutionStatus,
     pub(super) effect: ToolWorkspaceEffect,
+    pub(super) completed_plan_tasks: Vec<String>,
 }
 
 impl Report {
@@ -357,6 +358,7 @@ impl Project {
             text,
             status,
             workspace_effect: effect,
+            completed_plan_tasks,
             ..
         } = output
         else {
@@ -366,6 +368,7 @@ impl Project {
             text,
             status,
             effect,
+            completed_plan_tasks,
         })
     }
 

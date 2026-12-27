@@ -96,6 +96,7 @@ impl SessionTitleRunPolicy {
 struct ToolExecutionOutcome {
     interrupted_mid_tools: bool,
     detached_subagent_ids: Vec<String>,
+    completed_plan_tasks: Vec<String>,
     wait_reason: Option<WaitReason>,
     tool_observations: Vec<ToolCallObservation>,
     reset_loop_guards: bool,
@@ -1478,6 +1479,13 @@ impl Agent {
             command_changes = command_changes.or(completed.changes.take());
             if let Some(refreshed) = completed.targets.diagnostics.take() {
                 diagnostic = Some(*refreshed);
+            }
+            if let ToolOutput::TextWithUsage {
+                completed_plan_tasks,
+                ..
+            } = &mut completed.output
+            {
+                outcome.completed_plan_tasks.append(completed_plan_tasks);
             }
             let tool_call = &completed.call;
             let result = &completed.output;

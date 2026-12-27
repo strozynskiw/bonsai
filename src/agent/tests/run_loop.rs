@@ -463,6 +463,7 @@ impl Tool for ReadOnlyDelegationTool {
             usage: crate::agent::UsageTotals::default(),
             usage_turns: Vec::new(),
             delegated_read_evidence: Vec::new(),
+            completed_plan_tasks: Vec::new(),
             workspace_effect: crate::tool::ToolWorkspaceEffect::NoMutation,
         })
     }
@@ -512,6 +513,7 @@ impl Tool for WriteCapableDelegationTool {
             usage: crate::agent::UsageTotals::default(),
             usage_turns: Vec::new(),
             delegated_read_evidence: Vec::new(),
+            completed_plan_tasks: Vec::new(),
             workspace_effect: crate::tool::ToolWorkspaceEffect::Unscoped,
         })
     }
