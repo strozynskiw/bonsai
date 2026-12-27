@@ -727,6 +727,13 @@ async fn batch_setup_advertises_the_draft_first_and_loads_delegation_on_request(
         done(),
     ]);
     let names = provider.tool_names();
+    let requests = provider.requests();
+    let index = crate::tool::agents_index_section_with_settings(
+        &crate::resource::agent::AgentRegistry::empty(),
+        &crate::subagent::BuiltinSubagentSettingsRegistry::default(),
+    );
+    let context = crate::context::isolated_project_context_snapshot(&fixture.project_root)
+        .with_agents_index(index.clone());
     let planning = mock_registry(&[
         "read",
         "question",
@@ -735,14 +742,15 @@ async fn batch_setup_advertises_the_draft_first_and_loads_delegation_on_request(
         "plan_tasks",
         "plan_findings",
     ]);
-    let mut agent = Agent::new(
+    let mut agent = Agent::builder(
         Box::new(provider),
         empty_registry(),
         planning,
         fixture.read_tracker.clone(),
-        String::new(),
         fixture.project_root.clone(),
     )
+    .project_context_snapshot(context)
+    .build()
     .unwrap();
     agent.set_mode(AgentMode::Planning);
     for prompt in [
@@ -754,6 +762,11 @@ async fn batch_setup_advertises_the_draft_first_and_loads_delegation_on_request(
             .await
             .unwrap();
     }
+    let requests = requests.lock().await;
+    let first = message_content(&requests[0][0]);
+    assert!(!first.contains(&index));
+    assert!(message_content(&requests[1][0]).contains(&index));
+    assert!(message_content(&requests[2][0]).contains(&index));
     let names = names.lock().await;
     assert_eq!(
         names[0],

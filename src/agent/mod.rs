@@ -1088,7 +1088,13 @@ impl Agent {
             return self.system_context.clone();
         };
         let skills = registry.get("skill").is_some();
-        let subagents = registry.get("agent").is_some();
+        // A parallel draft can discover delegation later. Advertise the
+        // helpers only on requests that include their tool.
+        let subagents = registry.get("agent").is_some()
+            && self
+                .active_run_tool_schema
+                .as_ref()
+                .is_none_or(|schema| schema.names().iter().any(|name| name == "agent"));
         if (skills || context.skills_index.is_empty())
             && (subagents || context.agents_index.is_empty())
         {
