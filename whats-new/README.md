@@ -1,10 +1,7 @@
 # What's new and what to test
 
-Features from 25–27 December 2026. New features appear here as they reach
-`master`.
-
-**0.10.0** means the feature is in the release. Everything else is only on
-`master`:
+Try these features in **0.11.0**. Entries marked 0.10.0 also work in the
+previous release. To build the working tree locally, run
 
 ```sh
 cargo build --release --locked
@@ -355,9 +352,6 @@ text.
 
 ## Coming next
 
-- **Approval reviewer:** an optional model that answers routine permission
-  questions. Built, not merged yet
-  ([#300](https://github.com/strozynskiw/bonsai/issues/300)).
 - **Package isolation** for work within one large Cargo workspace
   ([#39](https://github.com/strozynskiw/bonsai/issues/39)).
 - **More measurements with real models** for `/batch`, pull request reviews and

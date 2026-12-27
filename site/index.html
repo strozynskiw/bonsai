@@ -1383,7 +1383,7 @@
           <span class="feature-icon" aria-hidden="true">♜♟</span>
           <span class="branch-no">BRANCH 06</span>
           <h3>Agents and peers, without the chaos</h3>
-          <p>Delegate exploration and review to scoped read-only subagents. Agents that write can work at the same time, each in its own worktree. <span class="next-release">next release</span> Coordinate separate Bonsai sessions with messages, changed-file visibility, advisory work claims, wait relationships, and wake-on-finish.</p>
+          <p>Delegate exploration and review to scoped read-only subagents. Agents that write can work at the same time, each in its own worktree. Coordinate separate Bonsai sessions with messages, changed-file visibility, advisory work claims, wait relationships, and wake-on-finish.</p>
           <div class="tags"><span>5 concurrent subagents</span><span>peers</span><span>claims</span><span>read isolation</span></div>
         </article>
 
@@ -1391,7 +1391,7 @@
           <span class="feature-icon" aria-hidden="true">⚙+</span>
           <span class="branch-no">BRANCH 07</span>
           <h3>Extensible with plain files</h3>
-          <p>Layer project and global config. Add MCP over stdio or Streamable HTTP, import servers from Claude Code and Codex <span class="next-release">next release</span>, and add lifecycle hooks, skills, custom agents, providers, and themes under explicit trust and effect boundaries.</p>
+          <p>Layer project and global config. Add MCP over stdio or Streamable HTTP, import servers from Claude Code and Codex, and add lifecycle hooks, skills, custom agents, providers, and themes under explicit trust and effect boundaries.</p>
           <div class="tags"><span>MCP</span><span>hooks</span><span>skills</span><span>custom agents</span><span>themes</span></div>
         </article>
 
@@ -1407,7 +1407,7 @@
           <span class="feature-icon" aria-hidden="true">◐◑</span>
           <span class="branch-no">BRANCH 09</span>
           <h3>A terminal you can live in</h3>
-          <p>Keyboard and mouse input, queued steering, selection and copy, diff cards, live task views, model and provider pickers, Serenity transcript mode, truecolor/256-color adaptation, and 18 built-in themes. Set your own shortcuts and edit with Vim keys. <span class="next-release">next release</span></p>
+          <p>Keyboard and mouse input, queued steering, selection and copy, diff cards, live task views, model and provider pickers, Serenity transcript mode, truecolor/256-color adaptation, and 18 built-in themes. Set your own shortcuts and edit with Vim keys.</p>
           <div class="tags"><span>18 themes</span><span>serenity</span><span>diffs</span><span>usage dashboard</span></div>
         </article>
 
@@ -1442,7 +1442,7 @@
         <article class="feature reveal">
           <span class="feature-icon" aria-hidden="true">#→</span>
           <span class="branch-no">BRANCH 14</span>
-          <h3>From issue to pull request <span class="next-release">next release</span></h3>
+          <h3>From issue to pull request</h3>
           <p><code>bonsai work issue 30</code> reads a GitHub issue, its comments and milestone, then starts work in a separate worktree. <code>/pr</code> opens the draft. Press <code>w</code> there to watch for one failed check or inline review comment and prepare a fix. <code>bonsai review --pr 12</code> compares its findings with the code before you see them, and <code>bonsai recheck</code> repeats your checks on a clean copy of the commit. Bonsai asks before pushing or posting and records your approval with the destination and commit.</p>
           <div class="tags"><span>GitHub issues</span><span>PR review</span><span>failed checks</span><span>conflicts</span></div>
         </article>
@@ -1594,7 +1594,7 @@ Updated the greeting in main.rs and listed the files.
             <div class="bullet"><span>02</span><span><strong>Peers expose changed files.</strong> See which files a peer changed before your assumptions go stale.</span></div>
             <div class="bullet"><span>03</span><span><strong>Claims reduce duplicate work.</strong> Advertise the full test suite or another expensive shared task.</span></div>
             <div class="bullet"><span>04</span><span><strong>Wake when ready.</strong> Park a turn until a working peer finishes, then resume automatically.</span></div>
-            <div class="bullet"><span>05</span><span><strong>Writers stay apart.</strong> <code>/batch</code> splits a goal into tasks, runs them in separate worktrees after you approve, and checks the combined change. Across repositories you review each change separately. Experimental. <span class="next-release">next release</span></span></div>
+            <div class="bullet"><span>05</span><span><strong>Writers stay apart.</strong> <code>/batch</code> splits a goal into tasks, runs them in separate worktrees after you approve, and checks the combined change. Across repositories you review each change separately. Experimental.</span></div>
           </div>
         </div>
       </div>
@@ -1631,7 +1631,7 @@ test = ["npm test"]</pre>
         </li>
         <li>
           <h3>Check, then read</h3>
-          <p>Run your checks, walk through the edits, and ask for a second look from a reviewer that can’t edit. It starts with a list of callers, packages and files that your change may affect. With <code>after_edit = "on"</code>, checks run after each turn that changed files. In a Cargo workspace, the tests of the affected packages come first. A check known to fail now and then is repeated before anything is repaired. <span class="next-release">next release</span></p>
+          <p>Run your checks, walk through the edits, and ask for a second look from a reviewer that can’t edit. It starts with a list of callers, packages and files that your change may affect. With <code>after_edit = "on"</code>, checks run after each turn that changed files. In a Cargo workspace, the tests of the affected packages come first. A check known to fail now and then is repeated before anything is repaired.</p>
           <pre>/test
 /changes
 /review</pre>
@@ -1685,11 +1685,11 @@ test = ["npm test"]</pre>
         </li>
         <li>
           <h3>Open the other repository too</h3>
-          <p>When the answer lives next door, start with <code>bonsai --add-dir ../api</code> or type <code>/add-dir ../api</code>. Bonsai can search and read there. If you trust that repository too, an agent can prepare the matching change in a copy, and you decide when to apply it. <span class="next-release">next release</span></p>
+          <p>When the answer lives next door, start with <code>bonsai --add-dir ../api</code> or type <code>/add-dir ../api</code>. Bonsai can search and read there. If you trust that repository too, an agent can prepare the matching change in a copy, and you decide when to apply it.</p>
         </li>
         <li>
           <h3>Run separate tasks side by side</h3>
-          <p>Start another Bonsai session in the same project for unrelated work. Sessions see which files the others changed. To split one goal across agents, try <code>/batch</code>. <span class="next-release">next release</span></p>
+          <p>Start another Bonsai session in the same project for unrelated work. Sessions see which files the others changed. To split one goal across agents, try <code>/batch</code>.</p>
         </li>
       </ul>
       <p class="practice-more reveal">Read more about <a href="https://docs.bonsaicode.ai/context.html">context</a>, <a href="https://docs.bonsaicode.ai/models.html">models</a>, <a href="https://docs.bonsaicode.ai/agents.html">agents</a> and <a href="https://docs.bonsaicode.ai/configuration.html">configuration</a>.</p>
@@ -1860,7 +1860,7 @@ test = ["npm test"]</pre>
             <strong>Homebrew · macOS and Linux</strong>
             <div class="install-option"><code>brew install strozynskiw/bonsai/bonsai</code><button class="copy" type="button" aria-label="Copy CLI Homebrew command" data-copy="brew install strozynskiw/bonsai/bonsai">copy</button></div>
             <strong>Build from source with Rust</strong>
-            <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.10.0 --locked</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.10.0 --locked">copy</button></div>
+            <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.11.0 --locked</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.11.0 --locked">copy</button></div>
           </div>
           <p class="install-guide">Run <code>bonsai</code> in your project. <a href="https://docs.bonsaicode.ai/getting-started.html#install-the-cli">CLI guide</a> · <a href="https://docs.bonsaicode.ai/ssh-workspace.html">Linux over SSH</a></p>
         </section>

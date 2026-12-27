@@ -1,6 +1,6 @@
 [package]
 name = "bonsai"
-version = "0.10.0"
+version = "0.11.0"
 description = "Local coding agent for the terminal, desktop, browser and editors."
 readme = "README.md"
 license = "MIT"

@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "0.11.0",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "title": "Steer a task while it runs",
+          "detail": "Press Enter in the terminal or choose Send now in the browser. The agent reads your correction at its next step and keeps the work already done."
+        },
+        {
+          "title": "Continue after a usage limit resets",
+          "detail": "When your provider gives a reset time, Bonsai can wait up to 12 hours and resume. In scripts, use --wait-for-limit to set the wait in seconds."
+        },
+        {
+          "title": "Review routine requests with a second model",
+          "detail": "An optional reviewer can handle routine approvals. Deny rules still apply and a push still needs your consent. The reviewer is off by default and uses the model you choose."
+        },
+        {
+          "title": "See what fills the context window",
+          "detail": "Open /ctx to see how much room files, tools and messages take. You can free space there or choose how much context a model may hold."
+        },
+        {
+          "title": "Read plans and review edits on a phone",
+          "detail": "Switch plan views from Document and open the menu to save or export. File approvals put the diff above Allow once and Deny, with longer grants under More options."
+        },
+        {
+          "title": "Answer questions from MCP servers",
+          "detail": "An MCP server can ask you for a missing value during a tool call. You can also follow long-running tasks without keeping a single request open."
+        }
+      ]
+    },
+    {
       "version": "0.10.0",
       "date": "2026-12-26",
       "highlights": [
