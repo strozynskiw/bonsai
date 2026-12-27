@@ -34,10 +34,16 @@ async function check() {
     await page.waitForSelector('.pending .button.primary');
     for (const [width, height] of [[355,700], [390,430], [320,410], [320,568], [390,844]]) {
       await page.setViewportSize({width, height});
+      const message = await page.locator('#message').boundingBox();
+      const model = await page.locator('#model-wrap').boundingBox();
       const stop = await page.locator('#stop').boundingBox();
       const attach = await page.locator('#attach-image').boundingBox();
       assert.ok(stop && stop.y + stop.height <= height, 'The approval must leave Stop fully visible');
-      assert.ok(attach && Math.abs(attach.y - stop.y) < 3, 'Chat controls share one row');
+      assert.ok(attach && Math.abs(attach.y - stop.y) < 3, 'Attach and Stop share one row');
+      assert.ok(message && message.x >= attach.x + attach.width && message.x + message.width <= stop.x,
+        'The draft has its own row between Attach and Stop');
+      assert.ok(model && model.y >= message.y + message.height && model.width >= 120,
+        'The model and effort have room below the draft at ' + width);
       assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
       const box = await page.locator('#approval').boundingBox();
       for (const name of ['Allow once', 'Deny']) {

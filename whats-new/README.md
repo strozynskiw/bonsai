@@ -64,7 +64,9 @@ the same browser test now fails.
 ## Chat on a narrow screen
 
 Open **⋯** for search, commands and settings. Try **Find in chat** and press
-Escape to return to the menu button. Ask for a file edit at phone width.
+Escape to return to the menu button. On a phone, check the selected model
+below your draft, attach a photo on the left and send on the right. Ask for
+a file edit.
 With the keyboard open, check that **Allow once** and **Deny** sit together
 and that Stop stays within reach. Scroll the preview to read a long change.
 

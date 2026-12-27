@@ -258,7 +258,7 @@ export function createConsole({
       dom.runProgress.textContent = detail;
       dom.runSummary.title = [status, detail].filter(Boolean).join(' · ');
     }
-    dom.message.placeholder = running ? 'Queue a follow-up…' : compacting ? 'Wait until the conversation is compacted…' : 'Reply, @ file or / command…';
+    dom.message.placeholder = running ? 'Queue a follow-up…' : compacting ? 'Wait until the conversation is compacted…' : 'Reply, @file, /command';
     if (state.confirmStop && (state.confirmStop !== s?.runId || !running || state.settings ||
         state.library || state.link === 'reconnecting')) dom.confirm.close();
     const offline = state.link === 'reconnecting';
