@@ -14,12 +14,17 @@ use crate::tool::ReadEvidence;
 pub(crate) mod cache_diagnosis;
 mod control_id;
 mod ledger;
+mod overview;
 pub(crate) mod telemetry;
 mod tool_args;
 mod types;
 
 pub(crate) use control_id::*;
 pub(crate) use ledger::*;
+pub(crate) use overview::{
+    CategoryUsage, ContextCategory, ContextEdit, ContextHint, ContextItem, ContextOverview,
+    call_target, estimate_note,
+};
 pub(crate) use tool_args::*;
 pub use types::{
     CompactionEvent, ContextControlAction, ContextControlState, ContextEntry, ContextInclusion,
@@ -101,6 +106,9 @@ pub struct ContextReport {
     pub estimate_confidence: EstimateConfidence,
     pub prompt_estimate_tokens: usize,
     pub tool_schema_tokens: usize,
+    /// Tools the agent can load during a run. Their definitions are not in
+    /// the prompt until then, so they have no size here.
+    pub on_demand_tools: Vec<String>,
     pub cacheable_prefix_tokens: usize,
     pub volatile_tail_tokens: usize,
     /// Real prompt/completion tokens from the last turn, if the provider
@@ -145,33 +153,30 @@ impl ContextReport {
     /// The window by category as plain text, for `bonsai -p /ctx`.
     pub(crate) fn summary_text(&self) -> String {
         use crate::util::format::format_tokens_k;
-        let budget = self.budget_tokens.max(1);
-        let used = self.used_tokens();
+        let overview = ContextOverview::from_report(self);
+        let row = |label: &str, tokens: usize| {
+            format!(
+                "  {label:<22}{:>8}{:>6}",
+                format_tokens_k(tokens),
+                overview.share(tokens)
+            )
+        };
         let mut lines = vec![format!(
-            "Context: {} of {} tokens ({}%)",
-            format_tokens_k(used),
-            format_tokens_k(budget),
-            used.saturating_mul(100) / budget,
+            "Context: about {} of {} tokens ({})",
+            format_tokens_k(overview.used),
+            format_tokens_k(overview.limit),
+            overview.share(overview.used),
         )];
-        for role in [
-            ContextRole::System,
-            ContextRole::User,
-            ContextRole::Assistant,
-            ContextRole::Tool,
-            ContextRole::ToolSchema,
-        ] {
-            let tokens = self.tokens_for(role);
-            if tokens > 0 {
-                lines.push(format!(
-                    "  {:<13} {}",
-                    role.label(),
-                    format_tokens_k(tokens)
-                ));
-            }
-        }
+        lines.extend(
+            overview
+                .categories
+                .iter()
+                .map(|group| row(group.category.label(), group.tokens)),
+        );
+        lines.push(row("Free space", overview.free()));
         lines.push(format!(
             "Compacts by itself at {} tokens.",
-            format_tokens_k(self.auto_compaction_tokens)
+            format_tokens_k(overview.compact_at)
         ));
         lines.join("\n")
     }
@@ -581,12 +586,15 @@ pub(crate) fn context_ledger_for_messages(input: ContextLedgerBuildInput<'_>) ->
         };
 
         let mut tool_input_tokens = 0usize;
-        if inclusion == ContextInclusion::Included
-            && let Some(calls) = assistant_tool_calls(message)
-        {
+        let in_conversation = matches!(
+            inclusion,
+            ContextInclusion::Included | ContextInclusion::NotSent
+        );
+        if in_conversation && let Some(calls) = assistant_tool_calls(message) {
             for call in calls {
                 tool_input_tokens = tool_input_tokens.saturating_add(tool_calls.record_input(
                     call,
+                    inclusion,
                     input.row_metadata,
                     input.prompt_estimator,
                     message_source.clone(),
@@ -594,15 +602,8 @@ pub(crate) fn context_ledger_for_messages(input: ContextLedgerBuildInput<'_>) ->
             }
         }
 
-        if inclusion == ContextInclusion::Included && role == ContextRole::Tool {
-            tool_calls.record_output(
-                message,
-                tokens,
-                input.row_metadata,
-                input.prompt_estimator,
-                input.tool_context_details,
-                message_source,
-            );
+        if in_conversation && role == ContextRole::Tool {
+            tool_calls.record_output(message, inclusion, tokens, &input, message_source);
             continue;
         }
 
@@ -670,7 +671,7 @@ role: Some(role),
         if role == ContextRole::Assistant
             && children.is_empty()
             && assistant_tool_calls(message).is_some()
-            && inclusion == ContextInclusion::Included
+            && in_conversation
         {
             continue;
         }
@@ -829,27 +830,8 @@ fn classify_message(
         ContextRole::System if index == 0 => {
             (ContextNodeKind::Persona, "System prompt".to_string())
         }
-        ContextRole::System => {
-            counters.summary = counters.summary.saturating_add(1);
-            (
-                ContextNodeKind::Summary,
-                format!("System summary {}", counters.summary),
-            )
-        }
-        ContextRole::User if is_project_state_message(message) => (
-            ContextNodeKind::VolatileState,
-            "Project state update".to_string(),
-        ),
-        ContextRole::User if is_background_context_text(text) => {
-            (ContextNodeKind::Background, background_context_label(text))
-        }
-        ContextRole::User => {
-            counters.user = counters.user.saturating_add(1);
-            (
-                ContextNodeKind::ChatMessage,
-                format!("User message {}", counters.user),
-            )
-        }
+        ContextRole::System => classify_system_note(message, text, counters),
+        ContextRole::User => classify_user_message(message, text, counters),
         ContextRole::Assistant => {
             counters.assistant = counters.assistant.saturating_add(1);
             (
@@ -868,12 +850,94 @@ fn classify_message(
     }
 }
 
-fn is_project_state_message(message: &ChatCompletionRequestMessage) -> bool {
-    matches!(
-        message,
-        ChatCompletionRequestMessage::User(user)
-            if user.name.as_deref()
-                == crate::agent::MessageProvenance::ProjectState.wire_name()
+/// System messages after the first: instructions discovered on the way, notes
+/// from bonsai, or the summary a compaction left behind.
+fn classify_system_note(
+    message: &ChatCompletionRequestMessage,
+    text: &str,
+    counters: &mut MessageCounters,
+) -> (ContextNodeKind, String) {
+    if crate::agent::is_scoped_steering_message(message) {
+        return (
+            ContextNodeKind::SteeringFile,
+            "Instructions for a subfolder".to_string(),
+        );
+    }
+    if crate::agent::is_execution_policy_message(message) {
+        return (ContextNodeKind::HarnessNote, "Execution policy".to_string());
+    }
+    if matches!(message, ChatCompletionRequestMessage::System(system) if system.name.is_some()) {
+        let label = if is_background_context_text(text) {
+            background_context_label(text)
+        } else {
+            "Note from bonsai".to_string()
+        };
+        return (ContextNodeKind::HarnessNote, label);
+    }
+    counters.summary = counters.summary.saturating_add(1);
+    (
+        ContextNodeKind::Summary,
+        format!("System summary {}", counters.summary),
+    )
+}
+
+/// User-role messages are often not the user's: the wire name says who wrote
+/// them.
+fn classify_user_message(
+    message: &ChatCompletionRequestMessage,
+    text: &str,
+    counters: &mut MessageCounters,
+) -> (ContextNodeKind, String) {
+    use crate::agent::MessageProvenance as From;
+
+    let name = match message {
+        ChatCompletionRequestMessage::User(user) => user.name.as_deref(),
+        _ => None,
+    };
+    let written_by = |from: From| name.is_some() && name == from.wire_name();
+    if written_by(From::ProjectState) {
+        return (
+            ContextNodeKind::VolatileState,
+            "Project state update".to_string(),
+        );
+    }
+    if is_background_context_text(text) {
+        return (ContextNodeKind::Background, background_context_label(text));
+    }
+    if text.contains(crate::agent::EPISODE_MARKER_PREFIX) && written_by(From::Harness) {
+        return (ContextNodeKind::Summary, "Finished task".to_string());
+    }
+    let note = [
+        (
+            From::Memory,
+            ContextNodeKind::RecalledMemory,
+            "Recalled memory",
+        ),
+        (
+            From::ToolImage,
+            ContextNodeKind::ToolImage,
+            "Image from a tool",
+        ),
+        (
+            From::Peer,
+            ContextNodeKind::HarnessNote,
+            "Message from another session",
+        ),
+        (
+            From::Harness,
+            ContextNodeKind::HarnessNote,
+            "Note from bonsai",
+        ),
+    ]
+    .into_iter()
+    .find(|(from, _, _)| written_by(*from));
+    if let Some((_, kind, label)) = note {
+        return (kind, label.to_string());
+    }
+    counters.user = counters.user.saturating_add(1);
+    (
+        ContextNodeKind::ChatMessage,
+        format!("User message {}", counters.user),
     )
 }
 
@@ -1145,12 +1209,9 @@ fn system_context_children(
         children.push(project_context_leaf());
         return children;
     };
-    let includes_legacy_volatile_tail = context.render() == project_text;
-    // The detailed children below render the normal steering/context layout.
-    // Keep SMOL as one exact generic row; expanding it with normal-profile
-    // children would claim bytes that were never sent to the model.
-    let is_current_stable_context = context.cacheable_prefix() == project_text;
-    if !includes_legacy_volatile_tail && !is_current_stable_context {
+    // Modes send different selections of these sections (no skills, capped
+    // instructions, …). Itemize only bytes that are really in the prompt.
+    if !project_text.starts_with(&context.environment) {
         children.push(project_context_leaf());
         return children;
     }
@@ -1191,7 +1252,12 @@ fn system_context_children(
         );
     }
     for (index, steering) in context.steering_files.iter().enumerate() {
-        let rendered = steering.render();
+        let Some(rendered) = [steering.render(), steering.render_smol()]
+            .into_iter()
+            .find(|rendered| project_text.contains(rendered.as_str()))
+        else {
+            continue;
+        };
         let truncation = if steering.truncated {
             " (truncated)"
         } else {
@@ -1223,8 +1289,41 @@ fn system_context_children(
             .with_detail(steering.directory.display().to_string())]),
         );
     }
+    for (slug, kind, label, sections) in [
+        (
+            "skills",
+            ContextNodeKind::SkillsIndex,
+            "Skills",
+            [&context.skills_index, &context.smol_skills_index],
+        ),
+        (
+            "subagents",
+            ContextNodeKind::SubagentsIndex,
+            "Subagents",
+            [&context.agents_index; 2],
+        ),
+        (
+            "repo-map",
+            ContextNodeKind::RepoMap,
+            "Repository map",
+            [&context.repo_map; 2],
+        ),
+    ] {
+        let sent = sections
+            .into_iter()
+            .find(|text| !text.trim().is_empty() && project_text.contains(text.as_str()));
+        if let Some(text) = sent {
+            project_children.push(index_section_node(
+                &format!("{id}-{slug}"),
+                kind,
+                label,
+                text,
+                ctx,
+            ));
+        }
+    }
     let volatile = context.volatile_tail();
-    if includes_legacy_volatile_tail && !volatile.is_empty() {
+    if !volatile.is_empty() && project_text.ends_with(&volatile) {
         project_children.push(
             ctx.leaf(
                 format!("{id}-project-volatile"),
@@ -1260,6 +1359,52 @@ fn system_context_children(
         .with_sources(project_sources),
     );
     children
+}
+
+/// One prompt section that lists what is available, with a row per entry
+/// when it is a `- name — description` list.
+fn index_section_node(
+    id: &str,
+    kind: ContextNodeKind,
+    label: &'static str,
+    text: &str,
+    ctx: &NodeBuildContext,
+) -> ContextNode {
+    let listed = kind != ContextNodeKind::RepoMap;
+    let entries = text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let entry = line.strip_prefix("- ").filter(|_| listed)?;
+            let name = entry.split(" — ").next().unwrap_or(entry);
+            Some(ctx.leaf(
+                format!("{id}-{index}"),
+                kind,
+                Some(ContextRole::System),
+                name,
+                ctx.estimator.estimate_text_for_report(line),
+                entry,
+            ))
+        })
+        .collect();
+    ContextNode::parent(
+        id,
+        NodeClassification {
+            kind,
+            inclusion: ctx.inclusion,
+            role: Some(ContextRole::System),
+        },
+        label,
+        ctx.estimator.estimate_text_for_report(text),
+        text,
+        ctx.row_metadata,
+        entries,
+    )
+    .with_source(ContextSourceRef::new(
+        ContextSourceKind::ProjectContext,
+        id,
+        "project context snapshot",
+    ))
 }
 
 fn tool_schema_node(
@@ -1700,7 +1845,17 @@ pub(crate) fn aggregate_context_node(
     token_metadata: ContextTokenMetadata,
     children: Vec<ContextNode>,
 ) -> ContextNode {
-    let tokens = children.iter().map(|child| child.tokens).sum();
+    // A row the user left out keeps its size, but the group must not claim it.
+    let tokens = children
+        .iter()
+        .map(|child| {
+            if inclusion.counts_toward_prompt() {
+                child.counted_tokens()
+            } else {
+                child.tokens
+            }
+        })
+        .sum();
     let chars = children.iter().map(|child| child.chars).sum();
     let bytes = children.iter().map(|child| child.bytes).sum();
     let sources = child_sources(&children);

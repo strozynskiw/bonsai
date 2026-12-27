@@ -89,6 +89,11 @@ impl ContextSourceRef {
         self
     }
 
+    pub(crate) fn with_optional_detail(mut self, detail: Option<String>) -> Self {
+        self.detail = detail;
+        self
+    }
+
     pub(crate) fn restorable(mut self) -> Self {
         self.restorable = true;
         self
@@ -108,9 +113,20 @@ pub enum ContextNodeKind {
     VolatileState,
     ProjectInstructions,
     SteeringFile,
+    /// The advertised skills, or one of them.
+    SkillsIndex,
+    /// The advertised subagents, or one of them.
+    SubagentsIndex,
+    RepoMap,
     MemoryIndex,
     Summary,
     ChatMessage,
+    /// Saved memories recalled into the conversation.
+    RecalledMemory,
+    /// A note bonsai added to the conversation by itself.
+    HarnessNote,
+    /// A picture a tool returned, carried by its own message.
+    ToolImage,
     Attachment,
     Mention,
     ToolCall,
@@ -147,7 +163,12 @@ impl ContextNodeKind {
             Self::VolatileState => "volatile",
             Self::ProjectInstructions => "instructions",
             Self::SteeringFile => "steering",
-            Self::MemoryIndex => "memory",
+            Self::SkillsIndex => "skills",
+            Self::SubagentsIndex => "subagents",
+            Self::RepoMap => "repository map",
+            Self::MemoryIndex | Self::RecalledMemory => "memory",
+            Self::HarnessNote => "note",
+            Self::ToolImage => "tool image",
             Self::Summary => "summary",
             Self::ChatMessage => "chat",
             Self::Attachment => "attachment",

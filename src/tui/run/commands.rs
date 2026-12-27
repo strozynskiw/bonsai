@@ -1,4 +1,6 @@
 use super::*;
+use crate::context_view::ContextEdit;
+use crate::tui::app::ContextUndo;
 use crate::tui::event::{CommandEvent, UpdateEvent};
 use crate::tui::event::{ContextAction, CoreAction, InputAction, ModalAction, ScrollAction};
 
@@ -1034,30 +1036,133 @@ pub(in crate::tui) async fn open_context_modal_with_preview(
     app.reduce(AppAction::Context(ContextAction::OpenContextModal));
 }
 
+/// Change the rows chosen in the context inspector.
 pub(in crate::tui) async fn apply_context_control_action(
     app: &mut AppState,
     agent: Arc<Mutex<Agent>>,
     action: ContextControlAction,
 ) {
-    if !app.context_state().view_mode.is_ledger() {
-        return;
-    }
-    let Some(node_id) = app
-        .inspector()
-        .and_then(|view| view.selected_context_node_id())
-    else {
+    let Some(view) = app.inspector() else {
         return;
     };
-    let preview = context_preview_input(app, true);
-    let mut agent = agent.lock().await;
-    if !agent.apply_context_control_action(&node_id, action) {
+    let mode = view.state.view_mode;
+    let chosen = if mode.is_overview() {
+        view.overview_edit(action)
+    } else if mode.is_ledger() {
+        let Some(id) = view.selected_context_node_id() else {
+            return;
+        };
+        let on = ContextEdit::new(action, true);
+        let edit = if on.holds(view.report.control_for(&id)) {
+            ContextEdit::new(action, false)
+        } else {
+            on
+        };
+        Ok((vec![id], edit))
+    } else {
         return;
+    };
+    match chosen {
+        Ok((items, edit)) => {
+            if let Some((changed, notice)) = edit_context(app, agent, &items, edit).await
+                && let Some(view) = app.inspector_mut()
+            {
+                let state = &mut view.state.overview;
+                state.ticked.clear();
+                state.notice = Some(notice);
+                if let Some(edit) = edit.inverse() {
+                    state.undo.push(ContextUndo {
+                        items: changed,
+                        edit,
+                    });
+                }
+            }
+        }
+        Err(message) => context_notice(app, message),
+    }
+}
+
+/// Take back the last change made in the context inspector.
+pub(in crate::tui) async fn undo_context_edit(app: &mut AppState, agent: Arc<Mutex<Agent>>) {
+    let Some(undo) = app
+        .inspector()
+        .and_then(|view| view.state.overview.undo.last().cloned())
+    else {
+        context_notice(app, "Nothing to undo.");
+        return;
+    };
+    if edit_context(app, agent, &undo.items, undo.edit)
+        .await
+        .is_some()
+        && let Some(view) = app.inspector_mut()
+    {
+        view.state.overview.undo.pop();
+        view.state.overview.notice = Some("Undone.".to_string());
+    }
+}
+
+fn context_notice(app: &mut AppState, message: &str) {
+    if let Some(view) = app.inspector_mut() {
+        view.state.overview.confirm_compact = false;
+        view.state.overview.notice = Some(message.to_string());
+    }
+}
+
+/// Apply one edit and show the new report. Returns the rows that changed and
+/// what to tell the user, or `None` when nothing did.
+async fn edit_context(
+    app: &mut AppState,
+    agent: Arc<Mutex<Agent>>,
+    items: &[String],
+    edit: ContextEdit,
+) -> Option<(Vec<String>, String)> {
+    // A run holds the agent; waiting for it would freeze the screen.
+    if app.task_state.is_busy() {
+        context_notice(app, "Wait until the current run ends, then try again.");
+        return None;
+    }
+    let preview = context_preview_input(app, true);
+    let before = app.inspector()?.report.used_tokens();
+    let mut agent = agent.lock().await;
+    let changed = agent.apply_context_edit(items, edit);
+    if changed.is_empty() {
+        context_notice(app, "That could not be changed.");
+        return None;
     }
     agent.refresh_read_evidence_freshness().await;
     let report = agent.context_report_with_preview(preview).await;
+    let freed = before.saturating_sub(report.used_tokens());
     app.reduce(AppAction::Context(ContextAction::RefreshContextModal(
         Box::new(report),
     )));
+    let count = if changed.len() == 1 {
+        "1 item".to_string()
+    } else {
+        format!("{} items", changed.len())
+    };
+    let done = match edit {
+        ContextEdit::Pin(true) => format!("Compaction will keep {count}."),
+        ContextEdit::Pin(false) => format!("Compaction may change {count} again."),
+        ContextEdit::Shorten(true) => format!("Shortened {count}."),
+        ContextEdit::Shorten(false) => format!("Back in full: {count}."),
+        ContextEdit::LeaveOut(true) => format!("The next request leaves out {count}."),
+        ContextEdit::LeaveOut(false) => format!("The next request includes {count} again."),
+        ContextEdit::Restore => "The original messages are back.".to_string(),
+    };
+    let freed = if freed > 0 {
+        format!(
+            " Freed ~{}.",
+            crate::context_view::telemetry::compact_tokens(freed)
+        )
+    } else {
+        String::new()
+    };
+    let undo = if edit.inverse().is_some() {
+        " Press u to undo."
+    } else {
+        ""
+    };
+    Some((changed, format!("{done}{freed}{undo}")))
 }
 
 fn context_preview_input(app: &AppState, include_draft: bool) -> ContextPreviewInput {

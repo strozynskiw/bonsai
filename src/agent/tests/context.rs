@@ -2504,7 +2504,7 @@ async fn context_report_rows_keep_report_estimator_source_after_preflight_count(
             &agent.messages,
             &agent.message_ids,
             &agent.context_controls,
-            &agent.tool_schema_for_mode(agent.mode),
+            &agent.next_request_tools(agent.mode).0,
         )
         .estimate_fingerprint();
     agent.caches.last_prompt_estimate = Some(PromptEstimate {

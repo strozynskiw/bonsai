@@ -197,9 +197,8 @@ export class Api {
   context(id) { return this.#call('GET', `/sessions/${id}/context`); }
 
   /** @param {'pin'|'shorten'|'leave_out'|'restore'|'compact'} action */
-  editContext(id, action, item = null, on = true) {
-    return this.#call('POST', `/sessions/${id}/context`, { request_id: requestId(), action,
-      ...(item == null ? {} : {item}), ...(['pin', 'shorten', 'leave_out'].includes(action) ? {on} : {}) });
+  editContext(id, action, items = [], on) {
+    return this.#call('POST', `/sessions/${id}/context`, { request_id: requestId(), action, items, on });
   }
 
   agents() { return this.#call('GET', '/agents'); }

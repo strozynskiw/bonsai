@@ -314,6 +314,7 @@ impl Agent {
             next_message_id: 1,
             prompt_estimator: PromptEstimator::default(),
             tool_schema_cache: StdMutex::new(HashMap::new()),
+            report_discovery: StdMutex::default(),
             caches: PerfCaches::default(),
             last_background_status_report: None,
             volatile_terminal_context: None,

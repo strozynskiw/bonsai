@@ -1,5 +1,5 @@
 use super::common::*;
-use super::picker_common::{pad_ascii, truncate_ascii};
+use super::picker_common::pad_ascii;
 use super::*;
 
 /// Column widths shared by the wire section rows and the Raw JSON row.
@@ -22,6 +22,11 @@ pub(super) fn context_header_lines(
 ) -> Vec<Line<'static>> {
     let p = theme::palette();
     let mode = app.context_state().view_mode;
+    if mode.is_overview() {
+        return app.inspector().map_or_else(Vec::new, |view| {
+            super::context_overview::header_lines(view, bar_width)
+        });
+    }
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     // Which model/provider this context will be sent to.
@@ -35,21 +40,6 @@ pub(super) fn context_header_lines(
     lines.push(context_view_selector_line(mode));
     lines.push(context_usage_bar_line(report, bar_width));
     lines.push(context_usage_summary_line(report, bar_width));
-    if let Some((role, tokens)) = context_role_segments(report)
-        .into_iter()
-        .max_by_key(|(_, value)| *value)
-        && tokens > 0
-    {
-        let summary = format!(
-            "Largest share · {} · ~{} tokens",
-            role.label(),
-            group_thousands(tokens)
-        );
-        lines.push(Line::from(Span::styled(
-            truncate_ascii(&summary, bar_width),
-            theme::body(p.text),
-        )));
-    }
     if let Some(warning) =
         crate::context_view::telemetry::CostTelemetry::from_report(report).context_warning
     {
@@ -66,10 +56,6 @@ pub(super) fn context_header_lines(
     }
     match mode {
         ContextViewMode::Ledger => {
-            let telemetry = crate::context_view::telemetry::CostTelemetry::from_report(report);
-            if let Some(drivers) = telemetry.driver_lines(report).into_iter().next() {
-                lines.push(Line::from(Span::styled(drivers, theme::dim())));
-            }
             if let Some(legend) = context_legend_line(report) {
                 lines.push(legend);
             }
@@ -79,12 +65,13 @@ pub(super) fn context_header_lines(
                 lines.push(cache_plan);
             }
         }
-        ContextViewMode::Turns => {}
+        ContextViewMode::Overview | ContextViewMode::Turns => {}
     }
     lines.push(Line::from(""));
     lines.push(section_header(match mode {
-        ContextViewMode::Ledger => "LEDGER",
-        ContextViewMode::Wire => "WIRE",
+        ContextViewMode::Overview => "OVERVIEW",
+        ContextViewMode::Ledger => "ENTRIES",
+        ContextViewMode::Wire => "REQUEST",
         ContextViewMode::Turns => "TURNS",
     }));
     lines
@@ -99,7 +86,9 @@ pub(super) fn context_modal_lines(
     body_width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = context_header_lines(app, report, body_width.saturating_sub(2).max(10));
-    if app.context_state().view_mode.is_wire() {
+    if app.context_state().view_mode.is_overview() {
+        lines.extend(context_overview_layout(app, body_width).lines);
+    } else if app.context_state().view_mode.is_wire() {
         lines.extend(context_wire_lines(app, report));
     } else if app.context_state().view_mode.is_turns() {
         lines.extend(super::context_turns::context_turns_lines(app, report));
@@ -326,53 +315,39 @@ pub(super) fn render_context(f: &mut Frame, area: Rect, app: &AppState, report: 
     let footer = context_footer_lines(app);
     let regions = context_body_regions(app, area);
     let lines = context_modal_lines(app, report, usize::from(regions.body.width));
-    render_modal_chrome(f, area, "Context window", &regions, &[], &footer);
+    render_modal_chrome(f, area, "Context", &regions, &[], &footer);
     // The shared body renderer pre-wraps, clamps and draws the scrollbar, so the
     // clamp `context_modal_metrics` reports is the one this pane applies.
     render_scroll_body(f, regions.body, &lines, None, app.modal_ui.modal_scroll);
 }
 
 pub(super) fn context_view_selector_line(mode: ContextViewMode) -> Line<'static> {
-    let p = theme::palette();
-    let active = theme::body(p.text).add_modifier(Modifier::BOLD);
-    let inactive = theme::muted();
-    Line::from(vec![
-        Span::styled("View  ", theme::dim()),
-        Span::styled(
-            "Ledger",
-            if mode == ContextViewMode::Ledger {
-                active
-            } else {
-                inactive
-            },
-        ),
-        Span::styled(" | ", theme::dim()),
-        Span::styled(
-            "Wire",
-            if mode == ContextViewMode::Wire {
-                active
-            } else {
-                inactive
-            },
-        ),
-        Span::styled(" | ", theme::dim()),
-        Span::styled(
-            "Turns",
-            if mode == ContextViewMode::Turns {
-                active
-            } else {
-                inactive
-            },
-        ),
-    ])
+    let active = theme::body(theme::palette().text).add_modifier(Modifier::BOLD);
+    let mut spans = vec![Span::styled("Details  ", theme::dim())];
+    for (index, (view, label)) in [
+        (ContextViewMode::Overview, "Overview"),
+        (ContextViewMode::Ledger, "Entries"),
+        (ContextViewMode::Wire, "Request"),
+        (ContextViewMode::Turns, "Turns"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 {
+            spans.push(Span::styled(" | ", theme::dim()));
+        }
+        let style = if view == mode { active } else { theme::muted() };
+        spans.push(Span::styled(label, style));
+    }
+    Line::from(spans)
 }
 
 #[derive(Debug)]
-struct ContextListRow {
-    index: usize,
-    depth: Option<usize>,
-    start: usize,
-    end: usize,
+pub(super) struct ContextListRow {
+    pub(super) index: usize,
+    pub(super) depth: Option<usize>,
+    pub(super) start: usize,
+    pub(super) end: usize,
 }
 
 #[derive(Debug)]
@@ -403,6 +378,14 @@ impl ContextListLayout {
             .find(|row| row.start == line)
             .map(|row| row.index)
     }
+}
+
+fn context_overview_layout(app: &AppState, width: usize) -> ContextListLayout {
+    let (lines, rows) = app
+        .inspector()
+        .map(|view| super::context_overview::list_layout(view, width.saturating_sub(2).max(10)))
+        .unwrap_or_default();
+    ContextListLayout { lines, rows }
 }
 
 fn context_ledger_layout(
@@ -739,7 +722,15 @@ pub(super) fn context_footer_line(app: &AppState) -> Line<'static> {
 
 /// The context modal's hint footer, in the shape the shell split measures.
 pub(super) fn context_footer_lines(app: &AppState) -> Vec<Line<'static>> {
-    vec![context_footer_line(app)]
+    let mut lines = Vec::new();
+    if let Some(view) = app
+        .inspector()
+        .filter(|view| view.state.view_mode.is_overview())
+    {
+        lines.push(super::context_overview::info_line(view));
+    }
+    lines.push(context_footer_line(app));
+    lines
 }
 
 /// The one body/footer split the context modal uses: no fixed header (its header
@@ -789,15 +780,25 @@ pub(super) fn context_selected_span(
     if app.context_state().view_mode.is_turns() {
         return super::context_turns::context_turns_selected_span(app, report);
     }
-    let layout = context_ledger_layout(app, report, width);
-    let selected = app
-        .context_state()
-        .cursor
-        .min(layout.rows.len().saturating_sub(1));
+    let state = app.context_state();
+    let (layout, cursor) = if state.view_mode.is_overview() {
+        (context_overview_layout(app, width), state.overview.cursor)
+    } else {
+        (context_ledger_layout(app, report, width), state.cursor)
+    };
+    let selected = cursor.min(layout.rows.len().saturating_sub(1));
     let header = context_header_line_count(app, report);
     layout
         .selected_span(selected)
         .map(|(start, end)| (header.saturating_add(start), header.saturating_add(end)))
+}
+
+pub(super) fn context_overview_row_index_at(
+    app: &AppState,
+    target_line: usize,
+    width: usize,
+) -> Option<usize> {
+    context_overview_layout(app, width).row_index_at(target_line)
 }
 
 pub(super) fn context_ledger_row_index_at(
@@ -1008,6 +1009,7 @@ mod tests {
         app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
             Default::default(),
         )));
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Ledger;
         app.inspector_mut()
             .unwrap()
             .state
@@ -1069,6 +1071,7 @@ mod tests {
         app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
             Default::default(),
         )));
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Ledger;
         app.inspector_mut()
             .unwrap()
             .state

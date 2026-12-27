@@ -1,9 +1,13 @@
 //! Reading and editing what a session sends to the model.
 use super::extract::{MutationKind, SessionRequest};
 use super::*;
-use crate::server::controller::{ContextEdit, ContextEditOutcome, SessionBusy};
+use crate::context_view::ContextEdit;
+use crate::server::controller::{ContextEditOutcome, SessionBusy};
 
-/// `POST /sessions/{id}/context`: the wanted state of one row, or a rewrite
+/// Rows one request may change.
+const MAX_ITEMS: usize = 200;
+
+/// `POST /sessions/{id}/context`: the wanted state of some rows, or a rewrite
 /// of the whole conversation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,7 +15,7 @@ struct ContextMutation {
     request_id: String,
     action: ContextAction,
     #[serde(default)]
-    item: Option<String>,
+    items: Vec<String>,
     #[serde(default)]
     on: Option<bool>,
 }
@@ -47,18 +51,22 @@ pub(super) async fn edit(context: SessionRequest, req: Request) -> Result<Respon
     let input: ContextMutation = body(req).await?;
     request_id(&input.request_id)?;
     let invalid = || Failure(StatusCode::BAD_REQUEST, "invalid_context_action");
-    let edit = match (input.action, input.item.as_deref(), input.on) {
-        (ContextAction::Pin, Some(_), Some(on)) => Some(ContextEdit::Pin(on)),
-        (ContextAction::Shorten, Some(_), Some(on)) => Some(ContextEdit::Shorten(on)),
-        (ContextAction::LeaveOut, Some(_), Some(on)) => Some(ContextEdit::LeaveOut(on)),
-        (ContextAction::Restore, Some(_), None) => Some(ContextEdit::Restore),
-        (ContextAction::Compact, None, None) => None,
+    let edit = match (input.action, input.on) {
+        (ContextAction::Pin, Some(on)) => Some(ContextEdit::Pin(on)),
+        (ContextAction::Shorten, Some(on)) => Some(ContextEdit::Shorten(on)),
+        (ContextAction::LeaveOut, Some(on)) => Some(ContextEdit::LeaveOut(on)),
+        (ContextAction::Restore, None) => Some(ContextEdit::Restore),
+        (ContextAction::Compact, None) => None,
         _ => return Err(invalid()),
     };
-    if input.item.as_ref().is_some_and(|item| item.len() > 512) {
+    // Every action but `compact` names its rows.
+    if input.items.is_empty() == edit.is_some()
+        || input.items.len() > MAX_ITEMS
+        || input.items.iter().any(|item| item.len() > 512)
+    {
         return Err(invalid());
     }
-    let content = serde_json::to_string(&(input.action, &input.item, input.on))
+    let content = serde_json::to_string(&(input.action, &input.items, input.on))
         .map_err(|_| Failure::internal())?;
     if let Some(result) = prior(api, "context", session, &input.request_id, &content).await? {
         return Ok(response(result));
@@ -66,20 +74,29 @@ pub(super) async fn edit(context: SessionRequest, req: Request) -> Result<Respon
     let controller = loaded(api, sid)?;
     admit(api, id, "context", session, &input.request_id, &content).await?;
     authorize(api, id, "control", Some(session)).await?;
-    match (edit, input.item.as_deref()) {
-        (Some(edit), Some(item)) => {
-            let outcome = controller
-                .edit_context(sid, item, edit)
-                .await
-                .map_err(context_failure)?;
-            if outcome == ContextEditOutcome::Refused {
+    let changed = match edit {
+        Some(edit) => match controller
+            .edit_context(sid, &input.items, edit)
+            .await
+            .map_err(context_failure)?
+        {
+            ContextEditOutcome::Applied(changed) => changed,
+            ContextEditOutcome::Refused => {
                 return Err(Failure(StatusCode::CONFLICT, "context_item_changed"));
             }
+        },
+        None => {
+            controller.compact(sid).await.map_err(context_failure)?;
+            Vec::new()
         }
-        _ => controller.compact(sid).await.map_err(context_failure)?,
-    }
+    };
     let view = controller.context_view(sid).await;
-    let result = json!({"session_id": session, "compacting": edit.is_none(), "context": view});
+    let result = json!({
+        "session_id": session,
+        "compacting": edit.is_none(),
+        "changed": changed,
+        "context": view,
+    });
     finish(api, "context", session, &input.request_id, &result).await?;
     Ok(response(result))
 }

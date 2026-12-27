@@ -18,7 +18,7 @@ use crate::storage::{SessionId, SessionRunSelection, Storage};
 
 mod context;
 mod turn;
-pub(crate) use context::{ContextEdit, ContextEditOutcome};
+pub(crate) use context::ContextEditOutcome;
 use turn::{ServerTurn, execute_turn};
 
 #[cfg(unix)]

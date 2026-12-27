@@ -694,9 +694,11 @@ pub(crate) fn context_row_index_at(
         return context_turns_row_index_at(app, report, target_line);
     }
     let header = context_header_line_count(app, report);
-    target_line
-        .checked_sub(header)
-        .and_then(|line| context_ledger_row_index_at(app, report, line, body_width))
+    let line = target_line.checked_sub(header)?;
+    if app.context_state().view_mode.is_overview() {
+        return context_overview_row_index_at(app, line, body_width);
+    }
+    context_ledger_row_index_at(app, report, line, body_width)
 }
 
 /// A single dim message inside a titled frame — the "no longer available" /

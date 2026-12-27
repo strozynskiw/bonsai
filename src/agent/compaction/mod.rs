@@ -416,7 +416,7 @@ impl Agent {
         if request.cancellation_token.is_cancelled() {
             return Err(CompactionCancelled.into());
         }
-        let tool_schema = self.active_tool_schema();
+        let (tool_schema, _) = self.next_request_tools(self.mode);
         let cancellation = &request.cancellation_token;
         let before_messages = self.messages.len();
         let (before_tokens, draft) = self.plan_compaction(&request, &tool_schema).await?;

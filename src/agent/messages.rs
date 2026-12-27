@@ -70,7 +70,7 @@ pub(super) fn scoped_steering_message(text: &str) -> ChatCompletionRequestMessag
     })
 }
 
-pub(super) fn is_scoped_steering_message(message: &ChatCompletionRequestMessage) -> bool {
+pub(crate) fn is_scoped_steering_message(message: &ChatCompletionRequestMessage) -> bool {
     matches!(
         message,
         ChatCompletionRequestMessage::System(system)
@@ -115,7 +115,7 @@ pub(super) fn project_state_message(text: &str) -> ChatCompletionRequestMessage 
 
 const EXECUTION_POLICY_NAME: &str = "bonsai_execution_policy";
 
-pub(super) fn is_execution_policy_message(message: &ChatCompletionRequestMessage) -> bool {
+pub(crate) fn is_execution_policy_message(message: &ChatCompletionRequestMessage) -> bool {
     matches!(message, ChatCompletionRequestMessage::System(system)
         if system.name.as_deref() == Some(EXECUTION_POLICY_NAME))
 }

@@ -1563,6 +1563,7 @@ mod tests {
         app.reduce(AppAction::Modal(ModalAction::OpenModal(
             crate::tui::event::ModalKind::Detail(crate::tui::event::DetailModal::context(report)),
         )));
+        app.inspector_mut().unwrap().state.view_mode = crate::tui::app::ContextViewMode::Ledger;
         terminal
             .draw(|frame| draw(frame, &app))
             .expect("context modal should render");
@@ -1577,11 +1578,7 @@ mod tests {
             "session totals moved to the Turns view; the header stays slim"
         );
         assert!(
-            text.contains("drivers "),
-            "/ctx should show the top context drivers on one line"
-        );
-        assert!(
-            text.contains("tool outputs 5k"),
+            text.contains("tool result 5k"),
             "/ctx should attribute tool-output context separately, got {text:?}"
         );
         assert!(text.contains("123 tok"), "/ctx should keep token counts");
@@ -1614,6 +1611,7 @@ mod tests {
         app.reduce(AppAction::Modal(ModalAction::OpenModal(
             crate::tui::event::ModalKind::Detail(crate::tui::event::DetailModal::context(report)),
         )));
+        app.inspector_mut().unwrap().state.view_mode = crate::tui::app::ContextViewMode::Ledger;
         terminal
             .draw(|frame| draw(frame, &app))
             .expect("context modal should render");

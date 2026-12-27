@@ -1180,82 +1180,43 @@ pub(super) fn map_subtask_list_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 }
 
 pub(super) fn map_context_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent {
-    // Wire and Turns are read-only views: p/d/s/r context controls stay
-    // ledger-only, everything else routes identically.
-    if !app.context_state().view_mode.is_ledger() {
-        return match key.code {
-            KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
-            // q mirrors Esc — close the context inspector without toggling
-            // any node in the tree.
-            KeyCode::Char('q') | KeyCode::Char('Q') => {
-                KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+    let mode = app.context_state().view_mode;
+    let action = match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+            return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal));
+        }
+        KeyCode::PageUp => {
+            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8)));
+        }
+        KeyCode::PageDown => {
+            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)));
+        }
+        KeyCode::Tab => ContextAction::ContextToggleView,
+        KeyCode::BackTab => ContextAction::ContextPreviousView,
+        KeyCode::Enter => ContextAction::ContextToggleSelected,
+        KeyCode::Right => ContextAction::ContextExpandSelected,
+        KeyCode::Left => ContextAction::ContextCollapseSelected,
+        KeyCode::Up => ContextAction::ContextMove(-1),
+        KeyCode::Down => ContextAction::ContextMove(1),
+        KeyCode::Home => ContextAction::ContextMove(i16::MIN),
+        KeyCode::End => ContextAction::ContextMove(i16::MAX),
+        // Only the overview and the entries it is built from can be changed.
+        KeyCode::Char(letter) if mode.is_overview() || mode.is_ledger() => {
+            match (letter.to_ascii_lowercase(), mode.is_overview()) {
+                ('p', _) => ContextAction::ContextPinSelected,
+                ('d', _) => ContextAction::ContextDropSelected,
+                ('s', _) => ContextAction::ContextStubSelected,
+                ('r', _) => ContextAction::ContextRestoreSelected,
+                (' ', true) => ContextAction::ContextTickSelected,
+                ('t', true) => ContextAction::ContextTickHinted,
+                ('u', true) => ContextAction::ContextUndo,
+                ('c', true) => ContextAction::ContextCompact,
+                _ => return KeyIntent::Noop,
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleView))
-            }
-            KeyCode::Enter => {
-                KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
-            }
-            KeyCode::Right => {
-                KeyIntent::Action(AppAction::Context(ContextAction::ContextExpandSelected))
-            }
-            KeyCode::Left => {
-                KeyIntent::Action(AppAction::Context(ContextAction::ContextCollapseSelected))
-            }
-            KeyCode::Up => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(-1))),
-            KeyCode::Down => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1))),
-            KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
-            KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
-            KeyCode::Home => {
-                KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MIN)))
-            }
-            KeyCode::End => {
-                KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MAX)))
-            }
-            _ => KeyIntent::Noop,
-        };
-    }
-    match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
-        // q mirrors Esc — close the context inspector without toggling
-        // any node in the tree.
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Char('p') | KeyCode::Char('P') => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextPinSelected))
-        }
-        KeyCode::Char('d') | KeyCode::Char('D') => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextDropSelected))
-        }
-        KeyCode::Char('s') | KeyCode::Char('S') => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextStubSelected))
-        }
-        KeyCode::Char('r') | KeyCode::Char('R') => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextRestoreSelected))
-        }
-        KeyCode::Tab | KeyCode::BackTab => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleView))
-        }
-        KeyCode::Enter => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
-        }
-        KeyCode::Right => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextExpandSelected))
-        }
-        KeyCode::Left => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextCollapseSelected))
-        }
-        KeyCode::Up => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(-1))),
-        KeyCode::Down => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1))),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
-        KeyCode::Home => {
-            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MIN)))
-        }
-        KeyCode::End => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MAX))),
-        _ => KeyIntent::Noop,
-    }
+        _ => return KeyIntent::Noop,
+    };
+    KeyIntent::Action(AppAction::Context(action))
 }
 
 pub(super) fn map_sandbox_modal_key(key: KeyEvent) -> KeyIntent {

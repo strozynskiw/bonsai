@@ -980,6 +980,14 @@ impl TuiLoop {
             }
             return Ok(Some(Flow::Continue));
         }
+        if matches!(action, AppAction::Context(ContextAction::ContextCompact))
+            && self
+                .app
+                .inspector()
+                .is_some_and(|view| view.state.overview.confirm_compact)
+        {
+            return self.compact_from_inspector().await;
+        }
         prepare_inspection(&action, &mut self.app, &self.action_deps).await;
         // The Alt+S keybind opens `/subagents` from the cached
         // snapshot; refresh it first so the modal opens to
@@ -1007,6 +1015,28 @@ impl TuiLoop {
             apply_action_with_task_side_effects(*action, &mut self.app, &self.tasks);
         }
         Ok(None)
+    }
+
+    /// Runs `/compact` for the context inspector. The composer carries the
+    /// command, so whatever was being written there is put back afterwards.
+    async fn compact_from_inspector(&mut self) -> Result<Option<Flow>> {
+        if self.app.task_state.is_busy() {
+            if let Some(view) = self.app.inspector_mut() {
+                view.state.overview.confirm_compact = false;
+                view.state.overview.notice =
+                    Some("Wait until the current run ends, then try again.".to_string());
+            }
+            return Ok(None);
+        }
+        let draft = self.app.composer.content();
+        self.app.reduce(AppAction::Modal(ModalAction::CloseModal));
+        let flow = self
+            .on_submit(KeyIntent::SubmitReplacement("/compact".to_string()))
+            .await?;
+        if self.app.composer.content().text.is_empty() {
+            self.app.composer.restore_content(draft);
+        }
+        Ok(flow)
     }
 
     /// Handles Enter (and replacement submit): slash commands first, then

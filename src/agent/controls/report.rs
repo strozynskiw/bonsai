@@ -102,11 +102,7 @@ impl Agent {
         preview: &ContextPreviewInput,
         mode: AgentMode,
     ) -> ContextReport {
-        let tool_schema = if mode == self.mode {
-            self.active_tool_schema()
-        } else {
-            self.tool_schema_for_mode(mode)
-        };
+        let (tool_schema, on_demand_tools) = self.next_request_tools(mode);
         let persona = self.system_prompt_for_mode(mode);
         let message_ids = self.message_ids_for_messages(messages.len());
         let projection = self.context_projection_with_estimate_for_controls(
@@ -164,14 +160,16 @@ impl Agent {
             &estimate,
             projection.estimate_error(),
         );
-        self.report_with_cache_totals(
+        let mut report = self.report_with_cache_totals(
             ReportRows { entries, ledger },
             &estimate,
             &persona,
             base_message_count,
             messages,
             &projection,
-        )
+        );
+        report.on_demand_tools = on_demand_tools;
+        report
     }
 
     fn index_pending(
@@ -317,6 +315,7 @@ impl Agent {
             estimate_confidence: estimate.confidence,
             prompt_estimate_tokens: estimate.input_tokens,
             tool_schema_tokens: estimate.tool_schema_tokens,
+            on_demand_tools: Vec::new(),
             cacheable_prefix_tokens,
             volatile_tail_tokens,
             last_prompt_tokens: self.usage.last_usage.map(|u| u.prompt_tokens),

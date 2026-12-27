@@ -612,6 +612,8 @@ pub struct Agent {
     next_message_id: u64,
     prompt_estimator: PromptEstimator,
     tool_schema_cache: StdMutex<HashMap<ToolSchemaCacheKey, ToolSchemaPayload>>,
+    /// Projects the registry for reports between runs the way a new run will.
+    report_discovery: StdMutex<crate::tool::discovery::ToolDiscovery>,
     caches: PerfCaches,
     last_background_status_report: Option<String>,
     /// Latest semantic running-terminal frame. It is projected as one
@@ -1244,6 +1246,41 @@ impl Agent {
             .unwrap_or_else(|| self.tool_schema_for_registry(&self.tool_registry))
     }
 
+    /// The tool definitions the next request carries, and the names of tools a
+    /// run can still load. Between runs the registry holds every tool, but a
+    /// new run starts with the discoverable ones left out.
+    fn next_request_tools(&self, mode: AgentMode) -> (ToolSchemaPayload, Vec<String>) {
+        let registry = if mode == self.mode {
+            self.tool_registry_for_current_task()
+        } else {
+            self.registry_for_mode(mode)
+        }
+        .snapshot_extensions();
+        let running = (mode == self.mode)
+            .then(|| self.active_run_tool_schema.clone())
+            .flatten();
+        let schema = running.unwrap_or_else(|| {
+            let projected = self
+                .report_discovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .project(registry.clone());
+            match projected {
+                Ok((_, advertised)) => self.tool_schema_for_registry(&advertised),
+                Err(error) => {
+                    tracing::debug!(%error, "failed to project tools for the context report");
+                    self.tool_schema_for_registry(&registry)
+                }
+            }
+        });
+        let on_demand = registry
+            .names()
+            .filter(|name| !schema.names().contains(name))
+            .map(|name| name.to_string())
+            .collect();
+        (schema, on_demand)
+    }
+
     /// The persona currently applied to the agent (registry + system prompt).
     pub fn active_persona(&self) -> &ActivePersona {
         &self.active_persona
@@ -1266,10 +1303,6 @@ impl Agent {
         if let Some(runtime) = &self.project_info_runtime {
             runtime.set_provider(provider);
         }
-    }
-
-    fn tool_schema_for_mode(&self, mode: AgentMode) -> ToolSchemaPayload {
-        self.tool_schema_for_registry(&self.registry_for_mode(mode))
     }
 
     fn tool_schema_for_registry(&self, registry: &Arc<ToolRegistry>) -> ToolSchemaPayload {
@@ -2176,6 +2209,7 @@ pub(crate) use completion::{
 };
 use finalization::{FinalizationState, FinalizationStep};
 use messages::*;
+pub(crate) use messages::{is_execution_policy_message, is_scoped_steering_message};
 use output::*;
 use perf::*;
 use prompts::*;
