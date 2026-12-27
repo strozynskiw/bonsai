@@ -448,7 +448,7 @@ fn own_version(me: &str, other: &str, text: &str) -> Vec<Value> {
         signal(me),
         wait(other),
         step("read", json!({"path": "tracked.txt", "recheck": true})),
-        bash("cat tracked.txt; echo lines=$(wc -l < tracked.txt)"),
+        bash("cat tracked.txt; echo lines=$(grep -c '' tracked.txt)"),
     ]
 }
 
@@ -463,7 +463,7 @@ async fn writers_of_one_file_only_see_their_own_version() {
         // Outlives the other one, then looks again.
         wait("right stopped"),
         step("read", json!({"path": "tracked.txt", "recheck": true})),
-        bash("cat tracked.txt; echo lines=$(wc -l < tracked.txt)"),
+        bash("cat tracked.txt; echo lines=$(grep -c '' tracked.txt)"),
     ]);
     let mut right = own_version("right", "left", "right 1\nright 2\nright 3\n");
     right.extend([wait("left looked"), step("@stall", json!(null))]);
