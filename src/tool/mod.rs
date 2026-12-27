@@ -600,20 +600,33 @@ pub(crate) fn compact_untrusted_frame(text: &str) -> Option<String> {
 /// hostile page cannot close the frame early and smuggle text out as trusted
 /// instructions.
 pub(crate) fn wrap_untrusted_content(source: &str, body: &str) -> String {
-    let source = source
-        .replace(UNTRUSTED_OPEN, "<<<untrusted-content\u{200b}")
-        .replace(UNTRUSTED_CLOSE, "<<<end-untrusted-content\u{200b}>>>")
+    let source = escape_untrusted_delimiters(source)
         .replace('"', "&quot;")
         .replace(['\n', '\r'], " ");
-    let sanitized = body
-        .replace(UNTRUSTED_OPEN, "<<<untrusted-content\u{200b}")
-        .replace(UNTRUSTED_CLOSE, "<<<end-untrusted-content\u{200b}>>>");
+    let sanitized = escape_untrusted_delimiters(body);
     format!(
         "{UNTRUSTED_OPEN} source=\"{source}\">>>\n\
          {UNTRUSTED_EXPLANATION}\n\
          {sanitized}\n\
          {UNTRUSTED_CLOSE}"
     )
+}
+
+/// Keep our warning outside the request. The reviewer must hand back
+/// requests that contain instructions directed at it.
+pub(crate) fn frame_approval_request(body: &str) -> String {
+    let sanitized = escape_untrusted_delimiters(body);
+    format!(
+        "{UNTRUSTED_EXPLANATION}\n\
+         {UNTRUSTED_OPEN} source=\"approval request\">>>\n\
+         {sanitized}\n\
+         {UNTRUSTED_CLOSE}"
+    )
+}
+
+fn escape_untrusted_delimiters(text: &str) -> String {
+    text.replace(UNTRUSTED_OPEN, "<<<untrusted-content\u{200b}")
+        .replace(UNTRUSTED_CLOSE, "<<<end-untrusted-content\u{200b}>>>")
 }
 
 pub(crate) fn diagnostic_excerpt_lines(
