@@ -229,7 +229,7 @@ async function checkSupervision(page) {
   await page.fill('#message', 'Unsent draft');
   const before = messages;
   await page.click('.repair button:has-text("Test connection")');
-  await page.getByText('Model endpoint responded.', {exact:false}).waitFor();
+  await page.getByText('Endpoint responded. Chats may still need a valid key.', {exact:true}).waitFor();
   await page.click('.repair button:has-text("Reconnect")');
   const dialog = page.locator('.provider-dialog');
   await dialog.locator('input[type=password]').fill('synthetic-only');
@@ -256,7 +256,10 @@ async function checkSupervision(page) {
   const menu = page.locator('#chat-menu-list');
   await menu.waitFor();
   await key('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-delete');
+  await key('ArrowUp');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.format), 'json');
+  await key('ArrowDown');
   await key('ArrowDown');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'fork-open');
   const bounds = await menu.boundingBox();
@@ -378,7 +381,7 @@ async function check() {
       assert.equal(await tab.getAttribute('aria-pressed'), 'true');
       if (section === 'Providers') {
         await page.locator('.provider-connection').getByText('Test connection').click();
-        await page.getByText('Model endpoint responded.', {exact:false}).waitFor();
+        await page.getByText('Endpoint responded. Chats may still need a valid key.', {exact:true}).waitFor();
       }
     }
     const agentMode = scope => page.locator('#settings [data-field=' + scope + '-mode]').first();
