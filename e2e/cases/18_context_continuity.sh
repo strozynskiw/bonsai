@@ -58,14 +58,21 @@ expect "loopback model is offered" "OpenAI Compatible · mock-model"
 tui_keys Enter
 expect_meta "loopback model selected" "Coding · mock-model"
 
+# Text can paint before the active turn settles. Sending /compact or a
+# follow-up at that point can open the busy dialog or steer the old turn.
+wait_for_context_turn() {
+  expect "$1" "CONTEXT_RESULT_${2} complete"
+  expect_meta "turn $2 settled" "● Coding"
+}
+
 tui_keys "CONTEXT_TURN_1 Explain the initial example" Enter
-expect "first topic finishes" "CONTEXT_RESULT_1 complete"
+wait_for_context_turn "first topic finishes" "1"
 # A process boundary may refresh the execution policy before the next task.
 tui_quit || e2e_done
 E2E_BONSAI_ARGS=(-c)
 tui_start 160 48 || e2e_done
 tui_keys "CONTEXT_TURN_2 How do I commit only part of my changes" Enter
-expect "second topic with memory finishes" "CONTEXT_RESULT_2 complete"
+wait_for_context_turn "second topic with memory finishes" "2"
 wait_database_value "SELECT COUNT(*) FROM episodes WHERE goal LIKE 'CONTEXT_TURN_2%'" 1 \
   || _fail "second episode snapshot did not persist"
 
@@ -101,7 +108,7 @@ forbid_input "the draft is editable" "Recall episode"
 
 for turn in 3 4 5 6; do
   tui_keys "CONTEXT_TURN_$turn Explain another example" Enter
-  expect "example $turn finishes" "CONTEXT_RESULT_$turn complete"
+  wait_for_context_turn "example $turn finishes" "$turn"
 done
 tui_keys "/compact preview target=1" Enter
 expect "compaction preview renders" "Context compaction preview"
@@ -111,7 +118,7 @@ wait_database_value "SELECT COUNT(*) FROM compaction_events" 1 \
   || _fail "first compaction snapshot did not persist"
 for turn in 7 8 9; do
   tui_keys "CONTEXT_TURN_$turn Explain another example" Enter
-  expect "example $turn finishes" "CONTEXT_RESULT_$turn complete"
+  wait_for_context_turn "example $turn finishes" "$turn"
 done
 tui_keys "/compact target=1 provider" Enter
 expect "second compaction renders" "Context compacted"
@@ -139,12 +146,14 @@ else _fail "compaction wire or archive validation failed"
 fi
 
 tui_keys "/ctx" Enter
-expect "context inspector opens" "LEDGER"
+expect "context overview opens" "Tab details"
+tui_keys Tab
+expect "the entries view opens" "ENTRIES"
 # Compaction summaries are system rows; restoring that root restores its sources.
 tui_keys Home r
 tui_keys q
 tui_keys "CONTEXT_TURN_10 Explain the restored examples" Enter
-expect "conversation continues after restore" "CONTEXT_RESULT_10 complete"
+wait_for_context_turn "conversation continues after restore" "10"
 if python3 - "$provider_requests" <<'PY'
 import json, sys
 requests = [json.loads(line) for line in open(sys.argv[1])]
@@ -158,7 +167,7 @@ fi
 
 for turn in 11 12 13; do
   tui_keys "CONTEXT_TURN_$turn Explain another example" Enter
-  expect "example $turn finishes" "CONTEXT_RESULT_$turn complete"
+  wait_for_context_turn "example $turn finishes" "$turn"
 done
 tui_keys "/compact target=1" Enter
 expect "oversized summary falls back visibly" "deterministic"
@@ -178,7 +187,7 @@ E2E_BONSAI_ARGS=(-c)
 tui_start 160 48 || e2e_done
 expect_meta "resumed session keeps the selected model" "Coding · mock-model"
 tui_keys "CONTEXT_TURN_14 Explain the resumed examples" Enter
-expect "resumed session continues" "CONTEXT_RESULT_14 complete"
+wait_for_context_turn "resumed session continues" "14"
 if python3 - "$E2E_BONSAI_HOME/bonsai.db" "$provider_requests" <<'PY'
 import json, sqlite3, sys
 requests = [json.loads(line) for line in open(sys.argv[2])]

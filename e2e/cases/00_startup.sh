@@ -64,7 +64,7 @@ tui_keys "mock-model"
 expect "configured provider remains available" "OpenAI Compatible · mock-model"
 tui_keys Escape
 tui_keys "/ctx" Enter
-expect "initial context report becomes available" "LEDGER"
+expect "initial context report shows available space" "Free space"
 tui_keys Escape
 tui_quit
 

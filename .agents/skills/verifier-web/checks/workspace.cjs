@@ -421,7 +421,10 @@ async function check() {
     await modelAction('Compare');
     await key('ArrowDown');
     assert.match(await page.innerText('#model-spec'), /Attachments/);
-    assert.equal(await page.locator('#model-spec > div').count(), 2);
+    assert.equal(await page.locator('#model-spec > .model-facts').count(), 2);
+    const sizes = page.locator('#model-spec [aria-label="Context size"]');
+    assert.ok(await sizes.isVisible());
+    assert.equal(await sizes.locator('[aria-pressed=true]').count(), 1);
     await modelAction('End comparison');
     await modelAction('Favorites');
     assert.equal(await page.locator('#palette-list [data-index]').count(), 1);

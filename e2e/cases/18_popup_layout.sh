@@ -52,7 +52,7 @@ popup_pass() {
 
   echo "[$label] /ctx reading surface:"
   tui_keys "/ctx" Enter
-  expect "$label context title"             "Context window"
+  expect "$label context title"             "╭Context"
   expect "$label context footer"            "Esc"
   tui_keys Escape
   wait_for '(Coding|Planning) ·' 5 || true

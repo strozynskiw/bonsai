@@ -394,7 +394,7 @@ option { background: var(--surface); color: var(--text); }
 .choice[data-drop=before] { box-shadow: inset 0 2px var(--accent); }
 .choice[data-drop=after] { box-shadow: inset 0 -2px var(--accent); }
 .sidebar .choice [aria-pressed=true] { color: var(--accent); background: transparent; }
-.choice { margin-bottom: 4px; }
+.choice { margin-bottom: 4px; scroll-margin-block: 4px; }
 .choice:has([aria-current=true]) { background: var(--surface-active); }
 #divider { display: none; }
 @media (min-width: 1101px) {

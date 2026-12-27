@@ -69,7 +69,7 @@ expect "explicit retry succeeds" "deterministic request-2 complete."
 expect_meta "explicit retry has settled" "● Coding"
 expect "only the accepted prompt seeds the title" "Chat · Replacement only"
 tui_keys "/ctx" Enter
-expect "context identifies its largest role" "Largest share"
+expect "context accounts for the accepted messages" "■ Messages"
 tui_keys Escape
 tui_keys "/perf" Enter
 expect "performance identifies the longest stage" "longest stage"
