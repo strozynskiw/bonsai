@@ -2329,7 +2329,7 @@ async fn failed_repair_escalates_reasoning_then_verifies_the_final_workspace() {
 }
 
 #[tokio::test]
-async fn mechanical_verification_turns_use_one_lower_request_local_effort() {
+async fn clean_verification_keeps_the_selected_reasoning_effort() {
     let fixture = TestFixture::new();
     let provider = RecoveryReasoningProvider::with_reasoning(
         vec![
@@ -2366,10 +2366,13 @@ async fn mechanical_verification_turns_use_one_lower_request_local_effort() {
     assert_eq!(result, AgentRunResult::Completed("verified".to_string()));
     let options = options.lock().await;
     assert_eq!(options.len(), 2);
+    assert!(options.iter().all(|options| options.reasoning.is_none()));
+    let usage = agent.usage_turns();
+    assert_eq!(usage.len(), 2);
     assert!(
-        options
+        usage
             .iter()
-            .all(|options| { options.reasoning == Some(ReasoningSelection::Medium) })
+            .all(|turn| turn.effective_reasoning == Some(ReasoningSelection::High))
     );
 }
 

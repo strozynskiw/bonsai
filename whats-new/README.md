@@ -29,6 +29,12 @@ Follow the [terminal pilot](../docs/ssh-workspace.md) to pin a remote CLI.
 Ask it to write `fruit.txt`, approve once and check `!git status --short`.
 Reconnect and use `/resume` to check that the edit and conversation survived.
 
+## Keep your chosen effort during checks
+
+Select high reasoning in `/model` and run `/test` in a project with passing
+tests. Check that the verification requests keep high effort, including the
+one that reports the result. [Details](../docs/configuration.md#verification).
+
 ## Check server compatibility
 
 Run the [Python client](../docs/server.md#check-compatibility-before-sending-work)

@@ -205,6 +205,10 @@ noninteractive surfaces. In headless mode, `bonsai -p /test` or
 `-p /build` expands to the same bounded workflow, and stale, failed,
 interrupted, or incomplete verification exits non-zero.
 
+Bonsai keeps your selected reasoning effort when running checks and reporting
+a pass. If a repair fails, a model that supports higher effort can still use
+it for the next repair. A passing check clears that temporary increase.
+
 In a Cargo workspace, the agent learns after its first edit which packages are
 affected, and tests only those while it works. The run after an edit starts with
 the tests of these affected packages: those with changed files and all that use

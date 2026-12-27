@@ -168,7 +168,8 @@ detail:
 The effort ladder is `minimal < low < medium < high < xhigh < max < ultra`,
 plus `default`, `off`, `on`, and raw thinking-budget tokens where a model
 supports them. Not every model supports every rung — the picker only offers
-supported efforts. Two automatic adjustments exist:
+supported efforts. A clean check keeps your selected effort. Two
+conditions can temporarily change it.
 
 - **Escalation** — a verification-repair turn may step one rung *up*.
 - **Retry downshift** — a length-truncated response may retry one rung

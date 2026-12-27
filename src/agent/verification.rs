@@ -201,14 +201,10 @@ impl Agent {
     }
 
     pub(super) fn verification_reasoning_for_request(&self) -> Option<ReasoningSelection> {
-        let active = self.verification.active_verification.as_ref()?;
-        active.reasoning_override.or_else(|| {
-            if active.last_failure_signature.is_some() {
-                None
-            } else {
-                self.provider.reasoning().lower_for_mechanical_turn()
-            }
-        })
+        self.verification
+            .active_verification
+            .as_ref()?
+            .reasoning_override
     }
 
     pub(super) fn begin_verification_observation_window(&mut self) {
@@ -1462,9 +1458,8 @@ impl Agent {
         command: &str,
         workspace_changed: bool,
     ) -> Option<VerificationRecoveryEvent> {
-        let mut recovery_event = None; // Escalation is repair-local. Once the failed check is green,
-        // subsequent verification bookkeeping returns to the user's
-        // configured effort (or the bounded mechanical downgrade).
+        let mut recovery_event = None;
+        // A passing check ends the repair's temporary effort increase.
         active.reasoning_override = None;
         if active.last_failure_signature.take().is_some() && !workspace_changed {
             active.unstable_observed = true;
