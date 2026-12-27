@@ -324,6 +324,9 @@ next agent doesn't have to relearn them:
   reject paths the model hasn't read this session, with an mtime staleness
   check. If a tool writes to disk, it should respect the same boundary
   in tests (`TestFixture` builds the tracker for you).
+- **Unit tests never see the real `~/.bonsai`.** `util::home::user_home` gives
+  each test thread a scratch home. Resolve Bonsai's own folder through it or
+  `BonsaiPaths::discover`, not with `directories`.
 - **The system prompt is constructed once per mode.** `Agent::system_prompt`
   returns the static persona; `system_message` appends the
   `context::project_context(cwd)` block (cwd, git state, steering files)

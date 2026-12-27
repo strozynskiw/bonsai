@@ -361,6 +361,12 @@ and `.bonsai/providers|models` — see [Providers](providers.md) and
 
 ## Environment variables
 
+For a fresh profile, run `BONSAI_HOME="$(mktemp -d)" bonsai`. On first
+start, a separate profile imports legacy settings only from its own
+`sessions.toml` or `config.toml`. The default `~/.bonsai` profile also
+checks the older platform configuration directory. Provider environment
+variables and the project's `.env` can still apply to either profile.
+
 The complete environment surface, grouped. Per-provider credential/model/URL
 variables are listed in [Providers](providers.md#built-in-connections).
 

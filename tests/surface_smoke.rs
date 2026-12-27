@@ -901,6 +901,59 @@ async fn real_binary_headless_expands_custom_commands_within_trust() -> Result<(
     Ok(())
 }
 
+#[tokio::test]
+async fn separate_home_migrates_only_its_own_settings() -> Result<()> {
+    use sqlx::Connection;
+
+    let login = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let default = login.path().join(".bonsai");
+    let config = login.path().join(".config");
+    std::fs::create_dir(&default)?;
+    std::fs::create_dir_all(config.join("bonsai"))?;
+    let broken = "current_provider = [";
+    let outside = default.join("sessions.toml");
+    std::fs::write(&outside, broken)?;
+    std::fs::write(config.join("bonsai/sessions.toml"), broken)?;
+    let own = state.path().join("sessions.toml");
+    std::fs::write(&own, "theme = \"ocean\"")?;
+
+    for _ in 0..2 {
+        let output = tokio::process::Command::new(surface_binary()?)
+            .current_dir(project.path())
+            .env_clear()
+            .env("HOME", login.path())
+            .env("XDG_CONFIG_HOME", &config)
+            .env("PATH", inherited_path())
+            .env("BONSAI_HOME", state.path())
+            .env("BONSAI_DOTENV", "0")
+            .env("BONSAI_DISABLE_KEYRING", "1")
+            .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+            .env("BONSAI_MEMORY_EMBEDDINGS", "off")
+            .args(["-p", "/cost"])
+            .output()
+            .await?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&outside)?, broken);
+        // After migration, SQLite takes precedence on restart.
+        std::fs::write(&own, broken)?;
+    }
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(state.path().join("bonsai.db"))
+        .read_only(true);
+    let mut db = sqlx::SqliteConnection::connect_with(&options).await?;
+    let theme: String = sqlx::query_scalar("SELECT value FROM user_preferences WHERE key='theme'")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(theme, "ocean");
+    Ok(())
+}
+
 #[test]
 fn real_binary_tui_opens_native_terminal_and_exits_cleanly() -> Result<()> {
     let home = tempfile::TempDir::new()?;

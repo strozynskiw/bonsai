@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use async_openai::types::chat::ChatCompletionRequestMessage;
-use directories::BaseDirs;
 use serde_json::{Value, json};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -195,15 +194,22 @@ pub struct BonsaiPaths {
 
 impl BonsaiPaths {
     pub fn discover() -> Result<Self> {
-        if let Some(value) = std::env::var_os(BONSAI_HOME_ENV) {
+        // A test must not follow the developer's own setting either.
+        if !cfg!(test)
+            && let Some(value) = std::env::var_os(BONSAI_HOME_ENV)
+        {
             let home_dir = PathBuf::from(value);
             if !home_dir.as_os_str().is_empty() {
                 return Ok(Self::from_home_dir(home_dir));
             }
         }
 
-        let dirs = BaseDirs::new().context("Failed to determine home directory")?;
-        Ok(Self::from_home_dir(dirs.home_dir().join(BONSAI_HOME_DIR)))
+        Ok(Self::from_home_dir(Self::default_home_dir()?))
+    }
+
+    /// Only this location inherits the pre-SQLite platform configuration.
+    pub(crate) fn default_home_dir() -> Result<PathBuf> {
+        Ok(crate::util::home::user_home()?.join(BONSAI_HOME_DIR))
     }
 
     fn from_home_dir(home_dir: PathBuf) -> Self {

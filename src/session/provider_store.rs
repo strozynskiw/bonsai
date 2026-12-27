@@ -3,16 +3,15 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use directories::{BaseDirs, ProjectDirs};
 use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::model_catalog::{ConnectionId, ModelCatalog, ModelId};
+use crate::storage::BonsaiPaths;
 use crate::util::time::now_ms;
 
 use super::*;
 
-const BONSAI_HOME_DIR: &str = ".bonsai";
 const SESSION_FILE: &str = "sessions.toml";
 const LEGACY_CONFIG_FILE: &str = "config.toml";
 
@@ -28,20 +27,13 @@ fn default_legacy_base_url() -> String {
     "https://opencode.ai/zen/go/v1".to_string()
 }
 
-/// Whether `path` is a `.bonsai/config.toml` written by the layered-config
-/// schema (`src/config/`) rather than the legacy `{api_key, model,
-/// base_url}` shape this module expects. Both live at the same
-/// `$BONSAI_HOME/config.toml` path, and the layered schema has no `api_key`/
-/// `model` keys at all — without this check, a fresh install with only a
-/// new-schema global config would fail `toml::from_str::<LegacyConfig>` and
-/// break startup. `schema_version` is the layered schema's unambiguous marker
-/// (mirrors the opposite-direction check in `crate::config`, which treats a
-/// file with `api_key`/`model` and no `schema_version` as legacy).
+/// A layered config may omit its version. Leave parse errors to the
+/// importer below so the caller still gets the path and TOML diagnostic.
 fn is_layered_config_schema(path: &Path) -> bool {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|content| content.parse::<toml::Table>().ok())
-        .is_some_and(|table| table.contains_key("schema_version"))
+        .is_some_and(|table| !crate::config::is_legacy_provider_config(&table))
 }
 
 impl ProviderSession {
@@ -135,7 +127,7 @@ impl SessionStore {
                 storage
                     .save_session_store_with_auth_policy(&store, SaveAuthPolicy::AllowClear)
                     .await?;
-                Self::scrub_bonsai_owned_legacy_credentials()?;
+                Self::scrub_bonsai_owned_legacy_credentials(storage.home_dir())?;
                 warn!(
                     "migrated plaintext provider credentials from legacy files; external backups and copies cannot be scrubbed automatically"
                 );
@@ -151,14 +143,20 @@ impl SessionStore {
             return Ok(store);
         }
 
-        let mut store = Self::load_with_catalog(catalog)?;
+        let files = LegacyFiles::for_home(storage.home_dir())?;
+        let mut store = Self::load_from_paths_with_catalog(
+            &files.sessions,
+            files.older_sessions.as_slice(),
+            &files.configs,
+            catalog,
+        )?;
         store.credential_store = credential_store;
         let migrated_plaintext = store.resolve_persisted_credentials().await;
         storage
             .save_session_store_with_auth_policy(&store, SaveAuthPolicy::AllowClear)
             .await?;
         if migrated_plaintext {
-            Self::scrub_bonsai_owned_legacy_credentials()?;
+            Self::scrub_bonsai_owned_legacy_credentials(storage.home_dir())?;
             warn!(
                 "migrated plaintext provider credentials from legacy files; external backups and copies cannot be scrubbed automatically"
             );
@@ -172,18 +170,6 @@ impl SessionStore {
             "migrated session store to SQLite"
         );
         Ok(store)
-    }
-
-    fn load_with_catalog(catalog: Option<&ModelCatalog>) -> Result<Self> {
-        let path = Self::path()?;
-        let legacy_session_paths = vec![Self::legacy_session_path()?];
-        let legacy_config_paths = Self::legacy_config_paths()?;
-        Self::load_from_paths_with_catalog(
-            &path,
-            &legacy_session_paths,
-            &legacy_config_paths,
-            catalog,
-        )
     }
 
     #[cfg(test)]
@@ -513,43 +499,59 @@ impl SessionStore {
     }
 
     pub(crate) fn path() -> Result<PathBuf> {
-        Ok(Self::bonsai_home_dir()?.join(SESSION_FILE))
-    }
-
-    fn legacy_session_path() -> Result<PathBuf> {
-        Ok(Self::project_dirs()?.config_dir().join(SESSION_FILE))
-    }
-
-    fn legacy_config_paths() -> Result<Vec<PathBuf>> {
-        let paths = vec![
-            Self::bonsai_home_dir()?.join(LEGACY_CONFIG_FILE),
-            Self::project_dirs()?.config_dir().join(LEGACY_CONFIG_FILE),
-        ];
-        Ok(paths)
+        Ok(BonsaiPaths::discover()?.home_dir().join(SESSION_FILE))
     }
 
     #[cfg(not(test))]
-    fn scrub_bonsai_owned_legacy_credentials() -> Result<()> {
-        let mut paths = vec![Self::path()?, Self::legacy_session_path()?];
-        paths.extend(Self::legacy_config_paths()?);
-        paths.sort();
-        paths.dedup();
-
+    fn scrub_bonsai_owned_legacy_credentials(home: &Path) -> Result<()> {
+        let files = LegacyFiles::for_home(home)?;
+        let mut paths = files.configs;
+        paths.push(files.sessions);
+        paths.extend(files.older_sessions);
         scrub_legacy_credential_files(&paths)
     }
 
     #[cfg(test)]
-    fn scrub_bonsai_owned_legacy_credentials() -> Result<()> {
+    fn scrub_bonsai_owned_legacy_credentials(_home: &Path) -> Result<()> {
         Ok(())
     }
+}
 
-    fn project_dirs() -> Result<ProjectDirs> {
-        ProjectDirs::from("", "", "bonsai").context("Failed to determine config directory")
+/// Migration and credential cleanup share the same list of eligible files.
+#[derive(Debug)]
+struct LegacyFiles {
+    sessions: PathBuf,
+    older_sessions: Option<PathBuf>,
+    configs: Vec<PathBuf>,
+}
+
+impl LegacyFiles {
+    fn for_home(home: &Path) -> Result<Self> {
+        let mut files = Self {
+            sessions: home.join(SESSION_FILE),
+            older_sessions: None,
+            configs: vec![home.join(LEGACY_CONFIG_FILE)],
+        };
+        if BonsaiPaths::default_home_dir().is_ok_and(|default| home == default) {
+            let platform = Self::legacy_config_dir()?;
+            if platform != home {
+                files.older_sessions = Some(platform.join(SESSION_FILE));
+                files.configs.push(platform.join(LEGACY_CONFIG_FILE));
+            }
+        }
+        Ok(files)
     }
 
-    fn bonsai_home_dir() -> Result<PathBuf> {
-        let dirs = BaseDirs::new().context("Failed to determine home directory")?;
-        Ok(home_bonsai_dir(dirs.home_dir()))
+    #[cfg(not(test))]
+    fn legacy_config_dir() -> Result<PathBuf> {
+        directories::ProjectDirs::from("", "", "bonsai")
+            .map(|dirs| dirs.config_dir().to_path_buf())
+            .context("Failed to determine config directory")
+    }
+
+    #[cfg(test)]
+    fn legacy_config_dir() -> Result<PathBuf> {
+        Ok(crate::util::home::user_home()?.join(".config/bonsai"))
     }
 }
 
@@ -622,10 +624,6 @@ fn write_private_file_atomically(path: &Path, content: &str) -> Result<()> {
     )
     .with_context(|| format!("Failed to atomically write private file {path:?}"))?;
     harden_private_file(path)
-}
-
-fn home_bonsai_dir(home: &Path) -> PathBuf {
-    home.join(BONSAI_HOME_DIR)
 }
 
 fn backup_existing_session_file(path: &Path) -> Result<PathBuf> {
@@ -730,11 +728,23 @@ mod tests {
     }
 
     #[test]
-    fn home_bonsai_dir_uses_dot_bonsai_under_home() {
+    fn only_the_default_store_inherits_platform_settings() {
+        let home = crate::util::home::user_home().unwrap();
+        let default = LegacyFiles::for_home(&home.join(".bonsai")).unwrap();
+        let platform = home.join(".config/bonsai");
+        assert_eq!(default.sessions, home.join(".bonsai/sessions.toml"));
+        assert_eq!(default.older_sessions, Some(platform.join("sessions.toml")));
         assert_eq!(
-            home_bonsai_dir(Path::new("/tmp/example-home")),
-            PathBuf::from("/tmp/example-home/.bonsai")
+            default.configs,
+            [
+                home.join(".bonsai/config.toml"),
+                platform.join("config.toml")
+            ]
         );
+        let separate = LegacyFiles::for_home(&home.join("separate")).unwrap();
+        assert_eq!(separate.sessions, home.join("separate/sessions.toml"));
+        assert_eq!(separate.older_sessions, None);
+        assert_eq!(separate.configs, [home.join("separate/config.toml")]);
     }
 
     #[test]
@@ -850,6 +860,18 @@ mod tests {
                 .unwrap()
                 .contains("alpha-config-token")
         );
+    }
+
+    #[test]
+    fn a_separate_home_with_only_sandbox_settings_is_already_configured() {
+        let home = tempfile::tempdir().unwrap();
+        let files = LegacyFiles::for_home(home.path()).unwrap();
+        let config = home.path().join("config.toml");
+        let settings = "[sandbox]\ndeny_network = true\n";
+        std::fs::write(&config, settings).unwrap();
+        SessionStore::load_from_paths(&files.sessions, &[], &files.configs).unwrap();
+        assert_eq!(std::fs::read_to_string(config).unwrap(), settings);
+        assert!(!files.sessions.exists());
     }
 
     /// Regression: `$BONSAI_HOME/config.toml` is shared by this legacy

@@ -4,6 +4,7 @@ pub(crate) mod file_lock;
 pub(crate) mod format;
 pub(crate) mod gh;
 pub(crate) mod git;
+pub(crate) mod home;
 pub(crate) mod http;
 pub(crate) mod shell;
 pub(crate) mod slug;

@@ -329,6 +329,13 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
 ];
 const RESERVED_TOP_LEVEL_KEYS: &[&str] = &["skills", "commands", "providers"];
 
+/// The legacy importer and the layered loader must agree on who owns a file.
+pub(crate) fn is_legacy_provider_config(root: &toml::Table) -> bool {
+    !root.contains_key("schema_version")
+        && root.contains_key("api_key")
+        && root.contains_key("model")
+}
+
 /// Parse one file's contents into a [`ConfigFile`], walking the raw TOML table
 /// so a single malformed entry degrades to a diagnostic instead of failing the
 /// whole file. See the module doc for the exact resilience contract.
@@ -373,11 +380,7 @@ fn parse_config_file(
     // those keys and no `schema_version` predates this schema entirely —
     // treat the layer as empty rather than mis-parsing it; session auth
     // import is a separate path and keeps working unchanged.
-    if source == ConfigSource::Global
-        && !root.contains_key("schema_version")
-        && root.contains_key("api_key")
-        && root.contains_key("model")
-    {
+    if source == ConfigSource::Global && is_legacy_provider_config(&root) {
         diagnostics.push(ConfigDiagnostic {
             source,
             path: path.to_path_buf(),
