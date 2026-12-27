@@ -14,6 +14,16 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Read a plan on a phone
+
+In the browser, choose **Plan** and ask “Plan a CSV import in two phases.”
+The draft scrolls as one page. Tap **Document** to see the board or dependency
+graph. Use the comment icon beside a heading to ask for a change.
+
+Try **⋯** → **Save**, then open **Saved plans** and check the revision.
+Return to the draft and check that switching views leaves the work unstarted.
+**Start coding** hands the plan to the coding agent.
+
 ## Watch one pull request
 
 In the terminal, open `/pr` and press `w`. Bonsai watches for up to ten

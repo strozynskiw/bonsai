@@ -82,7 +82,6 @@ export class PlanCommentView {
     this.root = el('section', 'plan-comment');
     this.root.setAttribute('aria-label', 'Selection comment');
     this.heading = el('h2', 'label', 'Selection comment');
-    this.empty = el('p', 'meta', 'Select plan text to comment, or use a section’s Comment button.');
     this.form = el('form');
     this.where = el('p', 'meta');
     this.quote = el('blockquote');
@@ -107,7 +106,7 @@ export class PlanCommentView {
     const actions = el('div', 'plan-comment-actions'); actions.append(clear, this.submit);
     this.form.append(this.where, this.quote, this.input, this.intent, this.status, actions);
     this.form.addEventListener('submit', (event) => { event.preventDefault(); this.submitComment(); });
-    this.root.append(this.heading, this.empty, this.form);
+    this.root.append(this.heading, this.form);
   }
 
   update(id, revision, readOnly, running) {
@@ -136,8 +135,7 @@ export class PlanCommentView {
 
   render() {
     const draft = this.drafts.get(this.sessionId);
-    this.empty.hidden = !!draft;
-    this.form.hidden = !draft;
+    this.root.hidden = !draft;
     if (!draft) return;
     const stale = draft.selection.revision !== this.revision;
     this.where.textContent = `${selectionLabel(draft.selection.target)} · revision ${draft.selection.revision}`;

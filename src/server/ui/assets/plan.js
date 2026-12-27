@@ -4,7 +4,7 @@
 //
 // Every view projects the same plan and its stable dependency IDs (G9).
 // Comments use revision-bound source ranges checked by the server (G10).
-import { el } from './view.js';
+import { button, el, glyph, wireOptions } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
@@ -148,6 +148,16 @@ export class PlanView {
     this.root = root;
     this.actions = actions;
     this.head = el('header', 'plan-head');
+    // The menu owns document listeners. Reuse it across streamed revisions.
+    this.options = el('button', 'plan-options', '⋯');
+    this.options.setAttribute('aria-label', 'Plan options');
+    this.options.setAttribute('aria-expanded', 'false');
+    this.menu = el('div', 'menu');
+    this.menu.id = 'plan-options-list';
+    this.menu.hidden = true;
+    this.menu.setAttribute('role', 'group');
+    this.options.setAttribute('aria-controls', this.menu.id);
+    wireOptions(this.options, this.menu);
     this.outline = el('nav', 'plan-outline');
     this.outline.setAttribute('aria-label', 'Plan outline');
     this.doc = el('article', 'plan-doc');
@@ -284,6 +294,8 @@ export class PlanView {
       this.doc.scrollTop = 0;
       this.doc.scrollLeft = 0;
       this.root.scrollTop = 0;
+      this.menu.hidden = true;
+      this.options.setAttribute('aria-expanded', 'false');
       this.pendingFocus = null;
       this.input.value = this.drafts.get(session.id) ?? '';
       this.error = '';
@@ -328,26 +340,34 @@ export class PlanView {
     this.send.disabled = view.readOnly || this.busy;
     this.split.disabled = this.send.disabled || view.running;
     this.note.textContent = this.error || this.savedNotice || (view.mode === 'planning' ? 'The plan agent reads and writes only the plan.' : 'Sending switches this session to the plan agent.');
-    this.note.classList.toggle('error', !!this.error);
   }
 
   renderHead(title, mode, plan, can, canSave) {
-    const back = el('button', 'plan-back', '← Chat');
+    const back = button('', this.actions.close, 'plan-back');
+    back.setAttribute('aria-label', 'Back to chat');
+    back.append(glyph('M15 5l-7 7 7 7'), el('span', '', 'Chat'));
     back.title = title;
-    back.addEventListener('click', () => this.actions.close());
-    const badge = el('span', `plan-badge ${mode === 'planning' ? 'planning' : ''}`, mode === 'planning' ? 'Plan mode · read-only' : 'Coding mode');
+    const picker = el('select', 'plan-picker');
+    picker.setAttribute('aria-label', 'Plan view');
+    picker.addEventListener('change', () => {
+      this.selectView(picker.value);
+      requestAnimationFrame(() => this.head.querySelector('.plan-picker')?.focus());
+    });
     const tabs = el('div', 'plan-tabs');
     tabs.setAttribute('role', 'tablist');
     for (const label of ['Document', 'Board', 'Graph']) {
       const value = label.toLowerCase(), on = value === this.viewMode;
-      const tab = el('button', on ? 'active' : '', label);
+      const option = el('option', '', label);
+      option.value = value;
+      option.selected = on;
+      picker.append(option);
+      const tab = button(label, () => this.selectView(value), on ? 'active' : '');
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', String(on));
       tab.id = `plan-view-${value}`;
       tab.dataset.view = value;
       tab.tabIndex = on ? 0 : -1;
       tab.setAttribute('aria-controls', this.doc.id);
-      tab.addEventListener('click', () => this.selectView(value));
       tab.addEventListener('keydown', (event) => {
         const values = ['document','board','graph'];
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : event.key === 'ArrowRight' ? (values.indexOf(value)+1)%3 : event.key === 'ArrowLeft' ? (values.indexOf(value)+2)%3 : null;
@@ -357,32 +377,45 @@ export class PlanView {
       });
       tabs.append(tab);
     }
-    const exportButton = el('button', 'button quiet', 'Export');
+    const exportButton = button('Export', this.actions.exportPlan, '');
     exportButton.disabled = planIsEmpty(plan);
-    exportButton.addEventListener('click', () => this.actions.exportPlan());
-    const save = el('button', 'button', this.saving ? 'Saving…' : 'Save');
+    const save = button(this.saving ? 'Saving…' : 'Save', () => this.save(plan.revision), '');
     save.disabled = !canSave.ok || this.saving;
     save.title = canSave.why;
-    save.addEventListener('click', () => this.save(plan.revision));
     const savedStatus = el('span', 'meta plan-save-status', saveStatus(plan, this.savedRevision));
     savedStatus.setAttribute('role', 'status');
-    const library = el('button', 'button quiet', 'Saved plans');
-    library.addEventListener('click', () => this.actions.library());
-    const start = el('button', 'button primary', this.busy ? 'Starting…' : 'Start coding →');
+    const library = button('Saved plans', () => this.actions.library(), '');
+    const start = button(this.busy ? 'Starting…' : 'Start', () => this.start(null), 'button primary');
+    if (!this.busy) {
+      start.append(el('span', '', ' coding'));
+      start.setAttribute('aria-label', 'Start coding');
+    }
     start.disabled = !can.ok || this.busy;
     start.title = can.why;
-    start.addEventListener('click', () => this.start(null));
+    const modeLabel = mode === 'planning' ? 'Plan mode · read-only' : 'Coding mode';
+    const status = savedStatus.textContent;
+    this.menu.replaceChildren(el('div', 'meta', can.ok ? modeLabel : can.why), save, library, exportButton);
+    if (status) this.menu.prepend(el('div', 'meta', status));
+    this.options.classList.toggle('saved', status === 'Saved');
     const actions = el('div', 'plan-actions');
-    actions.append(library, exportButton, savedStatus, save);
+    actions.append(savedStatus);
     if (canSplit(plan)) {
-      const parallel = el('button', 'button', 'Run in parallel');
-      parallel.disabled = start.disabled;
-      parallel.title = can.ok ? 'One agent per task, each in its own worktree (experimental)' : can.why;
-      parallel.addEventListener('click', () => this.start('parallel'));
-      actions.append(parallel);
+      const parallel = (className) => {
+        const run = button('Run in parallel', () => this.start('parallel'), className);
+        run.disabled = start.disabled;
+        run.title = can.ok ? 'One agent per task, each in its own worktree (experimental)' : can.why;
+        return run;
+      };
+      this.menu.append(parallel('plan-parallel'));
+      actions.append(parallel('button plan-parallel'));
     }
-    actions.append(start);
-    this.head.replaceChildren(back, badge, tabs, actions);
+    actions.append(this.options, this.menu, start);
+    this.head.replaceChildren(back, tabs, picker, actions);
+    if (this.error) {
+      const notice = el('div', 'plan-error', this.error);
+      notice.setAttribute('role', 'alert');
+      this.head.append(notice);
+    }
   }
 
   renderOutline(plan, drafting, savedPlans, libraryError) {
@@ -390,8 +423,7 @@ export class PlanView {
     const list = el('ul');
     for (const part of parts) {
       const li = el('li');
-      const go = el('button', part.key === drafting ? 'drafting' : '', part.label);
-      go.addEventListener('click', () => this.showPart(`[data-part="${part.key}"]`));
+      const go = button(part.label, () => this.showPart(`[data-part="${part.key}"]`), part.key === drafting ? 'drafting' : '');
       li.append(go);
       list.append(li);
     }
@@ -411,6 +443,7 @@ export class PlanView {
     if (view !== this.viewMode) {
       this.doc.scrollTop = 0;
       this.doc.scrollLeft = 0;
+      this.root.scrollTop = 0;
     }
     this.viewMode = view;
     this.keys.head = ''; this.keys.doc = '';
@@ -447,7 +480,7 @@ export class PlanView {
     }
     inner.append(plan.title ? renderPlanText(el('h1'), plan.title, { kind: 'title' }) : el('h1', '', 'Untitled plan'));
     const projected = planTasks(plan);
-    if (projected.length) inner.prepend(progressNode(projected));
+    if (projected.length) inner.append(progressNode(projected));
     const part = (key, ...children) => {
       const box = el('section', `plan-part${key === drafting ? ' drafting' : ''}`);
       box.dataset.part = key;
@@ -461,8 +494,10 @@ export class PlanView {
       renderPlanText(body, s.body ?? '', { kind: 'section_body', index: i }, true);
       const heading = el('div', 'plan-section-head');
       heading.append(renderPlanText(el('h2', 'plan-heading'), s.heading, { kind: 'section_heading', index: i }));
-      const comment = el('button', 'link-button', 'Comment');
-      comment.setAttribute('aria-label', `Comment on ${s.heading}`);
+      const comment = el('button', 'plan-add-comment');
+      comment.append(glyph('M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z M9 11h6m-3-3v6'));
+      comment.title = `Comment on ${s.heading}`;
+      comment.setAttribute('aria-label', comment.title);
       comment.disabled = !editable;
       comment.addEventListener('click', () => {
         const selection = sourceSelection(plan.revision, { kind: 'section_heading', index: i }, s.heading, 0, s.heading.replace(/\r\n?/g, '\n').length);
@@ -476,8 +511,8 @@ export class PlanView {
       const name = el('span'); name.append(`Phase ${i + 1} · `, renderPlanText(el('span'), p.name, { kind: 'phase_name', phase: i }));
       head.append(name, el('span', 'meta', `${p.tasks.length} task${p.tasks.length === 1 ? '' : 's'}`));
       if (canStart && plan.phases.length > 1) {
-        const go = el('button', 'link-button', 'Start this phase');
-        go.addEventListener('click', () => this.start(i));
+        const go = button('Start phase', () => this.start(i), 'link-button');
+        go.setAttribute('aria-label', `Start phase ${i + 1} · ${p.name}`);
         head.append(go);
       }
       inner.append(part(`phase-${i}`, head, this.taskList(plan, i, editable, projected)));
@@ -552,6 +587,7 @@ export class PlanView {
   }
 
   renderFindings(findings) {
+    this.findings.hidden = !findings.length;
     const open = findings.filter((f) => !f.resolved).length;
     const head = el('h2', 'label');
     head.append(el('span', '', 'Findings'), el('span', '', findings.length ? `${open} open` : ''));
@@ -573,14 +609,14 @@ export class PlanView {
       li.append(el('span', 'finding-dot'), text, el('span', 'meta', f.resolved ? 'resolved' : f.severity));
       list.append(li);
     }
-    this.findings.replaceChildren(head, findings.length ? list : el('div', 'meta', 'No findings.'));
+    this.findings.replaceChildren(head, list);
   }
 
   renderChat(items, running) {
     const list = el('div', 'plan-chat-list');
     for (const item of items) {
       const row = el('div', `chat-${item.kind}`);
-      row.append(el('span', 'who', item.kind === 'user' ? 'You: ' : 'bonsai: '));
+      row.append(el('span', 'who', item.kind === 'user' ? 'You' : 'bonsai'));
       if (item.kind === 'assistant') {
         const body = el('span', 'chat-body');
         body.append(renderMarkdown(item.text ?? ''));

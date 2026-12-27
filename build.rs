@@ -16,8 +16,8 @@ use oxc::parser::Source;
 use oxc::span::SourceType;
 
 // Includes the chat timeline, split review, sidebar, Mission Control, Settings,
-// context editing and the agent, skill and MCP pages.
-const MAX_GZIP_BYTES: usize = 156_000;
+// context editing, responsive planning and the agent, skill and MCP pages.
+const MAX_GZIP_BYTES: usize = 157_000;
 
 fn main() -> Result<()> {
     let root = std::env::var_os("CARGO_MANIFEST_DIR").context("Missing CARGO_MANIFEST_DIR")?;

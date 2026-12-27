@@ -215,7 +215,10 @@ separate tasks, each with an id, its files and the tasks it waits for. Nothing
 runs until you have read the plan. Change it like any other plan, then start it
 with `go`, or with `/start` and **In parallel**. `/batch` alone starts the plan
 you already have. In the browser, use **Split for agents** and **Run in
-parallel** in the plan.
+parallel** in the plan. On a phone, open **⋯** for **Run in parallel**,
+**Save**, **Saved plans** and **Export**. Use **Document** to switch to
+**Board** or **Graph**. The comment icon beside a heading lets you ask
+for a revision before you start work.
 
 - **One agent per task.** Each reads the plan and what you asked for, in your own
   words. It works in [a worktree of its own](#tasks-that-write) and can write

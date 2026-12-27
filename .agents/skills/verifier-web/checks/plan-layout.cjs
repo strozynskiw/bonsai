@@ -1,0 +1,84 @@
+// Run with a fresh verifier workspace. Use the local planning mock.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const playwright = require(process.env.BONSAI_PLAYWRIGHT_MODULE || 'playwright-core');
+
+async function check() {
+  const root = path.resolve(__dirname, '../../../../target/web-verification');
+  const run = fs.realpathSync(path.join(root, 'current'));
+  assert.ok(run.startsWith(root + path.sep) && fs.existsSync(path.join(run, 'mock-url')));
+  const url = new URL(fs.readFileSync(path.join(run, 'url'), 'utf8').trim());
+  assert.equal(url.protocol, 'http:');
+  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+  const browser = process.argv.includes('--webkit')
+    ? await playwright.webkit.launch() : await playwright.chromium.launch({channel:'chrome'});
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:844}, reducedMotion:'reduce'});
+    page.setDefaultTimeout(15000);
+    await page.goto(url.href);
+    await page.selectOption('.spawn-mode', 'plan');
+    await page.fill('#spawn-text:enabled', 'Draft a plan for the transport');
+    await page.press('#spawn-text', 'Enter');
+    const head = page.locator('#plan .plan-head');
+    await head.locator('.button.primary:enabled').waitFor();
+    for (const width of [320, 390, 600, 768, 1024, 1280, 1440]) {
+      await page.setViewportSize({width, height:width === 320 ? 568 : 844});
+      for (const size of ['default', 'larger']) {
+        await page.evaluate(size => { document.documentElement.dataset.textSize = size; }, size);
+        const box = await head.boundingBox();
+        if (width < 760) assert.ok(box.y + box.height <= 64, 'Keep a single phone toolbar');
+        assert.ok(box.height <= 64, `Plan toolbar at ${width}px (${size}) takes ${box.height}px`);
+        assert.ok(await page.locator('#plan').evaluate(n => n.scrollWidth <= n.clientWidth));
+        const first = await page.locator('#plan .plan-body').first().boundingBox();
+        assert.ok(first.y + first.height <= 460, 'Show the goal on the first screen');
+        if (width <= 760) {
+          assert.ok(await head.evaluate(n => [...n.querySelectorAll('button,select')].every(b => {
+            const rect = b.getBoundingClientRect();
+            return !rect.width || (rect.width >= 44 && rect.height >= 44 && rect.x >= 0 && rect.right <= innerWidth);
+          })), 'Keep the toolbar reachable by touch');
+          assert.ok(await page.locator('.plan-doc').evaluate(n => n.scrollHeight <= n.clientHeight + 1),
+            'Read the whole document without a second vertical scroll area');
+        }
+      }
+      await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
+    }
+    await head.getByRole('tab', {name:'Document'}).press('ArrowRight');
+    await page.locator('.plan-board').waitFor();
+    await page.waitForFunction(() => document.activeElement.id === 'plan-view-board');
+    await page.setViewportSize({width:320,height:568});
+    const picker = head.getByRole('combobox', {name:'Plan view'});
+    await picker.selectOption('graph');
+    await page.locator('.plan-graph').waitFor();
+    await picker.selectOption('document');
+    const options = head.getByRole('button', {name:'Plan options'});
+    await options.press('ArrowDown');
+    const menu = head.locator('.menu');
+    await menu.waitFor();
+    assert.ok(await menu.getByRole('button', {name:'Run in parallel'}).isEnabled());
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Escape');
+    assert.ok(await options.evaluate(n => n === document.activeElement));
+    await options.click();
+    await menu.getByRole('button', {name:'Save', exact:true}).click();
+    await page.locator('.plan-note').filter({hasText:'Saved revision'}).waitFor();
+    await page.getByRole('button', {name:'Comment on Goal'}).click();
+    await page.locator('.plan-comment textarea:focus').waitFor();
+    await page.locator('.plan-comment').getByRole('button', {name:'Dismiss'}).click();
+    await options.click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      menu.getByRole('button', {name:'Export'}).click(),
+    ]);
+    assert.ok(download.suggestedFilename().endsWith('.md'));
+    await options.click();
+    await menu.getByRole('button', {name:'Saved plans'}).click();
+    await page.locator('#plan-library').waitFor();
+    console.log('PASS plan toolbar, document, views, keyboard options, save, comment, export and library');
+  } finally { await browser.close(); }
+}
+
+check().catch(error => {
+  console.error(error.message.replace(/#launch=\S+/g, '[redacted]'));
+  process.exitCode = 1;
+});

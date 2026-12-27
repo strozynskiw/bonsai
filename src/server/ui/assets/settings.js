@@ -1,5 +1,5 @@
 // The settings pages. Server policy stays read-only.
-import { button, el } from './dom.js';
+import { button, el, glyph } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -262,14 +262,7 @@ export class SettingsView {
     for (const [label, path] of pages) {
       if (label === 'New chats') menu.append(this.project);
       const tab = button('', () => this.show(label), 'quiet');
-      const ns = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(ns, 'svg');
-      svg.setAttribute('viewBox','0 0 24 24');
-      svg.setAttribute('aria-hidden','true');
-      const line = document.createElementNS(ns, 'path');
-      line.setAttribute('d', path);
-      svg.append(line);
-      tab.append(svg, el('span', '', label));
+      tab.append(glyph(path), el('span', '', label));
       this.tabs.set(label, tab);
       menu.append(tab);
     }
