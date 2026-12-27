@@ -84,7 +84,7 @@ export class ContextView {
     if (session.context) this.sizes.set(session.id, session.context);
     const size = session.context ?? this.sizes.get(session.id);
     const percent = size ? share(size) : null;
-    const text = percent == null ? '–' : percent + '%';
+    const text = percent == null ? '' : percent + '%';
     if (this.label.textContent !== text) this.label.textContent = text;
     this.meter.querySelector('i').style.width = (percent ?? 0) + '%';
     this.meter.dataset.level = percent >= 90 ? 'full' : percent >= 75 ? 'high' : '';

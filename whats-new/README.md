@@ -70,6 +70,12 @@ a file edit.
 With the keyboard open, check that **Allow once** and **Deny** sit together
 and that Stop stays within reach. Scroll the preview to read a long change.
 
+## Read code on a phone
+
+Ask for a Rust example with a long line. Scroll across the code or choose
+**Wrap lines**. Try **Copy code** and check the indentation. Increase text
+size in Appearance and check that chat messages grow on desktop and phone.
+
 ## Issues and pull requests
 
 These need the [GitHub CLI](https://cli.github.com), signed in.
