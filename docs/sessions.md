@@ -101,7 +101,9 @@ Add `--model MODEL` to use another model once.
    reviewer then compares the rest with the code, merges repeats and drops what
    it can't confirm or what the discussion already says.
 4. **Post, if you want.** In a terminal, Bonsai asks whether to post the
-   findings as inline comments. Nothing is posted without your `y`.
+   findings as inline comments. After your `y`, Bonsai checks that the pull
+   request is still open and still points to the commit you reviewed. If it
+   changed, nothing is posted.
 
 Reviewers can only read and search the pull request's files. They run nothing,
 have no network access, and treat everything in the pull request as untrusted

@@ -243,7 +243,8 @@ pub(crate) struct InlineComment {
 ///
 /// # Errors
 ///
-/// Fails when GitHub does not accept the review. Then nothing was posted.
+/// Fails if the PR is closed, the reviewed commit is stale or GitHub
+/// cannot confirm the review.
 pub(crate) async fn post_review(
     gh: &Gh,
     address: &PullRequestAddress,
@@ -262,6 +263,27 @@ pub(crate) async fn post_review(
     struct Posted {
         html_url: String,
     }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Head {
+        state: String,
+        head_ref_oid: String,
+    }
+
+    // GitHub accepts comments pinned to older commits. A new push while
+    // reviewing could already have fixed the problem shown to the user.
+    let head: Head = gh
+        .json(&["pr", "view", &address.url(), "--json", "state,headRefOid"])
+        .await
+        .context("Nothing was posted. Could not check the pull request again")?;
+    anyhow::ensure!(
+        head.state == "OPEN",
+        "Nothing was posted. {address} is no longer open."
+    );
+    anyhow::ensure!(
+        head.head_ref_oid == commit,
+        "Nothing was posted. {address} has changed. Review the latest commit first."
+    );
     let request = serde_json::to_vec(&Request {
         commit_id: commit,
         event: "COMMENT",
@@ -440,9 +462,30 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn review_skips_posting_after_the_head_changes_or_the_pr_closes() {
+            let address = test_pull_request().address;
+            for (state, head) in [("OPEN", "new"), ("CLOSED", "old"), ("MERGED", "old")] {
+                let dir = tempfile::tempdir().unwrap();
+                let view = serde_json::json!({"state": state, "headRefOid": head});
+                let gh = fake(dir.path(), &view.to_string(), "");
+                let result = post_review(&gh, &address, "old", "One finding", &[]).await;
+                assert!(
+                    !dir.path().join("posted").exists(),
+                    "posted to {state} at {head}"
+                );
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Nothing was posted")
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn a_review_is_posted_as_one_comment_only_review() {
             let dir = tempfile::tempdir().unwrap();
-            let gh = fake(dir.path(), "", "");
+            let gh = fake(dir.path(), r#"{"state":"OPEN","headRefOid":"c0ffee"}"#, "");
             let comment = InlineComment {
                 path: "a.rs".into(),
                 line: 3,
@@ -464,6 +507,12 @@ mod tests {
             assert_eq!(sent["commit_id"], "c0ffee");
             assert_eq!(sent["comments"][0]["line"], 3);
             let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+            assert!(
+                args.contains(
+                    "pr view https://github.com/ada/engine/pull/12 --json state,headRefOid"
+                ),
+                "{args}"
+            );
             assert!(args.contains("repos/ada/engine/pulls/12/reviews"), "{args}");
         }
     }
