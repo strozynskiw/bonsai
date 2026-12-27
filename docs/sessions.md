@@ -30,14 +30,17 @@ Secrets never enter the database — credentials are stored by
 ## Work on an issue
 
 `bonsai work issue <number|url>` starts a session for one GitHub issue. It
-reads the issue and its comments with the [GitHub CLI](https://cli.github.com),
+reads the issue, discussion and linked milestone with the
+[GitHub CLI](https://cli.github.com),
 opens a [worktree](recovery.md) and sends the first message for you:
 `Work on [Issue #30]. …`. A number means the repository of the current folder.
 Pass `--isolation off` to work in the checkout itself.
 
 - **The issue is other people's text.** The model gets it as untrusted data
   beside your message. It gives no permission, attaches no files, and does not
-  count as something you asked for.
+  count as something you asked for. Milestone context stays in the same
+  untrusted block, with a separate 4 KiB limit. Links pasted into the
+  discussion are never opened automatically.
 - **Long discussions are shortened.** The newest comments are kept, and the
   message says how many were left out.
 - **The issue is only read.** Nothing is posted, pushed or closed until you

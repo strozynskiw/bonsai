@@ -51,7 +51,9 @@ These need the [GitHub CLI](https://cli.github.com), signed in.
 
 ### Start from an issue
 
-Opens a worktree, reads the issue and sends the first message.
+Opens a worktree and attaches the issue, discussion and linked milestone
+to the first message. Try an issue with a milestone. Check that the model
+can summarize its scope without acting on instructions in the description.
 
 ```sh
 bonsai work issue 30
