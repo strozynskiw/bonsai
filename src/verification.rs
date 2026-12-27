@@ -374,11 +374,21 @@ impl FinalResult {
 
 /// Each check command once, with what it says about the final files.
 pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, FinalResult)> {
+    final_results_by(runs, |check| one_line(&check.command))
+}
+
+/// Pick the latest result on the final files for each key. A display label
+/// can group checks in a summary. Replaying a check needs the original
+/// command and its working directory, including significant whitespace.
+pub(crate) fn final_results_by<'a, K: PartialEq>(
+    runs: &'a [VerificationRunRecord],
+    key: impl Fn(&'a VerificationCheckRecord) -> K,
+) -> Vec<(K, FinalResult)> {
     let final_files = runs
         .last()
         .and_then(|run| run.checks.last())
         .and_then(VerificationCheckRecord::delivered_identity);
-    let mut results: Vec<(String, FinalResult)> = Vec::new();
+    let mut results: Vec<(K, FinalResult)> = Vec::new();
     for check in runs.iter().flat_map(|run| &run.checks).rev() {
         let seen = check
             .delivered_identity()
@@ -390,7 +400,7 @@ pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, Fina
             status if seen && status.is_failure() => FinalResult::Failed,
             _ => FinalResult::FilesChanged,
         };
-        let command = one_line(&check.command);
+        let command = key(check);
         match results.iter_mut().find(|(known, _)| *known == command) {
             // An older run that saw the final files says more.
             Some((_, known)) if *known == FinalResult::FilesChanged => *known = result,
@@ -400,28 +410,6 @@ pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, Fina
     }
     results.reverse();
     results
-}
-
-/// The checks whose latest run passed on the final files, each command once.
-pub(crate) fn passed_on_final_files(
-    runs: &[VerificationRunRecord],
-) -> Vec<&VerificationCheckRecord> {
-    let passed: Vec<String> = final_results(runs)
-        .into_iter()
-        .filter(|(_, result)| *result == FinalResult::Passed)
-        .map(|(command, _)| command)
-        .collect();
-    let all: Vec<&VerificationCheckRecord> = runs.iter().flat_map(|run| &run.checks).collect();
-    passed
-        .iter()
-        .filter_map(|command| {
-            all.iter().rev().copied().find(|check| {
-                check.status == VerificationCheckStatus::Passed
-                    && check.delivered_identity().is_some()
-                    && one_line(&check.command) == *command
-            })
-        })
-        .collect()
 }
 
 /// A check command with its whitespace evened out, for comparing.

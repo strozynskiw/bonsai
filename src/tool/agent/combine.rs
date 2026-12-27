@@ -106,7 +106,7 @@ impl Problem {
                 named(files.iter().map(String::as_str))
             ),
             Self::Check { command, .. } => {
-                format!("makes `{}` fail", crate::redact::redact(command))
+                format!("makes `{command}` fail")
             }
             Self::Outside(files) => format!(
                 "needed changes outside its paths, in {}",
@@ -127,7 +127,7 @@ the markers.",
             Self::Check { command, output } => {
                 let frame = crate::tool::wrap_untrusted_content(&format!("`{command}`"), output);
                 format!(
-                    "`{command}` passed before the changes came together and fails now:\n{frame}\n\
+                    "This check passed separately and fails on the combined changes.\n{frame}\n\
 Find out why your changes do not work with the others, and fix that."
                 )
             }
@@ -250,11 +250,16 @@ impl<'a> Combiner<'a> {
             targets,
             known,
         } = assembly;
-        let own = part.checks_in(workspace.root());
+        let own = checks_in(&part.checks, &part.folder, workspace.root());
         let added = combination.add(workspace.checkout()?, &part.result).await?;
         let mut now = Known::default();
-        if added.unchanged {
-            // Exactly the files its agent ended with.
+        // A sparse checkout can have the same Git tree but different
+        // visible files. Only reuse checks or repair in the same scope.
+        // The worker may also have tested files pruned before the merge.
+        let packages = &self.grounds.base.packages;
+        let same_scope = packages.tasks.get(&part.id).map(|scope| &scope.paths)
+            == packages.combined.as_ref().map(|scope| &scope.paths);
+        if added.unchanged && part.left_behind.is_empty() && same_scope {
             now.0.extend(own.iter().cloned());
         }
         let wanted = merged(targets, &own);
@@ -265,13 +270,8 @@ impl<'a> Combiner<'a> {
         };
         // Repairs run in the combined checkout. Never give a writer the
         // sources of another package by retrying it on a wider scope.
-        let packages = &self.grounds.base.packages;
         if let Some(found) = &problem
-            && let Some(scope) = packages.tasks.get(&part.id)
-            && packages
-                .combined
-                .as_ref()
-                .is_none_or(|all| all.paths != scope.paths)
+            && !same_scope
         {
             combination.step_back(workspace.checkout()?).await?;
             return Ok(Some(format!(
@@ -332,6 +332,14 @@ impl<'a> Combiner<'a> {
         Ok(Some(problem.describe() + &why))
     }
 
+    /// Keep a clean worker's checks without creating a result for it.
+    pub(super) fn include_checks(&mut self, folder: &Path, checks: &[PassedCheck]) {
+        if let Some(assembly) = &mut self.assembly {
+            let extra = checks_in(checks, folder, assembly.workspace.root());
+            assembly.targets = merged(&assembly.targets, &extra);
+        }
+    }
+
     /// Check what was combined and leave it for the user. `None` when there
     /// was nothing to combine.
     ///
@@ -347,7 +355,7 @@ impl<'a> Combiner<'a> {
             mut combination,
             accepted,
             known,
-            ..
+            targets,
         } = assembly;
         if accepted.is_empty() {
             workspace.abandon().await?;
@@ -359,7 +367,7 @@ impl<'a> Combiner<'a> {
                 complete: false,
             }));
         }
-        let (mut checks, mut note) = self.check_all(&workspace, &known).await?;
+        let (mut checks, mut note) = self.check_all(&workspace, &known, &targets).await?;
         let checkout = workspace.checkout()?;
         if let (Some(note), [check]) = (&mut note, checks.as_mut_slice())
             && check.result == FinalResult::Passed
@@ -478,7 +486,7 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
                 Err(output) => {
                     ensure!(!self.stop.is_cancelled(), "stopped");
                     return Ok(Some(Problem::Check {
-                        command: check.command.clone(),
+                        command: super::checkouts::check_label(&check.command, Some(&check.folder)),
                         output,
                     }));
                 }
@@ -492,6 +500,7 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
         &self,
         workspace: &Workspace,
         known: &Known,
+        targets: &[PassedCheck],
     ) -> Result<(Vec<CheckoutCheck>, Option<String>)> {
         let profile =
             VerificationProfile::resolve(workspace.root(), self.grounds.host.verification());
@@ -510,17 +519,28 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
         if wanted.is_empty() {
             wanted = profile.checks(VerificationKind::Build);
         }
-        let shell = self.shell(workspace)?;
-        let mut checks = Vec::with_capacity(wanted.len());
-        for check in wanted {
-            let shown = crate::redact::redact(&check.command).into_owned();
-            let here = PassedCheck {
+        let mut final_checks: Vec<_> = wanted
+            .iter()
+            .map(|check| PassedCheck {
                 command: check.command.clone(),
                 folder: PathBuf::new(),
-            };
-            let passed = known.0.contains(&here) || {
+            })
+            .collect();
+        // Writer checks have already passed on the accepted tree. A
+        // clean worker may have tested another directory or an earlier
+        // revision. Repeat only checks not covered by the final suite.
+        for check in targets {
+            if !known.0.contains(check) && !final_checks.contains(check) {
+                final_checks.push(check.clone());
+            }
+        }
+        let shell = self.shell(workspace)?;
+        let mut checks = Vec::with_capacity(final_checks.len());
+        for check in final_checks {
+            let shown = super::checkouts::check_label(&check.command, Some(&check.folder));
+            let passed = known.0.contains(&check) || {
                 self.say(&format!("Checking the combined result: {shown}"));
-                shell.run(&check.command, &here.folder).await.is_ok()
+                shell.run(&check.command, &check.folder).await.is_ok()
             };
             checks.push(CheckoutCheck {
                 command: shown,
@@ -573,22 +593,22 @@ apply it with `/finish`, in the browser with Review, or with `bonsai recovery me
     }
 }
 
+/// A worker's checks as they run on the combined tree.
+fn checks_in(checks: &[PassedCheck], folder: &Path, root: &Path) -> Vec<PassedCheck> {
+    checks
+        .iter()
+        .map(|check| PassedCheck {
+            command: relocated(&check.command, &[folder], root),
+            folder: check.folder.clone(),
+        })
+        .collect()
+}
+
 impl Part {
     /// The files its agent may write in the worktree at `root`.
     fn scope(&self, root: &Path) -> Result<Option<Arc<WriteScope>>> {
         let scope = self.paths.as_ref().map(|paths| task_paths(root, paths));
         Ok(scope.transpose()?.map(Arc::new))
-    }
-
-    /// Its checks as they run in the worktree at `root`.
-    fn checks_in(&self, root: &Path) -> Vec<PassedCheck> {
-        self.checks
-            .iter()
-            .map(|check| PassedCheck {
-                command: relocated(&check.command, &[&self.folder], root),
-                folder: check.folder.clone(),
-            })
-            .collect()
     }
 
     /// The task again, now to solve `problem` in the worktree at `root`, which

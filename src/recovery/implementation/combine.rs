@@ -137,6 +137,11 @@ impl Combination {
             .await?;
         }
         candidate.latest = repaired;
+        if !outside.new.is_empty() {
+            // Checks must see the files that could land, even if a repair
+            // created an extra file that was omitted from the snapshot.
+            self.tidy(checkout).await?;
+        }
         let mut open = Vec::new();
         for file in conflicts {
             let text = tokio::fs::read(checkout.worktree()?.join(file)).await;

@@ -343,6 +343,110 @@ async fn checks_that_passed_alone_run_again_on_the_combined_files() {
 }
 
 #[tokio::test]
+async fn batch_checks_run_in_each_directory_that_passed_alone() {
+    const COMMAND: &str = "test ! -e blocked || test -e repaired";
+    let project = Project::new(&format!("[verification]\ntest = [\"{COMMAND}\"]\n")).await;
+    let check = |dir: &str| step("bash", json!({"command": COMMAND, "workdir": dir}));
+    let report = project
+        .combine(vec![
+            task(
+                "first",
+                "writer",
+                &[],
+                vec![
+                    write("a/source", "one\n"),
+                    write("b/source", "two\n"),
+                    check("a"),
+                    check("b"),
+                ],
+            ),
+            task(
+                "second",
+                "writer",
+                &[],
+                vec![
+                    write("a/blocked", "change\n"),
+                    answer(),
+                    write("a/repaired", "fixed\n"),
+                ],
+            ),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    for folder in ["a", "b"] {
+        assert!(
+            report
+                .section("first")
+                .contains(&format!("`{COMMAND} (in {folder})` passed")),
+            "{}",
+            report.text
+        );
+    }
+    project
+        .told(&format!(
+            "'second' makes `{COMMAND} (in a)` fail. Sending it back to its agent (1 of 2)."
+        ))
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("a/repaired"), "fixed\n");
+}
+
+#[tokio::test]
+async fn batch_checks_run_again_after_outside_files_are_left_out() {
+    const COMMAND: &str = "test -e extra.txt || grep -q fixed feature.txt";
+    let project = Project::new(&format!("[verification]\ntest = [\"{COMMAND}\"]\n")).await;
+    let report = project
+        .combine(vec![
+            limited(
+                task(
+                    "first",
+                    "writer",
+                    &[],
+                    vec![
+                        write("feature.txt", "initial\n"),
+                        bash("echo leftover > extra.txt"),
+                        bash(COMMAND),
+                        answer(),
+                        // A repair may produce another out-of-scope file too.
+                        bash("echo leftover > extra.txt"),
+                        answer(),
+                        read("feature.txt"),
+                        write("feature.txt", "fixed\n"),
+                    ],
+                ),
+                &["feature.txt"],
+            ),
+            task("reader", "explore", &[], vec![read("tracked.txt")]),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    project
+        .told(&format!(
+            "'first' makes `{COMMAND}` fail. Sending it back to its agent (2 of 2)."
+        ))
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("feature.txt"), "fixed\n");
+    assert!(!project.root.join("extra.txt").exists());
+}
+
+#[tokio::test]
 async fn failing_project_checks_are_reported_with_the_result() {
     // Nobody runs the check alone, so only the final run can find it.
     let project = Project::new(TOGETHER).await;
@@ -766,4 +870,52 @@ async fn package_batch_keeps_unrelated_plan_details_out_of_follow_up_context() {
         "{text}"
     );
     assert!(project.settled(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn batch_checks_from_a_clean_worker_still_cover_the_combined_files() {
+    const COMMAND: &str = "test ! -e blocked";
+    let project = Project::new(&format!("[verification]\ntest = [\"{COMMAND}\"]\n")).await;
+    let report = project
+        .combine(vec![
+            task("base", "writer", &[], vec![write("a/source", "one\n")]),
+            task(
+                "inspect",
+                "writer",
+                &["base"],
+                vec![step("bash", json!({"command": COMMAND, "workdir": "a"}))],
+            ),
+            task("later", "writer", &[], vec![write("a/blocked", "two\n")]),
+        ])
+        .await;
+    assert!(
+        report.section("inspect").contains("It changed no files."),
+        "{}",
+        report.text
+    );
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Failed,
+        "{}",
+        report.text
+    );
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+    assert!(
+        combined
+            .checks
+            .iter()
+            .any(|check| check.command == format!("{COMMAND} (in a)")
+                && check.result == FinalResult::Failed),
+        "{:?}",
+        combined.checks
+    );
+    assert!(
+        combined
+            .checks
+            .iter()
+            .any(|check| check.command == COMMAND && check.result == FinalResult::Passed),
+        "{:?}",
+        combined.checks
+    );
 }

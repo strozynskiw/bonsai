@@ -1197,6 +1197,21 @@ async fn run_tasks(
     let mut combined = None;
     if let Some(combiner) = &mut combiner {
         if unfit.is_none() && !cancellation.is_cancelled() {
+            // A successful task with no edits has no recovery point and
+            // hence no Part. Its checks still apply to the final checkout
+            // if the results it was inspecting made it into the assembly.
+            for (index, checks) in passed.iter().enumerate() {
+                if !checks.is_empty()
+                    && matches!(outcomes[index], Some(Outcome::Succeeded(_)))
+                    && work[index].as_ref().is_some_and(|w| w.settled.id.is_none())
+                    && let Some(folder) = &folders[index]
+                    && ancestors(&after, index)
+                        .into_iter()
+                        .all(|before| !combiner.is_left_out(&labels[before].0))
+                {
+                    combiner.include_checks(folder, checks);
+                }
+            }
             match combiner.finish().boxed().await {
                 Ok(made) => combined = made,
                 Err(error) => unfit = Some(error),

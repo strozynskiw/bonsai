@@ -34,7 +34,7 @@ use crate::tool::{
     ToolExecutionContext, ToolOutput, ToolRegistry,
 };
 use crate::verification::{
-    VerificationRunRecord, VerifyAfterEdit, final_results, passed_on_final_files,
+    FinalResult, VerificationBinding, VerificationRunRecord, VerifyAfterEdit, final_results_by,
 };
 use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
 
@@ -124,6 +124,16 @@ pub(super) struct PassedCheck {
     pub(super) folder: PathBuf,
 }
 
+/// Keep the relative directory in the report and in requests for repairs.
+pub(super) fn check_label(command: &str, folder: Option<&Path>) -> String {
+    let label = match folder.filter(|path| !path.as_os_str().is_empty()) {
+        Some(folder) => format!("{command} (in {})", folder.display()),
+        None => command.to_owned(),
+    };
+    let shown = label.replace(char::is_control, " ");
+    crate::redact::redact(&shown).into_owned()
+}
+
 /// What a subagent's checks said about the files it ended with.
 #[derive(Debug, Clone, Default)]
 pub(super) struct FinalChecks {
@@ -137,27 +147,34 @@ pub(crate) struct ChildChecks(Arc<Mutex<FinalChecks>>);
 
 impl ChildChecks {
     pub(super) fn record(&self, runs: &[VerificationRunRecord]) {
-        let results = final_results(runs)
-            .into_iter()
-            .map(|(command, result)| CheckoutCheck {
-                command: crate::redact::redact(&command).into_owned(),
-                result,
-            })
-            .collect();
-        let passed = passed_on_final_files(runs)
-            .into_iter()
-            .filter_map(|check| {
-                let identity = check.delivered_identity()?;
-                let folder = Path::new(&identity.command_cwd)
-                    .strip_prefix(&identity.project_root)
-                    .ok()?;
-                Some(PassedCheck {
-                    command: check.command.clone(),
+        let outcomes = final_results_by(runs, |check| {
+            let folder = match &check.binding {
+                Some(VerificationBinding::Bound { identity, .. }) => {
+                    Path::new(&identity.command_cwd)
+                        .strip_prefix(&identity.project_root)
+                        .ok()
+                }
+                _ => None,
+            };
+            (check.command.as_str(), folder)
+        });
+        let mut checks = FinalChecks::default();
+        for ((command, folder), result) in outcomes {
+            let shown = check_label(command, folder);
+            if let Some(folder) = folder
+                && result == FinalResult::Passed
+            {
+                checks.passed.push(PassedCheck {
+                    command: command.to_owned(),
                     folder: folder.to_owned(),
-                })
-            })
-            .collect();
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = FinalChecks { results, passed };
+                });
+            }
+            checks.results.push(CheckoutCheck {
+                command: shown,
+                result,
+            });
+        }
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = checks;
     }
 
     fn take(&self) -> FinalChecks {
@@ -788,6 +805,34 @@ pub(super) fn relocated(text: &str, from: &[&Path], to: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_checks_replay_only_exact_commands_that_still_pass() {
+        use crate::verification::test_utils::run;
+        let checks = ChildChecks::default();
+        let wanted = "test -e 'two  spaces'";
+        checks.record(&[
+            run(wanted, "passed", "now", "now"),
+            run("test -e 'two spaces'", "failed", "now", "now"),
+            run("test -e stale", "passed", "old", "now"),
+            run("test -e retry", "passed", "now", "now"),
+            run("test -e retry", "failed", "now", "now"),
+        ]);
+        let checks = checks.take();
+        assert_eq!(checks.results.len(), 4);
+        assert_eq!(checks.results[0].command, wanted);
+        assert_eq!(
+            check_label("check", Some(Path::new("one\ntwo"))),
+            "check (in one two)"
+        );
+        assert_eq!(
+            checks.passed,
+            [PassedCheck {
+                command: wanted.to_owned(),
+                folder: PathBuf::new()
+            }]
+        );
+    }
 
     #[test]
     fn mentions_of_the_project_move_to_the_checkout() {
