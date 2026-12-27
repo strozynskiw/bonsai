@@ -77,8 +77,9 @@ the project's checks again and reports what it found.
   branch, and `/pr` pushes it after `y`.
 - **The log is other people's text.** The model gets it as untrusted data. Long
   logs are cut to their end.
-- **It starts from what was checked.** Bonsai refuses when the check ran on
-  another commit than the one here.
+- **It starts from what was checked.** If the pull request has closed or
+  merged since you opened the form, Bonsai stops before downloading the
+  log. It also refuses repair when the check ran on a different commit.
 
 Logs of other CI services can't be read. The agent then gets only the check's
 name and link.

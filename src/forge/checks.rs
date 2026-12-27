@@ -104,7 +104,7 @@ impl FailedCheck {
     ///
     /// # Errors
     ///
-    /// Fails when no check failed, or when `gh` cannot read them.
+    /// Fails if the pull request is closed, no check failed or `gh` cannot read them.
     pub(crate) async fn read(gh: &Gh, url: &str) -> anyhow::Result<Self> {
         let address = PullRequestAddress::parse(url)?;
         let view: PullRequestChecks = gh
@@ -113,9 +113,15 @@ impl FailedCheck {
                 "view",
                 &address.url(),
                 "--json",
-                "headRefOid,statusCheckRollup",
+                "state,headRefOid,statusCheckRollup",
             ])
             .await?;
+        // The form may have been open while the PR was merged or closed.
+        // Confirm it still needs a repair before requesting any job log.
+        anyhow::ensure!(
+            view.state == "OPEN",
+            "{address} is no longer open. No repair started."
+        );
         let mut failed: Vec<CheckView> = view
             .status_check_rollup
             .unwrap_or_default()
@@ -172,6 +178,7 @@ impl FailedCheck {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PullRequestChecks {
+    state: String,
     head_ref_oid: String,
     #[serde(default)]
     status_check_rollup: Option<Vec<CheckView>>,
@@ -295,9 +302,19 @@ mod tests {
 
     #[cfg(unix)]
     async fn read(checks: serde_json::Value, log: &str) -> anyhow::Result<FailedCheck> {
+        read_in_state(checks, log, "OPEN").await
+    }
+
+    #[cfg(unix)]
+    async fn read_in_state(
+        checks: serde_json::Value,
+        log: &str,
+        state: &str,
+    ) -> anyhow::Result<FailedCheck> {
         let folder = tempfile::tempdir().unwrap();
         let gh = folder.path().join("gh");
-        let view = serde_json::json!({"headRefOid": "abc123", "statusCheckRollup": checks});
+        let view =
+            serde_json::json!({"state":state, "headRefOid": "abc123", "statusCheckRollup": checks});
         std::fs::write(folder.path().join("view"), view.to_string()).unwrap();
         std::fs::write(folder.path().join("log"), log).unwrap();
         // Only this one job of this repository may be asked for.
@@ -305,16 +322,35 @@ mod tests {
             &gh,
             "#!/bin/sh\n\
              case \"$*\" in\n\
-             'pr view https://github.com/ada/engine/pull/12 --json '*) cat view;;\n\
-             'run view --repo github.com/ada/engine --job 34 --log-failed') cat log;;\n\
+             'pr view https://github.com/ada/engine/pull/12 --json state,headRefOid,statusCheckRollup') cat view;;\n\
+             'run view --repo github.com/ada/engine --job 34 --log-failed') touch requested; cat log;;\n\
              *) echo \"unexpected: $*\" >&2; exit 1;;\n\
              esac\n",
         );
-        FailedCheck::read(
+        let result = FailedCheck::read(
             &Gh::with_program(folder.path(), &gh),
             "https://github.com/ada/engine/pull/12",
         )
-        .await
+        .await;
+        if state != "OPEN" {
+            assert!(
+                !folder.path().join("requested").exists(),
+                "downloaded a log for {state}"
+            );
+        }
+        result
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repair_refuses_a_pull_request_that_closed_after_preview() {
+        for state in ["CLOSED", "MERGED"] {
+            let checks = serde_json::json!([job("test", "FAILURE", "ada/engine")]);
+            let error = read_in_state(checks, "never request this", state)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no longer open"));
+        }
     }
 
     fn job(name: &str, conclusion: &str, repository: &str) -> serde_json::Value {
