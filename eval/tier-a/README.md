@@ -23,9 +23,79 @@ python3 -I eval/tier-a/run.py compare target/tier-a/baseline-flash.jsonl target/
 ```
 
 `run` uses `target/release/bonsai` unless `--bonsai` is given. Each attempt
-gets a fresh workspace (a git repo with one commit) and a fresh `BONSAI_HOME`;
-the provider key comes from the environment or the repository `.env`
-(`<PROVIDER>_API_KEY`). Self-review is forced off unless `--self-review`.
+gets a fresh workspace (a git repo with one commit) and a fresh `BONSAI_HOME`.
+API providers use `<PROVIDER>_API_KEY` from the environment or the repository
+`.env`. Self-review is forced off unless `--self-review`.
+
+See [the GPT Terra results](../evidence/terra.md) for all 43 tasks, the
+paired checks and the delegation attempts.
+
+## Codex plan runs
+
+These live runs consume plan quota. Confirm that the selected model is
+included and agree on a limit before running. Keep them out of release CI.
+The offline tests use only synthetic data.
+
+```sh
+python3 -I eval/tier-a/test_run.py
+python3 -I eval/tier-a/test_delegation.py
+```
+
+Supply a local executable as `$LAUNCHER` that runs the pinned Bonsai binary
+with its arguments unchanged. Give it a dedicated, temporary profile
+authorized via `/authorize codex`. For each trial it must initialize the
+runner's fresh `BONSAI_HOME` with that login reference and any required model
+metadata, preserving existing files. Leave `HOME` isolated, keep credentials
+out of tool subprocesses, and disable API-key fallback. Use an isolated
+outer `HOME` for the hidden graders too. Record the underlying binary hash
+separately because the runner hashes the launcher.
+
+```sh
+python3 -I eval/tier-a/run.py run --provider codex --model openai/gpt-6.1-terra \
+  --effort high --jobs 2 --reps 1 --bonsai "$LAUNCHER" \
+  --label terra --out target/tier-a/terra.jsonl
+```
+
+A pass requires a completed process, a passing grade, allowed changes and
+the requested answer. The Codex path also checks the returned provider and
+model against the selected pair. It uses balanced autonomy and does not
+load API keys or inherit
+`CODEX_HOME` from the runner. A missing price appears as `null` in JSON
+and `-` in summaries. Report plan charges separately from estimated costs.
+
+For the effort comparison, run the same command with distinct output paths
+and labels on the two builds, adding the following arguments to both.
+The builds should differ only in whether clean verification keeps the
+selected effort. Use the same model, effort, limits and tasks.
+
+```sh
+--verify-after-edit 'python3 -m unittest' \
+--task py-cache-stale --task py-csv-export --task py-date-boundary \
+--task py-debug-order --task py-filter-pagination --task py-refactor-split
+```
+
+Each of these tasks has visible tests. Hidden graders still run after the
+agent exits. Check `parent_efforts` in the results before attributing a
+difference to effort. A test already run on the final files may skip the
+extra verification turn. Keep failed attempts in both arms.
+
+### Three-scope delegation
+
+```sh
+python3 -I eval/tier-a/delegation.py --model openai/gpt-6.1-terra --effort high \
+  --bonsai "$LAUNCHER" --out target/tier-a/delegation.json
+```
+
+The runner takes the files, prompt and budgets from the
+[original comparison](../evidence/parallel-delegation-deepseek-flash.json).
+It alternates widths 1, 3, 3, 1, 1, 3 and saves every attempt. Each session
+uses a private database initialized with `--prompt-budget`. The launcher
+must preserve it for the timed call. Timing uses the recorded completion
+time and attempt latency of each request. The summary includes only
+complete pairs with correct ordered answers, eight reported requests,
+no retries or parent rereads, and observed concurrency matching the
+requested widths. If a cost cap is set and pricing is unknown, Bonsai runs
+the children serially. Keep the cap and report that fallback.
 
 ## Task layout
 

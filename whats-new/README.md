@@ -1,7 +1,7 @@
 # What's new and what to test
 
-Features from 25 and 26 December 2026, then what comes next. New features are
-added here as they reach `master`.
+Features from 25–27 December 2026. New features appear here as they reach
+`master`.
 
 **0.10.0** means the feature is in the release. Everything else is only on
 `master`:
@@ -34,6 +34,13 @@ Reconnect and use `/resume` to check that the edit and conversation survived.
 Select high reasoning in `/model` and run `/test` in a project with passing
 tests. Check that the verification requests keep high effort, including the
 one that reports the result. [Details](../docs/configuration.md#verification).
+
+## Inspect the GPT Terra trials
+
+The [Tier A runner](../eval/tier-a/README.md#codex-plan-runs) can measure
+a Codex plan run. Try the saved data offline with
+`python3 -I eval/tier-a/run.py report eval/evidence/terra-tier-a.jsonl`.
+Check for 43 passes and a dash for the unknown cost.
 
 ## Check server compatibility
 

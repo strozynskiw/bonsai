@@ -116,6 +116,11 @@ waiting 308000ms | model parent 251000ms, user wait parent 303000ms`. In
 }
 ```
 
+An unpriced model reports `cost_micros: null`. A known zero price is
+`0`. The v1 field `input_cache.hit_rate_percent` is in tenths of a percent,
+so `681` means 68.1%. Divide the total cache reads by the total input tokens
+when combining several runs.
+
 `budget_exhaustion` appears only on `status: "budget_exhausted"` and is a
 typed object (`kind` ∈ `max_turns`, `session_turns`, `session_time`,
 `run_time`, `generation_time`, `provider_output`, `session_output`,

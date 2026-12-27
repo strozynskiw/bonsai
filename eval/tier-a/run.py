@@ -11,11 +11,14 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
+from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -184,26 +187,54 @@ def api_key(provider: str) -> tuple[str, str]:
     raise SystemExit(f"{name} not set in the environment or .env")
 
 
-def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, str]) -> dict:
+def trial_env(home: Path, args: argparse.Namespace, credentials: dict) -> dict:
+    state = home / ".bonsai"
+    if args.verify_after_edit:
+        state.mkdir()
+        (state / "config.toml").write_text(
+            'schema_version = 1\n[verification]\nafter_edit = "on"\ntest = '
+            + json.dumps([args.verify_after_edit], ensure_ascii=False) + "\n"
+        )
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "BONSAI_HOME": str(state),
+           "XDG_CONFIG_HOME": str(home / "config"), "XDG_CACHE_HOME": str(home / "cache"),
+           "XDG_DATA_HOME": str(home / "data"), "LANG": "C.UTF-8", "NO_COLOR": "1",
+           "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0",
+           "BONSAI_SELF_REVIEW": "auto" if args.self_review else "off",
+           **credentials, **extra_env(args),
+           # toolchain caches stay shared so builds are not cold every attempt
+           "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
+           "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
+           "GOPATH": os.environ.get("GOPATH", str(Path.home() / "go")),
+           "GOCACHE": os.environ.get("GOCACHE", str(Path.home() / "Library/Caches/go-build"))}
+    if args.provider == "codex":
+        env.update(BONSAI_DISABLE_KEYRING="1", BONSAI_DISABLE_MODELS_FETCH="1",
+                   BONSAI_MEMORY_EMBEDDINGS="off")
+    return env
+
+
+def parent_efforts(home: Path, session_id: int | None) -> list:
+    """Only read the current attempt's synthetic ledger, before deleting it."""
+    path = home / ".bonsai" / "bonsai.db"
+    if session_id is None or not path.is_file() or not path.resolve().is_relative_to(home):
+        return []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return [r[0] for r in db.execute("""
+            SELECT effective_reasoning FROM usage_turns
+            WHERE session_id=? AND lane_kind='parent' ORDER BY seq
+        """, (session_id,))]
+
+
+def run_attempt(task: dict, rep: int, args: argparse.Namespace, credentials: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="tier-a-") as tmp:
         tmp = Path(tmp)
         ws, home = tmp / "ws", tmp / "home"
         home.mkdir()
         prepare(task, ws)
         before = inventory(ws)
-        env = {"PATH": os.environ["PATH"], "HOME": str(home), "BONSAI_HOME": str(home / ".bonsai"),
-               "XDG_CONFIG_HOME": str(home / "config"), "XDG_CACHE_HOME": str(home / "cache"),
-               "XDG_DATA_HOME": str(home / "data"), "LANG": "C.UTF-8", "NO_COLOR": "1",
-               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0",
-               "BONSAI_SELF_REVIEW": "auto" if args.self_review else "off",
-               key[0]: key[1], **extra_env(args),
-               # toolchain caches stay shared so builds are not cold every attempt
-               "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
-               "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
-               "GOPATH": os.environ.get("GOPATH", str(Path.home() / "go")),
-               "GOCACHE": os.environ.get("GOCACHE", str(Path.home() / "Library/Caches/go-build"))}
+        env = trial_env(home, args, credentials)
+        autonomy = ["--autonomy", "balanced"] if args.provider == "codex" else ["--yolo"]
         cmd = [args.bonsai, "-p", "-", "--model", args.model, "--output-format", "stream-json",
-               "--yolo", "--isolation", "off", "--timeout", str(task["timeout_seconds"])]
+               *autonomy, "--isolation", "off", "--timeout", str(task["timeout_seconds"])]
         if args.effort:
             cmd += ["--effort", args.effort]
         started = time.monotonic()
@@ -218,7 +249,8 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
             code, stderr = 124, "runner timeout"
         elapsed = time.monotonic() - started
 
-        final, tools, first_prompt = {}, 0, None
+        final, first_prompt = {}, None
+        tools = Counter()
         for line in stdout.splitlines():
             try:
                 ev = json.loads(line)
@@ -226,11 +258,12 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
                 continue
             kind = ev.get("type")
             if kind == "tool_started":
-                tools += 1
+                tools[ev.get("name") or "unknown"] += 1
             elif kind == "context" and first_prompt is None:
                 first_prompt = ev.get("last_prompt_tokens")
             elif kind == "final":
                 final = ev
+        efforts = parent_efforts(home, final.get("session_id")) if args.verify_after_edit else []
         after = inventory(ws)
         changes = changed(before, after)
         # Updating docs alongside a change is reasonable everywhere it is allowed at all.
@@ -242,13 +275,20 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
         grade_ok, grade_tail = grade(task, ws)
         usage = final.get("usage") or {}
         cache = usage.get("input_cache") or {}
+        completed = code == 0 and final.get("status") == "completed"
+        routed = args.provider != "codex" or (
+            final.get("provider") == args.provider and final.get("model") == args.model
+        )
         return {
             "task": task["id"], "language": task["language"], "category": task["category"], "rep": rep,
             "label": args.label, "provider": args.provider, "model": args.model, "effort": args.effort,
-            "pass": grade_ok and scope_ok and answer_ok,
+            "pass": completed and routed and grade_ok and scope_ok and answer_ok,
+            "completed": completed, "routed": routed,
+            "parent_efforts": efforts,
             "grade_pass": grade_ok, "scope_pass": scope_ok, "answer_pass": answer_ok,
             "status": final.get("status") or f"exit-{code}", "exit_code": code,
-            "elapsed_s": round(elapsed, 1), "tool_calls": tools, "first_context_tokens": first_prompt,
+            "elapsed_s": round(elapsed, 1), "tool_calls": tools.total(), "tool_counts": tools,
+            "first_context_tokens": first_prompt,
             "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
             "cache_read_tokens": cache.get("read_tokens"), "cost_micros": usage.get("cost_micros"),
             "changed": changes, "out_of_scope": out_of_scope, "session_id": final.get("session_id"),
@@ -259,18 +299,19 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
 
 def extra_env(args: argparse.Namespace) -> dict[str, str]:
     """`--env KEY=VALUE` pairs passed through to bonsai (A/B switches)."""
+    if args.provider == "codex" and args.env:
+        raise TaskError("Codex runs use an isolated launcher. Do not pass credentials or switches via --env.")
     return dict(item.split("=", 1) for item in args.env)
 
 
-def static_budget(task: dict, args: argparse.Namespace, key: tuple[str, str]) -> dict | None:
+def static_budget(task: dict, args: argparse.Namespace, credentials: dict) -> dict | None:
     """Static first-request token budget (`--prompt-budget`)."""
     with tempfile.TemporaryDirectory(prefix="tier-a-") as tmp:
         tmp = Path(tmp)
         ws, home = tmp / "ws", tmp / "home"
         home.mkdir()
         prepare(task, ws)
-        env = {"PATH": os.environ["PATH"], "HOME": str(home), "BONSAI_HOME": str(home / ".bonsai"),
-               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0", key[0]: key[1], **extra_env(args)}
+        env = trial_env(home, args, credentials)
         r = subprocess.run([args.bonsai, "-p", "--prompt-budget",
                             "--model", args.model, "--isolation", "off"],
                            cwd=ws, env=env, capture_output=True, text=True, timeout=120)
@@ -284,7 +325,8 @@ def static_budget(task: dict, args: argparse.Namespace, key: tuple[str, str]) ->
 
 def cmd_run(args: argparse.Namespace) -> int:
     tasks = load_tasks(args.task)
-    key = api_key(args.provider)
+    # Codex uses a plan login supplied by the explicitly selected launcher.
+    credentials = {} if args.provider == "codex" else dict([api_key(args.provider)])
     out = Path(args.out)
     if out.exists() and not args.append:
         raise SystemExit(f"{out} exists; pass --append to add to it")
@@ -295,20 +337,21 @@ def cmd_run(args: argparse.Namespace) -> int:
               "provider": args.provider, "model": args.model, "effort": args.effort, "reps": args.reps,
               "bonsai_sha256": hashlib.sha256(bonsai.read_bytes()).hexdigest()[:16],
               "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-              "prompt_budget": static_budget(tasks[0], args, key)}
+              "verify_after_edit": args.verify_after_edit,
+              "prompt_budget": static_budget(tasks[0], args, credentials)}
     from concurrent.futures import ThreadPoolExecutor
     jobs = [(t, r) for r in range(1, args.reps + 1) for t in tasks]
     with out.open("a") as fh:
         fh.write(json.dumps(header) + "\n")
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for res in pool.map(lambda j: run_attempt(j[0], j[1], args, key), jobs):
+            for res in pool.map(lambda j: run_attempt(j[0], j[1], args, credentials), jobs):
                 fh.write(json.dumps(res) + "\n")
                 fh.flush()
                 mark = "PASS" if res["pass"] else "fail"
                 why = "" if res["pass"] else " " + ",".join(
-                    k for k in ("grade_pass", "scope_pass", "answer_pass") if not res[k])
+                    k for k in ("completed", "routed", "grade_pass", "scope_pass", "answer_pass") if not res[k])
                 print(f"{mark} {res['task']:<32} rep{res['rep']} {res['elapsed_s']:>6.1f}s "
-                      f"tools={res['tool_calls']:<3} cost=${(res['cost_micros'] or 0) / 1e6:.4f}{why}", flush=True)
+                      f"tools={res['tool_calls']:<3} cost={fmt(usd(res['cost_micros']), '$')}{why}", flush=True)
     return 0
 
 
@@ -332,12 +375,17 @@ def median(xs: list[float]) -> float | None:
     return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
 
 
+def usd(micros: int | None) -> float | None:
+    return None if micros is None else micros / 1e6
+
+
 def summarize(rows: list[dict]) -> dict:
     n = len(rows)
     passed = sum(r["pass"] for r in rows)
-    cost = sum(r["cost_micros"] or 0 for r in rows) / 1e6
+    prices = [r["cost_micros"] for r in rows]
+    cost = usd(sum(prices)) if prices and None not in prices else None
     return {"attempts": n, "pass_rate": passed / n if n else 0.0, "cost_usd": cost,
-            "cost_per_pass": cost / passed if passed else None,
+            "cost_per_pass": cost / passed if passed and cost is not None else None,
             "median_s": median([r["elapsed_s"] for r in rows]),
             "median_tools": median([r["tool_calls"] for r in rows]),
             "median_prompt_tokens": median([r["prompt_tokens"] for r in rows])}
@@ -422,13 +470,15 @@ def main() -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     pf = sub.add_parser("preflight", help="check references pass and starting repos fail (offline)")
     pf.add_argument("--task", action="append", help="task id or glob (repeatable)")
-    pr = sub.add_parser("run", help="run tasks against a model (paid)")
+    pr = sub.add_parser("run", help="run live tasks (consumes plan quota or provider credit)")
     pr.add_argument("--provider", required=True)
     pr.add_argument("--model", required=True)
     pr.add_argument("--label", default="", help="free-form name for this arm, recorded in the header")
     pr.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                     help="extra environment for bonsai, repeatable (recorded in the header)")
     pr.add_argument("--effort")
+    pr.add_argument("--verify-after-edit", metavar="COMMAND",
+                    help="configure a visible test command and record effective effort per parent turn")
     pr.add_argument("--reps", type=int, default=3)
     pr.add_argument("--jobs", type=int, default=4)
     pr.add_argument("--task", action="append")

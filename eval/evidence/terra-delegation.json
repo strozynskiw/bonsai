@@ -1,0 +1,1289 @@
+{
+  "provider": "codex",
+  "model": "openai/gpt-6.1-terra",
+  "effort": "high",
+  "launcher_sha256": "694acd8f65523de42ac8ef649cc4bf7a3fceb345b54b40b1d25657027f7fe09a",
+  "fixture_source": "parallel-delegation-deepseek-flash.json",
+  "limits": {
+    "max_session_billed_tokens": 100000,
+    "max_session_cost_micros": 20000,
+    "max_session_turns": 12,
+    "max_tool_seconds": 60,
+    "max_turns": 4,
+    "timeout_seconds": 100
+  },
+  "trials": [
+    {
+      "width": 1,
+      "wall_ms": 37289.935,
+      "exit_code": 0,
+      "status": "completed",
+      "usage": {
+        "prompt_tokens": 27854,
+        "completion_tokens": 221,
+        "total_tokens": 28075,
+        "cost_micros": null,
+        "input_cache": {
+          "read_tokens": 18979,
+          "creation_tokens": 0,
+          "total_input_tokens": 27854,
+          "hit_rate_percent": 681
+        }
+      },
+      "correct": false,
+      "result_order": [
+        "routing.txt",
+        "cache.txt",
+        "retry.txt"
+      ],
+      "parent_rereads": 0,
+      "requests": [
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3276,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2996
+          ],
+          "interval_ms": [
+            0,
+            2996
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            2585
+          ],
+          "interval_ms": [
+            3029,
+            5614
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            2014
+          ],
+          "interval_ms": [
+            5656,
+            7670
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3215,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3156,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            4268
+          ],
+          "interval_ms": [
+            7737,
+            12005
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 2048,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            6265
+          ],
+          "interval_ms": [
+            12045,
+            18310
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            3469
+          ],
+          "interval_ms": [
+            18353,
+            21822
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3393,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3212,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            3604
+          ],
+          "interval_ms": [
+            21981,
+            25585
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            3873
+          ],
+          "interval_ms": [
+            25657,
+            29530
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 8,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            4363
+          ],
+          "interval_ms": [
+            29681,
+            34044
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3504,
+          "completion_tokens": 16,
+          "cache_read_input_tokens": 3390,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2425
+          ],
+          "interval_ms": [
+            34205,
+            36630
+          ]
+        }
+      ],
+      "peak_child_requests": 1,
+      "child_active_ms": 22569,
+      "outside_requests_ms": null,
+      "comparable": false
+    },
+    {
+      "width": 3,
+      "wall_ms": 49563.072,
+      "exit_code": 0,
+      "status": "completed",
+      "usage": {
+        "prompt_tokens": 27854,
+        "completion_tokens": 220,
+        "total_tokens": 28074,
+        "cost_micros": null,
+        "input_cache": {
+          "read_tokens": 16931,
+          "creation_tokens": 0,
+          "total_input_tokens": 27854,
+          "hit_rate_percent": 607
+        }
+      },
+      "correct": false,
+      "result_order": [
+        "routing.txt",
+        "cache.txt",
+        "retry.txt"
+      ],
+      "parent_rereads": 0,
+      "requests": [
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3276,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            6662
+          ],
+          "interval_ms": [
+            0,
+            6662
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            4788
+          ],
+          "interval_ms": [
+            6726,
+            11514
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1502
+          ],
+          "interval_ms": [
+            11558,
+            13060
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3215,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3156,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2105
+          ],
+          "interval_ms": [
+            13179,
+            15284
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            4165
+          ],
+          "interval_ms": [
+            15352,
+            19517
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            15769
+          ],
+          "interval_ms": [
+            19559,
+            35328
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3393,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3212,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            5283
+          ],
+          "interval_ms": [
+            35482,
+            40765
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            3954
+          ],
+          "interval_ms": [
+            40815,
+            44769
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 8,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            1857
+          ],
+          "interval_ms": [
+            44836,
+            46693
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3504,
+          "completion_tokens": 15,
+          "cache_read_input_tokens": 3390,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            1778
+          ],
+          "interval_ms": [
+            46831,
+            48609
+          ]
+        }
+      ],
+      "peak_child_requests": 1,
+      "child_active_ms": 32035,
+      "outside_requests_ms": null,
+      "comparable": false
+    },
+    {
+      "width": 3,
+      "wall_ms": 27026.969,
+      "exit_code": 0,
+      "status": "completed",
+      "usage": {
+        "prompt_tokens": 27844,
+        "completion_tokens": 221,
+        "total_tokens": 28065,
+        "cost_micros": null,
+        "input_cache": {
+          "read_tokens": 16925,
+          "creation_tokens": 0,
+          "total_input_tokens": 27844,
+          "hit_rate_percent": 607
+        }
+      },
+      "correct": false,
+      "result_order": [
+        "routing.txt",
+        "cache.txt",
+        "retry.txt"
+      ],
+      "parent_rereads": 0,
+      "requests": [
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3275,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            3380
+          ],
+          "interval_ms": [
+            0,
+            3380
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2393,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1967
+          ],
+          "interval_ms": [
+            3462,
+            5429
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2427,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2390,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1771
+          ],
+          "interval_ms": [
+            5470,
+            7241
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3214,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3155,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2927
+          ],
+          "interval_ms": [
+            7324,
+            10251
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2393,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            1880
+          ],
+          "interval_ms": [
+            10417,
+            12297
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2427,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2390,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            2009
+          ],
+          "interval_ms": [
+            12345,
+            14354
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3392,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3211,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2692
+          ],
+          "interval_ms": [
+            14572,
+            17264
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2393,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            2681
+          ],
+          "interval_ms": [
+            17330,
+            20011
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2427,
+          "completion_tokens": 8,
+          "cache_read_input_tokens": 2390,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            3507
+          ],
+          "interval_ms": [
+            20083,
+            23590
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3503,
+          "completion_tokens": 16,
+          "cache_read_input_tokens": 3389,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2484
+          ],
+          "interval_ms": [
+            23760,
+            26244
+          ]
+        }
+      ],
+      "peak_child_requests": 1,
+      "child_active_ms": 13815,
+      "outside_requests_ms": null,
+      "comparable": false
+    },
+    {
+      "width": 1,
+      "wall_ms": 25137.195,
+      "exit_code": 0,
+      "status": "completed",
+      "usage": {
+        "prompt_tokens": 27864,
+        "completion_tokens": 221,
+        "total_tokens": 28085,
+        "cost_micros": null,
+        "input_cache": {
+          "read_tokens": 18985,
+          "creation_tokens": 0,
+          "total_input_tokens": 27864,
+          "hit_rate_percent": 681
+        }
+      },
+      "correct": false,
+      "result_order": [
+        "routing.txt",
+        "cache.txt",
+        "retry.txt"
+      ],
+      "parent_rereads": 0,
+      "requests": [
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3277,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2559
+          ],
+          "interval_ms": [
+            0,
+            2559
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2395,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1778
+          ],
+          "interval_ms": [
+            2626,
+            4404
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2429,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2392,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1721
+          ],
+          "interval_ms": [
+            4679,
+            6400
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3216,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3157,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            3070
+          ],
+          "interval_ms": [
+            6557,
+            9627
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2395,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            2347
+          ],
+          "interval_ms": [
+            9695,
+            12042
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2429,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2392,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            1566
+          ],
+          "interval_ms": [
+            12317,
+            13883
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3394,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3213,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2127
+          ],
+          "interval_ms": [
+            14058,
+            16185
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2395,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 2048,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            1861
+          ],
+          "interval_ms": [
+            16254,
+            18115
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2429,
+          "completion_tokens": 8,
+          "cache_read_input_tokens": 2392,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            3244
+          ],
+          "interval_ms": [
+            18201,
+            21445
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3505,
+          "completion_tokens": 16,
+          "cache_read_input_tokens": 3391,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            1726
+          ],
+          "interval_ms": [
+            21614,
+            23340
+          ]
+        }
+      ],
+      "peak_child_requests": 1,
+      "child_active_ms": 12517,
+      "outside_requests_ms": null,
+      "comparable": false
+    },
+    {
+      "width": 1,
+      "wall_ms": 22544.356,
+      "exit_code": 0,
+      "status": "completed",
+      "usage": {
+        "prompt_tokens": 27854,
+        "completion_tokens": 221,
+        "total_tokens": 28075,
+        "cost_micros": null,
+        "input_cache": {
+          "read_tokens": 18979,
+          "creation_tokens": 0,
+          "total_input_tokens": 27854,
+          "hit_rate_percent": 681
+        }
+      },
+      "correct": false,
+      "result_order": [
+        "routing.txt",
+        "cache.txt",
+        "retry.txt"
+      ],
+      "parent_rereads": 0,
+      "requests": [
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3276,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            3677
+          ],
+          "interval_ms": [
+            0,
+            3677
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1834
+          ],
+          "interval_ms": [
+            4085,
+            5919
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1520
+          ],
+          "interval_ms": [
+            5956,
+            7476
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3215,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3156,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2251
+          ],
+          "interval_ms": [
+            7599,
+            9850
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            2216
+          ],
+          "interval_ms": [
+            9907,
+            12123
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            1750
+          ],
+          "interval_ms": [
+            12184,
+            13934
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3393,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3212,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2392
+          ],
+          "interval_ms": [
+            14103,
+            16495
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2394,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 2048,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            1941
+          ],
+          "interval_ms": [
+            16560,
+            18501
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2428,
+          "completion_tokens": 8,
+          "cache_read_input_tokens": 2391,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            1358
+          ],
+          "interval_ms": [
+            18535,
+            19893
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3504,
+          "completion_tokens": 16,
+          "cache_read_input_tokens": 3390,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            1825
+          ],
+          "interval_ms": [
+            20049,
+            21874
+          ]
+        }
+      ],
+      "peak_child_requests": 1,
+      "child_active_ms": 10619,
+      "outside_requests_ms": null,
+      "comparable": false
+    },
+    {
+      "width": 3,
+      "wall_ms": 18687.129,
+      "exit_code": 0,
+      "status": "completed",
+      "usage": {
+        "prompt_tokens": 27796,
+        "completion_tokens": 221,
+        "total_tokens": 28017,
+        "cost_micros": null,
+        "input_cache": {
+          "read_tokens": 18851,
+          "creation_tokens": 0,
+          "total_input_tokens": 27796,
+          "hit_rate_percent": 678
+        }
+      },
+      "correct": false,
+      "result_order": [
+        "routing.txt",
+        "cache.txt",
+        "retry.txt"
+      ],
+      "parent_rereads": 0,
+      "requests": [
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3275,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2779
+          ],
+          "interval_ms": [
+            0,
+            2779
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2393,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1186
+          ],
+          "interval_ms": [
+            2840,
+            4026
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2427,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2390,
+          "turn_cost_micros": null,
+          "lane": "routing.txt",
+          "attempts_ms": [
+            1053
+          ],
+          "interval_ms": [
+            4075,
+            5128
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3214,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3155,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2474
+          ],
+          "interval_ms": [
+            5249,
+            7723
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2393,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 2048,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            1195
+          ],
+          "interval_ms": [
+            7785,
+            8980
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2427,
+          "completion_tokens": 7,
+          "cache_read_input_tokens": 2390,
+          "turn_cost_micros": null,
+          "lane": "cache.txt",
+          "attempts_ms": [
+            1187
+          ],
+          "interval_ms": [
+            9022,
+            10209
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3344,
+          "completion_tokens": 43,
+          "cache_read_input_tokens": 3211,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            2637
+          ],
+          "interval_ms": [
+            10371,
+            13008
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2393,
+          "completion_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            1543
+          ],
+          "interval_ms": [
+            13069,
+            14612
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "medium",
+          "status": "reported",
+          "prompt_tokens": 2427,
+          "completion_tokens": 8,
+          "cache_read_input_tokens": 2390,
+          "turn_cost_micros": null,
+          "lane": "retry.txt",
+          "attempts_ms": [
+            1344
+          ],
+          "interval_ms": [
+            14682,
+            16026
+          ]
+        },
+        {
+          "provider_id": "codex",
+          "model": "openai/gpt-6.1-terra",
+          "effective_reasoning": "high",
+          "status": "reported",
+          "prompt_tokens": 3503,
+          "completion_tokens": 16,
+          "cache_read_input_tokens": 3267,
+          "turn_cost_micros": null,
+          "lane": "parent",
+          "attempts_ms": [
+            1574
+          ],
+          "interval_ms": [
+            16209,
+            17783
+          ]
+        }
+      ],
+      "peak_child_requests": 1,
+      "child_active_ms": 7508,
+      "outside_requests_ms": null,
+      "comparable": false
+    }
+  ],
+  "summary": {
+    "comparable_pairs": 0,
+    "best_serial_ms": null,
+    "median_parallel_ms": null
+  },
+  "binary_sha256": "975f4796a236d843020ca9651d7e98c141519fd7cda79c0d236f639ff6612a25"
+}
