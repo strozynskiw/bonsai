@@ -14,7 +14,9 @@ use super::{
     ManagedRunOptions, OutputFormat, ProjectTrust, PromptSource, mark_headless_session_status,
     persist_headless_snapshots, setup, wait_for_sigterm,
 };
-use crate::forge::pull_request::{PullRequest, PullRequestTarget, post_review};
+use crate::forge::pull_request::{
+    InlineComment, PullRequest, PullRequestAddress, PullRequestTarget, post_review,
+};
 use crate::output::OutputSink;
 use crate::recovery::RecoveryMode;
 use crate::review::checkout::PullRequestCheckout;
@@ -22,7 +24,7 @@ use crate::review::pull_request::{
     CHECKER_INSTRUCTIONS, Candidates, Focus, Verified, check_task, review_task,
     reviewer_instructions,
 };
-use crate::storage::{SessionStatus, Storage};
+use crate::storage::{SessionId, SessionStatus, Storage};
 use crate::tool::{ApprovalLevel, ReviewerRun};
 use crate::util::gh::Gh;
 
@@ -75,9 +77,10 @@ impl PullRequestReview {
             recovery_id: None,
             trust: ProjectTrust::Restricted,
         };
-        let verified = review(&pull_request, &checkout, self.model, environment, None).await?;
+        let report = review(&pull_request, &checkout, self.model, environment, None).await?;
+        let verified = &report.verified;
         print!("{}", verified.render(line_width()));
-        offer_comments(&gh, &pull_request, &checkout, &verified).await?;
+        offer_comments(&gh, &pull_request, &checkout, &report).await?;
         // A missing part must not look like a part without findings.
         if !verified.failed.is_empty() {
             return Err(HeadlessError::Runtime(anyhow::anyhow!(
@@ -89,6 +92,48 @@ impl PullRequestReview {
     }
 }
 
+/// Keep publication tied to the session that saved the findings.
+#[derive(Debug)]
+struct ReviewReport {
+    verified: Verified,
+    storage: Storage,
+    session: SessionId,
+}
+
+impl ReviewReport {
+    async fn post_approved(
+        &self,
+        gh: &Gh,
+        address: &PullRequestAddress,
+        commit: &str,
+        body: &str,
+        inline: &[InlineComment],
+    ) -> anyhow::Result<String> {
+        // Keep the approval even if the remote write times out. The session
+        // already contains the findings, so the log only needs the target.
+        let subject = format!("Post review · {} · {commit}", address.url());
+        self.storage
+            .record_authorization_decision(
+                self.session,
+                crate::storage::NewAuthorizationDecision {
+                    tool_call_id: None,
+                    surface: "review",
+                    subject: &subject,
+                    effects: &["remote-write"],
+                    risk_tier: "high",
+                    rule_source: "explicit",
+                    autonomy_level: "manual",
+                    sandbox_posture: "operator",
+                    decision: "allow",
+                    reason: "Approved posting the verified findings.",
+                },
+            )
+            .await
+            .context("Nothing was posted. Could not record approval")?;
+        post_review(gh, address, commit, body, inline).await
+    }
+}
+
 /// Runs the reviewers and the final check in a session of their own.
 async fn review(
     pull_request: &PullRequest,
@@ -96,7 +141,7 @@ async fn review(
     model: Option<String>,
     environment: HeadlessRunEnvironment,
     provider_runtime: Option<HeadlessProviderRuntime>,
-) -> Result<Verified, HeadlessError> {
+) -> Result<ReviewReport, HeadlessError> {
     let config = session_config(format!("Review {}", pull_request.address), model);
     let mut prepared = setup::prepare(&config, environment, provider_runtime).await?;
     let cancellation = CancellationToken::new();
@@ -134,7 +179,11 @@ async fn review(
     )
     .await?;
     mark_headless_session_status(&core.storage, prepared.current_session_id, status, None).await;
-    Ok(result?)
+    Ok(ReviewReport {
+        verified: result?,
+        storage: prepared.runtime.storage,
+        session: prepared.current_session_id,
+    })
 }
 
 async fn verified_findings(
@@ -253,8 +302,9 @@ async fn offer_comments(
     gh: &Gh,
     pull_request: &PullRequest,
     checkout: &PullRequestCheckout,
-    verified: &Verified,
+    report: &ReviewReport,
 ) -> anyhow::Result<()> {
+    let verified = &report.verified;
     if verified.findings.is_empty() {
         return Ok(());
     }
@@ -289,7 +339,9 @@ async fn offer_comments(
         println!("Nothing was posted.");
         return Ok(());
     }
-    let url = post_review(gh, &pull_request.address, &checkout.commit, &rest, &inline).await?;
+    let url = report
+        .post_approved(gh, &pull_request.address, &checkout.commit, &rest, &inline)
+        .await?;
     println!("Posted: {url}");
     Ok(())
 }
@@ -441,11 +493,64 @@ mod tests {
             .unwrap()
             .unwrap();
         Reviewed {
-            result,
+            result: result.map(|report| report.verified),
             requests: attempts.load(Ordering::SeqCst),
             checkout,
             saved,
         }
+    }
+
+    #[tokio::test]
+    async fn review_approval_is_required_on_disk_before_posting() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("gh");
+        crate::util::git::write_test_script(
+            &program,
+            "#!/bin/sh\ncase \"$*\" in\n\
+                pr*) echo '{\"state\":\"OPEN\",\"headRefOid\":\"abc\"}';;\n\
+                *POST*) cat > posted; echo 'network failure' >&2; exit 1;;\n\
+                *) exit 2;;\nesac\n",
+        );
+        let gh = Gh::with_program(dir.path(), &program);
+        let fixture = TestStorage::new().await;
+        let mut report = ReviewReport {
+            verified: Verified::default(),
+            storage: fixture.storage.clone(),
+            session: SessionId::from_raw(-1),
+        };
+        let address = test_pull_request().address;
+        let error = report
+            .post_approved(&gh, &address, "abc", "A finding", &[])
+            .await
+            .unwrap_err();
+        assert!(
+            !dir.path().join("posted").exists(),
+            "posted without an approval record"
+        );
+        assert!(error.to_string().contains("record approval"));
+
+        report.session = fixture.start_session().await;
+        assert!(
+            report
+                .post_approved(&gh, &address, "abc", "A finding", &[])
+                .await
+                .is_err()
+        );
+        assert!(dir.path().join("posted").exists());
+        let decisions = report
+            .storage
+            .recent_authorization_decisions(report.session, 2)
+            .await
+            .unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].decision, "allow");
+        assert_eq!(decisions[0].effects, ["remote-write"]);
+        assert!(
+            decisions[0]
+                .subject
+                .contains("https://github.com/ada/engine/pull/12")
+        );
+        assert!(decisions[0].subject.contains("abc"));
     }
 
     #[tokio::test]

@@ -111,6 +111,9 @@ data. That includes its `AGENTS.md`. Tests are read, not run.
 
 The command ends with exit code 1 when a reviewer or the final check gave no
 usable answer. The review is saved as a session, with its cost.
+Before posting, Bonsai records your approval with the pull request URL and
+reviewed commit. If the record cannot be saved, it stops. An approval alone
+does not show that GitHub received the review.
 
 ## Check a finished change again
 

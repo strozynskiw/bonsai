@@ -83,7 +83,8 @@ bonsai review --pr 45
 ```
 
 **Test:** use one with a bug you know. Is it found? Are there false findings?
-Answer `n` and check that nothing was posted.
+Answer `n` and check that nothing was posted. On an approved review,
+check the session for the pull request and commit you approved.
 [Details](../docs/sessions.md#review-a-pull-request)
 
 ### Repeat the checks on a clean copy
