@@ -555,15 +555,21 @@ mod tests {
             terminals,
             WaitCapability::Parkable(coordinator.clone()),
         );
+        // A delayed test runner must not let the process finish before it
+        // has observed progress. Release each phase only when its observer
+        // is ready, using files in this test's private working directory.
+        let mut events = registry.subscribe();
         let task = registry
             .start(
                 &shell(),
-                "sleep 0.05; printf progress; sleep 0.3",
+                "until test -e emit; do sleep 0.01; done; printf progress; \
+                 until test -e finish; do sleep 0.01; done",
                 storage.project_path(),
                 60,
             )
             .await
             .expect("background fixture should start");
+        let mut wakes = coordinator.subscribe();
         let baseline = registry
             .snapshot(&task.id)
             .await
@@ -586,13 +592,32 @@ mod tests {
         };
         assert_eq!(wait.observed_version, baseline.version);
 
-        let mut wakes = coordinator.subscribe();
+        std::fs::write(storage.project_path().join("emit"), []).unwrap();
+        let version = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let crate::background::BackgroundTaskEvent::Output {
+                    task_id,
+                    tail,
+                    version,
+                    ..
+                } = events.recv().await.unwrap()
+                    && task_id == task.id
+                    && tail.contains("progress")
+                {
+                    break version;
+                }
+            }
+        })
+        .await
+        .expect("the terminal must receive progress before completion");
+        assert!(version > wait.observed_version);
         assert!(
             tokio::time::timeout(Duration::from_millis(150), wakes.recv())
                 .await
                 .is_err(),
             "ordinary background progress must update the TUI without waking the model"
         );
+        std::fs::write(storage.project_path().join("finish"), []).unwrap();
         let wake = tokio::time::timeout(Duration::from_secs(2), wakes.recv())
             .await
             .expect("completion should wake promptly")

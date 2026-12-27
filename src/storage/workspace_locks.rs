@@ -1,5 +1,11 @@
 use super::*;
 use std::sync::Arc;
+#[cfg(not(test))]
+use std::time::Instant;
+#[cfg(test)]
+use test_clock::now_ms;
+#[cfg(test)]
+use tokio::time::Instant;
 
 const WORKSPACE_LOCK_PATH: &str = ".";
 const WORKSPACE_LOCK_LEASE_MS: i64 = 30_000;
@@ -336,6 +342,8 @@ impl Storage {
             timing.safety_margin < timing.lease,
             "Workspace lock safety margin must be shorter than its lease"
         );
+        #[cfg(test)]
+        let mut io_guard = test_clock::hold_clock();
         let project_id = self.ensure_project(project_root).await?;
         let owner_pid = i64::from(std::process::id());
         let wait_started = Instant::now();
@@ -385,7 +393,13 @@ impl Storage {
                     timing.stale_wait.as_secs(),
                 );
             }
+            #[cfg(test)]
+            drop(io_guard);
             tokio::time::sleep(timing.poll).await;
+            #[cfg(test)]
+            {
+                io_guard = test_clock::hold_clock();
+            }
         }
     }
 
@@ -589,15 +603,24 @@ impl Storage {
     }
 
     async fn refresh_workspace_lock(&self, id: i64, lease_ms: i64) -> Result<Option<i64>> {
+        // A writer may wait for SQLite. Keep checking the real clock inside
+        // the statement unless a test has explicitly paused the lease clock.
+        #[cfg(not(test))]
+        let clock_ms: Option<i64> = None;
+        #[cfg(test)]
+        let _io_guard = test_clock::hold_clock();
+        #[cfg(test)]
+        let clock_ms = test_clock::clock_ms();
         let expires_at = sqlx::query_scalar(
             r#"
             UPDATE workspace_locks
-            SET expires_at_ms = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + ?
-            WHERE id = ?
-              AND expires_at_ms >= CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+            SET expires_at_ms = COALESCE(?1, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) + ?2
+            WHERE id = ?3
+              AND expires_at_ms >= COALESCE(?1, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
             RETURNING expires_at_ms
             "#,
         )
+        .bind(clock_ms)
         .bind(lease_ms)
         .bind(id)
         .fetch_optional(&self.pool)
@@ -616,7 +639,58 @@ impl Storage {
 }
 
 #[cfg(test)]
+mod test_clock {
+    use super::{Instant, duration_millis};
+
+    // Tokio's paused clock is local to a current-thread runtime. Anchor it to
+    // the same epoch used for session heartbeats and lock rows.
+    thread_local! {
+        static CLOCK: std::cell::Cell<Option<(i64, Instant)>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Keep lease deadlines and actual renewal timers on one test clock.
+    #[derive(Debug)]
+    #[must_use]
+    pub(super) struct PausedClock;
+
+    impl PausedClock {
+        pub(super) fn start() -> Self {
+            tokio::time::pause();
+            CLOCK.set(Some((crate::util::time::now_ms(), Instant::now())));
+            Self
+        }
+    }
+
+    impl Drop for PausedClock {
+        fn drop(&mut self) {
+            CLOCK.set(None);
+            tokio::time::resume();
+        }
+    }
+
+    pub(super) fn clock_ms() -> Option<i64> {
+        CLOCK
+            .get()
+            .map(|(epoch, start)| epoch.saturating_add(duration_millis(start.elapsed())))
+    }
+
+    pub(super) fn now_ms() -> i64 {
+        clock_ms().unwrap_or_else(crate::util::time::now_ms)
+    }
+
+    // SQLx's SQLite worker lives outside Tokio. A pending blocking task
+    // prevents auto-advance while we wait for a real database reply.
+    pub(super) fn hold_clock() -> Option<tokio::sync::oneshot::Sender<()>> {
+        CLOCK.get()?;
+        let (hold, released) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || released.blocking_recv());
+        Some(hold)
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_clock::{PausedClock, hold_clock};
     use super::*;
     use crate::storage::test_utils::TestStorage;
 
@@ -641,20 +715,31 @@ mod tests {
         }
     }
 
-    /// A lease whose safety margin is wide in absolute terms while the loss is
-    /// still detected quickly. The refresh loop declares the lease lost when the
-    /// safety margin is exhausted, so cancellation lands at roughly
-    /// `lease - safety_margin` (~0.5s here) and the ownership row stays valid
-    /// for another few seconds. `fast_timing` cancels at ~600ms with only 200ms
-    /// of row validity left, so a stalled CI runner expired the row before the
-    /// contender probe ran and the fence assertion became a wall-clock lottery.
-    fn prompt_cancel_timing() -> WorkspaceLeaseTiming {
-        WorkspaceLeaseTiming {
-            lease: Duration::from_secs(4),
-            refresh: Duration::from_millis(50),
-            safety_margin: Duration::from_millis(3500),
-            ..fast_timing()
-        }
+    async fn contender_enters(fixture: &TestStorage, contender: SessionId) -> bool {
+        let _io_guard = hold_clock();
+        let project_id = fixture
+            .storage
+            .ensure_project(fixture.project_path())
+            .await
+            .unwrap();
+        fixture
+            .storage
+            .try_acquire_workspace_write_lock(
+                project_id,
+                contender,
+                i64::from(std::process::id()),
+                now_ms(),
+            )
+            .await
+            .unwrap()
+            .is_some()
+    }
+
+    fn confirmed_until(guard: &WorkspaceLockGuard) -> i64 {
+        guard
+            .state
+            .confirmed_until_ms
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[tokio::test]
@@ -662,11 +747,14 @@ mod tests {
         let fixture = TestStorage::new().await;
         let owner = fixture.start_session().await;
         let contender = fixture.start_session().await;
+        let _clock = PausedClock::start();
+        let heartbeat = hold_clock();
         fixture
             .storage
             .record_session_heartbeat(owner, true)
             .await
             .unwrap();
+        drop(heartbeat);
         let _owner_guard = fixture
             .storage
             .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, fast_timing())
@@ -684,6 +772,7 @@ mod tests {
             .await
             .expect_err("a live owner must keep the lock");
 
+        assert!(started.elapsed() >= fast_timing().live_wait);
         assert!(started.elapsed() < fast_timing().stale_wait);
         assert!(error.to_string().contains(&format!("session #{owner}")));
         assert!(error.to_string().contains("coordinate with it via peers"));
@@ -694,33 +783,32 @@ mod tests {
         let fixture = TestStorage::new().await;
         let owner = fixture.start_session().await;
         let contender = fixture.start_session().await;
+        let _clock = PausedClock::start();
+        let timing = fast_timing();
         let guard = fixture
             .storage
-            .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, fast_timing())
+            .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, timing)
             .await
             .unwrap();
+        let initial = confirmed_until(&guard);
         guard.inject_refresh_failures(1);
 
-        tokio::time::sleep(Duration::from_millis(180)).await;
-
+        // Inspect both sides of the retry before a manual confirmation can
+        // consume the injected failure or renew the row itself.
+        tokio::time::sleep(timing.refresh + timing.retry_min / 2).await;
+        assert_eq!(confirmed_until(&guard), initial);
+        assert_eq!(
+            guard
+                .state
+                .injected_refresh_failures
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        tokio::time::sleep(timing.retry_min).await;
+        assert!(confirmed_until(&guard) > initial);
         assert_eq!(guard.status(), WorkspaceLeaseStatus::Held);
+        assert!(!contender_enters(&fixture, contender).await);
         guard.confirm_held().await.unwrap();
-        let project_id = fixture
-            .storage
-            .ensure_project(fixture.project_path())
-            .await
-            .unwrap();
-        let contender_lock = fixture
-            .storage
-            .try_acquire_workspace_write_lock(
-                project_id,
-                contender,
-                i64::from(std::process::id()),
-                now_ms(),
-            )
-            .await
-            .unwrap();
-        assert!(contender_lock.is_none());
     }
 
     #[tokio::test]
@@ -728,7 +816,8 @@ mod tests {
         let fixture = TestStorage::new().await;
         let owner = fixture.start_session().await;
         let contender = fixture.start_session().await;
-        let timing = prompt_cancel_timing();
+        let _clock = PausedClock::start();
+        let timing = fast_timing();
         let guard = fixture
             .storage
             .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, timing)
@@ -736,36 +825,21 @@ mod tests {
             .unwrap();
         guard.inject_refresh_failures(usize::MAX);
 
+        let started = Instant::now();
         let cancellation = guard.run_while_held(std::future::pending::<Result<()>>());
-        // The lease must be given up before its own expiry, so the bound is the
-        // lease itself: cancellation lands around `lease - safety_margin`.
         let error = tokio::time::timeout(timing.lease, cancellation)
             .await
             .expect("lease loss should cancel before the lease expires")
             .expect_err("persistent renewal failure must lose the lease");
 
+        assert!(started.elapsed() >= timing.lease - timing.safety_margin);
+        assert!(started.elapsed() < timing.lease);
         assert!(error.to_string().contains("lease was lost"), "{error:#}");
         assert_eq!(guard.status(), WorkspaceLeaseStatus::Lost);
-        let project_id = fixture
-            .storage
-            .ensure_project(fixture.project_path())
-            .await
-            .unwrap();
-        let contender_lock = fixture
-            .storage
-            .try_acquire_workspace_write_lock(
-                project_id,
-                contender,
-                i64::from(std::process::id()),
-                now_ms(),
-            )
-            .await
-            .unwrap();
-        assert!(
-            contender_lock.is_none(),
-            "the owner must cancel inside the safety margin, before row expiry"
-        );
+        assert!(!contender_enters(&fixture, contender).await);
         assert!(guard.confirm_held().await.is_err());
+        tokio::time::sleep(timing.safety_margin + Duration::from_millis(1)).await;
+        assert!(contender_enters(&fixture, contender).await);
     }
 
     #[tokio::test]
@@ -773,37 +847,47 @@ mod tests {
         let fixture = TestStorage::new().await;
         let owner = fixture.start_session().await;
         let contender = fixture.start_session().await;
-        // A busy machine can hold one refresh back for over half a second.
-        let timing = WorkspaceLeaseTiming {
-            lease: Duration::from_secs(2),
-            ..fast_timing()
-        };
+        let _clock = PausedClock::start();
+        let timing = fast_timing();
         let guard = fixture
             .storage
             .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, timing)
             .await
             .unwrap();
 
-        tokio::time::sleep(timing.lease + Duration::from_millis(200)).await;
-
+        tokio::time::sleep(timing.lease * 3).await;
         assert_eq!(guard.status(), WorkspaceLeaseStatus::Held);
+        assert!(confirmed_until(&guard) > now_ms() + timing.safety_margin_ms());
+        assert!(!contender_enters(&fixture, contender).await);
         guard.confirm_held().await.unwrap();
-        let project_id = fixture
+    }
+
+    #[tokio::test]
+    async fn missed_renewal_loses_the_lease_and_fences_the_previous_writer() {
+        let fixture = TestStorage::new().await;
+        let owner = fixture.start_session().await;
+        let contender = fixture.start_session().await;
+        let _clock = PausedClock::start();
+        let timing = fast_timing();
+        let guard = fixture
             .storage
-            .ensure_project(fixture.project_path())
+            .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, timing)
             .await
             .unwrap();
-        let contender_lock = fixture
-            .storage
-            .try_acquire_workspace_write_lock(
-                project_id,
-                contender,
-                i64::from(std::process::id()),
-                now_ms(),
-            )
+        let fence = guard.confirm_held().await.unwrap();
+
+        // Jump over every renewal in one step, as if the runtime had been
+        // suspended. A normal sleep would run each intermediate timer.
+        tokio::time::advance(timing.lease + Duration::from_millis(1)).await;
+        let protected = guard.run_while_held(std::future::pending::<Result<()>>());
+        tokio::time::timeout(timing.refresh, protected)
             .await
-            .unwrap();
-        assert!(contender_lock.is_none());
+            .expect("an overdue renewal must cancel the protected operation")
+            .expect_err("an expired lease cannot be renewed");
+        assert_eq!(guard.status(), WorkspaceLeaseStatus::Lost);
+        assert!(fence.ensure_held().is_err());
+        assert!(contender_enters(&fixture, contender).await);
+        assert!(guard.confirm_held().await.is_err());
     }
 
     #[tokio::test]
@@ -811,6 +895,8 @@ mod tests {
         let fixture = TestStorage::new().await;
         let owner = fixture.start_session().await;
         let contender = fixture.start_session().await;
+        let _clock = PausedClock::start();
+        let _io_guard = hold_clock();
         let mut guard = fixture
             .storage
             .acquire_workspace_write_lock_with_timing(fixture.project_path(), owner, fast_timing())
