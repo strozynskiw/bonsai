@@ -228,7 +228,11 @@ fn placeholder_line(width: usize, app: &AppState) -> Line<'static> {
                 && app.plan_run.pending_safe_plan_start_confirmation
                 && !app.plan.is_empty() =>
         {
-            "Type go to start the tasks in parallel, or say what to change..."
+            if app.plan.validate_parallel_tasks().is_ok() {
+                "Type go to start the tasks in parallel, or say what to change..."
+            } else {
+                "Type /start for one agent, or say how to split the work..."
+            }
         }
         crate::tui::event::View::Plan => {
             "Describe the task — the planner drafts it on the canvas..."
@@ -1506,7 +1510,20 @@ mod tests {
         // The draft is still being written, or its run did not finish.
         assert!(!offers_go(&app));
         app.plan_run.pending_safe_plan_start_confirmation = true;
+        let task = |name: &str| crate::plan::PlanTask {
+            id: Some(crate::plan::PlanTaskId::try_from(name.to_owned()).unwrap()),
+            ..crate::plan::PlanTask::new(name.to_owned())
+        };
+        app.plan.tasks.push(task("parser"));
+        assert!(!offers_go(&app));
+        assert!(line_text(&placeholder_line(100, &app)).contains("/start"));
+        app.plan.tasks.push(task("writer"));
         assert!(offers_go(&app));
+        app.plan.tasks[0].set_done(true);
+        assert!(!offers_go(&app));
+        app.plan.tasks[0].set_done(false);
+        app.plan.tasks[1].id = None;
+        assert!(!offers_go(&app));
     }
 
     #[test]

@@ -1611,7 +1611,7 @@ pub(in crate::tui) async fn open_start_plan_choice(
 fn start_plan_choice(app: &AppState) -> crate::tui::event::PickerModal {
     use crate::tui::event::StartPlanMode;
 
-    let (modes, cursor) = match app.plan.parallel_tasks() {
+    let (modes, cursor) = match app.plan.validate_parallel_tasks() {
         Ok(_) if app.plan_run.split_goal => (StartPlanMode::ALL, StartPlanMode::ALL.len() - 1),
         Ok(_) => (StartPlanMode::ALL, 0),
         Err(_) => (StartPlanMode::ONE_AGENT, 0),

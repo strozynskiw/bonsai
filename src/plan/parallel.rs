@@ -52,11 +52,38 @@ pub(crate) struct ParallelTask {
     pub(crate) after: Vec<PlanTaskId>,
 }
 
+fn parallel_id(task: &PlanTask) -> Result<&PlanTaskId, NotParallel> {
+    task.id.as_ref().ok_or_else(|| NotParallel::NoId {
+        text: task.text.clone(),
+    })
+}
+
 impl PlanDoc {
     /// Whether a pending task targets a repository outside the project.
     pub(crate) fn has_folder_tasks(&self) -> bool {
         self.all_tasks()
             .any(|task| !task.is_done() && task.folder.is_some())
+    }
+
+    /// Check the plan without building the handoff prompts on every redraw.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the plan cannot run in parallel.
+    pub(crate) fn validate_parallel_tasks(&self) -> Result<usize, NotParallel> {
+        self.validate_task_graph()
+            .map_err(|error| NotParallel::Graph(error.to_string()))?;
+        let open = self.all_tasks().filter(|task| !task.is_done()).count();
+        if open < 2 {
+            return Err(NotParallel::TooFew { open });
+        }
+        if open > MAX_PARALLEL_TASKS {
+            return Err(NotParallel::TooMany { open });
+        }
+        for task in self.all_tasks().filter(|task| !task.is_done()) {
+            parallel_id(task)?;
+        }
+        Ok(open)
     }
 
     /// The open tasks, each ready for an agent of its own.
@@ -83,15 +110,7 @@ impl PlanDoc {
         focus: Option<&Focus>,
         request: Option<&str>,
     ) -> Result<Vec<ParallelTask>, NotParallel> {
-        self.validate_task_graph()
-            .map_err(|error| NotParallel::Graph(error.to_string()))?;
-        let open = self.all_tasks().filter(|task| !task.is_done()).count();
-        if open < 2 {
-            return Err(NotParallel::TooFew { open });
-        }
-        if open > MAX_PARALLEL_TASKS {
-            return Err(NotParallel::TooMany { open });
-        }
+        let open = self.validate_parallel_tasks()?;
         let across = self.has_folder_tasks();
         // A task receives only its own repository's file list. Cross-project
         // prerequisites send their answer through the scheduler.
@@ -104,9 +123,7 @@ impl PlanDoc {
         for phase in phases {
             let mut here = Vec::new();
             for task in phase.iter().filter(|task| !task.is_done()) {
-                let id = task.id.clone().ok_or_else(|| NotParallel::NoId {
-                    text: task.text.clone(),
-                })?;
+                let id = parallel_id(task)?.clone();
                 let after = if task.depends_on.is_empty() {
                     before.clone()
                 } else {
