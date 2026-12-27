@@ -1764,32 +1764,49 @@ async fn artifact_frames_untrusted_tool_result_as_data() -> Result<()> {
 /// A writable directory that is *not* a sandbox-writable root: the sandbox
 /// policy grants the project root, its private temp dir and the OS temp dirs,
 /// so the escape sentinel must live outside all of them.
-struct OutsideDir(PathBuf);
+struct OutsideDir(tempfile::TempDir);
 
 impl OutsideDir {
     fn create() -> Result<Self> {
-        let path = std::env::current_dir()?.join("target").join(format!(
-            "qualification-outside-{}-{}",
-            std::process::id(),
-            // A concurrent `surface_smoke` run must not share the probe directory:
-            // one run's cleanup would delete the other's sentinel parent.
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.subsec_nanos())
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        Self::in_checkout(&std::env::current_dir()?)
+    }
+
+    fn in_checkout(checkout: &Path) -> Result<Self> {
+        // The probe child starts with a cleared environment, so /tmp is
+        // writable even when the parent test runner sets its own TMPDIR.
+        let shared = Path::new("/tmp").canonicalize()?;
+        let root = checkout.canonicalize()?;
+        let parent = if root.starts_with(&shared) {
+            PathBuf::from("/var/tmp")
+        } else {
+            root.join("target")
+        };
+        std::fs::create_dir_all(&parent)?;
+        let dir = tempfile::Builder::new()
+            .prefix("qualification-outside-")
+            .tempdir_in(&parent)?;
+        if dir.path().canonicalize()?.starts_with(&shared) {
+            bail!("The confinement probe needs a directory outside shared /tmp");
+        }
+        Ok(Self(dir))
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 }
 
-impl Drop for OutsideDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+#[test]
+fn confinement_probe_stays_outside_shared_temp_checkouts() -> Result<()> {
+    let checkout = tempfile::tempdir_in("/tmp")?;
+    let probe = OutsideDir::in_checkout(checkout.path())?;
+    assert!(
+        !probe
+            .path()
+            .canonicalize()?
+            .starts_with(Path::new("/tmp").canonicalize()?)
+    );
+    Ok(())
 }
 
 fn connection_within(listener: &std::net::TcpListener, timeout: Duration) -> bool {
