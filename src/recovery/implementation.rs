@@ -539,14 +539,18 @@ impl RecoveryWorkspace {
 
 pub(crate) async fn execute(command: RecoveryCommand) -> Result<()> {
     let storage = Storage::open().await?;
+    let print = |mut text: String| {
+        text.push('\n');
+        crate::write_stdout(&text)
+    };
     let result = match command {
-        RecoveryCommand::List => list(&storage).await,
-        RecoveryCommand::Inspect { id } => inspect(&storage, &id).await,
-        RecoveryCommand::Merge { id } => merge(&storage, &id).await.map(|m| println!("{m}")),
-        RecoveryCommand::Keep { id, branch } => keep(&storage, &id, branch.as_deref())
-            .await
-            .map(|m| println!("{m}")),
-        RecoveryCommand::Discard { id } => discard(&storage, &id).await.map(|m| println!("{m}")),
+        RecoveryCommand::List => list(&storage).await.and_then(print),
+        RecoveryCommand::Inspect { id } => inspect(&storage, &id).await.and_then(print),
+        RecoveryCommand::Merge { id } => merge(&storage, &id).await.and_then(print),
+        RecoveryCommand::Keep { id, branch } => {
+            keep(&storage, &id, branch.as_deref()).await.and_then(print)
+        }
+        RecoveryCommand::Discard { id } => discard(&storage, &id).await.and_then(print),
         RecoveryCommand::Diff { id, stat, paths } => diff(&storage, &id, stat, &paths).await,
     };
     storage.close().await;
@@ -684,13 +688,12 @@ async fn select_recovery(
     Ok(recovery)
 }
 
-async fn list(storage: &Storage) -> Result<()> {
+async fn list(storage: &Storage) -> Result<String> {
     let points = storage.list_recovery_points(100).await?;
     if points.is_empty() {
-        println!("No recovery points.");
-        return Ok(());
+        return Ok("No recovery points.".to_owned());
     }
-    println!("ID\tSTATE\tSESSION\tNEXT\tPROJECT");
+    let mut lines = vec!["ID\tSTATE\tSESSION\tNEXT\tPROJECT".to_owned()];
     for point in points {
         let activity = recovery_activity(storage, &point).await?;
         let subagent = storage.subagent_checkout(&point.id).await?;
@@ -702,16 +705,16 @@ async fn list(storage: &Storage) -> Result<()> {
         let task = subagent.map_or_else(String::new, |subagent| {
             format!("\ttask {} ({})", subagent.task_id, subagent.agent)
         });
-        println!(
+        lines.push(format!(
             "{}\t{}\t{}\t{}\t{}{task}",
             point.id,
             activity.label(),
             session,
             activity.next_action(),
             point.project_path.display()
-        );
+        ));
     }
-    Ok(())
+    Ok(lines.join("\n"))
 }
 
 /// What to tell someone who comes back to `session` while results of its
@@ -747,7 +750,7 @@ pub(crate) async fn open_results_notice(
     Ok(Some(notice))
 }
 
-async fn inspect(storage: &Storage, id: &RecoveryId) -> Result<()> {
+async fn inspect(storage: &Storage, id: &RecoveryId) -> Result<String> {
     let point = ensure_result(storage, id).await?;
     let result_ref = point
         .result_ref
@@ -763,41 +766,39 @@ async fn inspect(storage: &Storage, id: &RecoveryId) -> Result<()> {
         &["diff", "--name-status", &point.baseline_ref, result_ref],
     )
     .await?;
-    println!("Recovery: {}", point.id);
-    println!("State: {}", point.state.as_db_str());
-    println!("Project: {}", point.project_path.display());
     let subagent = storage.subagent_checkout(id).await?;
-    println!(
-        "Session: {}",
-        point
-            .session_id
-            .or(subagent.as_ref().map(|subagent| subagent.session_id))
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string())
-    );
-    if let Some(subagent) = &subagent {
-        for line in subagent.describe() {
-            println!("{line}");
-        }
+    let session = point
+        .session_id
+        .or(subagent.as_ref().map(|subagent| subagent.session_id))
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_owned());
+    let mut lines = vec![
+        format!("Recovery: {}", point.id),
+        format!("State: {}", point.state.as_db_str()),
+        format!("Project: {}", point.project_path.display()),
+        format!("Session: {session}"),
+    ];
+    if let Some(subagent) = subagent {
+        lines.extend(subagent.describe());
     }
     if stat.is_empty() {
-        println!("Changes: none");
+        lines.push("Changes: none".to_owned());
     } else {
-        println!("\n{stat}");
+        lines.push(format!("\n{stat}"));
         if !names.is_empty() {
-            println!("\n{names}");
+            lines.push(format!("\n{names}"));
         }
     }
     if let Some(path) = point.worktree_path {
-        println!("\nWorktree: {}", path.display());
+        lines.push(format!("\nWorktree: {}", path.display()));
     }
     if let Some(branch) = point.branch_name {
-        println!("Branch: {branch}");
+        lines.push(format!("Branch: {branch}"));
     }
     if let Some(error) = point.error {
-        println!("Error: {error}");
+        lines.push(format!("Error: {error}"));
     }
-    Ok(())
+    Ok(lines.join("\n"))
 }
 
 async fn diff(storage: &Storage, id: &RecoveryId, stat: bool, paths: &[String]) -> Result<()> {
@@ -817,12 +818,7 @@ async fn diff(storage: &Storage, id: &RecoveryId, stat: bool, paths: &[String]) 
         args.extend(paths.iter().map(OsString::from));
     }
     let output = run_git_bytes(&point.repository_path, args, &[]).await?;
-    use std::io::Write;
-    let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(&output)
-        .and_then(|()| stdout.flush())
-        .context("Failed to write recovery diff")
+    crate::write_stdout_bytes(&output).context("Failed to write recovery diff")
 }
 
 /// Per-file line counts between `from` and `to` (the working tree when `None`),

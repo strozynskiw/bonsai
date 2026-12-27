@@ -112,6 +112,25 @@ for _ in {1..40}; do
 done
 recovery list | grep "task birch" | grep -q stale \
   && _pass "its worktree is free at once" || _fail "birch is not stale: $(recovery list)"
+# Close the reader before each command starts. Unlike grep -q, this
+# exercises the broken pipe even when all lines fit in one write.
+if BONSAI_HOME="$E2E_BONSAI_HOME" python3 - "$BONSAI_BIN" "$(id_of birch)" <<'PY'
+import os
+import subprocess
+import sys
+
+binary, point = sys.argv[1:]
+for args in (["list"], ["inspect", point], ["diff", point]):
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as stream:
+        subprocess.run([binary, "recovery", *args], stdout=stream, check=True)
+PY
+then
+  _pass "recovery accepts an early reader exit"
+else
+  _fail "a recovery command failed on a closed pipe"
+fi
 recovery inspect "$(id_of birch)" | grep -q "birch (writer), did not finish" \
   && _pass "it is known to be unfinished" || _fail "inspect does not say so"
 [ "$(cat "$(worktree_of birch)/notes.txt")" = "birch" ] \
