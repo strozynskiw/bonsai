@@ -211,17 +211,29 @@ impl CompletionReport {
         evidence: CompletionEvidenceSnapshot,
         session: CompletionSessionEvidence<'_>,
     ) -> Self {
-        let authorization = summarize_authorization(
-            session
-                .authorization_decisions
-                .iter()
-                .filter(|record| record.created_at_ms >= evidence.started_at_ms),
-        );
+        let mut decisions = session
+            .authorization_decisions
+            .iter()
+            .filter(|record| record.created_at_ms >= evidence.started_at_ms);
+        let authorization = summarize_authorization(decisions.clone());
+        // A denied call can appear in the guard, tool results and audit log.
+        // Keep all the evidence. Merge warnings only for a matching call ID.
+        let same_denial = status == CompletionStatus::Blocked
+            && authorization.denied == 1
+            && session
+                .completion_guard
+                .as_ref()
+                .is_some_and(crate::agent::CompletionGuardTrace::stopped_on_denial)
+            && evidence.single_failed_call.as_ref().is_some_and(|id| {
+                decisions.any(|record| {
+                    record.decision == "deny" && record.tool_call_id.as_ref() == Some(id)
+                })
+            });
         let mut caveats = Vec::new();
         if let Some(caveat) = status.caveat(session.completion_guard.as_ref()) {
             caveats.push(caveat.to_string());
         }
-        if evidence.unresolved_tool_failure {
+        if evidence.unresolved_tool_failure && !same_denial {
             // Only an identical retry clears the evidence. A different approach
             // may have succeeded, so describe attempts without claiming the
             // task is still blocked.
@@ -253,7 +265,7 @@ impl CompletionReport {
         }
         Self::review_caveats(
             session.review.as_ref(),
-            &authorization,
+            if same_denial { 0 } else { authorization.denied },
             &session.session_budget,
             &mut caveats,
         );
@@ -306,7 +318,7 @@ impl CompletionReport {
     }
     fn review_caveats(
         review: Option<&SelfReviewRunRecord>,
-        authorization: &CompletionAuthorization,
+        denials: usize,
         budget: &crate::run_budget::SessionBudgetUsage,
         caveats: &mut Vec<String>,
     ) {
@@ -326,10 +338,9 @@ impl CompletionReport {
                 ));
             }
         }
-        if authorization.denied > 0 {
+        if denials > 0 {
             caveats.push(format!(
-                "{} authorization decision(s) denied an action.",
-                authorization.denied
+                "{denials} authorization decision(s) denied an action."
             ));
         }
         if (budget.cost_limit_micros.is_some() || budget.cost_alert_micros.is_some())
@@ -689,6 +700,8 @@ pub(crate) struct CompletionEvidenceSnapshot {
     /// noise) still fails a nominally completed run.
     pub(crate) repeated_tool_failure: bool,
     pub(crate) failed_tool_attempts: usize,
+    /// Present only when exactly one tool failed in the run.
+    pub(crate) single_failed_call: Option<String>,
     pub(crate) started_at_ms: i64,
 }
 
@@ -702,6 +715,7 @@ struct CompletionEvidenceState {
     failure_streaks: BTreeMap<ToolInvocationKey, usize>,
     next_tool_sequence: u64,
     failed_tool_attempts: usize,
+    single_failed_call: Option<String>,
     started_at_ms: i64,
 }
 
@@ -808,6 +822,8 @@ impl CompletionEvidenceCollector {
         if status.is_success() || status.is_failure() {
             if status.is_failure() {
                 state.failed_tool_attempts = state.failed_tool_attempts.saturating_add(1);
+                state.single_failed_call =
+                    (state.failed_tool_attempts == 1 && !id.is_empty()).then(|| id.to_owned());
                 let streak = state
                     .failure_streaks
                     .entry(invocation.key.clone())
@@ -882,6 +898,7 @@ impl CompletionEvidenceCollector {
                     .values()
                     .any(|streak| *streak >= REPEATED_TOOL_FAILURE_LOOP_THRESHOLD),
                 failed_tool_attempts: state.failed_tool_attempts,
+                single_failed_call: state.single_failed_call.clone(),
                 started_at_ms: state.started_at_ms,
             })
             .unwrap_or_else(|_| CompletionEvidenceSnapshot {
@@ -889,6 +906,7 @@ impl CompletionEvidenceCollector {
                 unresolved_tool_failure: true,
                 repeated_tool_failure: true,
                 failed_tool_attempts: 1,
+                single_failed_call: None,
                 started_at_ms: crate::util::time::now_ms(),
             })
     }
@@ -1215,6 +1233,7 @@ mod tests {
                 unresolved_tool_failure: true,
                 repeated_tool_failure: false,
                 failed_tool_attempts: 1,
+                single_failed_call: None,
                 started_at_ms: 0,
             },
             CompletionSessionEvidence {

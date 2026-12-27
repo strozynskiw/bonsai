@@ -1879,6 +1879,60 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
     let trace = agent.completion_guard_trace().unwrap();
     assert_eq!(trace.attempts.len(), 1);
     assert!(trace.render_compact().starts_with("blocked · 1 attempt ·"));
+    let summary = |id: &str| {
+        use crate::completion_report::{
+            CompletionEvidenceCollector, CompletionReport, CompletionSessionEvidence,
+            CompletionStatus,
+        };
+        let evidence = CompletionEvidenceCollector::default();
+        evidence.record_tool_started(id, "write", "{}");
+        evidence.record_tool_result(
+            id,
+            "failed",
+            crate::output::ToolExecutionStatus::Failed,
+            None,
+        );
+        let decision = crate::storage::AuthorizationDecisionRecord {
+            id: 1,
+            tool_call_id: Some("first".into()),
+            surface: "tool".into(),
+            subject: "write".into(),
+            effects: Vec::new(),
+            risk_tier: String::new(),
+            rule_source: String::new(),
+            autonomy_level: String::new(),
+            sandbox_posture: String::new(),
+            decision: "deny".into(),
+            reason: "user denied".into(),
+            created_at_ms: evidence.snapshot().started_at_ms,
+        };
+        CompletionReport::from_evidence(
+            CompletionStatus::Blocked,
+            evidence.snapshot(),
+            CompletionSessionEvidence {
+                completion_guard: Some(trace.clone()),
+                verification: None,
+                review: None,
+                authorization_decisions: &[decision],
+                usage: Default::default(),
+                session_budget: Default::default(),
+                budget_exhaustion: None,
+            },
+        )
+    };
+    let blocked = summary("first");
+    assert_eq!(blocked.authorization.denied, 1);
+    assert_eq!(
+        blocked.caveats,
+        ["Permission was denied for a required action."]
+    );
+    let unrelated = summary("other");
+    assert!(
+        unrelated
+            .caveats
+            .iter()
+            .any(|text| text.starts_with("One tool call failed"))
+    );
 }
 
 #[tokio::test]

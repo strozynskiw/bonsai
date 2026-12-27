@@ -595,6 +595,17 @@ impl CompletionGuardTrace {
         CompletionGap::blocker_message(&self.attempts.last()?.gaps)
     }
 
+    /// Whether the first blocker presented to the user is a denied action.
+    pub(crate) fn stopped_on_denial(&self) -> bool {
+        self.disposition == CompletionGuardDisposition::Blocked
+            && matches!(
+                self.attempts
+                    .last()
+                    .and_then(|attempt| attempt.gaps.first()),
+                Some(CompletionGap::PermissionDenied(_))
+            )
+    }
+
     pub(crate) fn stopped_on_unfinished_goal(&self) -> bool {
         self.disposition == CompletionGuardDisposition::Failed
             && self
