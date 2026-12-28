@@ -957,7 +957,7 @@ fn check_reports_failure(command: &str, stdout: &str, stderr: &str) -> bool {
     verification_segments(command).is_some_and(|shell| {
         shell.segments.iter().any(|segment| {
             verification_check_format(&segment.arguments).is_some_and(|format| {
-                verification_output_summary(format, stdout, stderr)
+                verification_output_summary(format, &segment.arguments, stdout, stderr)
                     == Some(VerificationCheckStatus::Failed)
             })
         })
@@ -1046,7 +1046,7 @@ pub(super) fn observed_check_output(
         let Some(format) = verification_check_format(&segment.arguments) else {
             continue;
         };
-        let summary = verification_output_summary(format, stdout, stderr);
+        let summary = verification_output_summary(format, &segment.arguments, stdout, stderr);
         if summary == Some(Failed) {
             return Failed;
         }
@@ -1076,6 +1076,7 @@ pub(super) fn observed_check_output(
 
 fn verification_output_summary(
     format: VerificationOutput,
+    arguments: &[String],
     stdout: &str,
     stderr: &str,
 ) -> Option<VerificationCheckStatus> {
@@ -1108,7 +1109,7 @@ fn verification_output_summary(
                 }),
             VerificationOutput::Unittest => return unittest_summary(stdout, stderr),
             VerificationOutput::NodeTest | VerificationOutput::PackageTest => {
-                return node_test_summary(stdout, stderr);
+                return node_test_summary(arguments, stdout, stderr);
             }
             VerificationOutput::Pytest => pytest_output_summary(line),
         };
@@ -1177,18 +1178,61 @@ fn unittest_skips(verdict: &str) -> Option<u64> {
     Some(skipped.unwrap_or(0))
 }
 
+fn node_test_selector(arg: &str) -> bool {
+    matches!(
+        arg.split_once('=').map_or(arg, |(flag, _)| flag),
+        "--test-only" | "--test-name-pattern" | "--test-skip-pattern"
+    )
+}
+
+// With a selector Node can count a file as a passing test even when none
+// of its tests matched. Require a named success in the same reporter output.
+fn node_pass_name(line: &str) -> Option<&str> {
+    if line.contains(" # TODO") || line.contains(" # SKIP") {
+        return None;
+    }
+    let name = if let Some(spec) = line.strip_prefix("✔ ") {
+        spec.rsplit_once(" (").map_or(spec, |(name, _)| name)
+    } else {
+        let (number, name) = line.strip_prefix("ok ")?.split_once(" - ")?;
+        number.parse::<u64>().ok()?;
+        name
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 // TAP and spec use the same adjacent counters with different prefixes.
 // Ordinary package scripts can use an entirely different runner, so only
 // interpret a recognizable Node header, never an isolated "pass" line.
-fn node_test_summary(stdout: &str, stderr: &str) -> Option<VerificationCheckStatus> {
+fn node_test_summary(
+    arguments: &[String],
+    stdout: &str,
+    stderr: &str,
+) -> Option<VerificationCheckStatus> {
     use VerificationCheckStatus::{Failed, Passed, Pending};
 
     let mut result = None;
     let mut announced = false;
+    let mut filtered = arguments.iter().map(String::as_str).any(node_test_selector);
+    let mut matched = false;
+    let mut file_passes = 0;
     for stream in [stdout, stderr] {
         let mut lines = stream.lines().map(str::trim);
         while let Some(line) = lines.next() {
-            announced |= line == "> node --test" || line.starts_with("> node --test ");
+            if line == "> node --test" || line.starts_with("> node --test ") {
+                announced = true;
+                filtered |= line.split_whitespace().any(node_test_selector);
+            }
+            if filtered && let Some(name) = node_pass_name(line) {
+                if matches!(
+                    name.rsplit_once('.'),
+                    Some((_, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts"))
+                ) {
+                    file_passes += 1;
+                } else {
+                    matched = true;
+                }
+            }
             let Some((marker @ ("#" | "ℹ"), total)) = line.split_once(" tests ") else {
                 continue;
             };
@@ -1213,7 +1257,8 @@ fn node_test_summary(stdout: &str, stderr: &str) -> Option<VerificationCheckStat
                 .ok()
                 .and_then(|n| n.checked_sub(skipped?))
                 .and_then(|n| n.checked_sub(todo?));
-            let complete = pass.is_some_and(|n| n > 0)
+            let complete = (!filtered || matched)
+                && pass.is_some_and(|n| n > file_passes)
                 && pass == executed
                 && fail == Some(0)
                 && cancelled == Some(0);
@@ -1329,6 +1374,84 @@ mod tests {
         }
         for output in ["", "tests 0", "✓ suite OK", "# tests 0\n# note to self"] {
             assert_eq!(observed_check_output("npm test", output, ""), Passed);
+        }
+    }
+
+    #[test]
+    fn filtered_node_tests_must_match_more_than_a_file_placeholder() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        // Node 24 exits zero when nothing matches. The TAP zero-length plan
+        // is followed by a synthetic success named after the file.
+        for (marker, placeholder, matched) in [
+            (
+                "#",
+                "1..0\n# Subtest: filtered.test.js\nok 1 - filtered.test.js",
+                "ok 1 - match",
+            ),
+            ("ℹ", "✔ filtered.test.js (35.37ms)", "✔ match (0.33ms)"),
+        ] {
+            let counts = |pass, fail| {
+                format!(
+                    "{marker} tests {}\n{marker} suites 0\n{marker} pass {pass}\n{marker} fail {fail}\n{marker} cancelled 0\n{marker} skipped 0\n{marker} todo 0",
+                    pass + fail
+                )
+            };
+            let summary = counts(1, 0);
+            let empty = format!("{placeholder}\n{summary}");
+            for command in [
+                "node --test --test-name-pattern=missing filtered.test.js",
+                "node --test --test-skip-pattern . filtered.test.js",
+                "node --test --test-only",
+            ] {
+                assert_eq!(
+                    observed_check_output(command, &empty, ""),
+                    Pending,
+                    "{command}"
+                );
+                assert_eq!(observed_check_output(command, &summary, ""), Pending);
+                assert_eq!(observed_check_output(command, &counts(0, 1), ""), Failed);
+            }
+            // A suite wrapper also prints a success even if its only child
+            // skipped. It cannot turn the other file's placeholder into a pass.
+            let suite = if marker == "#" {
+                "ok 1 - first # SKIP\nok 2 - whole"
+            } else {
+                "﹣ first (0.32ms) # SKIP\n✔ whole (0.91ms)"
+            };
+            let skipped = format!(
+                "{placeholder}\n{suite}\n{marker} tests 2\n{marker} suites 1\n{marker} pass 1\n{marker} fail 0\n{marker} cancelled 0\n{marker} skipped 1\n{marker} todo 0"
+            );
+            assert_eq!(
+                observed_check_output("node --test --test-name-pattern=first", &skipped, ""),
+                Pending
+            );
+            let command = "node --test --test-name-pattern=match";
+            assert_eq!(
+                observed_check_output(command, &format!("{matched}\n{summary}"), ""),
+                Passed
+            );
+            assert_eq!(
+                observed_check_output(
+                    command,
+                    &format!("{matched}\n{placeholder}\n{}", counts(2, 0)),
+                    ""
+                ),
+                Passed
+            );
+            assert_eq!(
+                observed_check_output(
+                    "npm test",
+                    &format!("> node --test --test-only\n{empty}"),
+                    ""
+                ),
+                Pending
+            );
+            // Without a selector, a file with top-level assertions is a valid test.
+            assert_eq!(
+                observed_check_output("node --test filtered.test.js", &empty, ""),
+                Passed
+            );
         }
     }
 

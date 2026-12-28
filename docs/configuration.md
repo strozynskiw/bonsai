@@ -221,8 +221,11 @@ For Python `unittest`, pytest and `node --test`, a zero exit code alone
 doesn’t confirm that tests ran. Keep the runner’s summary visible. A suite
 with no tests or only skipped tests leaves verification incomplete. Node’s
 TAP and spec counters also apply when visible through a package script
-such as `npm test`. Other package scripts may use a different runner and
-still rely on its exit status.
+such as `npm test`. When a Node test filter is visible, keep the names of
+passing tests in the output. Node can report a file as passing even when
+the filter selected no tests. A filename alone leaves the result
+unconfirmed. Other package scripts may use a different runner and still
+rely on its exit status.
 
 Bonsai keeps your selected reasoning effort when running checks and reporting
 a pass. If a repair fails, a model that supports higher effort can still use
