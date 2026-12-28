@@ -34,8 +34,10 @@ fn check_summary(
 pub(in crate::tui) fn checks_label(
     run: Option<&crate::verification::VerificationRunRecord>,
 ) -> String {
+    // A user can run checks in an opaque shell command. Only claim
+    // what the verification ledger can establish.
     let run = run.filter(|run| !run.checks.is_empty());
-    let summary = run.map_or("Checks not run", |run| {
+    let summary = run.map_or("No checks recorded", |run| {
         check_summary(run, crate::completion_report::verification_freshness(run))
     });
     summary
@@ -53,7 +55,7 @@ pub(in crate::tui) fn combined_checks_label(
     use crate::verification::FinalResult;
     let any = |result| checks.iter().any(|check| check.result == result);
     if checks.is_empty() {
-        "checks not run"
+        "no checks recorded"
     } else if any(FinalResult::Failed) {
         "checks failed"
     } else if any(FinalResult::Blocked) {
@@ -633,6 +635,15 @@ mod tests {
     };
 
     #[test]
+    fn finish_does_not_infer_execution_from_missing_evidence() {
+        let run = VerificationRunRecord::running(VerificationKind::Test, &[]);
+        for label in [checks_label(None), checks_label(Some(&run))] {
+            assert_eq!(label, "no checks recorded");
+        }
+        assert_eq!(super::combined_checks_label(&[]), "no checks recorded");
+    }
+
+    #[test]
     fn checks_require_fresh_successful_evidence_for_every_command() {
         let check = VerificationCheck {
             name: "tests".into(),
@@ -648,7 +659,6 @@ mod tests {
         assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks passed"));
         // Nothing ties these results to the files yet.
         assert_eq!(checks_label(Some(&run)), "checks outdated");
-        assert_eq!(checks_label(None), "checks not run");
         assert!(check_summary(&run, Freshness::Stale).starts_with("Checks outdated"));
         run.status = Status::Blocked;
         assert!(check_summary(&run, Freshness::Blocked).starts_with("Checks blocked"));

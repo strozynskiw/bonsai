@@ -51,7 +51,7 @@ fn files(preview: FinishPreview) -> FinishUpdate {
 fn files_after(preview: FinishPreview, session_branch: Option<&str>) -> FinishUpdate {
     FinishUpdate::Files(Box::new(Ok(FinishFiles {
         preview,
-        checks: "checks not run".into(),
+        checks: "no checks recorded".into(),
         session_branch: session_branch.map(str::to_string),
     })))
 }
