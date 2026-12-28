@@ -125,6 +125,99 @@ async fn concurrent_children_of_one_call_are_each_counted_once() {
 }
 
 #[tokio::test]
+async fn child_inspections_reach_the_saved_batch_once_per_worker() {
+    let fixture = TestFixture::new();
+    // The full read must exceed its reuse pointer to save any characters.
+    fixture.create_file(
+        "input.txt",
+        &"Only the worker may read this line.\n".repeat(64),
+    );
+    let storage = crate::storage::test_utils::TestStorage::new().await;
+    let session = storage.start_session().await;
+    let provider: crate::tool::SubagentProviderFactory = Arc::new(move |_, _| {
+        Box::pin(async move {
+            let replies = ["first", "again", "answer"].map(|id| {
+                let mut reply = StreamedResponse {
+                    terminal: StreamTerminal::Completed(FinishReason::Stop),
+                    usage: Some(TokenUsage {
+                        prompt_tokens: 11,
+                        completion_tokens: 7,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                if id == "answer" {
+                    reply.content = "Inspected input.txt.".into();
+                } else {
+                    reply.content = "Inspection dependency: worker-private note".into();
+                    reply
+                        .tool_calls
+                        .push(test_tool_call(id, "read", r#"{"path":"input.txt"}"#));
+                }
+                Ok(reply)
+            });
+            SubagentProviderConfig::new(
+                Box::new(MockProvider::new(replies.into())),
+                128_000,
+                PromptEstimator::heuristic(),
+                "test-model".into(),
+            )
+        })
+    });
+    let mut previous = Vec::new();
+    for (round, id) in ["original", "resumed"].into_iter().enumerate() {
+        let call = batch_call(id, &[("one", "a-scope", &[]), ("two", "b-scope", &[])]);
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(crate::tool::ReadTool::new(
+            fixture.project_root.clone(),
+            fixture.read_tracker.clone(),
+        )));
+        let mut agent = parent_with_tools(&fixture, vec![call], provider.clone(), Arc::new(tools));
+        agent.set_execution_lane(ExecutionLane::parent(session.to_string()));
+        agent.enable_session_checkpoints(storage.storage.clone());
+        agent.restore_usage_turns(previous.clone());
+        let reply = agent
+            .run("Inspect", CancellationToken::new(), Arc::new(StdoutSink))
+            .await
+            .unwrap();
+        assert!(matches!(reply, AgentRunResult::Completed(_)));
+        assert_eq!(agent.usage_totals().prompt_tokens, 5 + 6 * 11);
+        assert_eq!(turns_of(&agent, id), 6);
+
+        // Settlement checkpoints all the children before the parent's final response.
+        let saved = storage
+            .storage
+            .load_runtime_session_snapshot(session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.usage_turns[..previous.len()], previous);
+        let rows: Vec<_> = saved
+            .usage_turns
+            .iter()
+            .filter(|t| t.parent_tool_call_id.as_deref() == Some(id))
+            .collect();
+        assert_eq!(rows.len(), 6);
+        for lane in ["sub-1", "sub-2"] {
+            let worker: Vec<_> = rows.iter().filter(|t| t.lane_id == lane).collect();
+            assert_eq!(worker.len(), 3);
+            assert_eq!(worker[0].lane_seq, 1 + 3 * round);
+            assert_eq!(worker[0].inspection_executed, 1);
+            assert!(worker[0].inspection_returned_chars > 0);
+            assert_eq!(worker[1].inspection_reused, 1);
+            assert!(worker[1].inspection_avoided_chars > 0);
+            for row in &worker[..2] {
+                let batch = row.inspection_batch.as_ref().unwrap();
+                assert_eq!(batch.emitted_calls, 1);
+                assert!(batch.dependency_reason.is_none());
+            }
+            assert!(worker[2].inspection_batch.is_none());
+        }
+        previous = saved.usage_turns;
+    }
+}
+
+#[tokio::test]
 async fn a_batch_gets_the_whole_width_to_itself() {
     // Two single calls may run together. The batch between them divides the
     // same two slots among its own tasks, so it waits for its turn.

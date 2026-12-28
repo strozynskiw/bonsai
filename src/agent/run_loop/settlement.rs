@@ -2,6 +2,7 @@
 
 use super::tools::is_delegation_call;
 use super::*;
+use crate::agent::usage_ledger::SessionUsage;
 use futures::future::join_all;
 
 /// A foreground child pauses between billed turns until the parent has
@@ -49,9 +50,68 @@ pub(super) async fn checkpoint_child_progress(child: &Agent) {
     }
 }
 
-/// How much of each child's ledger the parent has already absorbed. A batch
-/// runs several children in one call, so a call can have more than one lane.
-type ChildLanes = HashMap<String, (usize, UsageTotals)>;
+/// A provider response is billed before the worker executes its tools.
+/// Its next checkpoint fills in inspection evidence for that same row.
+/// Track slots by worker, not by session-wide lane number. Siblings can
+/// interleave and a resumed session may reuse a worker id.
+#[derive(Default)]
+struct ChildLedger {
+    slots: Vec<usize>,
+    totals: UsageTotals,
+}
+
+type ChildLanes = HashMap<String, ChildLedger>;
+
+impl ChildLedger {
+    fn record(
+        &mut self,
+        usage: &mut SessionUsage,
+        call_id: &str,
+        turns: &[UsageTurn],
+        launch_group_id: Option<&str>,
+    ) {
+        for (&slot, update) in self.slots.iter().zip(turns) {
+            let saved = &mut usage.turns_mut()[slot];
+            saved.inspection_executed = update.inspection_executed;
+            saved.inspection_reused = update.inspection_reused;
+            saved.inspection_rejected = update.inspection_rejected;
+            saved.inspection_returned_chars = update.inspection_returned_chars;
+            saved.inspection_avoided_chars = update.inspection_avoided_chars;
+            saved.delegated_parent_overlap = update.delegated_parent_overlap;
+            saved.inspection_batch = update.inspection_batch.clone();
+            saved.remove_child_inspection_text();
+        }
+        let Some(fresh) = turns.get(self.slots.len()..) else {
+            return;
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let mut attributed = fresh.to_vec();
+        for row in &mut attributed {
+            row.attach_parent_context(call_id, launch_group_id);
+        }
+        let first = usage.usage_turns.len();
+        usage.absorb_turns(&attributed);
+        self.slots.extend(first..usage.usage_turns.len());
+    }
+
+    fn settle(
+        mut lanes: ChildLanes,
+        usage: &mut SessionUsage,
+        call_id: &str,
+        turns: &[UsageTurn],
+        launch_group_id: Option<&str>,
+    ) {
+        // A batch concatenates each worker's complete ledger in finish order.
+        // Each starts at seq 1. Keep nested review and compaction rows with
+        // their owner even if the same reviewer lane appears in both.
+        for child in turns.chunk_by(|_, next| next.seq != 1) {
+            let mut ledger = lanes.remove(&child[0].lane_id).unwrap_or_default();
+            ledger.record(usage, call_id, child, launch_group_id);
+        }
+    }
+}
 
 #[derive(Default)]
 struct DelegationProgress {
@@ -64,7 +124,7 @@ struct DelegationProgress {
 impl DelegationProgress {
     fn totals(&self, parent: UsageTotals) -> UsageTotals {
         let children = self.active.values().flat_map(HashMap::values);
-        combined_usage(std::iter::once(parent).chain(children.map(|(_, usage)| *usage)))
+        combined_usage(std::iter::once(parent).chain(children.map(|child| child.totals)))
     }
 }
 
@@ -180,9 +240,14 @@ impl Agent {
                             turns,
                             resume,
                         } = update;
-                        let lanes = ledger.active.entry(call_id.clone()).or_default();
-                        self.absorb_child_turns(&call_id, &turns, lanes, launch_group_id);
-                        lanes.insert(lane_id, (turns.len(), totals));
+                        let child = ledger
+                            .active
+                            .entry(call_id.clone())
+                            .or_default()
+                            .entry(lane_id)
+                            .or_default();
+                        child.record(&mut self.usage, &call_id, &turns, launch_group_id);
+                        child.totals = totals;
                         self.checkpoint_delegations(&settled, &mut ledger, sink, false)
                             .await;
                         let _ = resume.send(());
@@ -198,12 +263,12 @@ impl Agent {
                 let lanes = ledger.active.remove(&call.id).unwrap_or_default();
                 if let Some(totals) = result.usage_totals().or_else(|| {
                     (!lanes.is_empty())
-                        .then(|| combined_usage(lanes.values().map(|(_, usage)| *usage)))
+                        .then(|| combined_usage(lanes.values().map(|child| child.totals)))
                 }) {
                     self.absorb_usage_totals(totals);
                 }
                 if let Some(turns) = result.usage_turns() {
-                    self.absorb_child_turns(&call.id, turns, &lanes, launch_group_id);
+                    ChildLedger::settle(lanes, &mut self.usage, &call.id, turns, launch_group_id);
                 }
                 let checkpoint = durable
                     && is_delegation_call(&env.tool_registry, call)
@@ -349,30 +414,82 @@ impl Agent {
         }
         Ok(())
     }
+}
 
-    fn absorb_child_turns(
-        &mut self,
-        call_id: &str,
-        turns: &[UsageTurn],
-        lanes: &ChildLanes,
-        launch_group_id: Option<&str>,
-    ) {
-        // Every update carries the complete child ledger again.
-        let mut seen = HashMap::<&str, usize>::new();
-        let mut attributed = turns
-            .iter()
-            .filter(|turn| {
-                let count = seen.entry(&turn.lane_id).or_default();
-                *count += 1;
-                lanes
-                    .get(&turn.lane_id)
-                    .is_none_or(|(absorbed, _)| *count > *absorbed)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for turn in &mut attributed {
-            turn.attach_parent_context(call_id, launch_group_id);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{ContextRewriteKind, UsageTurnStatus};
+    use crate::storage::test_utils::usage_turn;
+
+    fn row(owner: &str, seq: usize, chars: usize) -> UsageTurn {
+        let mut row = usage_turn(seq, UsageTurnStatus::Reported, ContextRewriteKind::None);
+        row.lane_kind = ExecutionLaneKind::Subagent;
+        row.lane_id = owner.to_owned();
+        row.inspection_returned_chars = chars;
+        row
+    }
+
+    #[test]
+    fn child_inspections_follow_the_owner_through_interleaved_checkpoints() {
+        let mut usage = SessionUsage::default();
+        usage.absorb_turns(&[row("a", 1, 123)]);
+        let mut lanes = ChildLanes::default();
+        let mut a = [
+            row("a", 1, 0),
+            row("approval-reviewer", 2, 0),
+            row("a", 3, 0),
+        ];
+        a[2].lane_kind = ExecutionLaneKind::Compaction;
+        let mut b = [row("b", 1, 0), row("approval-reviewer", 2, 0)];
+        lanes
+            .entry("a".into())
+            .or_default()
+            .record(&mut usage, "call", &a[..1], Some("group"));
+        lanes
+            .entry("b".into())
+            .or_default()
+            .record(&mut usage, "call", &b, Some("group"));
+        let early = usage.usage_turns.clone();
+        a[0].inspection_returned_chars = 101;
+        let first = lanes.get_mut("a").unwrap();
+        for _ in 0..2 {
+            first.record(&mut usage, "call", &a, Some("group"));
         }
-        self.absorb_usage_turns(&attributed);
+        assert_eq!(early[1].inspection_returned_chars, 0);
+        assert_eq!(usage.usage_turns[1].inspection_returned_chars, 101);
+        assert_eq!(usage.usage_turns[1].lane_seq, 2);
+        // B finishes first. Its side request shares A's reviewer id.
+        b[0].inspection_returned_chars = 102;
+        b[1].inspection_returned_chars = 202;
+        a[1].inspection_returned_chars = 201;
+        a[2].inspection_returned_chars = 301;
+        a[0].inspection_rejected = 2;
+        a[0].delegated_parent_overlap = 3;
+        let last: Vec<_> = b.into_iter().chain(a).collect();
+        ChildLedger::settle(lanes, &mut usage, "call", &last, Some("group"));
+        let rows = &usage.usage_turns;
+        assert_eq!(
+            rows.iter()
+                .map(|r| r.inspection_returned_chars)
+                .collect::<Vec<_>>(),
+            [123, 101, 102, 202, 201, 301]
+        );
+        assert_eq!(rows[1].inspection_rejected, 2);
+        assert_eq!(rows[1].delegated_parent_overlap, 3);
+        assert_eq!(rows[4].lane_seq, 2);
+        for (i, t) in rows.iter().enumerate().skip(1) {
+            assert_eq!(t.seq, i + 1);
+            assert_eq!(t.launch_group_id.as_deref(), Some("group"));
+            assert_eq!(t.parent_tool_call_id.as_deref(), Some("call"));
+            assert!(
+                t.inspection_batch
+                    .as_ref()
+                    .unwrap()
+                    .dependency_reason
+                    .is_none()
+            );
+            assert_eq!(t.turn_cost_micros, early[1].turn_cost_micros);
+        }
     }
 }

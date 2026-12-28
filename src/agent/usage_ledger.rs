@@ -507,6 +507,7 @@ impl SessionUsage {
         }
         for turn in turns {
             let mut turn = turn.clone();
+            turn.remove_child_inspection_text();
             // Lane ordinals are session-scoped, not child-scoped. A nested run
             // numbers its own lane from 1, but lane ids restart too (`sub-1` in
             // every process), so a resumed session that runs self-review — or a

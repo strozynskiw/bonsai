@@ -120,10 +120,19 @@ fn parent_calling(
     tool_calls: Vec<ToolCall>,
     factory: crate::tool::SubagentProviderFactory,
 ) -> Agent {
+    parent_with_tools(fixture, tool_calls, factory, empty_registry())
+}
+
+fn parent_with_tools(
+    fixture: &TestFixture,
+    tool_calls: Vec<ToolCall>,
+    factory: crate::tool::SubagentProviderFactory,
+    tools: Arc<ToolRegistry>,
+) -> Agent {
     let runner = SubagentRunner::new(
         factory,
-        empty_registry(),
-        empty_registry(),
+        tools.clone(),
+        tools,
         fixture.read_tracker.clone(),
         Arc::new(crate::tool::ProjectInfoRuntime::new(None)),
         Arc::new(crate::subagent::SubagentRegistry::new()),

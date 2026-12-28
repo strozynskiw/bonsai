@@ -676,6 +676,14 @@ pub struct UsageTurn {
 }
 
 impl UsageTurn {
+    /// Keep a child's batching classification and counts, never its free-form
+    /// explanation. It may quote material visible only in that checkout.
+    pub(super) fn remove_child_inspection_text(&mut self) {
+        if let Some(batch) = &mut self.inspection_batch {
+            batch.dependency_reason = None;
+        }
+    }
+
     pub(crate) fn attach_parent_context(
         &mut self,
         parent_tool_call_id: &str,
