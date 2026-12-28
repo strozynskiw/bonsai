@@ -55,9 +55,7 @@ impl CompletionStatus {
         match self {
             Self::Completed => None,
             Self::Unverified => Some("Work completed; verification not confirmed."),
-            Self::Blocked => guard
-                .and_then(crate::agent::CompletionGuardTrace::blocker_message)
-                .or(Some("A blocker prevented completion.")),
+            Self::Blocked => guard.and_then(crate::agent::CompletionGuardTrace::blocker_message),
             // Tool errors and check results have their own evidence below.
             Self::Failed => guard.and_then(crate::agent::CompletionGuardTrace::failure_message),
             Self::Interrupted => Some("Run was interrupted; partial work may remain."),
@@ -65,6 +63,49 @@ impl CompletionStatus {
                 Some("Run stopped at a configured or provider-enforced limit.")
             }
         }
+    }
+}
+
+/// Keep wire labels stable and distinguish an unfinished review from a
+/// successful review with no findings.
+fn review_status(status: SelfReviewRunStatus) -> (&'static str, Option<&'static str>) {
+    match status {
+        SelfReviewRunStatus::Running => ("in progress", Some("Self-review running.")),
+        SelfReviewRunStatus::Succeeded => ("succeeded", None),
+        SelfReviewRunStatus::Failed => ("failed", Some("Self-review failed.")),
+        SelfReviewRunStatus::TimedOut => ("timed out", Some("Self-review timed out.")),
+        SelfReviewRunStatus::Cancelled => ("cancelled", Some("Self-review cancelled.")),
+        SelfReviewRunStatus::ParentInterrupted => ("interrupted", Some("Self-review interrupted.")),
+    }
+}
+
+fn denial_caveat(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("One request was denied.".to_string()),
+        _ => Some(format!("{count} requests were denied.")),
+    }
+}
+
+fn finding_noun(count: u32) -> &'static str {
+    if count == 1 { "finding" } else { "findings" }
+}
+
+fn finding_caveat(review: &SelfReviewRunRecord) -> Option<String> {
+    let count = review.findings.total();
+    if count == 0 {
+        return None;
+    }
+    let noun = finding_noun(count);
+    match review.disposition {
+        Some(SelfReviewDisposition::Fixed) => None,
+        Some(SelfReviewDisposition::Rebutted) => {
+            Some(format!("Bonsai disputed {count} review {noun}."))
+        }
+        Some(SelfReviewDisposition::NoneNeeded) => Some(format!(
+            "Bonsai marked {count} review {noun} as needing no fix."
+        )),
+        None => Some(format!("No fix recorded for {count} review {noun}.")),
     }
 }
 
@@ -323,26 +364,12 @@ impl CompletionReport {
         caveats: &mut Vec<String>,
     ) {
         if let Some(review) = review {
-            if review.status != SelfReviewRunStatus::Succeeded {
-                caveats.push(format!(
-                    "Self-review reviewer ended as {}.",
-                    review.status.label()
-                ));
+            if let Some(message) = review_status(review.status).1 {
+                caveats.push(message.to_string());
             }
-            if review.findings.total() > 0
-                && review.disposition != Some(SelfReviewDisposition::Fixed)
-            {
-                caveats.push(format!(
-                    "Self-review left {} finding(s) without a fixed disposition.",
-                    review.findings.total()
-                ));
-            }
+            caveats.extend(finding_caveat(review));
         }
-        if denials > 0 {
-            caveats.push(format!(
-                "{denials} authorization decision(s) denied an action."
-            ));
-        }
+        caveats.extend(denial_caveat(denials));
         if (budget.cost_limit_micros.is_some() || budget.cost_alert_micros.is_some())
             && budget.exact_cost_micros.is_none()
         {
@@ -367,16 +394,24 @@ impl CompletionReport {
         self.append_verification(&mut lines);
         self.append_usage(&mut lines);
         self.append_budget(&mut lines);
-        let headline_caveat = self.status.caveat(self.completion_guard.as_ref());
+        // The compact summary already includes the verdict and the
+        // review, permission and verification rows. Preserve other warnings.
+        let findings = self.review.as_ref().and_then(finding_caveat);
+        let denials = denial_caveat(self.authorization.denied);
+        let shown = [
+            self.status.caveat(self.completion_guard.as_ref()),
+            self.review
+                .as_ref()
+                .and_then(|review| review_status(review.status).1),
+            findings.as_deref(),
+            denials.as_deref(),
+            self.final_files_unconfirmed().then_some(FILES_UNCONFIRMED),
+        ];
         let caveats = self
             .caveats
             .iter()
-            .filter(|caveat| Some(caveat.as_str()) != headline_caveat)
-            // The checks row already explains this limitation.
-            .filter(|caveat| {
-                caveat.as_str() != FILES_UNCONFIRMED || !self.final_files_unconfirmed()
-            })
             .map(String::as_str)
+            .filter(|text| !shown.contains(&Some(*text)))
             .collect::<Vec<_>>();
         if !caveats.is_empty() {
             lines.push(format!("Caveats · {}", caveats.join(" ")));
@@ -480,21 +515,27 @@ impl CompletionReport {
             lines.push(summary);
         }
         if let Some(review) = self.review.as_ref() {
+            let (status, _) = review_status(review.status);
             let findings = review.findings.total();
-            if findings == 0 {
-                lines.push(format!("Review · {} · no findings", review.status.label()));
-            } else {
-                let noun = if findings == 1 { "finding" } else { "findings" };
-                lines.push(format!(
-                    "Review · {} · {findings} {noun} · {}",
-                    review.status.label(),
-                    review
-                        .disposition
-                        .map_or("no disposition", SelfReviewDisposition::label)
+            let mut line = format!("Review · {status}");
+            if findings > 0 {
+                let decision = match review.disposition {
+                    Some(SelfReviewDisposition::Fixed) => "fixed",
+                    Some(SelfReviewDisposition::Rebutted) => "disputed",
+                    Some(SelfReviewDisposition::NoneNeeded) => "no fix needed",
+                    None => "no fix recorded",
+                };
+                line.push_str(&format!(
+                    " · {findings} {} · {decision}",
+                    finding_noun(findings)
                 ));
+            } else if review.status == SelfReviewRunStatus::Succeeded {
+                line.push_str(" · no findings");
             }
+            lines.push(line);
         }
     }
+
     fn append_usage(&self, lines: &mut Vec<String>) {
         if self.authorization.decisions > 0 {
             let mut decisions = Vec::new();
@@ -1297,8 +1338,11 @@ mod tests {
         assert!(report.verification.is_none());
     }
 
-    #[test]
-    fn report_exposes_typed_reviewer_lifecycle() {
+    fn review_report(
+        status: SelfReviewRunStatus,
+        major: u32,
+        disposition: Option<SelfReviewDisposition>,
+    ) -> CompletionReport {
         let review = SelfReviewRunRecord {
             tool_call_id: Some("self-review-9".to_string()),
             started_at_ms: 9,
@@ -1309,12 +1353,15 @@ mod tests {
             reviewer_prompt_tokens: 100,
             reviewer_completion_tokens: 0,
             reviewer_cost_micros: Some(1),
-            status: SelfReviewRunStatus::TimedOut,
-            result: Some("Reviewer timed out; fallback applied.".to_string()),
-            findings: Default::default(),
-            disposition: Some(SelfReviewDisposition::NoneNeeded),
+            status,
+            result: None,
+            findings: crate::self_review::SelfReviewFindingCounts {
+                major,
+                ..Default::default()
+            },
+            disposition,
         };
-        let report = CompletionReport::from_evidence(
+        CompletionReport::from_evidence(
             CompletionStatus::Completed,
             CompletionEvidenceSnapshot::default(),
             CompletionSessionEvidence {
@@ -1326,19 +1373,75 @@ mod tests {
                 session_budget: crate::run_budget::SessionBudgetUsage::default(),
                 budget_exhaustion: None,
             },
-        );
+        )
+    }
 
-        assert!(
-            report
-                .caveats
-                .iter()
-                .any(|value| value == "Self-review reviewer ended as timed_out.")
+    #[test]
+    fn report_copy_uses_the_blocked_heading_and_counts_denials_once() {
+        assert_eq!(CompletionStatus::Blocked.caveat(None), None);
+        let mut notes = Vec::new();
+        let budget = crate::run_budget::SessionBudgetUsage::default();
+        CompletionReport::review_caveats(None, 0, &budget, &mut notes);
+        assert!(notes.is_empty());
+        CompletionReport::review_caveats(None, 1, &budget, &mut notes);
+        CompletionReport::review_caveats(None, 3, &budget, &mut notes);
+        assert_eq!(
+            notes,
+            ["One request was denied.", "3 requests were denied."]
         );
+        let mut report = review_report(SelfReviewRunStatus::Succeeded, 0, None);
+        report.authorization.decisions = 3;
+        report.authorization.denied = 3;
+        report.caveats = vec![notes.pop().unwrap(), "Keep the separate failure.".into()];
+        let text = report.render_compact();
+        assert_eq!(text.matches("denied").count(), 1);
+        assert!(text.contains("Permissions · 3 denied"));
+        assert!(text.contains("Caveats · Keep the separate failure."));
+    }
+
+    #[test]
+    fn report_copy_keeps_review_states_distinct_from_an_empty_success() {
+        for (status, line) in [
+            (SelfReviewRunStatus::TimedOut, "timed out"),
+            (SelfReviewRunStatus::Failed, "failed"),
+            (SelfReviewRunStatus::ParentInterrupted, "interrupted"),
+            (SelfReviewRunStatus::Cancelled, "cancelled"),
+            (SelfReviewRunStatus::Running, "in progress"),
+        ] {
+            let report = review_report(status, 0, None);
+            let text = report.render_compact();
+            assert!(text.contains(&format!("Review · {line}")), "{text}");
+            assert!(!text.contains("no findings"), "{text}");
+            assert!(!text.contains("Caveats ·"), "{text}");
+            assert_eq!(report.review.as_ref().unwrap().status, status);
+            assert_eq!(report.caveats.len(), 1);
+            assert!(!report.caveats[0].contains('_'));
+        }
+        let timeout = review_report(SelfReviewRunStatus::TimedOut, 0, None);
+        assert_eq!(timeout.caveats, ["Self-review timed out."]);
+        let complete = review_report(SelfReviewRunStatus::Succeeded, 0, None);
         assert!(
-            report
+            complete
                 .render_compact()
-                .contains("Review · timed_out · no findings")
+                .contains("Review · succeeded · no findings")
         );
+        assert!(complete.caveats.is_empty());
+    }
+
+    #[test]
+    fn report_copy_distinguishes_unresolved_findings_and_fixes() {
+        let run = |n, disposition| review_report(SelfReviewRunStatus::Succeeded, n, disposition);
+        let one = run(1, None);
+        assert_eq!(one.caveats, ["No fix recorded for 1 review finding."]);
+        let two = run(2, Some(SelfReviewDisposition::Rebutted));
+        assert_eq!(two.caveats, ["Bonsai disputed 2 review findings."]);
+        assert!(two.render_compact().contains("2 findings · disputed"));
+        assert!(!two.render_compact().contains("Caveats ·"));
+        let none = run(1, Some(SelfReviewDisposition::NoneNeeded));
+        assert!(none.render_compact().contains("1 finding · no fix needed"));
+        let fixed = run(1, Some(SelfReviewDisposition::Fixed));
+        assert!(fixed.caveats.is_empty());
+        assert!(fixed.render_compact().contains("1 finding · fixed"));
     }
 
     #[test]

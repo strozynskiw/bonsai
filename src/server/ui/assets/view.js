@@ -1267,7 +1267,10 @@ export function renderCompletion(result, verification, review = false) {
     node.append(list);
   }
   if (review) {
-    if (audit) node.append(el('div', '', 'Self-review · ' + (audit.status ?? 'recorded')));
+    if (audit) {
+      const status = (audit.status ?? 'recorded').replace(/^parent_/, '').replaceAll('_', ' ');
+      if (!caveats?.includes('Self-review ' + status + '.')) node.append(el('div', '', 'Self-review · ' + status));
+    }
     if (authorization?.decisions) node.append(el('div', '',
       `Permissions · ${authorization.allowed} allowed · ${authorization.denied} denied${authorization.user_approved ? ` · ${authorization.user_approved} by you` : ''}`));
   } else if (files) {

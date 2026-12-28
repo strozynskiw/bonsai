@@ -382,6 +382,21 @@ for (const extra of [
   assert.ok(labels(card.all('span')).includes('Checks not run'));
   assert.deepEqual(labels(card.all('button')), ['1 file changed', 'Review changes']);
   assert.deepEqual(labels(panel(true).all('li')), [other, unchecked]);
+  const timedOut = {status:'timed_out'};
+  const detail = panel(true, {...report, review:timedOut});
+  assert.ok(labels(detail.all('div')).includes('Self-review · timed out'));
+  assert.equal(timedOut.status, 'timed_out');
+  for (const [status, message] of [
+    ['timed_out','timed out'], ['parent_interrupted','interrupted'], ['failed','failed'],
+    ['running','running'], ['cancelled','cancelled'],
+  ]) {
+    const caveats = [other, 'Self-review ' + message + '.'];
+    const once = panel(true, {...report, review:{status}, caveats});
+    assert.deepEqual(labels(once.all('li')), caveats);
+    assert.ok(!labels(once.all('div')).some(text => text?.startsWith('Self-review · ')));
+    const distinct = panel(true, {...report, review:{status}, caveats:[other]});
+    assert.ok(labels(distinct.all('div')).includes('Self-review · ' + message));
+  }
   for (const extra of [{changed_files:[]}, {verification:{status:'failed'}}]) {
     assert.deepEqual(labels(panel(false, {...report, ...extra}).all('li')), [other, unchecked]);
   }
