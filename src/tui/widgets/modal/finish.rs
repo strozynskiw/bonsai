@@ -5,14 +5,13 @@ use super::*;
 use crate::recovery::{Choice, ConflictBody, Part, Version};
 use crate::tui::finish::{
     CommitDraft, ConflictDraft, ConflictRow, FinishField, FinishForm, FinishStep, PublishDraft,
-    SaveTo,
+    SaveTo, terminal_text,
 };
 use crate::tui::widgets::text::{filter_field, path_suffix};
 
 /// Files shown at once; the list follows the cursor.
 const MAX_FILE_ROWS: usize = 10;
 const LABEL_WIDTH: usize = 10;
-const MAX_DESCRIPTION_ROWS: usize = 6;
 const MIN_PATH_WIDTH: usize = 12;
 /// Conflicts listed at once, and lines shown of each side.
 const MAX_CONFLICT_ROWS: usize = 5;
@@ -119,8 +118,9 @@ pub(super) fn finish_hints(form: &FinishForm) -> &'static [(&'static str, &'stat
                 (false, false, false) => COMBINED_LINES_HINTS,
             }
         }
-        FinishStep::Publish(draft) if draft.problem().is_some() && !draft.title.text.is_empty() => {
-            CLOSE_HINTS
+        FinishStep::Publish(draft) if draft.preview.blocked.is_some() => CLOSE_HINTS,
+        FinishStep::Publish(draft) if draft.outgoing_title().is_empty() => {
+            &[("e", "title"), ("Esc", "not now")]
         }
         FinishStep::Publish(draft) if draft.repairable().is_some() => REPAIR_HINTS,
         FinishStep::Publish(draft) if draft.preview.pull_request.is_some() => UPDATE_HINTS,
@@ -151,8 +151,18 @@ pub(super) fn finish_layout(form: &FinishForm, inner_width: u16) -> Layout {
             ))],
             conflicts_body(draft, width),
         ),
+        // The title editor must be visible even from the last page of a
+        // long draft. Leaving it restores the review, starting at the top.
+        FinishStep::Publish(draft) if draft.editing => (
+            vec![modal_subtitle("Edit the pull request title.")],
+            vec![field_line("Title", field_text(&draft.title, true, width))],
+        ),
         FinishStep::Publish(draft) => (
-            vec![modal_subtitle("Nothing is sent until you press Y.")],
+            vec![modal_subtitle(if draft.problem().is_some() {
+                "Push unavailable."
+            } else {
+                "Nothing is sent until you press Y."
+            })],
             publish_body(draft, width),
         ),
     };
@@ -188,7 +198,11 @@ fn field_line(label: &str, value: String) -> Line<'static> {
 }
 
 /// A field's text, with its caret while it is being edited.
-fn field_text(field: &crate::tui::filter::Filter, editing: bool, width: usize) -> String {
+fn field_text<const BYTES: usize>(
+    field: &crate::tui::filter::Filter<BYTES>,
+    editing: bool,
+    width: usize,
+) -> String {
     let room = width.saturating_sub(LABEL_WIDTH);
     if editing {
         filter_field(field.parts(), room)
@@ -405,7 +419,7 @@ fn side_lines(text: &str, empty: &str, width: usize) -> Vec<Line<'static>> {
     if text.is_empty() {
         return vec![dim_line(&format!("  {empty}"))];
     }
-    let clean = crate::util::ansi::strip_terminal_controls(text).replace('\t', "    ");
+    let clean = terminal_text(text);
     let count = clean.lines().count();
     // One line too many is shown instead of counted.
     let shown = if count > MAX_SIDE_ROWS + 1 {
@@ -455,7 +469,7 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
     let preview = &draft.preview;
     let mut lines = vec![
         field_line("Push", format!("{} to {}", preview.branch, preview.remote)),
-        field_line("", preview.url.clone()),
+        field_line("", terminal_text(&preview.url)),
     ];
     match &preview.pull_request {
         Some(open) => {
@@ -466,8 +480,11 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
                     preview.repository, open.number, preview.base
                 ),
             ));
-            lines.push(field_line("Title", open.title.clone()));
-            lines.push(field_line("Checks", checks_text(&open.checks)));
+            lines.push(field_line("Title", terminal_text(&open.title)));
+            lines.push(field_line(
+                "Checks",
+                terminal_text(&checks_text(&open.checks)),
+            ));
         }
         None => {
             lines.push(field_line(
@@ -477,49 +494,26 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
                     preview.repository, preview.base
                 ),
             ));
-            lines.push(field_line(
-                "Title",
-                field_text(&draft.title, draft.editing, width),
-            ));
-            lines.extend(description_lines(&preview.body, width));
+            // The shared modal wraps and scrolls these logical lines at
+            // grapheme boundaries, including after a resize.
+            lines.push(field_line("Title", draft.outgoing_title().to_string()));
+            lines.extend(preview.body.lines().enumerate().map(|(index, line)| {
+                let label = if index == 0 { "Text" } else { "" };
+                field_line(label, terminal_text(line))
+            }));
         }
     }
     lines.push(Line::from(""));
     lines.push(field_line("Commits", preview.commit_count.to_string()));
-    lines.extend(
-        preview
-            .commits
-            .iter()
-            .take(MAX_FILE_ROWS)
-            .map(|subject| dim_line(&format!("  {}", truncate_ascii(subject, width.max(4) - 2)))),
-    );
+    lines.extend(preview.commits.iter().take(MAX_FILE_ROWS).map(|subject| {
+        dim_line(&format!(
+            "  {}",
+            truncate_ascii(&terminal_text(subject), width.max(4) - 2)
+        ))
+    }));
     if let Some(problem) = draft.problem() {
         lines.push(Line::from(""));
         lines.push(warning_line(problem.to_string()));
-    }
-    lines
-}
-
-/// The start of a pull request's description, without its empty lines.
-fn description_lines(body: &str, width: usize) -> Vec<Line<'static>> {
-    let clean = crate::util::ansi::strip_terminal_controls(body);
-    let text: Vec<&str> = clean
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let room = width.saturating_sub(LABEL_WIDTH);
-    let mut lines: Vec<_> = text
-        .iter()
-        .take(MAX_DESCRIPTION_ROWS)
-        .enumerate()
-        .map(|(row, line)| {
-            let label = if row == 0 { "Text" } else { "" };
-            field_line(label, truncate_ascii(line, room))
-        })
-        .collect();
-    if let Some(more) = text.len().checked_sub(MAX_DESCRIPTION_ROWS + 1) {
-        let ending = if more == 0 { "" } else { "s" };
-        lines.push(field_line("", format!("… {} more line{ending}", more + 1)));
     }
     lines
 }
@@ -550,19 +544,29 @@ fn checks_text(checks: &crate::finish::Checks) -> String {
     }
 }
 
+/// Reserve navigation hints only when the review overflows. Apply the same
+/// reservation to drawing and the scroll limit.
+pub(super) fn visible_layout(form: &FinishForm, area: Rect) -> Layout {
+    let (header, body, mut footer) = finish_layout(form, decision_inner_width(area));
+    if form.reviewing_push() && scrollable_modal_max_scroll(area, &header, &footer, &body) > 0 {
+        footer.insert(0, footer_hint_line(CONFIRM_SCROLL));
+    }
+    (header, body, footer)
+}
+
 pub(super) fn render_finish(f: &mut Frame, area: Rect, app: &AppState, form: &FinishForm) {
     let title = match form.step {
         FinishStep::Publish(_) => "Push",
         FinishStep::Conflicts(_) => "Resolve conflicts",
         _ => "Finish",
     };
-    let layout = finish_layout(form, decision_inner_width(area));
+    let layout = visible_layout(form, area);
     render_decision_popup(f, area, app, title, layout);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{checks_text, description_lines, finish_layout};
+    use super::{checks_text, finish_layout};
     use crate::finish::Checks;
     use crate::tui::finish::{FinishInput, Side, tests::conflicted_form};
 
@@ -594,25 +598,32 @@ mod tests {
     }
 
     #[test]
-    fn a_description_is_shown_before_it_is_sent() {
-        let shown = |body: &str| -> Vec<String> {
-            description_lines(body, 40)
-                .iter()
-                .map(ToString::to_string)
-                .collect()
-        };
-        assert!(shown("").is_empty());
-        assert_eq!(
-            shown("Closes #30\n\nChecks:\n\n- `cargo test`: passed\n"),
-            [
-                "Text      Closes #30",
-                "          Checks:",
-                "          - `cargo test`: passed"
-            ]
+    fn draft_review_preserves_long_lines_and_blank_lines_without_terminal_controls() {
+        let mut to = crate::tui::finish::tests::destination();
+        let title = format!("{} title end", "字".repeat(240));
+        to.title = format!("\x1b[32m{title}\x1b[0m");
+        let body = format!(
+            "{}\n\n{}Closes #380\n\tIntegration tests failed",
+            "e\u{301}".repeat(120),
+            "next\n".repeat(10)
         );
-        let long = shown(&"line\n".repeat(9));
-        assert_eq!(long.len(), 7);
-        assert_eq!(long[6], "          … 3 more lines");
+        to.body = format!("\x1b[2J{body}\x1b]0;hidden\x07");
+        let draft = super::PublishDraft::new(to);
+
+        for width in [36, 76, 116] {
+            let lines = super::publish_body(&draft, width);
+            let text: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            assert!(text.contains(&format!("Title     {title}")), "{text:?}");
+            let shown = text
+                .iter()
+                .skip_while(|line| !line.starts_with("Text "))
+                .take(body.lines().count())
+                .map(|line| line.get(super::LABEL_WIDTH..).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(shown, body.replace('\t', "    "));
+            assert!(!text.iter().any(|line| line.chars().any(char::is_control)));
+        }
     }
 
     #[test]

@@ -157,6 +157,9 @@ the latest check results. Bonsai records approval before pushing.
 In unreleased builds, open `/pr` on a branch with an existing pull
 request into `release`. Check that **Updates** shows the repository,
 pull request number and `release`, even when the default is `main`.
+Try `/pr` on a branch with a single commit and a long description.
+Use Page Down or End to read the last line, resize the terminal and
+press `e` to edit the title. Enter should return to the preview.
 Press Escape to leave the preview without pushing.
 
 To test resuming in a browser, commit one file, leave a second edit out

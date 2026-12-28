@@ -46,7 +46,8 @@ pub(crate) struct CommitDraft {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PublishDraft {
     pub(crate) preview: PublishPreview,
-    pub(crate) title: Filter,
+    /// Allow all 256 title characters even at four UTF-8 bytes apiece.
+    pub(crate) title: Filter<{ 256 * 4 }>,
     pub(crate) editing: bool,
 }
 
@@ -200,7 +201,7 @@ pub(crate) struct Repair {
     pub(crate) title: String,
 }
 
-fn text(value: &str) -> Filter {
+fn text<const BYTES: usize>(value: &str) -> Filter<BYTES> {
     let mut field = Filter::default();
     field.insert(value);
     field
@@ -328,19 +329,30 @@ impl CommitDraft {
     }
 }
 
+/// Keep terminal controls out of the preview and expand tabs consistently.
+pub(crate) fn terminal_text(value: &str) -> String {
+    crate::util::ansi::strip_terminal_controls(value).replace('\t', "    ")
+}
+
 impl PublishDraft {
     pub(crate) fn new(preview: PublishPreview) -> Self {
         Self {
-            title: text(&preview.title),
+            // A filter stops at the first control character. Preserve the
+            // printable part of the subject on both sides of any escapes.
+            title: text(&terminal_text(&preview.title)),
             preview,
             editing: false,
         }
     }
 
+    pub(crate) fn outgoing_title(&self) -> &str {
+        self.title.text.trim()
+    }
+
     pub(crate) fn problem(&self) -> Option<&str> {
         match &self.preview.blocked {
             Some(reason) => Some(reason),
-            None if self.title.text.trim().is_empty() => Some("Write a title."),
+            None if self.outgoing_title().is_empty() => Some("Write a title."),
             None => None,
         }
     }
@@ -355,7 +367,7 @@ impl PublishDraft {
         PublishRequest {
             revision: self.preview.revision.clone(),
             branch: self.preview.branch.clone(),
-            title: self.title.text.trim().to_string(),
+            title: self.outgoing_title().to_string(),
             body: self.preview.body.clone(),
         }
     }
@@ -381,6 +393,11 @@ impl FinishForm {
                 FinishStep::Commit(draft) => draft.editing.is_some(),
                 FinishStep::Publish(draft) => draft.editing,
             }
+    }
+
+    /// Navigation scrolls the preview only while the user is reviewing it.
+    pub(crate) fn reviewing_push(&self) -> bool {
+        self.busy.is_none() && matches!(&self.step, FinishStep::Publish(draft) if !draft.editing)
     }
 
     /// Applies one input. Work it asks for is returned, and the form is then

@@ -797,3 +797,180 @@ fn long_wizard_review_keeps_the_last_line_reachable() {
         );
     }
 }
+
+fn publish_review(preview: crate::finish::PublishPreview) -> AppState {
+    use crate::tui::finish::{FinishForm, FinishUpdate, PublishTarget};
+    let mut form = FinishForm::loading(1, "Checking where to push…");
+    form.update(FinishUpdate::Destination(Box::new(Ok(PublishTarget(
+        preview,
+    )))));
+    app_with_modal(ModalKind::Picker(PickerModal::Finish(Box::new(form))))
+}
+
+#[test]
+fn draft_review_pages_through_the_whole_draft_after_resize() {
+    use crate::tui::event::{AppAction, ModalAction, ScrollAction};
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let mut preview = crate::tui::finish::tests::destination();
+    preview.title = format!("{} title-end", "review 界 ".repeat(20));
+    preview.body = format!(
+        "{} first-end\n\n{}Closes #380\nIntegration tests failed",
+        "review 🦀 ".repeat(30),
+        "next\n".repeat(28)
+    );
+    let mut app = publish_review(preview);
+    let scroll = |app: &mut AppState, area, code| {
+        let KeyIntent::Action(action @ AppAction::Scroll(ScrollAction::ScrollModal(_))) =
+            map_key(key(code), app)
+        else {
+            panic!("{code:?} should only scroll");
+        };
+        app.reduce(action);
+        app.modal_ui.modal_scroll = modal_scroll_position(app, area).unwrap();
+    };
+
+    for (width, height) in [(40, 10), (80, 16), (120, 38), (160, 38)] {
+        let area = Rect::new(0, 0, width, height);
+        render_app_to_buffer(area, &app);
+        scroll(&mut app, area, KeyCode::Home);
+        assert_eq!(app.modal_ui.modal_scroll, 0);
+        scroll(&mut app, area, KeyCode::Down);
+        assert_eq!(app.modal_ui.modal_scroll, 1);
+        scroll(&mut app, area, KeyCode::Up);
+        assert_eq!(app.modal_ui.modal_scroll, 0);
+        let last = max_modal_scroll(&app, area).unwrap();
+        let mut seen = String::new();
+        loop {
+            let screen = buffer_text(&render_app_to_buffer(area, &app));
+            assert!(
+                screen.contains("↑↓ scroll") && screen.contains("PgUp/PgDn"),
+                "{screen}"
+            );
+            assert!(
+                screen.contains("Y push") && screen.contains("Esc not now"),
+                "{screen}"
+            );
+            seen.push_str(&screen);
+            let before = app.modal_ui.modal_scroll;
+            if before == last {
+                break;
+            }
+            let height = app.modal_ui.modal_body_rect.get().unwrap().height;
+            scroll(&mut app, area, KeyCode::PageDown);
+            assert!((before + 1..=before + height).contains(&app.modal_ui.modal_scroll));
+        }
+        for marker in [
+            "feat/add-x",
+            "title-end",
+            "first-end",
+            "Closes #380",
+            "Integration tests failed",
+            "Commits",
+        ] {
+            assert!(
+                seen.contains(marker),
+                "missing {marker} at {width}×{height}"
+            );
+        }
+        scroll(&mut app, area, KeyCode::PageUp);
+        assert!(app.modal_ui.modal_scroll < last);
+        scroll(&mut app, area, KeyCode::End);
+        assert_eq!(app.modal_ui.modal_scroll, last);
+        assert!(matches!(
+            map_key(key(KeyCode::Enter), &app),
+            KeyIntent::Noop
+        ));
+        assert!(matches!(
+            map_key(key(KeyCode::Esc), &app),
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
+    }
+}
+
+#[test]
+fn draft_review_edits_from_the_last_page_and_only_approves_the_reviewed_payload() {
+    use crate::tui::event::{AppAction, EffectAction};
+    use crate::tui::finish::{FinishEffect, FinishInput};
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let mut preview = crate::tui::finish::tests::destination();
+    preview.body = format!("{}\n\nCloses #380", "line\n".repeat(18));
+    let mut app = publish_review(preview.clone());
+    let area = Rect::new(0, 0, 40, 10);
+    app.modal_ui.modal_scroll = max_modal_scroll(&app, area).unwrap();
+    let input = |app: &mut AppState, code| {
+        let KeyIntent::Action(AppAction::Effect(EffectAction::Finish(input))) =
+            map_key(key(code), app)
+        else {
+            panic!("expected form key {code:?}");
+        };
+        let Some(ModalKind::Picker(PickerModal::Finish(form))) = &mut app.modal else {
+            panic!()
+        };
+        form.input(input)
+    };
+    assert_eq!(input(&mut app, KeyCode::Char('e')), None);
+    assert_eq!(input(&mut app, KeyCode::Char('Y')), None);
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    assert!(
+        text.contains("feat: add xY▏") && !text.contains("Y push"),
+        "{text}"
+    );
+    assert_eq!(input(&mut app, KeyCode::Enter), None);
+    let tiny = Rect::new(0, 0, 40, 9);
+    app.modal_ui.decision_obscured = decision_obscured(&app, tiny);
+    assert!(matches!(
+        map_key(key(KeyCode::Char('Y')), &app),
+        KeyIntent::Noop
+    ));
+
+    let roomy = Rect::new(0, 0, 120, 54);
+    app.modal_ui.decision_obscured = decision_obscured(&app, roomy);
+    app.modal_ui.modal_scroll = modal_scroll_position(&app, roomy).unwrap();
+    let text = buffer_text(&render_app_to_buffer(roomy, &app));
+    assert!(
+        text.contains("feat: add xY") && text.contains("Closes #380"),
+        "{text}"
+    );
+    assert!(text.contains("ada/project, into main"));
+    assert!(matches!(
+        map_key(key(KeyCode::Char('Y')), &app),
+        KeyIntent::Action(AppAction::Effect(EffectAction::Finish(
+            FinishInput::Publish
+        )))
+    ));
+    let Some(FinishEffect::Publish(payload)) = input(&mut app, KeyCode::Char('Y')) else {
+        panic!()
+    };
+    assert_eq!(payload.title, "feat: add xY");
+    assert_eq!(payload.body, preview.body);
+    assert_eq!(payload.branch, preview.branch);
+    assert_eq!(payload.revision, preview.revision);
+}
+
+#[test]
+fn draft_review_keeps_short_and_blocked_destinations_clear() {
+    use crate::tui::finish::FinishInput;
+    let mut preview = crate::tui::finish::tests::destination();
+    preview.body = "Closes #380".into();
+    let area = Rect::new(0, 0, 100, 30);
+    let app = publish_review(preview.clone());
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    assert!(text.contains("Closes #380") && text.contains("Y push"));
+    assert!(!text.contains("PgUp/PgDn"));
+    preview.blocked = Some("Cannot push here.".into());
+    let mut app = publish_review(preview);
+    let text = buffer_text(&render_app_to_buffer(area, &app));
+    assert!(text.contains("Cannot push here.") && text.contains("Esc close"));
+    assert!(
+        !text.contains("Y push") && !text.contains("press Y"),
+        "{text}"
+    );
+    let Some(ModalKind::Picker(PickerModal::Finish(form))) = &mut app.modal else {
+        panic!()
+    };
+    assert_eq!(form.input(FinishInput::Publish), None);
+}

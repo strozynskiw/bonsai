@@ -178,10 +178,12 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 /// matched exhaustively so a new variant must choose its bindings; detail and
 /// wizard modals without dedicated keys use [`map_generic_modal_key`].
 fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
-    if modal.is_confirmation()
+    let reviewing_push =
+        matches!(modal, ModalKind::Picker(PickerModal::Finish(form)) if form.reviewing_push());
+    if (modal.is_confirmation() || reviewing_push)
         && let Some(body) = app.modal_ui.modal_body_rect.get()
     {
-        // Keep one line of context when paging through a long deletion target.
+        // Keep one line of context when paging through a decision.
         let page = i16::try_from(body.height.saturating_sub(1).max(1)).unwrap_or(i16::MAX);
         let delta = match key.code {
             KeyCode::Up => Some(-1),

@@ -559,7 +559,7 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
             Some(decision_max_scroll(modal, layout))
         }
         PickerModal::Finish(form) => {
-            let layout = super::finish::finish_layout(form, decision_inner_width(modal));
+            let layout = super::finish::visible_layout(form, modal);
             Some(decision_max_scroll(modal, layout))
         }
         PickerModal::RewindPicker {

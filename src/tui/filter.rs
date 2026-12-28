@@ -45,13 +45,13 @@ impl Edit {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Filter {
+pub(crate) struct Filter<const BYTES: usize = MAX_BYTES> {
     pub(super) text: String,
     // Grapheme index, using the same motion and word boundaries as the composer.
     cursor: usize,
 }
 
-impl Filter {
+impl<const BYTES: usize> Filter<BYTES> {
     pub(super) fn parts(&self) -> (&str, &str) {
         self.text.split_at(self.byte(self.cursor))
     }
@@ -97,7 +97,7 @@ impl Filter {
     }
 
     pub(super) fn insert(&mut self, text: &str) -> bool {
-        let room = MAX_BYTES.saturating_sub(self.text.len());
+        let room = BYTES.saturating_sub(self.text.len());
         let mut len = 0;
         for g in text.graphemes(true) {
             if len + g.len() > room || g.chars().any(char::is_control) {

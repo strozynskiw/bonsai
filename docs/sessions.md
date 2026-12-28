@@ -93,6 +93,12 @@ You can leave unrelated edits alone. **Not now** returns to the saved
 commit. If the branch has moved or disappeared, inspect it before you
 continue. Bonsai will not substitute another commit for the one you saved.
 
+In the terminal, use the arrows or Page Up and Page Down to read a
+long draft. Home and End take you to the top and bottom. Check the
+closing line and the test results. Press `e` to edit the title, Enter
+to review it again, and `Y` only when you want to send the draft.
+Escape leaves the preview without pushing.
+
 More work in the same session goes on the branch it already made. `b` in the
 `/finish` form chooses a new branch or the current one instead.
 
