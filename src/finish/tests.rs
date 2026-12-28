@@ -318,6 +318,58 @@ async fn a_project_inside_a_repository_sees_only_its_own_files() {
 }
 
 #[test]
+fn clipped_labels_seed_finish_from_only_the_sessions_files() {
+    let title = crate::persistence::derive_session_title(
+        "Please prepare the example for the new 改善 guide and explain why it works in a separate note.",
+    )
+    .unwrap();
+    assert!(title.ends_with('…'));
+    let mut files = [
+        FinishFile {
+            path: "unrelated.rs".into(),
+            kind: ChangeKind::Modified,
+            added: 1,
+            removed: 1,
+            owned: false,
+        },
+        FinishFile {
+            path: "sample/example.txt".into(),
+            kind: ChangeKind::Added,
+            added: 1,
+            removed: 0,
+            owned: true,
+        },
+    ];
+    let message = draft_message(&title, &files, false);
+    assert_eq!(message, "add example.txt");
+    assert_eq!(branch_for(&message), "bonsai/add-example-txt");
+    assert_eq!(draft_message(&title, &files, true), "feat: add example.txt");
+    assert_eq!(draft_message(&title, &files[..1], false), "");
+    files[0].owned = true;
+    assert_eq!(draft_message(&title, &files, false), "update 2 files");
+    assert_eq!(
+        draft_message("Add support for … in tables.", &files, false),
+        "Add support for … in tables"
+    );
+}
+
+#[test]
+fn clipped_labels_keep_a_complete_subject_and_branch_for_awkward_paths() {
+    for name in ["x".repeat(90), "line\nbreak.txt".into(), "tab\tname".into()] {
+        let file = FinishFile {
+            path: name,
+            kind: ChangeKind::Deleted,
+            added: 0,
+            removed: 1,
+            owned: true,
+        };
+        let message = draft_message("Remove a file and explain…", &[file], true);
+        assert_eq!(message, "chore: remove one file");
+        assert_eq!(branch_for(&message), "chore/remove-one-file");
+    }
+}
+
+#[test]
 fn drafts_follow_the_repositorys_style() {
     let file = |path: &str, kind| FinishFile {
         path: path.into(),

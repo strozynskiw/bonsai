@@ -719,13 +719,11 @@ async fn uses_typed_subjects(checkout: &Checkout) -> anyhow::Result<bool> {
 fn draft_message(title: &str, files: &[FinishFile], typed: bool) -> String {
     let owned: Vec<&FinishFile> = files.iter().filter(|file| file.owned).collect();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = title.trim_end_matches(['.', '…', ' ']);
-    let summary = if title.is_empty() {
-        match owned.as_slice() {
-            [] => String::new(),
-            [file] => format!("update {}", file_name(&file.path)),
-            files => format!("update {} files", files.len()),
-        }
+    // Session labels can be clipped in the middle of an instruction. Do
+    // not turn a fragment into a commit subject and branch by dropping '…'.
+    let title = title.trim_end_matches(['.', ' ']);
+    let summary = if title.is_empty() || title.ends_with('…') {
+        file_summary(&owned)
     } else {
         title.to_string()
     };
@@ -761,8 +759,30 @@ fn draft_type(summary: &str, files: &[&FinishFile]) -> &'static str {
     }
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+fn file_summary(files: &[&FinishFile]) -> String {
+    let verb = if files.iter().all(|file| file.kind == ChangeKind::Added) {
+        "add"
+    } else if files.iter().all(|file| file.kind == ChangeKind::Deleted) {
+        "remove"
+    } else {
+        "update"
+    };
+    match files {
+        [] => String::new(),
+        [file] => {
+            let name = file.path.rsplit('/').next().unwrap_or_default();
+            let subject = format!("{verb} {name}");
+            if name.trim().is_empty()
+                || name.contains(char::is_control)
+                || subject.chars().count() > MAX_BRANCH_SLUG_CHARS
+            {
+                format!("{verb} one file")
+            } else {
+                subject
+            }
+        }
+        files => format!("{verb} {} files", files.len()),
+    }
 }
 
 /// Keeps names such as `README` or `API` as they are.
