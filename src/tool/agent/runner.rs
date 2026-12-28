@@ -1060,7 +1060,7 @@ impl SubagentRunner {
         if spec.batch_task.is_some()
             && spec.label == crate::subagent::BuiltinSubagentId::Batch.as_str()
         {
-            input.discovery = crate::tool::discovery::DiscoveryMode::Batch;
+            input.discovery = crate::tool::discovery::DiscoveryMode::BatchWriter;
         }
         let run = Box::pin(subagent.run_input(input, initial_cancellation.clone(), sink.clone()));
         let mut outcome = tokio::time::timeout(timeout, run).await;

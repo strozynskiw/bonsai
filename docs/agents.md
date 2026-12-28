@@ -234,12 +234,14 @@ parallel** in the plan. On a phone, open **⋯** for **Run in parallel**,
 **Board** or **Graph**. The comment icon beside a heading lets you ask
 for a revision before you start work.
 
-When drafting a new split, the planner can use `read_files` to inspect
-two to four named text files in one turn. It requests up to the first
-100 lines of each, subject to normal read limits. Bonsai checks permissions
-and records coverage separately for each file. A missing or denied file
-stays visible in the result. The planner can follow up with a single
-`read` or `read_region` for more detail.
+The planner and built-in writers can use `read_files` to inspect two to
+four named text files in one turn. It requests up to the first 100 lines
+of each, subject to normal read limits. Bonsai checks permissions and
+records coverage separately for each file. A missing or denied file stays
+visible in the result. A writer can follow up with `read` or `read_region`
+for more detail. Reading the start of a long file does not authorize
+replacing the whole file. Each writer must read the files it wants to
+edit in its own checkout.
 
 - **One agent per task.** Each reads your request and its own assignment.
   In a single project without package scopes, agents also get the shared

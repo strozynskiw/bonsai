@@ -1220,7 +1220,7 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
     /// Whether this implementation can service individual regions in a
-    /// planning read_files call. A name match alone never grants the shortcut.
+    /// batch `read_files` call. A name match alone never grants the shortcut.
     fn supports_grouped_reads(&self) -> bool {
         false
     }

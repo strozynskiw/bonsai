@@ -17,15 +17,17 @@ const MAX_MATCHES: usize = 8;
 pub(crate) enum DiscoveryMode {
     #[default]
     Standard,
-    /// A fresh parallel draft or one of its built-in writers.
-    Batch,
+    /// A fresh parallel draft.
+    BatchDraft,
+    /// An isolated writer that Bonsai starts for an approved task.
+    BatchWriter,
 }
 
 impl DiscoveryMode {
     fn defer(self, name: &str, planning: bool) -> bool {
         // The first pass needs a draft and direct inspection. Each writer
         // pays separately for the schemas on its first request.
-        if self == Self::Batch
+        if matches!(self, Self::BatchDraft | Self::BatchWriter)
             && (matches!(
                 name,
                 "agent" | "git" | "read_region" | "read_symbol" | "symbol_search"
@@ -149,9 +151,11 @@ impl ToolDiscovery {
             self.projection = None;
             return Ok((base.clone(), base));
         }
-        let grouped_reads = mode == DiscoveryMode::Batch
-            && planning
-            && base.get("read").is_some()
+        let grouped_reads = match mode {
+            DiscoveryMode::Standard => false,
+            DiscoveryMode::BatchDraft => planning,
+            DiscoveryMode::BatchWriter => !planning,
+        } && base.get("read").is_some()
             && base.get("read_files").is_none()
             && base
                 .get("read_region")

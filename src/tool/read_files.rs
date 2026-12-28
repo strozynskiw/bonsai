@@ -1,4 +1,4 @@
-//! A planning shortcut for transports that accept only one tool call.
+//! A batch shortcut for transports that accept only one tool call.
 //! The shortcut never opens a file. Each path becomes a normal read_region
 //! before hooks, budgets, permission decisions and read admission.
 use std::path::{Component, Path};
@@ -107,7 +107,7 @@ impl Tool for ReadFiles {
     async fn execute(&self, args: Value) -> Result<ToolOutput> {
         // Only malformed or mixed calls can reach the unexpanded form.
         paths(args)?;
-        anyhow::bail!("Use read_files alone in a planning turn.")
+        anyhow::bail!("Use read_files alone in a turn.")
     }
 }
 

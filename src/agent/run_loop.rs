@@ -416,7 +416,7 @@ impl Agent {
             discovery: if self.mode == AgentMode::Planning
                 && crate::plan::goal_to_split(&input.text).is_some()
             {
-                crate::tool::discovery::DiscoveryMode::Batch
+                crate::tool::discovery::DiscoveryMode::BatchDraft
             } else {
                 input.discovery
             },

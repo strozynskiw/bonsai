@@ -316,40 +316,55 @@ async fn read_files_mixed_calls_cannot_expand() {
 }
 
 #[tokio::test]
-async fn read_files_is_scoped_to_planners_with_the_builtin_region_reader() {
+async fn read_files_requires_a_matching_batch_role_and_the_builtin_region_reader() {
     use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
 
     let fixture = TestFixture::new();
     let planning = planner_registry(&fixture);
-    let mut discovery = ToolDiscovery::new(DiscoveryMode::Batch);
-    let (active, available) = discovery.project(planning.clone()).unwrap();
-    assert!(available.get("read_files").is_some());
-    assert!(active.get("read_region").is_some());
-    assert!(available.get("read_region").is_none());
-    assert!(planning.get("read_files").is_none());
-
-    for missing in ["read", "read_region", "plan_replace_draft"] {
-        let without = Arc::new(planning.filtered(move |name| name != missing));
-        let (active, available) = discovery.project(without).unwrap();
+    let writing = Arc::new(planning.filtered(|name| !name.starts_with("plan_")));
+    for (mode, registry, wrong_role) in [
+        (DiscoveryMode::BatchDraft, &planning, &writing),
+        (DiscoveryMode::BatchWriter, &writing, &planning),
+    ] {
+        let mut discovery = ToolDiscovery::new(mode);
+        let (active, advertised) = discovery.project(wrong_role.clone()).unwrap();
         assert!(active.get("read_files").is_none());
-        assert!(available.get("read_files").is_none());
-    }
-    let custom = Arc::new(planning.filtered(|name| name != "read_region"))
-        .with_extra(Arc::new(MockTool::new("read_region", "custom")))
-        .unwrap();
-    let (active, _) = discovery.project(custom).unwrap();
-    assert!(active.get("read_files").is_none());
+        assert!(advertised.get("read_files").is_none());
+        if mode == DiscoveryMode::BatchDraft {
+            let without = Arc::new(registry.filtered(|name| name != "plan_replace_draft"));
+            let (active, advertised) = discovery.project(without).unwrap();
+            assert!(active.get("read_files").is_none());
+            assert!(advertised.get("read_files").is_none());
+        }
+        let (active, available) = discovery.project(registry.clone()).unwrap();
+        assert!(available.get("read_files").is_some());
+        assert!(active.get("read_region").is_some());
+        assert!(available.get("read_region").is_none());
+        assert!(registry.get("read_files").is_none());
 
-    let registered = planning
-        .with_extra(Arc::new(MockTool::new("read_files", "custom")))
-        .unwrap();
-    let (active, _) = discovery.project(registered.clone()).unwrap();
-    assert!(Arc::ptr_eq(
-        &registered.get("read_files").unwrap(),
-        &active.get("read_files").unwrap()
-    ));
-    let (active, _) = ToolDiscovery::default().project(planning).unwrap();
-    assert!(active.get("read_files").is_none());
+        for missing in ["read", "read_region"] {
+            let without = Arc::new(registry.filtered(move |name| name != missing));
+            let (active, available) = discovery.project(without).unwrap();
+            assert!(active.get("read_files").is_none());
+            assert!(available.get("read_files").is_none());
+        }
+        let custom = Arc::new(registry.filtered(|name| name != "read_region"))
+            .with_extra(Arc::new(MockTool::new("read_region", "custom")))
+            .unwrap();
+        let (active, _) = discovery.project(custom).unwrap();
+        assert!(active.get("read_files").is_none());
+
+        let registered = registry
+            .with_extra(Arc::new(MockTool::new("read_files", "custom")))
+            .unwrap();
+        let (active, _) = discovery.project(registered.clone()).unwrap();
+        assert!(Arc::ptr_eq(
+            &registered.get("read_files").unwrap(),
+            &active.get("read_files").unwrap()
+        ));
+        let (active, _) = ToolDiscovery::default().project(registry.clone()).unwrap();
+        assert!(active.get("read_files").is_none());
+    }
 }
 
 #[tokio::test]
@@ -432,4 +447,71 @@ async fn read_files_cannot_follow_a_link_out_of_the_project() {
             .is_read(&file.canonicalize().unwrap())
             .await
     );
+}
+
+#[tokio::test]
+async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
+    use crate::tool::Tool;
+
+    let fixture = TestFixture::new();
+    let short = fixture.create_file("short.rs", "const SHORT: usize = 0;\n");
+    let long = fixture.create_file(
+        "long.rs",
+        &format!("{}// UNSEEN_TAIL\n", "// item\n".repeat(100)),
+    );
+    let write = Arc::new(crate::tool::WriteTool::new(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+    ));
+    let registry = planner_registry(&fixture).filtered(|name| !name.starts_with("plan_"));
+    let registry = Arc::new(registry).with_extra(write.clone()).unwrap();
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "sources",
+                "read_files",
+                r#"{"paths":["short.rs","long.rs"]}"#,
+            )],
+            ..StreamedResponse::default()
+        }),
+        Ok(StreamedResponse {
+            content: "Inspected the sources.".into(),
+            ..StreamedResponse::default()
+        }),
+    ]);
+    let names = provider.tool_names();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        registry,
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let mut input = crate::agent::UserInput::from_text("Inspect both files");
+    input.discovery = crate::tool::discovery::DiscoveryMode::BatchWriter;
+    agent
+        .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap();
+    assert!(
+        names.lock().await[0]
+            .iter()
+            .any(|name| name == "read_files")
+    );
+    let rewrite =
+        |file: &str| write.execute(serde_json::json!({"path":file,"content":"replacement\n"}));
+    let refused = rewrite("long.rs").await.unwrap_err();
+    assert!(
+        refused.to_string().contains("only read in part"),
+        "{refused:#}"
+    );
+    assert!(
+        std::fs::read_to_string(long)
+            .unwrap()
+            .ends_with("// UNSEEN_TAIL\n")
+    );
+    rewrite("short.rs").await.unwrap();
+    assert_eq!(std::fs::read_to_string(short).unwrap(), "replacement\n");
 }

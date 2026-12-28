@@ -18,7 +18,12 @@ async fn batch_setup_sends_smaller_schemas_with_the_same_grants() {
     };
     for (role, registry) in [("planner", planner), ("writer", writer)] {
         let (_, standard) = ToolDiscovery::default().project(registry.clone()).unwrap();
-        let mut discovery = ToolDiscovery::new(DiscoveryMode::Batch);
+        let mode = if role == "planner" {
+            DiscoveryMode::BatchDraft
+        } else {
+            DiscoveryMode::BatchWriter
+        };
+        let mut discovery = ToolDiscovery::new(mode);
         let (dispatch, initial) = discovery.project(registry.clone()).unwrap();
         let (before, after) = (tokens(&standard), tokens(&initial));
         eprintln!("{role} schema tokens: {before} -> {after}");
@@ -33,6 +38,8 @@ async fn batch_setup_sends_smaller_schemas_with_the_same_grants() {
             ));
         }
         assert!(initial.get("read").is_some());
+        assert!(initial.get("read_files").is_some());
+        assert!(standard.get("read_files").is_none());
         assert!(initial.get("git").is_none());
         dispatch
             .get("discover_tools")

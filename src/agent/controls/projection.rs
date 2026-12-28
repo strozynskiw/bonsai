@@ -200,7 +200,7 @@ impl Agent {
             )
         };
         // Record reductions before reassembling protocol calls. Combining
-        // the results of a planner read leaves their contents intact.
+        // the results of grouped reads leaves their contents intact.
         if self.smol_applies_to_active_persona() {
             mark_smol_transforms(&mut rows.items, &rows.control_messages, &wire_messages);
         }

@@ -14,6 +14,7 @@ async fn package_batch_isolates_each_trusted_workspace_and_its_recovery() {
     for (root, marker) in [(&project.root, "page-only"), (&api, "server-only")] {
         crate::packages::test_utils::write_shop(root);
         std::fs::write(root.join("crates/api/readme"), marker).unwrap();
+        std::fs::write(root.join("crates/api/details"), format!("group-{marker}")).unwrap();
         std::fs::write(root.join("crates/docs-tool/notes"), "private-unrelated").unwrap();
     }
     let tasks = [("server", &project.root), ("page", &api)].map(|(id, peer)| {
@@ -24,6 +25,12 @@ async fn package_batch_isolates_each_trusted_workspace_and_its_recovery() {
             &[],
             vec![
                 read("crates/api/readme"),
+                step(
+                    "read_files",
+                    json!({"paths": [
+                        "crates/api/details", "crates/docs-tool/notes", "crates/api/missing"
+                    ]}),
+                ),
                 read("crates/docs-tool/notes"),
                 read(peer.join("crates/api/readme").to_str().unwrap()),
                 write(path, id),
@@ -52,6 +59,9 @@ async fn package_batch_isolates_each_trusted_workspace_and_its_recovery() {
     for (id, root, peer) in [("server", &api, "page"), ("page", &project.root, "server")] {
         let request = project.script.requests.lock().unwrap()[id].clone();
         assert!(request.contains(&format!("{id}-only")), "{request}");
+        let seen = project.script.results(id);
+        assert!(seen[1].contains(&format!("group-{id}-only")), "{seen:#?}");
+        assert!(seen[1].contains("crates/api/missing"), "{seen:#?}");
         assert!(
             !request.contains(&format!("{peer}-only")) && !request.contains("private-unrelated"),
             "{request}"

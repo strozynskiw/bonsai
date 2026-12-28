@@ -107,6 +107,14 @@ a regex `pattern`. List and search accept a relative `glob`, and reads accept
 Read an exact 1-based line range (`path`, `start_line`, `end_line`). Use
 after `symbol_search` when a whole-file read would be too large.
 
+### `read_files`
+When drafting a parallel plan or working as a built-in batch writer, use
+one call with two to four distinct relative paths, for example
+`{"paths":["src/list.rs","tests/list.rs"]}`. Each becomes a separate
+`read_region` for lines 1 through 100 in that agent's checkout. The result
+groups them in order. A denial or missing file does not grant read credit.
+Use `read` for the whole file before replacing a longer one.
+
 ### `read_symbol`
 Read the body of one named symbol (`path`, `query`, optional `kind`) via the
 built-in tree-sitter extractors — Rust, TypeScript/JavaScript, Python, Go.
