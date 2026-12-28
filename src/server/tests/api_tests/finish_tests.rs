@@ -17,6 +17,21 @@ fn git(root: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn init_git(root: &std::path::Path) {
+    git(root, &["init", "--quiet", "--initial-branch=main"]);
+    for (key, value) in [
+        ("user.name", "Ada Example"),
+        ("user.email", "ada@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+    // This fixture keeps its bonsai home inside the project.
+    std::fs::write(root.join(".gitignore"), "*\n!*.md\n").unwrap();
+    git(root, &["add", "--force", ".gitignore"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+}
+
 async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
     let response = request.send().await.unwrap();
     (response.status(), response.json().await.unwrap())
@@ -42,18 +57,7 @@ async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
     assert_eq!(body["error"]["code"], "finish_unavailable");
 
     let root = h.f.db.project_path();
-    git(root, &["init", "--quiet", "--initial-branch=main"]);
-    for (key, value) in [
-        ("user.name", "Ada Example"),
-        ("user.email", "ada@example.com"),
-        ("commit.gpgsign", "false"),
-    ] {
-        git(root, &["config", key, value]);
-    }
-    // This fixture keeps its bonsai home inside the project.
-    std::fs::write(root.join(".gitignore"), "*\n!*.md\n").unwrap();
-    git(root, &["add", "--force", ".gitignore"]);
-    git(root, &["commit", "--quiet", "-m", "initial"]);
+    init_git(root);
     std::fs::write(root.join("notes.md"), "notes\n").unwrap();
     std::fs::write(root.join("mine.md"), "mine\n").unwrap();
 
@@ -71,6 +75,7 @@ async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
     let (status, shown) = answer(h.get(&path)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(shown["files"].as_array().unwrap().len(), 2);
+    assert!(shown.get("last_commit").is_none());
     let denied = h
         .client
         .post(&url)
@@ -101,6 +106,19 @@ async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
     let (status, receipt) = answer(h.post(&path, request(&shown, "commit"))).await;
     assert_eq!(status, StatusCode::OK, "{receipt}");
     assert_eq!(receipt["branch"], "docs/notes");
+    // A fresh client sees the saved commit alongside the user's own edit.
+    let (status, reopened) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reopened["files"][0]["path"], "mine.md");
+    assert_eq!(
+        reopened["last_commit"],
+        json!({"branch":"docs/notes", "commit":receipt["commit"], "tip":receipt["commit"]})
+    );
+    let other = h.f.db.start_session().await;
+    let (status, unrelated) = answer(h.get(&format!("/sessions/{other}/finish"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(unrelated.get("last_commit").is_none());
+
     let again = answer(h.post(&path, request(&shown, "commit"))).await;
     assert_eq!(again, (StatusCode::OK, receipt));
     assert_eq!(git(root, &["rev-list", "--count", "--all"]).trim(), "2");
@@ -127,5 +145,90 @@ async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
     let (status, body) = answer(h.get(&format!("/sessions/{}/pull-request", h.f.id))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["pull_request"], Value::Null);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn finish_tracks_the_saved_branch_and_refuses_to_publish_another_commit() {
+    let h = HttpFixture::new().await;
+    h.f.factory
+        .runtime
+        .trust
+        .set_state(WorkspaceTrust::Trusted)
+        .await
+        .unwrap();
+    let root = h.f.db.project_path();
+    init_git(root);
+    let id = h.f.id;
+    let path = format!("/sessions/{id}/finish");
+    let publish = format!("/sessions/{id}/publish");
+    // A worktree or the terminal can finish a branch other than the one open here.
+    git(root, &["switch", "--quiet", "-c", "docs/notes"]);
+    git(
+        root,
+        &["commit", "--quiet", "--allow-empty", "-m", "the session"],
+    );
+    let saved = git(root, &["rev-parse", "HEAD"]);
+    let saved = saved.trim();
+    h.f.db
+        .storage
+        .record_session_commit(id, "docs/notes", saved)
+        .await
+        .unwrap();
+    git(root, &["switch", "--quiet", "main"]);
+    let (status, clean) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(clean["branch"], "main");
+    assert_eq!(clean["files"], json!([]));
+    assert_eq!(
+        clean["last_commit"],
+        json!({"branch":"docs/notes", "commit":saved, "tip":saved})
+    );
+
+    // An external commit is not the session's, even on the same branch.
+    git(root, &["switch", "--quiet", "docs/notes"]);
+    git(
+        root,
+        &["commit", "--quiet", "--allow-empty", "-m", "someone else"],
+    );
+    let next = git(root, &["rev-parse", "HEAD"]);
+    let (status, moved) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        moved["last_commit"],
+        json!({"branch":"docs/notes", "commit":saved, "tip":next.trim()})
+    );
+    let yes = json!({"request_id":"moved", "revision":"unseen", "branch":"docs/notes", "title":"docs: add notes"});
+    for request in [h.get(&publish), h.post(&publish, yes)] {
+        let (status, body) = answer(request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "changes_moved");
+    }
+
+    // A new reviewed commit by this session restores the normal preview path.
+    std::fs::write(root.join("more.md"), "more\n").unwrap();
+    let (_, shown) = answer(h.get(&path)).await;
+    let request = json!({"request_id":"more", "revision":shown["revision"], "files":["more.md"], "message":"docs: more notes"});
+    let (status, receipt) = answer(h.post(&path, request)).await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let (_, updated) = answer(h.get(&path)).await;
+    assert_eq!(
+        updated["last_commit"],
+        json!({"branch":"docs/notes", "commit":receipt["commit"], "tip":receipt["commit"]})
+    );
+    // This fixture has no remote, so a current commit gets as far as that refusal.
+    let (_, body) = answer(h.get(&publish)).await;
+    assert_eq!(body["error"]["code"], "invalid_finish");
+
+    git(root, &["switch", "--quiet", "main"]);
+    git(root, &["branch", "-D", "docs/notes"]);
+    let (status, missing) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        missing["last_commit"],
+        json!({"branch":"docs/notes", "commit":receipt["commit"], "tip":null})
+    );
+    let (_, body) = answer(h.get(&publish)).await;
+    assert_eq!(body["error"]["code"], "changes_moved");
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }

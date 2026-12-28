@@ -1282,13 +1282,16 @@ console.log('Conflict choices passed');
   const rerender = () => finishing.render(work, 'Finishing', summary);
   const list = {source:'checkout', revision:'r', branch:'main', files:[{path:'a',added:1,removed:0,kind:'modified',owned:true}],
     message:'fix: a', suggested_branch:'fix/a', blocked:null, builds_on:[]};
-  const finishing = new ReviewView(root, { rerender, preview: async () => null, finish: {
-    load: async () => list,
-    commit: async () => ({commit:'0123456789ab', branch:'fix/a', files:1}),
-    destination: async () => ({revision:'p', branch:'fix/a', remote:'origin', url:'https://example.com/x.git', repository:'ada/x', base:'main',
+  const saved = {commit:'0123456789ab', branch:'fix/a', tip:'0123456789ab'};
+  let committed = false;
+  const actions = { rerender, preview: async () => null, finish: {
+    load: async () => committed ? { ...list, files: [], last_commit: saved } : list,
+    commit: async () => { committed = true; return { ...saved, files:1 }; },
+    destination: async () => ({revision:'p', commit:saved.commit, branch:'fix/a', remote:'origin', url:'https://example.com/x.git', repository:'ada/x', base:'main',
       commits:['fix: a'], commit_count:1, pull_request:null, title:'fix: a', body:'', blocked:null}),
     publish: async () => assert.fail('nothing was confirmed'),
-  } });
+  } };
+  let finishing = new ReviewView(root, actions);
   const checks = () => root.all().filter(node => node.className === 'merge-verification').length;
   finishing.open(89);
   rerender();
@@ -1299,6 +1302,23 @@ console.log('Conflict choices passed');
   await settle();
   assert.ok(find('Push and open draft PR'));
   assert.equal(checks(), 1);
+
+  // Reload on a clean checkout. The direct Finish shortcut and a
+  // dismissed preview both lead back to the saved branch action.
+  finishing = new ReviewView(root, actions);
+  finishing.open(89);
+  finishing.showFinish();
+  rerender();
+  await settle();
+  assert.equal(document.activeElement.dataset.reviewFocus, 'finish:ask');
+  document.activeElement.click();
+  await settle();
+  const cancel = find('Not now');
+  assert.ok(cancel && !cancel.disabled);
+  cancel.focus();
+  cancel.click();
+  assert.equal(document.activeElement.dataset.reviewFocus, 'finish:ask');
+  assert.ok(root.contains(document.activeElement));
 
   // A combined result shows the checks that ran on it, not those of the run.
   const passed = {status:'passed', freshness:'fresh', total:2, passed:2};

@@ -51,6 +51,21 @@ pub(crate) struct PullRequest {
     pub checks: Checks,
 }
 
+/// The latest commit saved by this session and its branch's local tip.
+/// Looking it up never fetches a remote or switches the checkout.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SessionCommit {
+    branch: String,
+    commit: String,
+    tip: Option<String>,
+}
+
+impl SessionCommit {
+    fn current(&self) -> bool {
+        self.tip.as_ref() == Some(&self.commit)
+    }
+}
+
 /// Where a branch would go, for the user to agree to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PublishPreview {
@@ -292,6 +307,74 @@ impl From<PullRequestView> for PullRequest {
 }
 
 impl Publisher {
+    /// The branch recorded for this session, even if a different branch is checked out.
+    ///
+    /// # Errors
+    ///
+    /// Fails if storage cannot be read or Git cannot be started.
+    pub(crate) async fn last_commit(
+        &self,
+        storage: &Storage,
+        session: SessionId,
+    ) -> anyhow::Result<Option<SessionCommit>> {
+        let Some(saved) = storage.session_branch(session).await? else {
+            return Ok(None);
+        };
+        // A tag must never stand in for a deleted branch.
+        let reference = format!("refs/heads/{}", saved.branch);
+        let output = crate::util::git::git_output(
+            &self.repository,
+            ["show-ref", "--verify", "--hash", &reference].map(OsString::from),
+            &[("GIT_NO_LAZY_FETCH", "1".into())],
+            None,
+        )
+        .await?;
+        let tip = if output.status.success() {
+            Some(crate::util::git::trimmed_stdout(&output)?)
+        } else {
+            None
+        };
+        Ok(Some(SessionCommit {
+            branch: saved.branch,
+            commit: saved.commit,
+            tip,
+        }))
+    }
+
+    /// Preview only the recorded work, optionally immediately after a commit.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a moved or missing branch, including a change during the preview.
+    pub(crate) async fn session_preview(
+        &self,
+        storage: &Storage,
+        session: SessionId,
+        expected: Option<&super::CommitReceipt>,
+    ) -> Result<PublishPreview, FinishError> {
+        let saved = self
+            .last_commit(storage, session)
+            .await?
+            .ok_or_else(|| FinishError::Invalid("Commit this work first.".into()))?;
+        if !saved.current()
+            || expected.is_some_and(|receipt| {
+                receipt.branch != saved.branch || receipt.commit != saved.commit
+            })
+        {
+            return Err(FinishError::Changed);
+        }
+        let mut preview = self.preview(&saved.branch).await?;
+        if preview.commit != saved.commit {
+            return Err(FinishError::Changed);
+        }
+        preview.describe_session(storage, session).await?;
+        // GitHub may have taken long enough for the branch or session to move.
+        if self.last_commit(storage, session).await? != Some(saved) {
+            return Err(FinishError::Changed);
+        }
+        Ok(preview)
+    }
+
     pub(crate) fn new(repository: &Path) -> Self {
         Self {
             repository: repository.to_path_buf(),
@@ -428,8 +511,20 @@ impl Publisher {
                 "The title or description is too long.".into(),
             ));
         }
+        let saved = self.last_commit(storage, session).await?;
+        if saved
+            .as_ref()
+            .is_some_and(|record| record.branch != request.branch || !record.current())
+        {
+            return Err(FinishError::Changed);
+        }
         let now = self.preview(&request.branch).await?;
-        if now.revision != request.revision {
+        if now.revision != request.revision
+            || saved
+                .as_ref()
+                .is_some_and(|record| record.commit != now.commit)
+            || self.last_commit(storage, session).await? != saved
+        {
             return Err(FinishError::Changed);
         }
         if let Some(reason) = now.blocked {

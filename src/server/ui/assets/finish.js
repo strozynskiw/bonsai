@@ -4,10 +4,10 @@
 import { button as actionButton, el, liveRegion } from './dom.js';
 
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
-/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, blocked: string|null}} FinishPreview */
+/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
 /** @typedef {{commit: string, branch: string, files: number}} Receipt */
 /** @typedef {{number: number, url: string, title: string, state: string, draft: boolean, checks: {passed: number, failed: number, pending: number, cancelled: number, failures: string[]}}} PullRequest */
-/** @typedef {{revision: string, branch: string, remote: string, url: string, repository: string, base: string, commits: string[], commit_count: number, pull_request: PullRequest|null, title: string, body: string, blocked: string|null}} Destination */
+/** @typedef {{revision: string, commit: string, branch: string, remote: string, url: string, repository: string, base: string, commits: string[], commit_count: number, pull_request: PullRequest|null, title: string, body: string, blocked: string|null}} Destination */
 /**
  * What the user decided, kept while the list underneath refreshes. A file
  * they never touched follows its default: the agent's files in, theirs out.
@@ -41,11 +41,12 @@ export function draftBranch(preview, draft) {
  */
 export function commitBlocked(preview, draft, { idle, busy }) {
   if (busy) return 'Committing…';
-  if (!idle) return 'Wait for the agent to finish';
+  if (!idle) return REASONS.session_busy;
   if (preview.blocked) return preview.blocked;
-  if (!chosenFiles(preview, draft).length) return 'Choose at least one file';
-  if (!draftText(preview, draft).trim()) return 'Write a commit message';
-  if (!draft.onCurrent && !draftBranch(preview, draft).trim()) return 'Name the new branch';
+  const { files, message, branch } = commitRequest(preview, draft);
+  if (!files.length) return 'Choose at least one file';
+  if (!message) return 'Write a commit message';
+  if (branch === '') return 'Name the new branch';
   if (draft.onCurrent && !preview.branch) return 'No branch is checked out';
   return '';
 }
@@ -61,15 +62,16 @@ export function commitRequest(preview, draft) {
 }
 
 export function receiptText({ commit, branch, files }) {
-  return `Committed ${files} file${files === 1 ? '' : 's'} to ${branch} · ${commit.slice(0, 8)}`;
+  const action = files ? `Committed ${files} file${files === 1 ? '' : 's'} to` : 'Saved';
+  return `${action} ${branch} · ${commit.slice(0, 8)}`;
 }
 
 const REASONS = {
   session_busy: 'Wait for the agent to finish.',
-  workspace_untrusted: 'To commit from here, open this project in the bonsai terminal app and trust it.',
-  slot_busy: 'An agent is working in the checkout. Commit when it is idle.',
-  changes_moved: 'The files or branch changed since you looked. Check the list, then commit again.',
-  interrupted_acceptance: 'The last attempt was interrupted. Check the branch before trying again.',
+  workspace_untrusted: 'Trust this project in the bonsai terminal app.',
+  slot_busy: 'Wait for the checkout to be idle.',
+  changes_moved: 'Files, branch or destination changed since preview. Review again.',
+  interrupted_acceptance: 'Interrupted. Check the branch before retrying.',
 };
 
 /** A pull request in a few words. @param {PullRequest} pr */
@@ -132,12 +134,38 @@ export function finishError(e) {
 
 /** What a worktree's commit holds, and what it leaves out. */
 function worktreeFiles({ files, builds_on: shared, blocked }) {
-  const count = files.length === 1 ? 'the 1 file' : `all ${files.length} files`;
-  const nodes = [el('p', 'meta', `Includes ${count} changed in the worktree.`)];
+  const count = files.length === 1 ? '1 file' : `all ${files.length} files`;
+  const nodes = [el('p', 'meta', `Includes ${count} from the worktree.`)];
   if (shared.length && !blocked) {
-    nodes.push(el('p', 'land-status warn', `You had uncommitted edits in ${shared.join(', ')} when the agent started. They stay out of this commit.`));
+    nodes.push(el('p', 'land-status warn', `Your uncommitted edits in ${shared.join(', ')} at launch stay out.`));
   }
   return nodes;
+}
+
+/** A checkout or cached PR alone cannot identify the session's commit. */
+function matchesTip(saved, other) {
+  return saved?.commit && saved.tip === saved.commit && saved.commit === other?.commit && saved.branch === other.branch;
+}
+
+function control(key, input, disabled) {
+  input.dataset.reviewFocus = 'finish:' + key;
+  input.disabled = !!disabled;
+  return input;
+}
+
+function field(key, label, owner, value, busy, update) {
+  const input = control(key, el(key === 'message' ? 'textarea' : 'input'), busy);
+  if (key === 'message') input.rows = 3;
+  else input.type = 'text';
+  input.value = value;
+  input.addEventListener('input', () => {
+    owner[key] = input.value;
+    update();
+  });
+  if (!label) return input;
+  const box = el('label', 'finish-field');
+  box.append(el('span', 'meta', label), input);
+  return box;
 }
 
 /** Owns the Finish section of the session on screen. */
@@ -151,7 +179,7 @@ export class FinishPanel {
 
   #entry(id) {
     if (!this.#sessions.has(id)) {
-      this.#sessions.set(id, { draft: newDraft(), preview: null, error: '', receipt: null, sig: null, loading: null, busy: false, push: null });
+      this.#sessions.set(id, { draft: newDraft(), busy: false });
     }
     return this.#sessions.get(id);
   }
@@ -176,7 +204,7 @@ export class FinishPanel {
   /** What a re-render depends on. */
   key(id) {
     const { preview, error, receipt, busy, push } = this.#entry(id);
-    return [preview?.revision, preview?.blocked, error, receipt?.commit, busy,
+    return [preview?.revision, preview?.last_commit, preview?.blocked, error, receipt, busy,
       push && [push.to?.revision, push.error, push.busy, push.done], this.actions.pullRequests?.get(id)];
   }
 
@@ -193,25 +221,26 @@ export class FinishPanel {
 
   async #load(id, entry) {
     const request = entry.loading = {};
-    let preview = null, error = '';
+    let preview, error;
     try {
       preview = await this.actions.load(id);
     } catch (e) {
       error = finishError(e);
     }
     if (entry.loading !== request) return;
-    entry.loading = null;
+    // Keep an in-flight publication's receipt even if the branch moves.
+    const { push } = entry;
+    if (push && !(push.busy && push.to) && !matchesTip(preview?.last_commit, entry.preview?.last_commit)) entry.push = null;
     entry.preview = preview;
     // Keep Git's reason for a refused commit until the next attempt.
-    if (error || !entry.refused) entry.error = error;
+    entry.error = error || entry.refusal;
     this.actions.rerender();
   }
 
   async #commit(id, entry, thenPush = false) {
     if (entry.busy || !entry.preview) return;
     entry.busy = true;
-    entry.error = '';
-    entry.refused = false;
+    entry.error = entry.refusal = '';
     entry.receipt = null;
     this.actions.rerender();
     try {
@@ -219,71 +248,67 @@ export class FinishPanel {
       entry.draft = newDraft();
       entry.push = null;
     } catch (e) {
-      entry.error = finishError(e);
-      entry.refused = true;
-    } finally {
-      entry.busy = false;
-      await this.#load(id, entry);
+      entry.refusal = finishError(e);
     }
-    if (thenPush && entry.receipt) await this.#askToPush(id, entry);
+    entry.busy = false;
+    await this.#load(id, entry);
+    if (thenPush && matchesTip(entry.preview?.last_commit, entry.receipt)) return this.#askToPush(id, entry);
   }
 
   /** Shows where the branch would go. Sends nothing. */
-  async #askToPush(id, entry) {
-    const push = entry.push = { to: null, title: '', error: '', busy: 'Checking where to push…', done: '' };
+  async #askToPush(id, entry, previous) {
+    // Replacing or dismissing this object detaches any late destination reply.
+    const push = entry.push = { busy: 'Checking destination…' };
     this.actions.rerender();
-    await this.#readDestination(id, push);
-    this.actions.rerender();
-  }
-
-  async #readDestination(id, push) {
     try {
-      push.to = await this.actions.destination(id);
-      push.title ||= push.to.title;
+      const to = await this.actions.destination(id);
+      if (matchesTip(entry.preview?.last_commit, to)) {
+        push.to = to;
+        push.title = previous?.title || to.title;
+      }
+      if (!push.to || previous) push.error = REASONS.changes_moved;
     } catch (e) {
-      push.to = null;
       push.error = finishError(e);
     }
     push.busy = '';
+    this.actions.rerender();
   }
 
   async #push(id, entry) {
     const push = entry.push;
-    if (push.busy || !push.to) return;
+    if (!push?.to || push.busy || push.done) return;
     push.busy = 'Pushing…';
     push.error = '';
     this.actions.rerender();
     try {
       const { created } = await this.actions.publish(id, publishRequest(push.to, push.title));
       push.done = created ? 'Pushed and opened a draft pull request.' : 'Pushed to the pull request.';
-      push.busy = '';
       this.actions.pullRequests?.refresh(id);
     } catch (e) {
-      push.error = e.code === 'changes_moved' ? 'The branch or destination changed. Check it again.' : finishError(e);
-      push.busy = '';
-      if (e.code === 'changes_moved') {
-        const { error } = push;
-        await this.#readDestination(id, push);
-        push.error ||= error;
-      }
+      if (!matchesTip(entry.preview?.last_commit, push.to)) push.to = null;
+      else if (e.code === 'changes_moved') return this.#askToPush(id, entry, push);
+      push.error = finishError(e);
     }
+    push.busy = '';
     this.actions.rerender();
   }
 
   /** The destination, and the only button that sends anything. */
   #pushForm(id, entry) {
-    const { push } = entry;
+    const push = entry.push;
+    const { to, busy, done, error } = push;
+    if (done) return liveRegion('status', 'p', 'land-status ok', done);
     const box = el('div', 'finish-push');
-    if (push.error) {
-      const why = liveRegion('alert', 'p', 'review-error', push.error);
-      box.append(why);
-    }
-    if (push.done || !push.to) {
-      const status = liveRegion('status', 'p', 'land-status' + (push.done ? ' ok' : ''), push.done || push.busy);
-      box.append(status);
+    const cancel = control('cancel', actionButton('Not now', () => {
+      entry.push = null;
+      this.actions.rerender();
+    }), to && busy);
+    if (error) box.append(liveRegion('alert', 'p', 'review-error', error));
+    if (!to) {
+      if (busy) box.append(liveRegion('status', 'p', 'land-status', busy));
+      box.append(cancel);
       return box;
     }
-    const { to } = push;
     const facts = el('dl', 'finish-to');
     const fact = (name, value) => facts.append(el('dt', 'meta', name), el('dd', 'path', value));
     fact('Push', `${to.branch} to ${to.remote}`);
@@ -298,33 +323,14 @@ export class FinishPanel {
     }
     fact('Commits', `${to.commit_count}: ${to.commits.join('; ')}`);
     box.append(facts);
-    const yes = actionButton(push.busy || (pr ? 'Push' : 'Push and open draft PR'), () => this.#push(id, entry), 'button primary');
-    yes.dataset.reviewFocus = 'finish:push';
+    const yes = control('push', actionButton(busy || (pr ? 'Push' : 'Push and open draft PR'), () => this.#push(id, entry), 'button primary'));
     const update = () => {
       const why = to.blocked || (push.title.trim() ? '' : 'Write a title');
-      yes.disabled = !!push.busy || !!why;
-      hint.textContent = why || (push.busy ? '' : 'Nothing is sent until you press this.');
+      yes.disabled = !!(busy || why);
+      hint.textContent = why || (busy ? '' : 'Review before pushing.');
     };
     const hint = el('span', 'meta');
-    if (!pr) {
-      const field = el('label', 'finish-field');
-      const title = el('input');
-      title.type = 'text';
-      title.value = push.title;
-      title.disabled = !!push.busy;
-      title.dataset.reviewFocus = 'finish:title';
-      title.addEventListener('input', () => {
-        push.title = title.value;
-        update();
-      });
-      field.append(el('span', 'meta', 'Title'), title);
-      box.append(field);
-    }
-    const cancel = actionButton('Not now', () => {
-      entry.push = null;
-      this.actions.rerender();
-    });
-    cancel.disabled = !!push.busy;
+    if (!pr) box.append(field('title', 'Title', push, push.title, busy, update));
     const row = el('div', 'land-actions');
     row.append(yes, cancel, hint);
     box.append(row);
@@ -333,9 +339,9 @@ export class FinishPanel {
   }
 
   /** The open pull request, or the way to one after a commit. */
-  #pullRequest(id, entry, idle) {
-    const pr = this.actions.pullRequests?.get(id);
-    const nodes = [];
+  #pullRequest(id, entry, idle, section) {
+    const saved = entry.preview?.last_commit;
+    const pr = saved && this.actions.pullRequests?.get(id);
     if (pr) {
       const line = el('p', 'land-status' + (pr.checks.failed ? ' warn' : ''));
       const link = el('a', '', pullRequestText(pr));
@@ -343,17 +349,19 @@ export class FinishPanel {
       link.target = '_blank';
       link.rel = 'noopener';
       line.append(link, actionButton('Refresh', () => this.actions.pullRequests.refresh(id), 'link-button'));
-      nodes.push(line);
-      if (pr.checks.failures.length) nodes.push(el('p', 'meta', `Failed: ${pr.checks.failures.join(', ')}`));
+      section.append(line);
+      if (pr.checks.failures.length) section.append(el('p', 'meta', `Failed: ${pr.checks.failures.join(', ')}`));
     }
-    if (entry.push) nodes.push(this.#pushForm(id, entry));
-    else if (this.actions.destination && (entry.receipt || pr?.state === 'open')) {
-      const ask = actionButton(pr?.state === 'open' ? 'Push new commits…' : 'Open pull request…', () => this.#askToPush(id, entry));
-      ask.disabled = !idle || entry.busy;
-      ask.dataset.reviewFocus = 'finish:ask';
-      nodes.push(ask);
+    const eligible = saved?.commit && saved.tip === saved.commit;
+    if (saved && !matchesTip(saved, entry.receipt)) {
+      section.append(el('p', eligible ? 'land-status md' : 'review-error',
+        receiptText(saved) + (eligible ? '' : saved.tip ? '. Branch changed.' : '. Branch unavailable.')));
     }
-    return nodes;
+    if (entry.push) section.append(this.#pushForm(id, entry));
+    else if (eligible && this.actions.destination) {
+      const label = pr?.state === 'open' ? 'Push new commits…' : 'Open pull request…';
+      section.append(control('ask', actionButton(label, () => this.#askToPush(id, entry)), !idle || entry.busy));
+    }
   }
 
   /** The checkout's files, to pick from. */
@@ -363,10 +371,9 @@ export class FinishPanel {
     files.append(el('legend', 'meta', 'Include'));
     for (const file of preview.files) {
       const row = el('label', 'finish-file');
-      const check = el('input');
+      const check = control('file:' + file.path, el('input'));
       check.type = 'checkbox';
       check.checked = draft.choices.get(file.path) ?? file.owned;
-      check.dataset.reviewFocus = 'finish:file:' + file.path;
       check.addEventListener('change', () => {
         draft.choices.set(file.path, check.checked);
         update();
@@ -389,75 +396,42 @@ export class FinishPanel {
     const { preview, draft, error, receipt, busy } = entry;
     const section = el('section', 'review-landing review-finish');
     section.append(el('h2', 'label', 'Finish'));
-    if (receipt) {
-      const done = liveRegion('status', 'p', 'land-status ok', receiptText(receipt));
-      section.append(done);
-    }
-    if (error) {
-      const why = liveRegion('alert', 'p', 'review-error', error);
-      section.append(why);
-    }
-    section.append(...this.#pullRequest(id, entry, idle));
-    if (!preview) {
-      if (!error) section.append(el('p', 'meta', 'Checking for uncommitted files…'));
-      return section;
-    }
-    if (!preview.files.length) {
-      if (!receipt && !entry.push) section.append(el('p', 'meta', 'Nothing to commit.'));
+    if (receipt) section.append(liveRegion('status', 'p', 'land-status ok md', receiptText(receipt)));
+    if (error) section.append(liveRegion('alert', 'p', 'review-error', error));
+    this.#pullRequest(id, entry, idle, section);
+    if (!preview?.files.length) {
+      if (!(receipt || error || preview?.last_commit)) section.append(el('p', 'meta', preview ? 'Nothing to commit.' : 'Checking files…'));
       return section;
     }
 
-    const commit = actionButton('Commit', () => this.#commit(id, entry), 'button primary');
-    commit.dataset.reviewFocus = 'finish:commit';
-    const both = this.actions.destination && actionButton('Commit and open PR…', () => this.#commit(id, entry, true));
-    if (both) both.dataset.reviewFocus = 'finish:both';
+    const commit = control('commit', actionButton(busy ? 'Committing…' : 'Commit', () => this.#commit(id, entry), 'button primary'));
+    const both = this.actions.destination && control('both', actionButton('Commit and open PR…', () => this.#commit(id, entry, true)));
     const update = () => {
       const why = commitBlocked(preview, draft, { idle, busy });
-      commit.disabled = !!why;
       commit.title = why;
-      commit.textContent = busy ? 'Committing…' : 'Commit';
+      commit.disabled = !!why;
       if (both) both.disabled = !!why;
       hint.textContent = busy ? 'Commit hooks may take a while.' : why;
     };
     const hint = el('span', 'meta');
 
-    const field = el('label', 'finish-field');
-    const message = el('textarea');
-    message.rows = 3;
-    message.value = draftText(preview, draft);
-    message.disabled = busy;
-    message.dataset.reviewFocus = 'finish:message';
-    message.addEventListener('input', () => {
-      draft.message = message.value;
-      update();
-    });
-    field.append(el('span', 'meta', 'Message'), message);
-    section.append(field);
-
+    section.append(field('message', 'Message', draft, draftText(preview, draft), busy, update));
     if (preview.source === 'worktree') section.append(...worktreeFiles(preview));
     else section.append(this.#files(preview, draft, busy, update));
 
     const target = el('fieldset', 'finish-target');
     target.disabled = busy;
     target.append(el('legend', 'meta', 'Save to'));
-    const branch = el('input');
-    branch.type = 'text';
-    branch.value = draftBranch(preview, draft);
+    const branch = field('branch', null, draft, draftBranch(preview, draft), busy, update);
     branch.spellcheck = false;
     branch.setAttribute('aria-label', 'New branch name');
-    branch.dataset.reviewFocus = 'finish:branch';
-    branch.addEventListener('input', () => {
-      draft.branch = branch.value;
-      update();
-    });
     for (const [onCurrent, text] of /** @type {const} */ ([[false, 'New branch'], [true, 'Current branch']])) {
       if (onCurrent && !preview.branch) continue;
       const row = el('label', 'finish-file');
-      const radio = el('input');
+      const radio = control('target:' + onCurrent, el('input'));
       radio.type = 'radio';
       radio.name = 'finish-target';
       radio.checked = draft.onCurrent === onCurrent;
-      radio.dataset.reviewFocus = 'finish:target:' + onCurrent;
       radio.addEventListener('change', () => {
         draft.onCurrent = onCurrent;
         update();

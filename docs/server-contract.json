@@ -46,6 +46,7 @@
     "plan_comment": {"request_id":"request-5","comment":{"intent":"revise","text":"Explain the input validation","selection":{"revision":1,"target":{"kind":"title"},"start":0,"end":10,"quote":"Parser fix"}}}
   },
   "checkpoints": {"session_id":7,"revision":"runtime-1:42","ready":true,"reason":null,"checkpoints":[{"id":1,"prompt":"Fix the parser","transcript_position":0,"code_state":"check_on_restore"}]},
+  "finish_last_commit": {"branch":"fix/parser-input","commit":"0123456789abcdef0123456789abcdef01234567","tip":"0123456789abcdef0123456789abcdef01234567"},
   "finish_preview": {"session_id":7,"source":"checkout","builds_on":[],"revision":"5d41402abc4b2a76b9719d911017c592","branch":"main","files":[{"path":"src/parser.rs","added":4,"removed":1,"kind":"modified","owned":true}],"message":"fix: validate parser input","suggested_branch":"fix/parser-input","blocked":null},
   "search": {"matches":[{"session_id":7,"position":0,"role":"user","hits":1,"before":"Where do we ","match":"parse dates","after":"?"}]},
   "finish": {"session_id":7,"commit":"0123456789abcdef0123456789abcdef01234567","branch":"fix/parser-input","files":1},

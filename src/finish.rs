@@ -23,7 +23,7 @@ use crate::util::git::{
 
 mod publish;
 pub(crate) use publish::{
-    Checks, PublishPreview, PublishReceipt, PublishRequest, Publisher, PullRequest,
+    Checks, PublishPreview, PublishReceipt, PublishRequest, Publisher, PullRequest, SessionCommit,
 };
 
 /// Commit hooks may run a formatter or a test suite.

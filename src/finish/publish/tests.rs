@@ -142,6 +142,35 @@ async fn a_preview_names_the_destination_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn a_valid_destination_cannot_publish_someone_elses_later_commit() {
+    let fixture = Fixture::new();
+    let publisher = fixture.publisher();
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    let saved = fixture.git(&["rev-parse", "feat/x"]);
+    db.storage
+        .record_session_commit(id, "feat/x", &saved)
+        .await
+        .unwrap();
+    fixture.commit("next.txt", "a different author");
+    let later = publisher.preview("feat/x").await.unwrap();
+    assert_ne!(saved, later.commit);
+    let before = fixture.pushed();
+    let calls = fixture.calls();
+    let result = publisher.publish(&request(&later), &db.storage, id).await;
+    assert!(matches!(result, Err(FinishError::Changed)), "{result:?}");
+    assert_eq!(fixture.calls(), calls, "a stale commit must fail before gh");
+    assert_eq!(fixture.pushed(), before);
+    assert!(
+        db.storage
+            .recent_authorization_decisions(id, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn publishing_requires_a_durable_approval_before_any_push() {
     let fixture = Fixture::new();
     let publisher = fixture.publisher();

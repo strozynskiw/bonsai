@@ -158,6 +158,13 @@ In unreleased builds, open `/pr` on a branch with an existing pull
 request into `release`. Check that **Updates** shows the repository,
 pull request number and `release`, even when the default is `main`.
 Press Escape to leave the preview without pushing.
+
+To test resuming in a browser, commit one file, leave a second edit out
+and reload the page. Return to **Comments & finish**, check the saved
+commit and open the destination preview. Choose **Not now**. The second
+file should remain uncommitted and the same preview should still be
+available. Move the branch in Git and reload. The preview should now be
+unavailable for that commit.
 [Details](../docs/sessions.md)
 
 ### More work on the same branch, and failed checks

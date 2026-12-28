@@ -102,7 +102,7 @@ impl Work {
             }
             None => crate::finish::commit(self.storage.home_dir(), &self.root, request).await?,
         };
-        // The commit is made; losing this record only costs a shortcut later.
+        // The commit is real even if the shortcut to its preview cannot be saved.
         if let Err(error) = self
             .storage
             .record_session_commit(self.session, &receipt.branch, &receipt.commit)
@@ -111,19 +111,6 @@ impl Work {
             tracing::warn!(error = %format!("{error:#}"), "commit not linked to its session");
         }
         Ok(receipt)
-    }
-
-    /// The branch this session committed to, else the one checked out.
-    async fn branch(&self) -> anyhow::Result<String> {
-        if let Some(saved) = self.storage.session_branch(self.session).await? {
-            return Ok(saved.branch);
-        }
-        crate::util::git::optional_git_stdout(
-            &self.root,
-            &["symbolic-ref", "--short", "-q", "HEAD"],
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("Commit this work first with /finish."))
     }
 
     /// Never mix a repair with local changes, including changes made while
@@ -249,14 +236,23 @@ impl Work {
             .await
     }
 
-    async fn destination(&self) {
+    async fn destination(&self, expected: Option<&crate::finish::CommitReceipt>) {
         let result = async {
-            let branch = self.branch().await?;
-            let mut preview = Publisher::new(&self.root).preview(&branch).await?;
-            preview
-                .describe_session(&self.storage, self.session)
-                .await?;
-            Ok(preview)
+            let publisher = Publisher::new(&self.root);
+            if expected.is_some() || self.storage.session_branch(self.session).await?.is_some() {
+                return Ok(publisher
+                    .session_preview(&self.storage, self.session, expected)
+                    .await?);
+            }
+            // A manual /pr may review an existing branch. It has no recorded
+            // commit from this session, so do not claim its checks or issue.
+            let branch = crate::util::git::optional_git_stdout(
+                &self.root,
+                &["symbolic-ref", "--short", "-q", "HEAD"],
+            )
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Commit this work first with /finish."))?;
+            Ok(publisher.preview(&branch).await?)
         }
         .await
         .map(PublishTarget)
@@ -362,7 +358,7 @@ pub(in crate::tui) fn open_publish(
     let Some(work) = open(app, deps, session, "Checking where to push…") else {
         return;
     };
-    spawn_panicked(async move { work.destination().await });
+    spawn_panicked(async move { work.destination(None).await });
 }
 
 pub(super) async fn dispatch(
@@ -482,15 +478,15 @@ async fn apply(
             } => {
                 let result = work.commit(&request).await;
                 let moved = matches!(result, Err(FinishError::Changed));
-                let done = result.is_ok();
+                let expected = result.as_ref().ok().filter(|_| then_publish).cloned();
                 work.send(FinishUpdate::Committed {
                     result: result
                         .map(CommitDone)
                         .map_err(|error| reason(&error.into())),
                     then_publish,
                 });
-                if done && then_publish {
-                    work.destination().await;
+                if let Some(expected) = expected {
+                    work.destination(Some(&expected)).await;
                 } else if moved && let Ok(files) = work.files(owned).await {
                     // Show what is there now, under the reason.
                     work.send(FinishUpdate::Files(Box::new(Ok(files))));
@@ -520,7 +516,7 @@ async fn apply(
                         .map_err(|error| reason(&error.into())),
                 ));
                 if moved {
-                    work.destination().await;
+                    work.destination(None).await;
                 }
             }
         }

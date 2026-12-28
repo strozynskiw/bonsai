@@ -526,9 +526,9 @@ export class ReviewView {
     this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
     this.finishing = !!this.finish && !!summary;
     this.combined = summary?.worktree?.combined ? summary.worktree : null;
-    if (this.#toFinish && !(this.finishing && this.finish.loading(session.id))) {
+    if (this.#toFinish && this.finishing && !this.finish.loading(session.id)) {
       this.#toFinish = false;
-      if (this.finishing) this.focusTarget = 'finish:message';
+      this.focusTarget = 'finish:';
     }
     if (this.finishing) this.finish.sync(session.id, JSON.stringify([this.idle, summary.worktree?.id, [...edits.values()].map(f => f.edits.length)]));
     const key = JSON.stringify([
@@ -597,7 +597,11 @@ export class ReviewView {
     if (reveal && this.path) targets.find(node => node.dataset.reviewFocus === 'file:' + this.path)
       ?.scrollIntoView({ block: 'nearest' });
     if (jump) return this.#jumpToEdit(this.editLabels.at(-1));
+    // Finish may have no message field. On entry or after a button disappears,
+    // find its first available control, including the saved commit action.
     const target = targets.find(node => node.dataset.reviewFocus === focusKey && node.getClientRects().length)
+      ?? (focusKey?.startsWith('finish:') ? targets.find(node =>
+        node.dataset.reviewFocus.startsWith('finish:') && !node.disabled && node.getClientRects().length) : null)
       ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
     if (!reveal && selection) target?.setSelectionRange?.(...selection);

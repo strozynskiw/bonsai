@@ -142,6 +142,17 @@ pub(super) async fn finish_preview(context: SessionRequest) -> Result<Response> 
     };
     let mut value = serde_json::to_value(preview).map_err(|_| Failure::internal())?;
     value["session_id"] = json!(context.sid.as_i64());
+    match api.0.pool.last_commit(context.sid).await {
+        Ok(Some(saved)) => value["last_commit"] = json!(saved),
+        Ok(None) => {}
+        Err(error) => {
+            return session_mutations::finish_refusal(
+                error,
+                "finish_unavailable",
+                &context.request.id.request,
+            );
+        }
+    }
     Ok(response(value))
 }
 

@@ -87,6 +87,12 @@ description ends with `Closes #30` and the results of the checks that ran on
 the final files. The form shows the text before anything is sent. The issue
 closes when the pull request is merged into the default branch.
 
+In unreleased builds, reopen **Comments & finish** in a saved chat to
+continue from its last commit. **Open pull request…** checks the destination.
+You can leave unrelated edits alone. **Not now** returns to the saved
+commit. If the branch has moved or disappeared, inspect it before you
+continue. Bonsai will not substitute another commit for the one you saved.
+
 More work in the same session goes on the branch it already made. `b` in the
 `/finish` form chooses a new branch or the current one instead.
 

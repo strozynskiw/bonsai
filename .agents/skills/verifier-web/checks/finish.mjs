@@ -129,17 +129,152 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   assert.equal(panel.stuck(9), true);
 }
 
+const saved = { branch: 'feat/x', commit: '0123456789ab', tip: '0123456789ab' };
+const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote: 'origin', url: 'https://github.com/ada/project.git',
+  repository: 'ada/project', base: 'main', commits: ['feat: x'], commit_count: 1, pull_request: null, title: 'feat: x', body: 'Why', blocked: null };
+
+// Returning to Review only reads Finish. The saved branch can differ from
+// the checkout. Neither a checkout revision nor a cached PR is evidence.
+{
+  let last_commit = saved;
+  const calls = [];
+  const destinations = [() => to, () => { throw { code: 'publish_unavailable', detail: 'Offline' }; },
+    () => { throw { code: 'changes_moved' }; }, () => ({ ...to, commit: 'another' }), () => ({ ...to, branch: 'other' })];
+  const panel = new FinishPanel({
+    load: async id => ({ ...preview, files: id === 1 ? [file('calc.py', false)] : [], last_commit: id === 3 ? undefined : last_commit }),
+    pullRequests: { get: id => id === 3 ? { state: 'open', checks: { failures: [] } } : null },
+    commit: async () => calls.push('commit'),
+    publish: async () => calls.push('publish'),
+    destination: async id => { calls.push(id); return destinations.shift()(); },
+    rerender: () => {},
+  });
+  const settle = () => new Promise(resolve => setTimeout(resolve));
+  const refresh = async (id = 1) => {
+    panel.refresh(id);
+    panel.sync(id, 'a');
+    await settle();
+  };
+  const form = (id = 1) => panel.render(id, { idle: true });
+  const press = async key => {
+    form().field('finish:' + key).dispatchEvent(new Event('click'));
+    await settle();
+  };
+  for (const id of [1, 2, 3]) await refresh(id);
+  assert.match(form().text(), /feat\/x/);
+  assert.match(form().text(), /01234567/);
+  assert.equal(form().field('finish:file:calc.py').checked, false);
+  assert.equal(form().field('finish:commit').disabled, true);
+  assert.equal(form().field('finish:ask').disabled, false);
+  assert.equal(panel.render(1, { idle: false }).field('finish:ask').disabled, true);
+  assert.equal(form(2).field('finish:ask').disabled, false, 'clean tree');
+  assert.equal(form(3).field('finish:ask'), undefined, 'no commit for this session');
+  assert.deepEqual(calls, []);
+
+  const message = form().field('finish:message');
+  message.value = 'Unrelated work';
+  message.dispatchEvent(new Event('input'));
+  await press('ask');
+  assert.match(form().text(), /ada\/project/);
+  assert.equal(form().field('finish:push').disabled, false);
+  await press('cancel');
+  for (const reason of [/Offline/, /changed/, /changed/, /changed/]) {
+    await press('ask');
+    assert.match(form().text(), reason);
+    assert.doesNotMatch(form().text(), /commit again/);
+    assert.equal(form().field('finish:push'), undefined);
+    await press('cancel');
+  }
+  assert.deepEqual(calls, [1, 1, 1, 1, 1]);
+
+  let reply;
+  destinations.push(() => new Promise(resolve => { reply = resolve; }));
+  await press('ask');
+  last_commit = { ...saved, tip: 'another' };
+  await refresh();
+  reply(to);
+  await settle();
+  assert.equal(form().field('finish:push'), undefined, 'late preview of a moved branch');
+  assert.equal(form().field('finish:ask'), undefined);
+  assert.match(form().text(), /feat\/x/);
+  assert.match(form().text(), /changed|moved/);
+  const oldKey = panel.key(1);
+  last_commit = { ...saved, tip: null };
+  await refresh();
+  assert.notDeepEqual(panel.key(1), oldKey, 'saved branch changed independently of the checkout');
+  assert.equal(form().field('finish:ask'), undefined);
+  assert.match(form().text(), /feat\/x/);
+  assert.match(form().text(), /unavailable/);
+  assert.equal(form().field('finish:message').value, 'Unrelated work');
+
+  last_commit = saved;
+  await refresh();
+  destinations.push(() => to);
+  await press('ask');
+  assert.ok(form().field('finish:push'));
+  last_commit = undefined;
+  await refresh();
+  assert.equal(form().field('finish:push'), undefined, 'old destination is no longer available');
+  assert.equal(form().field('finish:ask'), undefined);
+  assert.deepEqual(calls, [1, 1, 1, 1, 1, 1, 1], 'no commit or publication');
+}
+
+// A branch refresh can invalidate the preview while a confirmed push is
+// in flight. Its result still matters, even when the new tip is different.
+{
+  const settle = () => new Promise(resolve => setTimeout(resolve));
+  let finish, last_commit = saved;
+  const panel = new FinishPanel({
+    load: async () => ({ ...preview, files: [], last_commit }),
+    destination: async () => to,
+    publish: () => new Promise(resolve => { finish = resolve; }),
+    rerender: () => {},
+  });
+  const form = () => panel.render(4, ready);
+  panel.sync(4, 'a');
+  await settle();
+  form().field('finish:ask').dispatchEvent(new Event('click'));
+  await settle();
+  form().field('finish:push').dispatchEvent(new Event('click'));
+  last_commit = { ...saved, tip: 'later' };
+  panel.sync(4, 'b');
+  await settle();
+  assert.equal(form().field('finish:push').disabled, true);
+  finish({ created: true });
+  await settle();
+  assert.match(form().text(), /opened a draft pull request/);
+  assert.equal(form().field('finish:ask'), undefined);
+}
+
+// A local commit can succeed while saving its session record fails.
+// Never follow that receipt into an older destination.
+{
+  for (const last_commit of [undefined, saved, { ...saved, commit: 'newer' }]) {
+    let reads = 0;
+    const panel = new FinishPanel({
+      load: async () => ({ ...preview, last_commit }),
+      commit: async () => ({ branch: saved.branch, commit: 'newer', files: 1 }),
+      destination: async () => { reads++; return to; },
+      rerender: () => {},
+    });
+    panel.sync(2, 'a');
+    await new Promise(resolve => setTimeout(resolve));
+    panel.render(2, ready).field('finish:both').dispatchEvent(new Event('click'));
+    await new Promise(resolve => setTimeout(resolve));
+    assert.match(panel.render(2, ready).text(), /Committed .*newer/);
+    assert.equal(reads, 0);
+    if (!last_commit) assert.equal(panel.render(2, ready).field('finish:ask'), undefined);
+  }
+}
+
 // Committing with a pull request stops at the destination: only a second,
 // separate press sends anything.
 {
   const settle = () => new Promise(resolve => setTimeout(resolve));
-  const to = { revision: 'p1', branch: 'feat/x', remote: 'origin', url: 'https://github.com/ada/project.git', repository: 'ada/project',
-    base: 'main', commits: ['feat: x'], commit_count: 1, pull_request: null, title: 'feat: x', body: 'Why', blocked: null };
   const destinations = [to, { ...to, revision: 'p2' }];
   const answers = [() => { throw { code: 'changes_moved' }; }, () => ({ url: 'https://github.com/ada/project/pull/7', created: true })];
   const sent = [];
   const panel = new FinishPanel({
-    load: async () => sent.length || committed ? { ...preview, files: [] } : preview,
+    load: async () => committed ? { ...preview, files: [], last_commit: saved } : preview,
     commit: async () => { committed = true; return { commit: '0123456789ab', branch: 'feat/x', files: 1 }; },
     destination: async () => destinations.shift(),
     publish: async (id, request) => { sent.push(request); return answers.shift()(); },
@@ -172,7 +307,7 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   assert.equal(render().field('finish:push'), undefined);
 
   destinations.push({ ...to, blocked: 'main is the default branch.' });
-  const blocked = new FinishPanel({ load: async () => preview, commit: async () => ({ commit: 'c', branch: 'main', files: 1 }),
+  const blocked = new FinishPanel({ load: async () => ({ ...preview, last_commit: saved }), commit: async () => ({ ...saved, files: 1 }),
     destination: async () => destinations.shift(), publish: async () => assert.fail('blocked'), rerender: () => {} });
   blocked.sync(6, 'a');
   await settle();

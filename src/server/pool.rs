@@ -718,6 +718,16 @@ impl AgentPool {
         Ok(receipt)
     }
 
+    /// Look up the latest saved session commit without contacting the forge.
+    pub(super) async fn last_commit(
+        &self,
+        id: SessionId,
+    ) -> Result<Option<crate::finish::SessionCommit>, PoolError> {
+        Ok(crate::finish::Publisher::new(&self.root)
+            .last_commit(&self.storage, id)
+            .await?)
+    }
+
     /// Where the branch this session committed to would be pushed. Reads only.
     ///
     /// # Errors
@@ -727,15 +737,9 @@ impl AgentPool {
         &self,
         id: SessionId,
     ) -> Result<crate::finish::PublishPreview, PoolError> {
-        let saved =
-            self.storage.session_branch(id).await?.ok_or_else(|| {
-                crate::finish::FinishError::Invalid("Commit this work first.".into())
-            })?;
-        let mut preview = crate::finish::Publisher::new(&self.root)
-            .preview(&saved.branch)
-            .await?;
-        preview.describe_session(&self.storage, id).await?;
-        Ok(preview)
+        Ok(crate::finish::Publisher::new(&self.root)
+            .session_preview(&self.storage, id, None)
+            .await?)
     }
 
     /// Pushes what the user agreed to and opens a draft pull request.
