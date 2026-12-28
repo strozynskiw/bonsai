@@ -90,7 +90,9 @@ settle();
 
 // More requests arrive: the open card stays and so does its position.
 const open = front()[0];
+box.scrollTop = 73;
 show([a, b, c]);
+assert.equal(box.scrollTop, 73, 'keep reading the same request as others arrive');
 assert.equal(front()[0], open, 'a new request never replaces the open one');
 assert.equal(list.hidden, false);
 assert.deepEqual(rows().map(row => row[0]), ['>', '', '']);
@@ -101,6 +103,7 @@ settle();
 await press('Allow once');
 assert.deepEqual(answers, [[1, 'allow_once']]);
 show([b, c]);
+assert.equal(box.scrollTop, 0, 'start each request at its own heading');
 assert.deepEqual(rows().map(row => row[0]), ['✓', '>', ''], 'answered rows stay, so nothing shifts');
 assert.equal(rows()[0][2], 'Allowed once');
 assert.equal(list.children[0].children[0].disabled, true);

@@ -74,9 +74,13 @@ export class ApprovalDeck {
       const label = card.querySelector('.attention-label');
       if (label) label.textContent = open.length > 1 ? open.length + ' waiting' : 'Waiting for you';
     }
-    const shape = JSON.stringify([this.current, this.rows.length]);
-    if (shape !== this.shape) {
-      this.shape = shape;
+    const changed = this.displayed !== this.current;
+    if (changed || this.rowCount !== this.rows.length) {
+      // Never inherit a previous request's scroll offset. An update to the
+      // queue alone must not interrupt someone reading a long command.
+      if (changed) this.box.scrollTop = 0;
+      this.displayed = this.current;
+      this.rowCount = this.rows.length;
       this.changedAt = this.now();
       // Move on to the card itself, never to a decision inside it.
       if (focused) {

@@ -1764,7 +1764,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .prompt .actions > .button.primary { grid-column: 1 / -1; min-height: 48px; }
   .approval .actions { gap: 6px; }
   /* Keep the immediate decision together, above longer grants. */
-  .approval .target ~ .actions { reading-flow: grid-rows; }
+  /* Grid reading order can skip the contents of an open disclosure. */
+  .approval .target ~ .actions:not(:has(details[open])) { reading-flow: grid-rows; }
   .approval .target ~ .actions > .button.primary { grid-column: 1; min-height: 44px; }
   .approval .target ~ .actions:has(> .primary) > .button.quiet { grid-area: 1 / 2; }
   .approval .actions > .button { padding: 6px; font-size: var(--type-small); white-space: normal; text-wrap: balance; }
@@ -1829,6 +1830,49 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .approval .prompt { gap: 6px; }
   .approval .attention-label { display: none; }
   .approval .prompt .target { max-height: clamp(44px, 100dvh - 360px, 150px); }
+}
+/* A landscape phone or an open keyboard leaves little room for a second
+   scroll area. Scroll the whole request and keep its answers together. */
+@media (max-height: 450px) {
+  .approval:has(.target) { max-height: none; padding-block: 4px 0; margin-block: 4px; scroll-padding-bottom: 56px; }
+  .approval:has(.target) + .status-line, .approval:has(.target) .attention-label { display: none; }
+  .approval .prompt:has(.target) { gap: 5px; }
+  .approval { container-type: scroll-state; }
+  @container scroll-state(scrollable: bottom) {
+    .prompt:has(pre.target) .detail::after { content: " · Scroll for more ↓"; font-weight: 600; }
+  }
+  .approval .prompt .target { max-height: none; }
+  .approval .prompt div.target { padding-block: 2px; line-height: 1.25; }
+  .approval .target ~ .actions {
+    background: var(--surface);
+    border-top: 1px solid var(--hairline);
+    padding-block: 3px;
+  }
+  .approval .target ~ .actions:not(:has(details[open], > button:nth-of-type(3))) { position: sticky; bottom: 0; }
+}
+@media (max-width: 600px) and (max-height: 450px) {
+  .approval .target ~ .actions:has(.permission-options:not([open])):not(:has(> button:nth-of-type(3))) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr) minmax(0, 1fr);
+  }
+  .approval .actions:not(:has(> button:nth-of-type(3))) .permission-options:not([open]) { grid-column: 3; }
+  .approval .permission-options summary { padding-block: 0; line-height: 1.2; min-height: 44px; align-content: center; }
+}
+@media (max-width: 600px) and (max-height: 399px) {
+  /* When the agent and model are locked, give their row back to
+     the request, keeping the autonomy selector beside the draft. */
+  #message { padding-block: 6px; }
+  .chat-dock:has(.approval:not([hidden]) .target) ~ .composer:has(#chat-mode:disabled):has(#model:disabled) {
+    grid-template-columns: 44px minmax(0, 1fr) auto 44px;
+    grid-template-areas: "queue queue queue queue" "images images images images"
+                         "attach draft pickers submit" "note note note note" "hint hint hint hint";
+    padding-block: 4px;
+    margin-block: 2px max(5px, env(safe-area-inset-bottom));
+  }
+  .chat-dock:has(.approval:not([hidden]) .target) ~ .composer .composer-pickers:has(#chat-mode:disabled):has(#model:disabled) {
+    margin: 0;
+    border: 0;
+  }
+  .chat-dock:has(.approval:not([hidden]) .target) ~ .composer .composer-pickers:has(#chat-mode:disabled):has(#model:disabled) :is(#chat-mode, #model-wrap) { display: none; }
 }
 @media (max-width: 380px) {
   /* Sessions already leads back to Mission Control on small phones. */

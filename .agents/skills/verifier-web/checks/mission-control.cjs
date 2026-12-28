@@ -32,6 +32,37 @@ async function check() {
     await page.click('#new-session');
     await send('write example.txt');
     await page.waitForSelector('.pending .button.primary');
+    // A phone keyboard can leave just 320 px for the entire app. Visibility
+    // alone misses an action whose lower half is clipped by the scroll panel.
+    for (const [width, height] of [[390,320], [320,320], [600,350], [844,390]]) {
+      await page.setViewportSize({width, height});
+      for (const size of ['default', 'larger']) {
+        await page.evaluate(value => { document.documentElement.dataset.textSize = value; }, size);
+        // Exercise the post-input composer height. A stale one-line
+        // placeholder can make the changed line appear to fit until render.
+        await page.fill('#message', 'Draft');
+        await page.fill('#message', '');
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const panel = page.locator('#approval');
+        const bounds = await panel.boundingBox();
+        assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height);
+        for (const name of ['Allow once', 'Deny']) {
+          const box = await panel.getByRole('button', {name, exact:true}).boundingBox();
+          assert.ok(box && box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height,
+            name + ' clipped at ' + width + '×' + height + ' (' + size + ')');
+        }
+        const target = await panel.locator('.target').boundingBox();
+        assert.ok(target && target.height >= 44 && target.y >= bounds.y,
+          'Keep the file preview readable at ' + width + '×' + height);
+        const line = await panel.locator('.target .added').first().boundingBox();
+        const actions = await panel.locator('.target ~ .actions').boundingBox();
+        assert.ok(line && actions && line.y >= target.y && line.y + line.height <= actions.y,
+          'The approval buttons covered the changed line at ' + width + '×' + height + ' (' + size + ')');
+        const stop = await page.locator('#stop').boundingBox();
+        assert.ok(stop && stop.y >= bounds.y + bounds.height && stop.y + stop.height <= height);
+      }
+    }
+    await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     for (const [width, height] of [[355,700], [390,430], [320,410], [320,568], [390,844]]) {
       await page.setViewportSize({width, height});
       const message = await page.locator('#message').boundingBox();
@@ -62,8 +93,9 @@ async function check() {
         await options.press('Enter');
         for (const name of ['Allow in this session', 'Always in this project', 'Never in this project']) {
           const choice = panel.getByRole('button', {name, exact:true});
-          assert.ok(await choice.isVisible(), name);
-          await choice.focus();
+          await page.keyboard.press('Tab');
+          assert.ok(await choice.evaluate(node => node === document.activeElement),
+            'Tab from More options must reach ' + name);
         }
         await options.press('Enter');
         await panel.getByRole('button', {name:'Allow once'}).focus();

@@ -150,7 +150,7 @@ for (const [kind, scope, access, recommended, expected] of [
   assert.equal(preview(write + diff.replace('+++ file.txt', '+++ other.txt'))[0], write);
   assert.equal(preview(write + diff + '\ndiff --bonsai created another.txt')[0], write);
   const once = renderPrompt({ ...request, scope: 'once', decisions: ['allow_once', 'deny'] }, assert.fail);
-  assert.match(once.querySelector('.head').querySelector('.detail').textContent, /Confirmation required every time/);
+  assert.equal(once.querySelector('.head').querySelector('.detail').textContent, 'Asks every time');
   assert.deepEqual(labels(once.all('button')), ['Allow once', 'Deny']);
   const reasoned = renderPrompt({ ...request, scope: 'once', command: "python3 - <<'PY'\nprint(1)\nPY\nAlways ask · segment 1 · interpreter",
     decisions: ['allow_once', 'deny'] }, assert.fail);
