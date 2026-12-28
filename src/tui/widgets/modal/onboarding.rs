@@ -48,9 +48,11 @@ pub(super) fn render_onboarding(
     lines.push(Line::default());
     lines.push(super::common::footer_hint_line(onboarding_hints(step)));
 
+    let tree_width = inner.width.saturating_sub(64).clamp(TREE_MIN_WIDTH, 40);
     let show_tree = !app.modes.screen_reader_mode
         && inner.width >= TREE_MIN_WIDTH + CONTENT_MIN_WIDTH
-        && inner.height > crate::tui::widgets::bonsai::MIN_AREA.1;
+        && inner.height > crate::tui::widgets::bonsai::MIN_AREA.1
+        && step_fits(&lines, (inner.width - tree_width).min(84), inner.height);
     if show_tree {
         // The real procedural bonsai (the site hero) grows with setup: each
         // completed step advances its reveal, and finishing the wizard is the
@@ -59,7 +61,6 @@ pub(super) fn render_onboarding(
         // wrapped, while the tree scales down gracefully. Only columns beyond
         // a comfortable reading width (64) go to the tree, and past ~40 cols
         // the tree hits MAX_SCALE and would only gain empty margin anyway.
-        let tree_width = inner.width.saturating_sub(64).clamp(TREE_MIN_WIDTH, 40);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(tree_width), Constraint::Min(0)])
@@ -82,20 +83,26 @@ pub(super) fn render_onboarding(
         );
         render_step(f, centered_reading_area(columns[1]), lines, true);
     } else {
+        if !step_fits(&lines, inner.width, inner.height) {
+            lines = brief_lines(app, step, cursor, inner);
+        }
         render_step(f, inner, lines, false);
     }
 }
 
+const PROVIDER_TITLE: &str = "Connect a provider";
+const SAFETY_TITLE: &str = "Choose what this project may do";
+
+const PROVIDER_CHOICES: [(&str, &str); 3] = [
+    ("Connect", "choose where to sign in"),
+    ("Local model server", "Ollama or LM Studio, for example"),
+    ("Later", "ask on first use"),
+];
+
 const SAFETY_CHOICES: [(&str, &str); 3] = [
-    (
-        "Trust this workspace",
-        "use its tools and instructions from the next launch",
-    ),
-    (
-        "Keep restricted",
-        "use built-ins and your own configuration",
-    ),
-    ("Sandbox and autonomy", "change them before you start"),
+    ("Trust this workspace", "enable on next launch"),
+    ("Keep restricted", "use your own settings"),
+    ("Sandbox and autonomy", "review settings"),
 ];
 
 /// At least one row must fit the marker and the longest choice inside the frame.
@@ -105,6 +112,87 @@ pub(crate) fn safety_choices_fit(area: Rect) -> bool {
         && SAFETY_CHOICES
             .iter()
             .all(|(label, _)| label.len() + 2 <= usize::from(inner.width))
+}
+
+/// Measure the actual model name, posture and wrapped hints before reserving
+/// a column for the tree or replacing the full explanation.
+fn step_fits(lines: &[Line<'static>], width: u16, height: u16) -> bool {
+    let Some((hints, body)) = lines.split_last() else {
+        return true;
+    };
+    let width = usize::from(width.max(1));
+    let rows = body
+        .iter()
+        .map(|line| hang_wrap(line.clone(), width).len())
+        .sum::<usize>();
+    rows + wrap_hint_pairs(hints, width).len() <= usize::from(height)
+}
+
+/// Keep all three alternatives stationary. When there is no useful second
+/// column, explain trust above the list instead of splitting individual words.
+fn brief_lines(
+    app: &AppState,
+    step: FirstRunStep,
+    cursor: usize,
+    inner: Rect,
+) -> Vec<Line<'static>> {
+    let columns = inner.width >= 45;
+    let (title, explanation, choices, details) = match step {
+        FirstRunStep::Provider => (
+            PROVIDER_TITLE,
+            "Choose where to send your prompts.",
+            PROVIDER_CHOICES,
+            ["sign in", "Ollama or LM Studio", "ask on first use"],
+        ),
+        FirstRunStep::Safety => (
+            SAFETY_TITLE,
+            if columns {
+                "Trust takes effect at the next launch."
+            } else {
+                "Trust enables project tools and instructions at the next launch."
+            },
+            SAFETY_CHOICES,
+            [
+                "use its tools and instructions",
+                "use your settings",
+                "review settings",
+            ],
+        ),
+    };
+    let mut lines = intro(title, explanation);
+    for (index, (label, _)) in choices.into_iter().enumerate() {
+        lines.push(choice_line(
+            index == cursor,
+            label,
+            if columns { details[index] } else { "" },
+        ));
+    }
+    lines.push(Line::default());
+    let end_of_choices = lines.len();
+    let setting = |label: &str, value: &str| {
+        if columns {
+            key_value_line(label, value)
+        } else {
+            Line::from(Span::styled(format!("{label} · {value}"), theme::dim()))
+        }
+    };
+    match step {
+        FirstRunStep::Provider => {
+            lines.push(setting("Credentials", app.credential_persistence.label()))
+        }
+        FirstRunStep::Safety => {
+            lines.push(setting("Sandbox", sandbox_posture(app)));
+            lines.push(setting("Autonomy", app.modes.approval_level.label()));
+        }
+    }
+    lines.push(Line::default());
+    let hints = super::common::footer_hint_line(onboarding_hints(step));
+    lines.push(hints.clone());
+    if !step_fits(&lines, inner.width, inner.height) {
+        lines.truncate(end_of_choices);
+        lines.push(hints);
+    }
+    lines
 }
 
 /// Both layouts reserve the key hints and measure the actual wrapped rows.
@@ -271,20 +359,10 @@ fn setup_progress_line(step: FirstRunStep) -> Line<'static> {
 
 fn provider_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     let mut lines = intro(
-        "Connect a provider",
+        PROVIDER_TITLE,
         "A provider is where your prompts run: Anthropic, OpenAI, a gateway, or your own machine.",
     );
-    for (index, (label, detail)) in [
-        ("Connect", "pick a provider and sign in"),
-        (
-            "Local model server",
-            "Ollama, LM Studio or another local server",
-        ),
-        ("Later", "your first task will ask again"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (label, detail)) in PROVIDER_CHOICES.into_iter().enumerate() {
         lines.push(choice_line(index == cursor, label, detail));
     }
     lines.push(Line::from(""));
@@ -300,8 +378,8 @@ fn provider_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
 
 fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     let mut lines = intro(
-        "Choose what this project may do",
-        "Trust lets the repository load its own tools and instructions.",
+        SAFETY_TITLE,
+        "Trust lets a project load its own tools and instructions.",
     );
     for (index, (label, detail)) in SAFETY_CHOICES.into_iter().enumerate() {
         lines.push(choice_line(index == cursor, label, detail));
@@ -381,7 +459,11 @@ fn choice_line(selected: bool, label: &str, detail: &str) -> Line<'static> {
             }),
         ),
         Span::styled(
-            format!("{label:<24}"),
+            if detail.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label:<24}")
+            },
             if selected {
                 theme::label(palette.text)
             } else {
@@ -410,23 +492,22 @@ mod tests {
     }
 
     fn rendered_at_size(step: FirstRunStep, cursor: usize, width: u16, height: u16) -> String {
-        rendered_for_reader(step, cursor, width, height, false)
+        let app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
+        rendered_for(&app, step, cursor, width, height)
     }
 
-    fn rendered_for_reader(
+    fn rendered_for(
+        app: &AppState,
         step: FirstRunStep,
         cursor: usize,
         width: u16,
         height: u16,
-        screen_reader: bool,
     ) -> String {
         let area = Rect::new(0, 0, width, height);
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
-        let mut app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
-        app.modes.screen_reader_mode = screen_reader;
         terminal
-            .draw(|frame| render_onboarding(frame, area, &app, step, cursor))
+            .draw(|frame| render_onboarding(frame, area, app, step, cursor))
             .expect("onboarding should render");
         let buffer = terminal.backend().buffer();
         let mut output = String::new();
@@ -501,7 +582,9 @@ mod tests {
 
     #[test]
     fn screen_reader_setup_omits_decorative_tree() {
-        let text = rendered_for_reader(FirstRunStep::Safety, 0, 180, 55, true);
+        let mut app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
+        app.modes.screen_reader_mode = true;
+        let text = rendered_for(&app, FirstRunStep::Safety, 0, 180, 55);
         assert!(text.contains("/model"));
         assert_eq!(tree_cells(&text), 0);
     }
@@ -528,6 +611,104 @@ mod tests {
     fn onboarding_visual_dump() {
         for step in [FirstRunStep::Provider, FirstRunStep::Safety] {
             println!("{}", rendered_at_size(step, 0, 120, 32));
+        }
+    }
+
+    #[test]
+    fn short_setup_shows_the_decision_and_every_alternative() {
+        for (width, height) in [(40, 12), (49, 16), (50, 12), (64, 15), (75, 12)] {
+            for (step, title, labels) in [
+                (
+                    FirstRunStep::Safety,
+                    "Choose what this project may do",
+                    [
+                        "Trust this workspace",
+                        "Keep restricted",
+                        "Sandbox and autonomy",
+                    ],
+                ),
+                (
+                    FirstRunStep::Provider,
+                    "Connect a provider",
+                    ["Connect", "Local model server", "Later"],
+                ),
+            ] {
+                for (cursor, selected) in labels.iter().enumerate() {
+                    let text = rendered_at_size(step, cursor, width, height);
+                    for part in [title, "Enter", "Esc later"].into_iter().chain(labels) {
+                        assert!(
+                            text.contains(part),
+                            "missing {part} at {width}×{height}\n{text}"
+                        );
+                    }
+                    assert!(text.contains(&format!("> {selected}")), "{text}");
+                    assert_eq!(text.matches("> ").count(), 1, "{text}");
+                    if step == FirstRunStep::Safety && cursor == 0 {
+                        for part in ["tools", "instructions", "next launch"] {
+                            assert!(text.contains(part), "missing {part}\n{text}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_setup_aligns_the_current_settings_with_choice_details() {
+        let text = rendered_at_size(FirstRunStep::Safety, 0, 49, 16);
+        let column = text
+            .lines()
+            .find_map(|line| line.find("use its tools"))
+            .unwrap();
+        for value in ["detecting", "balanced"] {
+            assert_eq!(
+                text.lines().find_map(|line| line.find(value)),
+                Some(column),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_setup_keeps_the_action_and_its_timing_together() {
+        for (width, height) in [
+            (64, 22),
+            (75, 22),
+            (80, 24),
+            (100, 30),
+            (120, 38),
+            (160, 46),
+        ] {
+            let trust = rendered_at_size(FirstRunStep::Safety, 0, width, height);
+            assert!(
+                trust.lines().any(
+                    |row| row.contains("> Trust this workspace") && row.contains("next launch")
+                ),
+                "{trust}"
+            );
+            let connect = rendered_at_size(FirstRunStep::Provider, 0, width, height);
+            assert!(
+                connect
+                    .lines()
+                    .any(|row| row.contains("> Connect") && row.contains("sign in")),
+                "{connect}"
+            );
+        }
+    }
+
+    #[test]
+    fn illustration_leaves_room_for_the_last_setup_hint() {
+        let app = AppState::new(
+            "openai-compatible",
+            "mock-model".to_string(),
+            ".".to_string(),
+            None,
+        );
+        for (width, height) in [(80, 24), (100, 28)] {
+            let text = rendered_for(&app, FirstRunStep::Safety, 0, width, height);
+            for command in ["/sandbox", "/autonomy", "/model"] {
+                assert!(text.contains(command), "missing {command}\n{text}");
+            }
         }
     }
 
