@@ -31,6 +31,22 @@ async function check() {
     await wrap.press('Enter');
     const source = await code.textContent();
     assert.match(source, /\n    return subprocess/);
+    // A wide, restored chat used to lose the scrollbar height in WebKit.
+    // Measure the visible gap from the scroller rather than its parent.
+    await page.setViewportSize({width:1280, height:840});
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'false');
+    await page.reload();
+    await page.locator('.snippet:not(.incomplete)').nth(1).waitFor();
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'true');
+    assert.equal(await code.textContent(), source);
+    assert.ok(await code.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+    await wrap.press('Enter');
+    assert.ok(await code.evaluate(pre => {
+      const next = pre.closest('.snippet').nextElementSibling;
+      pre.scrollLeft = pre.scrollWidth;
+      return pre.scrollLeft > 0 && pre.scrollHeight <= pre.clientHeight + 1 &&
+        next.getBoundingClientRect().top - pre.getBoundingClientRect().bottom >= 10;
+    }), 'Show the whole scrolling area above the next paragraph');
     const size = () => page.locator('.assistant .body').first().evaluate(n => parseFloat(getComputedStyle(n).fontSize));
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
     for (const width of [320,360,390,430,600,768,1024,1280,1440]) {

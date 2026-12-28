@@ -242,7 +242,7 @@ function snippet(pre, block) {
   }, 'button quiet');
   // Choose only on creation. Keep an explicit toggle when more code
   // streams into the same block or the viewport changes.
-  wrap.ariaPressed = String(!!globalThis.matchMedia?.('(max-width: 600px)').matches);
+  wrap.ariaPressed = 'true';
   let reset;
   const copy = button('Copy code', async () => {
     clearTimeout(reset);

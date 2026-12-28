@@ -31,7 +31,8 @@ Return to the draft and check that switching views leaves the work unstarted.
 
 ## Read code and check edits on a phone
 
-Try “Show me a long shell command in a code block.” Lines wrap on phones.
+Try “Show me a long shell command in a code block.” In an unreleased build,
+lines wrap by default on phones and desktops, including in restored chats.
 Turn **Wrap lines** off and back on. **Copy code** keeps the original line
 breaks and indentation. Increase text size in Appearance and check that
 messages grow on desktop and phone.

@@ -530,6 +530,8 @@ option { background: var(--surface); color: var(--text); }
 .snippet-bar .button { padding-inline: 8px; flex: none; font-size: inherit; }
 .snippet-bar .button:hover { background: var(--surface-active); }
 .snippet-bar [aria-pressed="true"] { background: var(--user); color: var(--accent); }
+/* Reserve scrollbar space in WebKit only when the reader opts out of wrapping. */
+.snippet:has([aria-pressed="false"]) pre { overflow-x: scroll; }
 .snippet:has([aria-pressed="true"]) pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .snippet pre, .snippet pre code { font-size: .875rem; }
 .snippet .short { white-space: pre; color: var(--link); }
