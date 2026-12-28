@@ -362,10 +362,10 @@ pub enum CompletionGap {
 }
 
 impl CompletionGap {
-    /// Also used to recognize the redundant warning in older saved reports.
+    /// Also used to recognize the generic warning in older saved reports.
     pub(crate) const NOT_RUN_MESSAGE: &str = "Bonsai could not run the required checks.";
     /// The command succeeded but its input files could not be verified.
-    pub(crate) const UNCONFIRMED_MESSAGE: &str = "Commands passed, but Bonsai couldn’t confirm which files were tested. Check the inputs and rerun /test.";
+    pub(crate) const UNCONFIRMED_MESSAGE: &str = "A command succeeded, but Bonsai couldn’t confirm which files it checked. Review the inputs and rerun that command.";
 
     /// Only attribute a stop to tasks when they are the entire final gap.
     pub(crate) fn open_task_count(gaps: &[Self]) -> Option<usize> {
@@ -2664,100 +2664,199 @@ mod tests {
         assert!(completion_gaps(&evidence, true).is_empty());
     }
 
-    #[test]
-    fn blocked_verification_keeps_command_results_after_restore() {
+    fn unconfirmed_run(
+        kind: crate::verification::VerificationKind,
+        command: &str,
+    ) -> crate::verification::VerificationRunRecord {
         use crate::verification::{
-            VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+            VerificationCheck, VerificationCheckStatus, VerificationRunRecord,
             VerificationRunStatus, VerificationTerminalReason,
         };
         let mut run = VerificationRunRecord::running(
-            VerificationKind::Test,
+            kind,
             &[VerificationCheck {
-                name: "test".into(),
-                command: "python3 -B -m unittest".into(),
+                name: "check".into(),
+                command: command.into(),
             }],
         );
         run.status = VerificationRunStatus::Blocked;
         run.terminal_reason_kind = Some(VerificationTerminalReason::EnvironmentBlocked);
-        let message = "Commands passed, but Bonsai couldn’t confirm which files were tested. Check the inputs and rerun /test.";
-        assert_eq!(
-            Agent::verification_run_evidence(&run),
-            CompletionCheckEvidence::Blocked("environment_blocked".into())
-        );
         run.checks[0].status = VerificationCheckStatus::Passed;
         run.checks[0].exit_code = Some(0);
-        let mut observed = evidence(TaskCompletionContract::verification_action());
-        observed.action_observed = true;
-        observed.verification = Agent::verification_run_evidence(&run);
-        let gaps = completion_gaps(&observed, true);
-        assert_eq!(CompletionGap::blocker_message(&gaps), Some(message));
-        let restored: Vec<CompletionGap> =
-            serde_json::from_str(&serde_json::to_string(&gaps).unwrap()).unwrap();
-        assert_eq!(CompletionGap::blocker_message(&restored), Some(message));
+        run
+    }
+
+    fn blocked_report(
+        required: &crate::verification::VerificationRunRecord,
+        latest: &crate::verification::VerificationRunRecord,
+    ) -> crate::completion_report::CompletionReport {
         let contract = TaskCompletionContract::verification_action();
+        let mut observed = evidence(contract);
+        observed.action_observed = true;
+        observed.todos.pending = 1;
+        observed.verification = Agent::verification_run_evidence(required);
         let trace = CompletionGuardTrace {
             contract,
             superseded_goals: 0,
             attempts: vec![CompletionGuardAttempt {
                 ordinal: 1,
+                gaps: completion_gaps(&observed, true),
                 evidence: observed,
                 response_signals: CompletionResponseSignals::default(),
-                gaps: vec![
-                    CompletionGap::PendingTodos(1),
-                    CompletionGap::VerificationBlocked("environment_blocked".into()),
-                ],
             }],
             disposition: CompletionGuardDisposition::Blocked,
         };
-        let report = crate::completion_report::CompletionReport::from_evidence(
+        crate::completion_report::CompletionReport::from_evidence(
             crate::completion_report::CompletionStatus::Blocked,
             Default::default(),
             crate::completion_report::CompletionSessionEvidence {
                 completion_guard: Some(trace),
-                verification: Some(run.clone()),
+                verification: Some(latest.clone()),
                 review: None,
                 authorization_decisions: &[],
                 usage: Default::default(),
                 session_budget: Default::default(),
                 budget_exhaustion: None,
             },
-        );
-        let mut legacy = report.clone();
-        legacy
-            .caveats
-            .insert(0, CompletionGap::NOT_RUN_MESSAGE.into());
-        let restored = crate::completion_report::CompletionReport::from_saved_json(
-            &serde_json::to_string(&legacy).unwrap(),
         )
-        .unwrap();
-        assert_eq!(restored.completion_guard, report.completion_guard);
-        assert_eq!(
-            restored.status,
-            crate::completion_report::CompletionStatus::Blocked
-        );
-        assert_eq!(restored.verification, Some(run.clone()));
-        assert_eq!(
-            restored.caveats,
-            ["Bonsai could not confirm which files the checks covered."]
-        );
-        assert_eq!(restored, report);
-        assert!(
-            restored
-                .render_compact()
-                .contains("1/1 passed · final files unverified")
-        );
-        for code in [None, Some(1)] {
+    }
+
+    fn restore_report(
+        report: &crate::completion_report::CompletionReport,
+    ) -> crate::completion_report::CompletionReport {
+        crate::completion_report::CompletionReport::from_saved_json(
+            &serde_json::to_string(report).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn blocked_verification_keeps_command_results_after_restore() {
+        use crate::verification::{VerificationCheckStatus, VerificationKind};
+        let message = "A command succeeded, but Bonsai couldn’t confirm which files it checked. Review the inputs and rerun that command.";
+        for (kind, command) in [
+            (VerificationKind::Test, "python3 -B -m unittest"),
+            (VerificationKind::Build, "make dist"),
+            (VerificationKind::Test, "sh scripts/private-check.sh"),
+        ] {
+            let run = unconfirmed_run(kind, command);
+            let report = blocked_report(&run, &run);
+            let restored = restore_report(&report);
+            assert_eq!(restored, report);
+            assert_eq!(
+                restored.status,
+                crate::completion_report::CompletionStatus::Blocked
+            );
+            assert_eq!(restored.verification.as_ref(), Some(&run));
+            assert_eq!(restored.caveats, [message]);
+            assert!(
+                restored
+                    .render_compact()
+                    .contains("1/1 passed · final files unverified")
+            );
+            let trace = restored.completion_guard.unwrap();
+            assert_eq!(trace.blocker_message(), Some(message));
+            let mut gaps = trace.attempts[0].gaps.clone();
+            gaps.insert(0, CompletionGap::PermissionDenied("private".into()));
+            assert_eq!(
+                CompletionGap::blocker_message(&gaps),
+                Some("An action was denied. Check whether the task is complete.")
+            );
+        }
+        let mut run = unconfirmed_run(VerificationKind::Test, "cargo test");
+        for (status, code) in [
+            (VerificationCheckStatus::Pending, None),
+            (VerificationCheckStatus::Passed, None),
+            (VerificationCheckStatus::Passed, Some(1)),
+            (VerificationCheckStatus::Failed, Some(0)),
+        ] {
+            run.checks[0].status = status;
             run.checks[0].exit_code = code;
             assert_eq!(
                 Agent::verification_run_evidence(&run),
                 CompletionCheckEvidence::Blocked("environment_blocked".into())
             );
         }
-        let denied = CompletionGap::PermissionDenied("private".into());
+    }
+
+    #[test]
+    fn blocked_verification_keeps_an_earlier_required_blocker_after_restore() {
+        use crate::verification::{VerificationCheckStatus, VerificationKind};
+        let mut required = unconfirmed_run(VerificationKind::Test, "cargo test");
+        required.checks[0].status = VerificationCheckStatus::Pending;
+        required.checks[0].exit_code = None;
+        let latest = unconfirmed_run(VerificationKind::Build, "cargo build");
+        let report = blocked_report(&required, &latest);
         assert_eq!(
-            CompletionGap::blocker_message(&[denied, gaps[0].clone()]),
-            Some("An action was denied. Check whether the task is complete.")
+            report.caveats,
+            [
+                "A required check is blocked. Review the results before retrying.",
+                "Bonsai could not confirm which files the checks covered."
+            ]
         );
+        assert_eq!(restore_report(&report), report);
+        assert!(
+            report
+                .render_compact()
+                .contains("A required check is blocked.")
+        );
+        // The inverse ordering must not imply all the commands passed.
+        let reversed = blocked_report(&latest, &required);
+        assert_eq!(
+            reversed.caveats,
+            [
+                CompletionGap::UNCONFIRMED_MESSAGE,
+                "Latest test verification is blocked."
+            ]
+        );
+        assert_eq!(restore_report(&reversed), reversed);
+
+        required.status = crate::verification::VerificationRunStatus::Failed;
+        required.terminal_reason_kind = None;
+        required.checks[0].status = VerificationCheckStatus::Failed;
+        required.checks[0].exit_code = Some(1);
+        let failed = blocked_report(&required, &latest);
+        assert_eq!(
+            failed.caveats,
+            [
+                "A required check failed.",
+                "Bonsai could not confirm which files the checks covered."
+            ]
+        );
+        assert_eq!(restore_report(&failed), failed);
+    }
+
+    #[test]
+    fn blocked_verification_legacy_warning_cannot_identify_the_guarded_run() {
+        use crate::verification::{VerificationCheckStatus, VerificationKind};
+        let run = unconfirmed_run(VerificationKind::Test, "cargo test");
+        // Older traces used environment_blocked for both an unstarted check
+        // and a successful command whose inputs could not be established.
+        let mut old = run.clone();
+        old.checks[0].status = VerificationCheckStatus::Pending;
+        old.checks[0].exit_code = None;
+        let mut legacy = blocked_report(&old, &run);
+        legacy.caveats = vec![
+            "Bonsai could not run the required checks.".into(),
+            "One tool call failed or was interrupted.".into(),
+            "Bonsai could not confirm which files the checks covered.".into(),
+        ];
+        let restored = restore_report(&legacy);
+        assert_eq!(
+            restored.caveats,
+            [
+                "A required check is blocked. Review the results before retrying.",
+                "One tool call failed or was interrupted.",
+                "Bonsai could not confirm which files the checks covered."
+            ]
+        );
+        assert_eq!(restored.completion_guard, legacy.completion_guard);
+        assert_eq!(restored.status, legacy.status);
+        assert_eq!(restored.verification, legacy.verification);
+        assert_eq!(restore_report(&restored), restored);
+
+        legacy.verification = Some(old);
+        assert_eq!(restore_report(&legacy), legacy);
     }
 
     #[test]
