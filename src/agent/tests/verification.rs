@@ -1838,6 +1838,44 @@ async fn repeated_deterministic_verification_failure_stops_the_run() {
 }
 
 #[tokio::test]
+async fn interleaved_verification_retries_keep_attempt_history_and_delivery_order() {
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    let mut config = crate::config::Config::empty();
+    let other = "node other.mjs";
+    config.verification.test = Some(vec![RENDERER.into(), other.into()]);
+    agent.config = Arc::new(config);
+
+    for (id, command, status, exit, count) in [
+        ("first", RENDERER, Succeeded, 0, 1),
+        ("second", other, Succeeded, 0, 1),
+        ("first-retry", RENDERER, Failed, 1, 2),
+        ("second-retry", other, Succeeded, 0, 2),
+        ("first-repair", RENDERER, Succeeded, 0, 3),
+    ] {
+        let args = serde_json::json!({"command": command});
+        let call = test_tool_call(id, "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(exit), status)
+            .await;
+        let latest = agent.verification_runs().last().unwrap();
+        assert_eq!(latest.checks[0].tool_call_id.as_deref(), Some(id));
+        assert_eq!(latest.checks[0].exit_code, Some(exit));
+        assert_eq!(latest.checks[0].attempt_count, count);
+    }
+    assert_eq!(agent.verification_runs().len(), 2);
+    assert_eq!(
+        agent.verification_runs()[1].status,
+        VerificationRunStatus::Unstable
+    );
+}
+
+#[tokio::test]
 async fn manual_retries_share_history_and_confirmed_failure_is_suppressed() {
     let fixture = TestFixture::new();
     init_repo(&fixture.project_root);
@@ -2547,6 +2585,36 @@ async fn older_background_check_does_not_consume_a_new_active_workflow() {
             .tool_call_id
             .as_deref(),
         Some("older-call")
+    );
+
+    let current = test_tool_call(
+        "current-check",
+        "bash",
+        r#"{"command":"cargo test --locked"}"#,
+    );
+    agent
+        .capture_pending_verification_bindings(std::slice::from_ref(&current))
+        .await;
+    agent
+        .record_verification_tool_result(
+            &current,
+            &command_failure("error: current tests failed"),
+            crate::output::ToolExecutionStatus::Failed,
+        )
+        .await;
+    agent
+        .finish_verification_run(&Ok(AgentRunResult::Completed(String::new())))
+        .await;
+    agent.revalidate_verification_for_delivery(0).await;
+    assert!(agent.verification_runs().iter().any(|run| {
+        run.status == VerificationRunStatus::Failed
+            && run.checks[0].tool_call_id.as_deref() == Some("current-check")
+    }));
+    assert_ne!(
+        agent.completion_verification_evidence(),
+        crate::agent::completion::CompletionCheckEvidence::Satisfied,
+        "an older background pass masked the active failure: {:?}",
+        agent.verification_runs(),
     );
 }
 

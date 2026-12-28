@@ -383,7 +383,6 @@ impl Agent {
         checks: &[VerificationCheck],
         prompt: &str,
     ) {
-        self.begin_verification_observation_window();
         let history = self.check_history().await;
         let prompt = with_advice(prompt, &history, checks);
         self.begin_focused_coding_run(&prompt, TaskCompletionContract::verification_action())
@@ -442,6 +441,9 @@ impl Agent {
             record.status = VerificationRunStatus::Interrupted;
             record.finished_at_ms = Some(crate::util::time::now_ms());
         }
+        // A detached result during this workflow must not update a row
+        // preceding the active check or move that check out from under it.
+        self.begin_verification_observation_window();
         let record_index = self.verification.verification_runs.len();
         self.verification
             .verification_runs
@@ -1868,7 +1870,36 @@ impl Agent {
                     })
             });
 
-        existing_index.and_then(|index| self.verification.verification_runs.get_mut(index))
+        self.latest_verification_run_mut(existing_index?)
+    }
+
+    /// Reports and storage use the last row as the latest result. A workflow
+    /// can finish after a detached check, and a retry can update a row opened
+    /// before other checks. Preserve the history and order by completion,
+    /// even when the clock gives multiple attempts the same timestamp.
+    fn latest_verification_run_mut(&mut self, index: usize) -> Option<&mut VerificationRunRecord> {
+        let state = &mut self.verification;
+        let last = state.verification_runs.len().checked_sub(1)?;
+        if index >= last {
+            return state.verification_runs.get_mut(index);
+        }
+        state.verification_runs[index..].rotate_left(1);
+        let captures = state
+            .background_verification_bindings
+            .values_mut()
+            .filter_map(|task| task.record_index.as_mut());
+        for cursor in state
+            .observed_verification_run_indices
+            .values_mut()
+            .chain(captures)
+        {
+            if *cursor == index {
+                *cursor = last;
+            } else if *cursor > index {
+                *cursor -= 1;
+            }
+        }
+        state.verification_runs.last_mut()
     }
 
     fn update_observed_run(
@@ -2052,11 +2083,7 @@ impl Agent {
             Some(bindings_fresh && snapshot_observed_final_workspace.unwrap_or(true))
         };
 
-        let Some(record) = self
-            .verification
-            .verification_runs
-            .get_mut(active.record_index)
-        else {
+        let Some(record) = self.latest_verification_run_mut(active.record_index) else {
             return;
         };
         record.finished_at_ms = Some(crate::util::time::now_ms());
@@ -2073,7 +2100,8 @@ impl Agent {
             record.terminal_reason_kind = Some(reason);
         }
         Self::set_final_status(record, &active, result, delivery_blocker);
-        match record.status {
+        let status = record.status;
+        match status {
             VerificationRunStatus::Passed | VerificationRunStatus::Unstable => {
                 self.verification.after_edit_verification_pending = false;
             }
@@ -2083,7 +2111,7 @@ impl Agent {
             }
             _ => {}
         }
-        self.finalization.finish_final_gate(record.status);
+        self.finalization.finish_final_gate(status);
     }
 
     fn set_final_status(
