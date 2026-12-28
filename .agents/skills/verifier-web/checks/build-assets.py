@@ -143,6 +143,42 @@ const missing = box.absent;
 if (box.values.length !== 1 || box.values[0] !== "real!" || missing?.append(0)) throw Error("alias collision");
 """})
 subprocess.run(["node", "--input-type=module"], input=short[0]["app.js"], check=True, timeout=10)
+# Repeated DOM arguments can share a constant. Keep a real global with
+# the same short name, tagged templates, receiver and evaluation order.
+arguments = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": """
+globalThis.$0 = "global";
+const calls = [];
+const receiver = { record(key, value) { calls.push([this === receiver, key, value]); } };
+function tag(parts) { return parts.raw[0] + "!"; }
+for (const n of [1, 2]) {
+    receiver.record("aria-label", `row ${n}`);
+    receiver.record(`aria-label`, tag`aria-label`);
+    receiver?.record("aria-label", $0);
+    receiver.absent?.("aria-label", calls.pop());
+}
+receiver.record('aria-label', '"span"');
+if (calls.length !== 7 || calls.some(([same, name]) => !same || name !== 'aria-label') ||
+    calls.map(call => call[2]).join('|') !== 'row 1|aria-label!|global|row 2|aria-label!|global|"span"') {
+  throw Error("changed arguments");
+}
+"""})[0]["app.js"]
+subprocess.run(["node", "--input-type=module"], input=arguments, check=True, timeout=10)
+# Global calls are observable. The string behind the tagged template
+# must remain a raw template, even when both plain uses are shared.
+checks = 'check("aria-label", input.value === "aria-label", tag`aria-label`);' * 24
+repeated = build({"index.html": base["index.html"], "style.css": base["style.css"],
+                  "app.js": """
+globalThis.$0 = 'real';
+let reads = 0;
+const input = { get value() { ++reads; return "aria-" + "label"; } };
+function tag(parts) { return parts.raw[0]; }
+globalThis.check = (name, same, raw) => {
+  if (!same || name !== raw || $0 !== "real") throw Error("changed literal or captured global");
+};
+""" + checks + 'if (reads !== 24) throw Error("lost getter");'})[0]["app.js"]
+subprocess.run(["node", "--input-type=module"], input=repeated, check=True, timeout=10)
+# 24 tagged templates, one shared name and the getter return value at most.
+assert repeated.count(b'aria-label') <= 26, "repeated literal arguments still in the linked script"
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
 probe = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": """

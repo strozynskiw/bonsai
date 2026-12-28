@@ -1,5 +1,5 @@
 //! Compile the browser assets without a separate frontend toolchain.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -7,12 +7,12 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
-    Argument, CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression,
-    ImportDeclaration, ImportExpression, StaticMemberExpression,
+    Argument, BinaryExpression, CallExpression, ExportAllDeclaration, ExportFromDeclaration,
+    Expression, ImportDeclaration, ImportExpression, StaticMemberExpression,
 };
 use oxc::ast_visit::{
     Visit,
-    walk::{walk_call_expression, walk_static_member_expression},
+    walk::{walk_binary_expression, walk_call_expression, walk_static_member_expression},
 };
 use oxc::codegen::{Codegen, CodegenOptions, CommentOptions};
 use oxc::minifier::{CompressOptions, CompressOptionsUnused, Minifier, MinifierOptions};
@@ -202,7 +202,7 @@ fn bundle(source: &Path) -> Result<String> {
         CompressOptionsUnused::Remove,
     )?;
     ensure!(imports.is_empty(), "Unresolved UI imports: {imports:?}");
-    share_property_names(&body)
+    share_names(&body)
 }
 
 /// Frequently used property names in the linked page, with the constant that
@@ -263,13 +263,42 @@ const SHARED_NAMES: [(&str, &str); 52] = [
 ];
 
 #[derive(Debug, Default)]
-struct Rewrites {
+struct Rewrites<'a> {
+    literals: BTreeMap<&'a str, Vec<oxc::span::Span>>,
     names: Vec<(&'static str, &'static str)>,
     /// Start, end and what to write instead. They never overlap.
     edits: Vec<(usize, usize, String)>,
 }
 
-impl<'a> Visit<'a> for Rewrites {
+impl<'a> Rewrites<'a> {
+    // Limit this to whole arguments and the right side of equality
+    // tests. These positions accept a variable without changing parsing.
+    fn literal(&mut self, value: &Expression<'a>) {
+        let text = match value {
+            Expression::StringLiteral(s) => Some(s.value),
+            Expression::TemplateLiteral(t) => t.single_quasi(),
+            _ => None,
+        };
+        // Only names that can be emitted verbatim inside a template.
+        if let Some(text) = text.and_then(|s| s.as_str())
+            && text.len() >= 4
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-'))
+        {
+            self.literals.entry(text).or_default().push(value.span());
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Rewrites<'a> {
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if binary.operator.is_equality() {
+            self.literal(&binary.right);
+        }
+        walk_binary_expression(self, binary);
+    }
+
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let name = member.property.name.as_str();
         if let Some((_, constant)) = self.names.iter().find(|(long, _)| *long == name) {
@@ -285,6 +314,11 @@ impl<'a> Visit<'a> for Rewrites {
 
     /// `setAttribute` turns its value into text by itself.
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        for argument in &call.arguments {
+            if let Some(value) = argument.as_expression() {
+                self.literal(value);
+            }
+        }
         if let Expression::StaticMemberExpression(callee) = &call.callee
             && callee.property.name == "setAttribute"
             && let [_, Argument::CallExpression(value)] = call.arguments.as_slice()
@@ -301,8 +335,8 @@ impl<'a> Visit<'a> for Rewrites {
     }
 }
 
-/// Shorten what the minifier leaves alone, without changing what runs.
-fn share_property_names(body: &str) -> Result<String> {
+/// Share property names and literal strings in the linked script.
+fn share_names(body: &str) -> Result<String> {
     let allocator = Allocator::default();
     let parsed = Source::from_str(body, SourceType::mjs(), &allocator).parse();
     ensure!(
@@ -319,18 +353,45 @@ fn share_property_names(body: &str) -> Result<String> {
             .collect(),
         ..Default::default()
     };
-    if rewrites.names.is_empty() {
+    rewrites.visit_program(&parsed.program);
+    let mut constants = rewrites
+        .names
+        .iter()
+        .map(|(long, constant)| format!("{constant}=`{long}`"))
+        .collect::<Vec<_>>();
+
+    // Reuse a property constant where possible. For the other most
+    // frequent strings, allocate short names absent from the source.
+    // Rare strings cost more to declare than they save under gzip.
+    const MIN_USES: usize = 16;
+    let mut keys = ('0'..='9')
+        .map(|c| format!("${c}"))
+        .chain(('A'..='Z').map(|c| format!("_{c}")))
+        .filter(|key| !body.contains(key));
+    let mut literals = rewrites.literals.into_iter().collect::<Vec<_>>();
+    literals.sort_by_key(|(text, spans)| std::cmp::Reverse(spans.len() * text.len()));
+    for (text, spans) in literals {
+        let key = if let Some((_, name)) = rewrites.names.iter().find(|(name, _)| *name == text) {
+            (*name).to_owned()
+        } else if spans.len() >= MIN_USES
+            && let Some(key) = keys.next()
+        {
+            constants.push(format!("{key}=`{text}`"));
+            key
+        } else {
+            continue;
+        };
+        for span in spans {
+            rewrites
+                .edits
+                .push((span.start as usize, span.end as usize, key.clone()));
+        }
+    }
+    if rewrites.edits.is_empty() {
         return Ok(body.to_owned());
     }
-    rewrites.visit_program(&parsed.program);
     rewrites.edits.sort_unstable();
-    let constants = rewrites
-        .names
-        .into_iter()
-        .map(|(long, constant)| format!("{constant}=`{long}`"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut output = format!("const {constants};");
+    let mut output = format!("const {};", constants.join(","));
     let mut kept = 0;
     for (start, end, read) in rewrites.edits {
         output.push_str(&body[kept..start]);
