@@ -1486,8 +1486,7 @@ impl Agent {
             let record = self.verification.verification_runs.get_mut(record)?;
             record.checks.get_mut(check)
         }) {
-            check.tool_call_id = Some(tool_call.id.clone());
-            check.binding = Some(binding.clone());
+            replace_check_request(check, Some(&tool_call.id), binding.clone());
         }
         self.verification.background_verification_bindings.insert(
             task_id.clone(),
@@ -1521,7 +1520,11 @@ impl Agent {
         ) else {
             return;
         };
-        if check.status == VerificationCheckStatus::Passed || !self.ran_in_project_folder(&binding)
+        // A new call can fail even if the same command passed earlier.
+        // Only ignore a duplicate delivery of the passed call itself.
+        if !self.ran_in_project_folder(&binding)
+            || (check.status == VerificationCheckStatus::Passed
+                && check.tool_call_id.as_deref() == Some(tool_call.id.as_str()))
         {
             return;
         }
@@ -1954,9 +1957,8 @@ impl Agent {
                 record.terminal_reason = Some(message.to_string());
                 record.terminal_reason_kind = Some(reason);
                 if let Some(check) = record.checks.get_mut(check) {
-                    check.tool_call_id = tool_call_id.map(str::to_string);
+                    replace_check_request(check, tool_call_id, binding);
                     check.completed_at_ms = Some(now);
-                    check.binding = Some(binding);
                     check.terminal_reason_kind = Some(reason);
                 }
             }
@@ -2161,6 +2163,24 @@ impl Agent {
 
         (delivered_bindings, bindings_fresh, delivery_blocker)
     }
+}
+
+// A request that has no result yet cannot inherit one. Keep the history
+// of completed attempts, but only record_attempt may add to that history.
+fn replace_check_request(
+    check: &mut VerificationCheckRecord,
+    tool_call_id: Option<&str>,
+    binding: VerificationBinding,
+) {
+    check.tool_call_id = tool_call_id.map(str::to_string);
+    check.binding = Some(binding);
+    check.status = VerificationCheckStatus::Pending;
+    check.exit_code = None;
+    check.completed_at_ms = None;
+    check.delivered_binding = None;
+    check.terminal_reason_kind = None;
+    check.last_failure_signature = None;
+    check.shared_job_key = None;
 }
 
 fn verification_status_for_terminal_reason(

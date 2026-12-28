@@ -1987,6 +1987,110 @@ async fn pre_execution_binding_uses_the_persistent_bash_working_directory() {
 }
 
 #[tokio::test]
+async fn verification_retry_without_execution_does_not_inherit_a_pass() {
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+
+    let store = crate::storage::test_utils::TestStorage::new().await;
+    for (message, reason, status) in [
+        (
+            "Permission denied by user for command: cargo test",
+            VerificationTerminalReason::UserSkipped,
+            VerificationRunStatus::Incomplete,
+        ),
+        (
+            "Cannot start the shell",
+            VerificationTerminalReason::EnvironmentBlocked,
+            VerificationRunStatus::Blocked,
+        ),
+    ] {
+        let fixture = TestFixture::new();
+        let mut agent = verification_agent(&fixture);
+        let workflow = check_workflow(&["cargo check", "cargo test"]);
+        agent
+            .begin_verification_run(workflow.kind, &workflow.checks, "verify")
+            .await;
+        run_cargo_test(&mut agent, "first", &command_result(0)).await;
+        let first = agent.verification_runs()[0].checks[1].clone();
+        assert_eq!(first.status, VerificationCheckStatus::Passed);
+
+        // A separate input change distinguishes the retry's preflight binding.
+        fixture.create_file("input.rs", "changed");
+        let other = test_tool_call("other", "bash", r#"{"command":"cargo check"}"#);
+        agent
+            .record_verification_tool_result(&other, &command_result(0), Succeeded)
+            .await;
+        let call = test_tool_call("retry", "bash", r#"{"command":"cargo test"}"#);
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        let retry = agent.verification.pending_verification_bindings["retry"].clone();
+        assert_ne!(first.binding.as_ref(), Some(&retry));
+        agent
+            .record_verification_tool_result(&call, &ToolOutput::Text(message.into()), Failed)
+            .await;
+        let blocker = agent.verification_blocker().unwrap().to_owned();
+        agent
+            .finish_verification_run(&Err(anyhow::anyhow!(blocker)))
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+
+        let session = store.start_session().await;
+        store
+            .storage
+            .replace_verification_runs_snapshot(session, agent.verification_runs())
+            .await
+            .unwrap();
+        let mut resumed = verification_agent(&fixture);
+        resumed.restore_verification_runs(
+            store.storage.load_verification_runs(session).await.unwrap(),
+        );
+        assert_eq!(resumed.verification_runs(), agent.verification_runs());
+        let run = &resumed.verification_runs()[0];
+        let check = &run.checks[1];
+        assert_eq!(run.status, status);
+        assert_eq!(run.terminal_reason_kind, Some(reason));
+        assert_eq!(check.tool_call_id.as_deref(), Some("retry"));
+        assert_eq!(check.terminal_reason_kind, Some(reason));
+        assert_eq!(check.binding.as_ref(), Some(&retry));
+        assert_eq!(check.status, VerificationCheckStatus::Pending);
+        assert_eq!(check.exit_code, None);
+        assert_eq!(check.attempt_count, 1);
+        assert_eq!(check.attempt_timestamps_ms, first.attempt_timestamps_ms);
+        assert!(!run.commands_passed());
+        assert_eq!(run.checks[0].status, VerificationCheckStatus::Passed);
+        assert_eq!(run.checks[0].tool_call_id.as_deref(), Some("other"));
+        assert_eq!(run.checks[0].exit_code, Some(0));
+    }
+}
+
+#[tokio::test]
+async fn verification_retry_records_a_real_failure_and_a_subsequent_recovery() {
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    let workflow = check_workflow(&["cargo test"]);
+    agent.arm_check_report(workflow.kind, &workflow.checks);
+    run_cargo_test(&mut agent, "first", &command_result(0)).await;
+    run_cargo_test(&mut agent, "failed", &command_result(7)).await;
+    let done = Ok(AgentRunResult::Completed("reported".into()));
+    agent.finish_verification_run(&done).await;
+    let run = &agent.verification_runs()[0];
+    assert_eq!(run.status, VerificationRunStatus::Failed);
+    assert_eq!(run.checks[0].status, VerificationCheckStatus::Failed);
+    assert_eq!(run.checks[0].tool_call_id.as_deref(), Some("failed"));
+    assert_eq!(run.checks[0].exit_code, Some(7));
+    assert_eq!(run.checks[0].attempt_count, 2);
+
+    agent.arm_check_report(workflow.kind, &workflow.checks);
+    run_cargo_test(&mut agent, "recovered", &command_result(0)).await;
+    agent.finish_verification_run(&done).await;
+    let current = &agent.verification_runs()[1];
+    assert_eq!(current.status, VerificationRunStatus::Passed);
+    assert_eq!(current.checks[0].tool_call_id.as_deref(), Some("recovered"));
+    assert_eq!(current.checks[0].terminal_reason_kind, None);
+    assert_eq!(current.checks[0].exit_code, Some(0));
+}
+
+#[tokio::test]
 async fn denied_verification_is_user_skipped_not_a_deterministic_failure() {
     let fixture = TestFixture::new();
     init_repo(&fixture.project_root);
