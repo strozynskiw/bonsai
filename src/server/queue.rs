@@ -1,6 +1,6 @@
 //! Durable first-message scheduling on the same pool and controller as HTTP.
 use super::{
-    controller::{GoalControl, SessionMode},
+    controller::{GoalControl, MessageIntent, SessionMode},
     pool::{AgentPool, Isolation, PoolError},
 };
 use crate::{
@@ -299,8 +299,13 @@ impl AgentPool {
             !self.closed.load(Ordering::Acquire),
             "Server is shutting down"
         );
+        let intent = if spec.goal {
+            MessageIntent::QueuedGoal(&spec.text)
+        } else {
+            MessageIntent::Prompt
+        };
         controller
-            .message(entry.session_id, request, spec.prompt())
+            .admit_message(entry.session_id, request, spec.prompt(), intent, Vec::new())
             .await
     }
 }

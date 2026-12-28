@@ -87,6 +87,8 @@ pub(crate) enum ChecksRefused {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MessageIntent<'a> {
     Prompt,
+    /// The task the user entered in the new chat form.
+    QueuedGoal(&'a str),
     IdleOnly,
     Review {
         display: &'a str,
@@ -301,6 +303,9 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
+    QueuedGoal {
+        objective: String,
+    },
     /// Resume the latest request after its run failed or was stopped.
     Resume(Vec<crate::storage::SessionImage>),
     Review {
@@ -331,7 +336,11 @@ impl TurnInput {
     /// and a parallel plan has no model turn of its own to read it.
     fn takes_messages(&self) -> bool {
         match self {
-            Self::Prompt | Self::Resume(_) | Self::Images(_) | Self::Plan { .. } => true,
+            Self::Prompt
+            | Self::QueuedGoal { .. }
+            | Self::Resume(_)
+            | Self::Images(_)
+            | Self::Plan { .. } => true,
             Self::Review { .. }
             | Self::PlanComment { .. }
             | Self::ParallelPlan { .. }
@@ -1028,7 +1037,7 @@ impl Controller {
             return Err(super::images::UnsupportedModel.into());
         }
         let review = match intent {
-            MessageIntent::Prompt | MessageIntent::IdleOnly => None,
+            MessageIntent::Prompt | MessageIntent::QueuedGoal(_) | MessageIntent::IdleOnly => None,
             MessageIntent::IntoRun(run) => {
                 anyhow::ensure!(
                     loaded
@@ -1080,7 +1089,10 @@ impl Controller {
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
         {
-            if matches!(intent, MessageIntent::IdleOnly) {
+            if matches!(
+                intent,
+                MessageIntent::IdleOnly | MessageIntent::QueuedGoal(_)
+            ) {
                 return Err(SessionBusy.into());
             }
             // Without an explicit target, only a goal takes messages mid-run.
@@ -1108,6 +1120,14 @@ impl Controller {
             prompt,
             if matches!(intent, MessageIntent::RetryAfter(_)) {
                 TurnInput::Resume(images)
+            } else if let MessageIntent::QueuedGoal(objective) = intent {
+                anyhow::ensure!(
+                    images.is_empty() && prompt == super::queue::START_GOAL,
+                    "Invalid goal launch"
+                );
+                TurnInput::QueuedGoal {
+                    objective: objective.to_owned(),
+                }
             } else if images.is_empty() {
                 TurnInput::Prompt
             } else {
@@ -1683,6 +1703,13 @@ impl Controller {
             "Session requires recovery after failed persistence"
         );
         let goal = loaded.goal.active_run_lease().await;
+        if let TurnInput::QueuedGoal { objective } = &input {
+            anyhow::ensure!(
+                goal.as_ref()
+                    .is_some_and(|lease| lease.record.objective == objective.trim()),
+                "Queued goal changed"
+            );
+        }
         let mut control = loaded.control.lock().await;
         if matches!(
             input,
@@ -1758,6 +1785,9 @@ impl Controller {
             } if !comments.is_empty() => {
                 sink.review_message(display, run, std::mem::take(comments))
             }
+            // Match the terminal's goal transcript and keep arbitrary task text
+            // distinct from the review action prefixes checked on retry.
+            TurnInput::QueuedGoal { objective } => sink.user_message(&format!("/goal {objective}")),
             TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
                 sink.user_message(display)
             }

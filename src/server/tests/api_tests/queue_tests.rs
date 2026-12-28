@@ -142,6 +142,15 @@ async fn durable_queue_starts_without_client_and_preserves_complete_intent() {
         crate::server::controller::SessionMode::Planning
     );
     assert_eq!(snapshot.goal.unwrap().objective, format!("Work on {id}"));
+    let user_messages = snapshot
+        .transcript
+        .iter()
+        .filter_map(|item| match item {
+            crate::protocol::TranscriptItem::UserMessage { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(user_messages, [format!("/goal Work on {id}")]);
     assert!(
         h.f.mock
             .requests

@@ -67,7 +67,7 @@ impl TurnExecution<'_> {
                 );
                 ExecutionInput::Prompt(input)
             }
-            TurnInput::Prompt => {
+            TurnInput::Prompt | TurnInput::QueuedGoal { .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint);
                 ExecutionInput::Prompt(input)

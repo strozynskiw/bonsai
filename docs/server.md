@@ -307,6 +307,12 @@ include a `review` array. Each entry contains the source fields, `intent`,
 Local decisions and notes stay in the client. A plain user message has no
 review metadata, even if its text resembles a review request.
 
+When a queued goal starts, the first `user_message` and the saved transcript
+show `/goal` followed by the submitted objective, as in the terminal.
+Later goal changes leave the original message intact. The agent receives
+the objective through its
+active goal and the same short instruction to start.
+
 The session-list response includes `queue`, restricted to the sessions on that
 page. Entries contain `{id,queue_id,text,text_truncated,goal,mode,isolation,autonomy,queued_at_ms,
 state,reason,run_id}`; `id` is the session ID and `autonomy` the maximum agreed
