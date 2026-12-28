@@ -496,7 +496,9 @@ export function applyEvent(session, ev) {
       }
       break;
     case 'interaction_resolved':
-      if (session.pending.some((p) => p.request_id === ev.request_id) && !findAnswered(session, ev.request_id)) {
+      // A stop dismisses the whole deck. Don't print a placeholder for
+      // each closed prompt. Actual answers still go through recordAnswer.
+      if (!session.stopping && session.pending.some(p => p.request_id === ev.request_id) && !findAnswered(session, ev.request_id)) {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         push(session, 'answered', { requestId: ev.request_id, text: `Prompt closed · ${time}` });
       }

@@ -21,15 +21,14 @@ export function retryTarget(session) {
   const report = tail.findLast(item => item.kind === 'completion')?.report;
   const request = session.items[start].text ?? '';
   const next = session.todos?.find(t => t.status === 'in_progress') ?? session.todos?.find(t => t.status === 'pending');
-  const remaining = next?.content && 'Next · ' + next.content.replaceAll('`','').trim().replace(/\s+/g,' ').slice(0,100);
+  // Keep 100 characters, marking longer summaries without splitting a surrogate pair.
+  const excerpt = text => text.trim().replace(/\s+/g, ' ').replace(/^(.{99})..+$/u, '$1…');
+  const remaining = next?.content && 'Next · ' + excerpt(next.content.replaceAll('`',''));
   if (report?.status === 'interrupted') {
     const runId = session.runId ?? null;
-    const task = request.trim().replace(/\s+/g, ' ') || 'Attached image';
-    const files = report.changed_files?.length || 0;
-    const progress = (session.todos ?? []).filter(t => t.status === 'completed').length;
-    const summary = [task.length > 100 ? task.slice(0, 99) + '…' : task,
-      files && files + (files === 1 ? ' file changed' : ' files changed'),
-      progress && progress + ' tasks done', remaining].filter(Boolean).join(' · ');
+    // The completion links to the files and the session shows progress.
+    // Lead with the next step, which can get lost after a long request.
+    const summary = remaining || excerpt(request) || 'Attached image';
     return { interrupted: true, runId, summary, token: JSON.stringify([runId, request, 'interrupted']) };
   }
   if (report?.status !== 'failed') return null;
@@ -38,7 +37,7 @@ export function retryTarget(session) {
   if (!error && report.verification?.status === 'failed') return null;
   const runId = session.runId ?? null;
   const summary = [failureHint(error?.text) || 'Retry continues from the current workspace', remaining].filter(Boolean).join(' · ');
-  return { key: error?.key, generic: !error && !remaining, summary, runId, token: JSON.stringify([runId, request]) };
+  return { interrupted: false, key: error?.key, generic: !error && !remaining, summary, runId, token: JSON.stringify([runId, request]) };
 }
 
 export function failureHint(message) {

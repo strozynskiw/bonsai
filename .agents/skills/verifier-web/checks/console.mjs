@@ -369,6 +369,24 @@ for (const extra of [
   assert.equal(labels(visible.all('span')).includes('No edits recorded'), 'status' in extra);
   assert.equal(labels(visible.all('span')).includes('Checks not run'), 'verification_evidence' in extra);
 }
+// A stopped turn has one warning. An edit, a check or an extra caveat
+// must survive even when the ordinary interruption notice is condensed.
+{
+  const warning = 'Run was interrupted; partial work may remain.';
+  const stopped = { status:'interrupted', changed_files:[], caveats:[warning] };
+  const brief = render({kind:'completion', report:stopped});
+  assert.deepEqual(labels(brief.all('h3')), ['Interrupted. Partial work may remain.']);
+  assert.deepEqual(brief.all('li'), []);
+  assert.ok(!brief.hidden && brief.className.includes('interruption-note'));
+  const detail = render({kind:'completion', report:{...stopped,
+    changed_files:[{path:'app.js'}], verification:{status:'failed'},
+    caveats:[warning, 'Some checks failed.'],
+  }});
+  assert.deepEqual(labels(detail.all('li')), ['Some checks failed.']);
+  assert.deepEqual(labels(detail.all('button')), ['1 file changed', 'Review changes']);
+  assert.ok(labels(detail.all('span')).includes('Verification failed'));
+  assert.ok(!detail.className.includes('interruption-note'));
+}
 const changed = render({ kind: 'completion', report: {
   status: 'completed', changed_files: [{path:'a'}], caveats: ['Check manually'], verification: { status: 'failed' },
 } });

@@ -15,6 +15,9 @@ applyEvent(s, { kind: 'lifecycle', state: 'idle', run_id: 'failed-run' });
 const target = retryTarget(s);
 assert.equal(target.key, s.items[1].key);
 assert.equal(target.runId, 'failed-run');
+// Passing undefined as the force parameter of classList.toggle would
+// alternate the two-line limit on every render of a failed turn.
+assert.equal(target.interrupted, false);
 assert.equal(s.items[1].code, 'execution_failed');
 assert.equal(canRetryRun({ target }), true);
 for (const state of ['running', 'readOnly', 'offline', 'sending', 'stopping', 'accepted']) {
@@ -42,6 +45,26 @@ for (const status of ['interrupted', 'blocked', 'budget_exhausted', 'unverified'
   if (status === 'interrupted') {
     assert.equal(retryTarget(stopped).summary, 'Fix the calculation');
     assert.equal(retryTarget(stopped).interrupted, true);
+    // Files and task counts already have their own controls. Surface
+    // the next step even when the original request spans several lines.
+    stopped.items.at(-1).report.changed_files = [{path:'example.rs'}];
+    stopped.todos = [{status:'completed',content:'Update the file'}, {status:'pending',content:'Run the tests'}];
+    const retry = retryTarget(stopped);
+    assert.equal(retry.summary, 'Next · Run the tests');
+    stopped.todos = [];
+    assert.equal(retryTarget(stopped).summary, 'Fix the calculation');
+    assert.equal(retryTarget(stopped).token, retry.token);
+    const first = 'a'.repeat(99);
+    const last = first + '🌱';
+    const prompt = stopped.items.findLast(item => item.kind === 'user');
+    const original = prompt.text;
+    prompt.text = last;
+    assert.equal(retryTarget(stopped).summary, last);
+    prompt.text += ' more';
+    assert.equal(retryTarget(stopped).summary, first + '…');
+    stopped.todos = [{status:'pending',content:prompt.text}];
+    assert.equal(retryTarget(stopped).summary, 'Next · ' + first + '…');
+    prompt.text = original;
   } else assert.equal(retryTarget(stopped), null, status);
 }
 const noRequest = applySnapshot(emptySession(4), { state: 'failed', transcript: [] });

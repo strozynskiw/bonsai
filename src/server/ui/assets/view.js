@@ -1220,16 +1220,25 @@ function reviewResults(node, batch) {
 
 export function renderCompletion(result, verification, review = false) {
   const report = result.report ?? {};
-  const { status = 'unknown', changed_files, caveats, authorization, review: audit } = report;
+  const { status = 'unknown', changed_files, authorization, review: audit } = report;
+  // Fold only the standard warning into the turn heading. Preserve the
+  // original report for Review and keep any other diagnostics verbatim.
+  const interrupted = !review && status === 'interrupted';
+  const caveats = interrupted
+    ? report.caveats?.filter(text => text !== 'Run was interrupted; partial work may remain.')
+    : report.caveats;
   const node = el('div', review ? 'report' : 'item completion');
   const files = changed_files?.length;
   // Keep the turn boundary and any reply actions attached to a review.
   const complete = status === 'completed';
-  node.hidden = !review && complete && !files && !caveats?.length &&
-    !report.verification && !report.verification_evidence;
+  const brief = !review && !files && !caveats?.length && !report.verification && !report.verification_evidence;
+  node.hidden = complete && brief;
+  if (interrupted && brief) node.className += ' interruption-note';
   node.dataset.status = status;
   // The agent finished; it is the project's own check that did not pass.
-  const heading = complete ? 'Run complete' : status === 'failed' && report.verification?.status === 'failed' ? 'Checks failed' : `Run ${status}`;
+  const heading = interrupted ? 'Interrupted. Partial work may remain.'
+    : complete ? 'Run complete'
+    : status === 'failed' && report.verification?.status === 'failed' ? 'Checks failed' : `Run ${status}`;
   node.append(el('h3', !review && files && complete ? 'visually-hidden' : '', heading));
   const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {

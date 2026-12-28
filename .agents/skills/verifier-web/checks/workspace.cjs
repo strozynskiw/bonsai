@@ -661,6 +661,10 @@ async function check() {
       assert.deepEqual(sent, ['slow', 'next', 'last', 'slow again']);
       await visible('#resume-turn');
       assert.match(await page.innerText('#resume-turn'), /slow again/);
+      assert.doesNotMatch(await page.innerText('#resume-turn'), /interrupted/i);
+      const stopped = page.locator('.completion[data-status=interrupted]').last();
+      assert.equal((await stopped.innerText()).match(/interrupted/gi)?.length, 1);
+      assert.match(await stopped.innerText(), /partial work may remain/i);
       const resume = page.waitForRequest(r => r.url().endsWith('/messages') && r.postDataJSON().retry);
       await click('#resume-turn button');
       assert.ok((await resume).postDataJSON().retry.after_run_id);

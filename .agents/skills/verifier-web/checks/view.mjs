@@ -30,6 +30,21 @@ const q = { kind: 'question', request_id: 8, header: 'Pick', options: [{ label: 
 assert.match(answeredLine(q, { kind: 'question', choices: [1] }, at), /^Answered B · 12:04( PM)?$/);
 assert.match(answeredLine({ ...q, options: [] }, { kind: 'question', text: 'main' }, at), /^Answered “main” · 12:04( PM)?$/);
 
+// Stop closes pending prompts without a decision. A real reply racing
+// with Stop must retain its receipt whichever response arrives first.
+for (const answerFirst of [true, false]) {
+  const s = emptySession(1);
+  for (const request of [perm, q]) applyEvent(s, { kind: 'interaction', request });
+  s.stopping = true;
+  const reply = () => recordAnswer(s, 7, 'Denied · 12:04', 'deny');
+  if (answerFirst) reply();
+  for (const request_id of [7, 8]) applyEvent(s, { kind:'interaction_resolved', request_id });
+  assert.equal(s.pending.length, 0);
+  assert.equal(s.items.length, Number(answerFirst), 'Stop is not an answer');
+  if (!answerFirst) reply();
+  assert.deepEqual(s.items.map(x => [x.text, x.decision]), [['Denied · 12:04', 'deny']]);
+}
+
 // Resolution before and after the HTTP answer both end in one line.
 for (const order of ['event-first', 'answer-first']) {
   const s = emptySession(1);

@@ -194,7 +194,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .lib-name { width:100%; min-height:44px; padding:8px 0; border:0; background:none; text-align:left; cursor:pointer; color:var(--text); }
 .lib-name strong { display:block; font-size:.875rem; font-weight:550; }
 .lib-name:hover strong { color:var(--link); }
-.lib-name .meta { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.lib-name .meta, #resume-turn .excerpt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .library .pick { width:100%; min-height:36px; padding-right:26px; text-align:left; font-size:var(--type-small); background:linear-gradient(45deg,transparent 47%,currentColor 50%) right 12px center / 4px 4px no-repeat, linear-gradient(-45deg,transparent 47%,currentColor 50%) right 8px center / 4px 4px no-repeat, var(--surface); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .lib-row:has(.mid:empty) .lib-name { grid-column:span 2; }
 .lib-row .mid:empty { display:none; }
@@ -720,6 +720,8 @@ option { background: var(--surface); color: var(--text); }
 :is(.completion, .report)[data-status="completed"]:not(:has(> ul)) h3::before { content: '✓'; color: var(--accent); margin-right: 6px; }
 :is(.completion, .report)[data-status="failed"] h3 { color: var(--error); }
 button.file-count { color: var(--text); font-weight: 600; }
+.completion.interruption-note, #resume-turn { border: 0; padding: 0; }
+.completion[data-status="interrupted"] h3 { color: var(--attention); }
 .completion .mono { margin-left: 10px; font-weight: 400; }
 button.file-count::after { content: '›'; color: var(--meta); margin-left: 6px; }
 button.file-count:hover { color: var(--link); }
