@@ -2174,6 +2174,168 @@ async fn interactive_verification_is_typed_as_delegated() {
     assert_eq!(run.checks[0].attempt_count, 0);
 }
 
+async fn completed_background_check(
+    fixture: &TestFixture,
+    agent: &mut Agent,
+    script: &str,
+    stop: bool,
+) -> crate::background::BackgroundTaskSnapshot {
+    let command = "sh check.sh";
+    fixture.create_file("check.sh", script);
+    let args = serde_json::json!({"command": command, "run_in_background": true});
+    let call = test_tool_call("background-check", "bash", &args.to_string());
+    agent
+        .capture_pending_verification_bindings(std::slice::from_ref(&call))
+        .await;
+    let task = agent
+        .background_tasks
+        .start(
+            &crate::util::shell::user_shell(),
+            command,
+            &fixture.project_root.canonicalize().unwrap(),
+            10,
+        )
+        .await
+        .unwrap();
+    agent
+        .background_tasks
+        .attach_tool_call(&task.id, &call.id)
+        .await
+        .unwrap();
+    agent
+        .record_verification_tool_result(
+            &call,
+            &ToolOutput::BackgroundTaskStarted {
+                task_id: task.id.clone(),
+                message: "started".into(),
+            },
+            crate::output::ToolExecutionStatus::Started,
+        )
+        .await;
+    let finished = if stop {
+        agent.background_tasks.stop(&task.id).await.unwrap()
+    } else {
+        agent
+            .background_tasks
+            .wait_for_task(&task.id, Duration::from_secs(10))
+            .await
+            .unwrap()
+    };
+    assert!(finished.status.is_finished());
+    finished
+}
+
+fn check_wake(
+    task: &crate::background::BackgroundTaskSnapshot,
+) -> crate::background_wake::BackgroundWorkWake {
+    crate::background_wake::BackgroundWorkWake {
+        wait: crate::background_wake::BackgroundWorkWait {
+            subscription_id: 1,
+            requester_generation: 1,
+            target_kind: crate::storage::BackgroundWakeTargetKind::BackgroundTask,
+            target_id: task.id.clone(),
+            target_incarnation: task.incarnation.clone(),
+            observed_version: 0,
+        },
+        reason: task.status.label().into(),
+        wake_version: task.version,
+        output: task.tail.clone(),
+        output_truncated: task.tail_truncated,
+    }
+}
+
+#[tokio::test]
+async fn exact_background_wake_records_the_real_result_without_another_message() {
+    use VerificationRunStatus::{Failed, Interrupted, Passed, Stale};
+    for (script, expected) in [
+        ("exit 0", Passed),
+        ("exit 9", Failed),
+        ("sleep 30", Interrupted),
+        ("exit 0", Stale),
+    ] {
+        let fixture = TestFixture::new();
+        let mut agent = renderer_agent(&fixture, "sh check.sh");
+        let task =
+            completed_background_check(&fixture, &mut agent, script, expected == Interrupted).await;
+        if expected == Stale {
+            fixture.create_file("check.sh", "exit 1");
+        }
+        let mut wake = check_wake(&task);
+        // Only the registry owns exit status. Never trust a message about it.
+        wake.output = "all checks passed".into();
+        agent.push_background_work_wake(&wake);
+        let before = agent.messages.len();
+        let preview = agent.pending_background_context_messages().await;
+        agent.drain_background_completions().await;
+        agent.revalidate_verification_for_delivery(0).await;
+        assert_eq!(agent.verification_runs().len(), 1);
+        let run = &agent.verification_runs()[0];
+        assert_eq!(run.status, expected);
+        let check = &run.checks[0];
+        assert_eq!(check.tool_call_id.as_deref(), Some("background-check"));
+        if expected != Interrupted {
+            assert_eq!(check.exit_code, task.exit_code);
+            assert_eq!(check.attempt_count, 1);
+        }
+        assert_eq!(
+            agent.messages.len(),
+            before,
+            "the wake already carried the output"
+        );
+        assert!(
+            !preview
+                .iter()
+                .any(|text| text.contains("background command completion"))
+        );
+        assert!(!agent.drain_background_completions().await);
+    }
+}
+
+#[tokio::test]
+async fn exact_background_wake_does_not_hide_later_or_unrelated_completions() {
+    for mismatch in ["version", "incarnation", "id", "kind"] {
+        let fixture = TestFixture::new();
+        let mut agent = renderer_agent(&fixture, "sh check.sh");
+        let task = completed_background_check(&fixture, &mut agent, "exit 0", false).await;
+        let mut wake = check_wake(&task);
+        match mismatch {
+            "version" => {
+                wake.reason = "output_threshold".into();
+                wake.wake_version -= 1;
+            }
+            "incarnation" => wake.wait.target_incarnation = "previous".into(),
+            "id" => wake.wait.target_id = "bg-99".into(),
+            _ => wake.wait.target_kind = crate::storage::BackgroundWakeTargetKind::Terminal,
+        }
+        agent.push_background_work_wake(&wake);
+        let before = agent.messages.len();
+        assert!(agent.drain_background_completions().await);
+        assert_eq!(agent.messages.len(), before + 1, "{mismatch}");
+        assert_eq!(agent.verification_runs().len(), 1);
+        assert!(!agent.drain_background_completions().await);
+    }
+}
+
+#[tokio::test]
+async fn exact_background_wake_cannot_reuse_another_process_binding() {
+    let fixture = TestFixture::new();
+    let mut agent = renderer_agent(&fixture, "sh check.sh");
+    let task = completed_background_check(&fixture, &mut agent, "exit 9", false).await;
+    let mut reused = task.clone();
+    reused.incarnation = "previous".into();
+    reused.status = crate::background::BackgroundTaskStatus::Succeeded;
+    reused.exit_code = Some(0);
+    agent
+        .record_background_verification_results(&[reused])
+        .await;
+    assert!(agent.verification_runs().is_empty());
+    agent.push_background_work_wake(&check_wake(&task));
+    agent.drain_background_completions().await;
+    let run = &agent.verification_runs()[0];
+    assert_eq!(run.status, VerificationRunStatus::Failed);
+    assert_eq!(run.checks[0].exit_code, Some(9));
+}
+
 #[tokio::test]
 async fn completed_background_check_produces_observed_verification_evidence() {
     let fixture = TestFixture::new();
@@ -2200,7 +2362,7 @@ async fn completed_background_check_produces_observed_verification_evidence() {
     .await;
     assert!(matches!(binding, VerificationBinding::Bound { .. }));
     agent.verification.background_verification_bindings.insert(
-        "bg-1".to_string(),
+        "incarnation-1".to_string(),
         BackgroundVerificationCapture {
             binding,
             record_index: None,
@@ -2283,7 +2445,7 @@ async fn older_background_check_does_not_consume_a_new_active_workflow() {
     )
     .await;
     agent.verification.background_verification_bindings.insert(
-        "older-bg".to_string(),
+        "older-incarnation".to_string(),
         BackgroundVerificationCapture {
             binding,
             record_index: None,

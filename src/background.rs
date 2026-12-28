@@ -707,16 +707,6 @@ impl BackgroundTaskRegistry {
             .collect()
     }
 
-    /// Marks one completed task as delivered through an exact wake subscription.
-    pub async fn acknowledge_exact_wake(&self, task_id: &str, incarnation: &str) {
-        if let Some(record) = self.inner.lock().await.tasks.get_mut(task_id)
-            && record.incarnation == incarnation
-            && record.status.is_finished()
-        {
-            record.reported_to_agent = true;
-        }
-    }
-
     pub async fn pending_completed_for_agent(&self) -> Vec<BackgroundTaskSnapshot> {
         let inner = self.inner.lock().await;
         inner

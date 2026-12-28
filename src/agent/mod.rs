@@ -443,6 +443,7 @@ pub(crate) struct VerificationState {
     /// Direct human requests for Cargo verification subcommands in this task.
     pub(crate) requested_cargo_checks: HashSet<String>,
     pub(crate) requested_check_goal_id: Option<String>,
+    /// Keyed by process incarnation because a later task can reuse a bg-N ID.
     pub(crate) background_verification_bindings: HashMap<String, BackgroundVerificationCapture>,
     /// The latest shell call whose own check ran after its edits.
     checked_after_edits: Option<String>,
@@ -627,6 +628,8 @@ pub struct Agent {
     report_discovery: StdMutex<crate::tool::discovery::ToolDiscovery>,
     caches: PerfCaches,
     last_background_status_report: Option<String>,
+    /// A one-shot wake already delivered to the model, pending the next drain.
+    delivered_background_wake: Option<(crate::background_wake::BackgroundWorkWait, u64)>,
     /// Latest semantic running-terminal frame. It is projected as one
     /// replaceable volatile tail message and is never persisted in `messages`.
     volatile_terminal_context: Option<crate::terminal::TerminalContextFrame>,

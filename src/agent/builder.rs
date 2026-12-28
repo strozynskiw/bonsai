@@ -319,6 +319,7 @@ impl Agent {
             report_discovery: StdMutex::default(),
             caches: PerfCaches::default(),
             last_background_status_report: None,
+            delivered_background_wake: None,
             volatile_terminal_context: None,
             tool_context_details: HashMap::new(),
             read_evidence: ReadEvidenceMap::default(),

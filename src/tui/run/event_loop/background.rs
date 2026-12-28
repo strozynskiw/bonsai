@@ -369,19 +369,11 @@ pub(super) async fn drain_background_work_wakes(
     }
     app.queue.waiting_for_background_work = None;
     *pending_background_wake = None;
-    match wake.wait.target_kind {
-        crate::storage::BackgroundWakeTargetKind::BackgroundTask => {
-            handles
-                .background_tasks
-                .acknowledge_exact_wake(&wake.wait.target_id, &wake.wait.target_incarnation)
-                .await;
-        }
-        crate::storage::BackgroundWakeTargetKind::Terminal => {
-            handles
-                .terminals
-                .acknowledge_exact_wake(&wake.wait.target_id, &wake.wait.target_incarnation)
-                .await;
-        }
+    if wake.wait.target_kind == crate::storage::BackgroundWakeTargetKind::Terminal {
+        handles
+            .terminals
+            .acknowledge_exact_wake(&wake.wait.target_id, &wake.wait.target_incarnation)
+            .await;
     }
     handles.agent.lock().await.push_background_work_wake(&wake);
     app.reduce(AppAction::Core(CoreAction::SetTaskState(

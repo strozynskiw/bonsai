@@ -1104,7 +1104,7 @@ impl Agent {
             let Some(capture) = self
                 .verification
                 .background_verification_bindings
-                .remove(&task.id)
+                .remove(&task.incarnation)
             else {
                 continue;
             };
@@ -1142,7 +1142,7 @@ impl Agent {
                 crate::background::BackgroundTaskStatus::Running => {
                     self.verification
                         .background_verification_bindings
-                        .insert(task.id.clone(), capture);
+                        .insert(task.incarnation.clone(), capture);
                     continue;
                 }
             };
@@ -1491,7 +1491,7 @@ impl Agent {
             replace_check_request(check, Some(&tool_call.id), binding.clone());
         }
         self.verification.background_verification_bindings.insert(
-            task_id.clone(),
+            task.incarnation,
             BackgroundVerificationCapture {
                 binding,
                 record_index,

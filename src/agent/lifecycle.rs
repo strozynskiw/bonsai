@@ -62,6 +62,7 @@ impl Agent {
     /// the durable session and reset selectively by the new-session path.
     fn reset_transient_state(&mut self) {
         self.last_background_status_report = None;
+        self.delivered_background_wake = None;
         self.volatile_terminal_context = None;
         self.pending_peer_delivery_receipts.clear();
         self.advisories.subagent_status_advisory.clear();
@@ -377,6 +378,7 @@ impl Agent {
     pub fn set_background_tasks(&mut self, background_tasks: Arc<BackgroundTaskRegistry>) {
         self.background_tasks = background_tasks;
         self.last_background_status_report = None;
+        self.delivered_background_wake = None;
     }
 
     pub(crate) fn set_terminals(&mut self, terminals: Arc<crate::terminal::TerminalRegistry>) {

@@ -374,21 +374,38 @@ impl Agent {
         }
     }
 
+    // A threshold wake carries earlier output. Only suppress a second notice
+    // for the exact version of the process that woke this agent.
+    fn omit_delivered_wake(&self, tasks: &mut Vec<crate::background::BackgroundTaskSnapshot>) {
+        if let Some((wait, version)) = &self.delivered_background_wake {
+            tasks.retain(|task| {
+                task.id != wait.target_id
+                    || task.incarnation != wait.target_incarnation
+                    || task.version != *version
+            });
+        }
+    }
+
     pub(super) async fn drain_background_completions(&mut self) -> bool {
-        let completed = self.background_tasks.drain_completed_for_agent().await;
+        let mut completed = self.background_tasks.drain_completed_for_agent().await;
         if completed.is_empty() {
+            self.delivered_background_wake = None;
             return false;
         }
 
+        // Record after resume takes its report baseline and before the next
+        // model request. The wake text is never evidence of a command's exit.
         self.record_background_verification_results(&completed)
             .await;
-
-        self.push_untrusted_runtime_note(
-            MessageProvenance::Background,
-            "background command completion",
-            &background_completion_message(&completed),
-        );
-
+        self.omit_delivered_wake(&mut completed);
+        self.delivered_background_wake = None;
+        if !completed.is_empty() {
+            self.push_untrusted_runtime_note(
+                MessageProvenance::Background,
+                "background command completion",
+                &background_completion_message(&completed),
+            );
+        }
         true
     }
 
@@ -396,6 +413,9 @@ impl Agent {
         &mut self,
         wake: &crate::background_wake::BackgroundWorkWake,
     ) {
+        if wake.wait.target_kind == crate::storage::BackgroundWakeTargetKind::BackgroundTask {
+            self.delivered_background_wake = Some((wake.wait.clone(), wake.wake_version));
+        }
         let truncation = if wake.output_truncated {
             "\nOutput delta was truncated."
         } else {
@@ -524,7 +544,8 @@ impl Agent {
 
     pub(super) async fn pending_background_context_messages(&self) -> Vec<String> {
         let mut messages = Vec::new();
-        let completed = self.background_tasks.pending_completed_for_agent().await;
+        let mut completed = self.background_tasks.pending_completed_for_agent().await;
+        self.omit_delivered_wake(&mut completed);
         if !completed.is_empty() {
             messages.push(untrusted_runtime_note(
                 "background command completion",
