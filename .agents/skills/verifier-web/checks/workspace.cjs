@@ -464,6 +464,22 @@ async function check() {
     await visible('#settings-title');
     await click('.theme-choice:has(.theme-scene.dark)');
     await visible('html[data-theme=dark] #settings');
+    const activeTheme = page.locator('.theme-choice[aria-pressed=true]:has(.theme-scene.dark)');
+    await activeTheme.waitFor();
+    assert.equal(await activeTheme.locator('span').evaluateAll(nodes =>
+      nodes.filter(node => getComputedStyle(node, '::after').content.includes('✓')).length),
+      1, 'Only the theme label gets a check mark');
+    for (const [label, initial, next] of [
+      ['Text size', 'Standard', 'Large'], ['Density', 'Comfortable', 'Compact'],
+    ]) {
+      const row = page.getByRole('group', {name:label, exact:true});
+      const selected = name => row.getByRole('button', {name, pressed:true, exact:true});
+      await selected(initial).press('ArrowRight');
+      await selected(next).waitFor();
+      assert.ok(await selected(next).evaluate(node => document.activeElement === node), 'Focus follows the selection');
+      await key('ArrowLeft');
+      await selected(initial).waitFor();
+    }
     await click('.theme-choice:has(.system)');
     await click('#settings .settings-choice input');
     await visible('html[data-motion=reduce] #settings');

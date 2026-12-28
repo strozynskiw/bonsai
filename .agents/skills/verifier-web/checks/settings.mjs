@@ -7,6 +7,17 @@ const route = { session: null, review: false, plan: false, settings: true };
 assert.deepEqual(parseRoute('/settings'), route);
 assert.equal(routePath(route), '/settings');
 assert.deepEqual(parseRoute('/settings/providers'), { session: null, review: false, plan: false });
+// Preserve all three existing storage keys and reject values for other controls.
+const { loadTheme, saveTheme } = await import(`${dir}/theme.js`);
+{
+  const prefs = new Map([['bonsai.theme', 'dark'], ['bonsai.textSize', 'larger'], ['bonsai.density', 'compact']]);
+  const storage = { getItem: key => prefs.get(key), setItem: (key, value) => prefs.set(key, value) };
+  assert.deepEqual([loadTheme(storage), loadTextSize(storage), loadDensity(storage)], ['dark','larger','compact']);
+  saveTheme('large', storage);
+  saveTextSize('compact', storage);
+  saveDensity('light', storage);
+  assert.deepEqual([...prefs], [['bonsai.theme', 'system'], ['bonsai.textSize', 'standard'], ['bonsai.density', 'comfortable']]);
+}
 const values = new Map();
 const storage = { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 assert.equal(loadTextSize(storage), 'standard');

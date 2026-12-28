@@ -144,13 +144,14 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .settings-mobile { display:none; }
 .settings .settings-choice { padding:16px 0; border-top:1px solid var(--hairline); flex-wrap:wrap; gap:10px; }
 .settings-choice-copy { flex:1; }
-.pref-group { display:flex; background:var(--rail); padding:3px; border:1px solid var(--hairline); border-radius:10px; flex-wrap:wrap; }
-.settings .pref-group button { padding:6px 12px; font-size:var(--type-small); }
-.settings .pref-group button[aria-pressed=true] { font-weight:550; background:var(--bg); box-shadow:0 1px 3px var(--shadow); }
+@media (max-width:359px) {
+  .settings-choice .segmented { width:100%; }
+  .settings-choice .segmented button { flex:1; }
+}
 .theme-choices { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:22px; }
 .theme-choice { cursor:pointer; background:none; border:0; padding:0; border-radius:10px; font-size:var(--type-small); }
 .theme-choice[aria-pressed=true] { color:var(--accent); font-weight:600; }
-.theme-choice[aria-pressed=true] span:last-child:after { content:' ✓'; }
+.theme-choice[aria-pressed=true] > span:last-child::after { content:' ✓'; }
 .theme-scene { display:block; height:clamp(84px,11vw,132px); position:relative; background:var(--surface-active); border-radius:10px; margin-bottom:10px; overflow:hidden; }
 .theme-choice:hover .theme-scene { box-shadow:0 0 0 1px var(--border); }
 .theme-choice[aria-pressed=true] .theme-scene { box-shadow:0 0 0 2px var(--accent); }
@@ -258,7 +259,7 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
   .settings-mobile select { min-width:0; }
   .settings-page { padding:18px 14px; }
   .theme-choices { gap:10px; }
-  .settings .pref-group button { padding-inline:8px; }
+  .settings-choice .segmented button { padding-inline:8px; }
   .pref-line { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
   .pref-line strong { grid-column:1/-1; }
   .pref-line .pref-field > :first-child { display:block; }

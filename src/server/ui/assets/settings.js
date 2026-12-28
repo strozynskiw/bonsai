@@ -1,44 +1,17 @@
 // The settings pages. Server policy stays read-only.
-import { button, el, glyph, selectField } from './dom.js';
+import { button, el, glyph, segments, selectField } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
-import { THEMES } from './theme.js';
+import { preference, THEMES } from './theme.js';
 
 const DENSITY_KEY = 'bonsai.density';
 const SIZE_KEY = 'bonsai.textSize';
 const TEXT_SIZES = [['standard', 'Standard'], ['large', 'Large'], ['larger', 'Larger']];
 export const DENSITIES = [['comfortable', 'Comfortable'], ['compact', 'Compact']];
 
-function textSize(value) {
-  return TEXT_SIZES.some(([id]) => id === value) ? value : 'standard';
-}
-
-export function loadTextSize(storage) {
-  try { return textSize((storage ?? localStorage).getItem(SIZE_KEY)); }
-  catch { return 'standard'; }
-}
-
-export function saveTextSize(value, storage = localStorage) {
-  const size = textSize(value);
-  storage.setItem(SIZE_KEY, size);
-  return size;
-}
-
-export function normalizeDensity(value) {
-  return value === 'compact' ? 'compact' : 'comfortable';
-}
-
-export function loadDensity(storage) {
-  try { return normalizeDensity((storage ?? localStorage).getItem(DENSITY_KEY)); }
-  catch { return 'comfortable'; }
-}
-
-export function saveDensity(value, storage = localStorage) {
-  const density = normalizeDensity(value);
-  storage.setItem(DENSITY_KEY, density);
-  return density;
-}
+export const { load: loadTextSize, save: saveTextSize } = preference(SIZE_KEY, TEXT_SIZES);
+export const { normalize: normalizeDensity, load: loadDensity, save: saveDensity } = preference(DENSITY_KEY, DENSITIES);
 
 /** Unknown or missing trust must never look like a grant. */
 export function trustLabel(trust) {
@@ -197,11 +170,8 @@ export class SettingsView {
     }
     const segment = (name, key, values) => {
       const row = el('div', 'settings-choice');
-      const group = el('div', 'pref-group');
-      group.setAttribute('role', 'group');
-      group.setAttribute('aria-label', name);
+      const group = segments(name, values, values[0][0], id => this.#save(key, id));
       row.append(el('span', '', name), group);
-      for (const [id, label] of values) group.append(button(label, () => this.#save(key, id), 'quiet'));
       appearance.body.append(row);
       return value => values.forEach(([id], i) => group.children[i].setAttribute('aria-pressed', String(id === value)));
     };

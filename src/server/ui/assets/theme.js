@@ -2,24 +2,28 @@
 export const THEME_KEY = 'bonsai.theme';
 export const THEMES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']];
 
-export function normalizeTheme(value) {
-  return value === 'light' || value === 'dark' ? value : 'system';
+/** The first choice is also the fallback when the setting is unavailable. */
+export function preference(key, choices) {
+  function normalize(value) {
+    return choices.some(([id]) => id === value) ? value : choices[0][0];
+  }
+  function load(storage) {
+    try { return normalize((storage ?? globalThis.localStorage).getItem(key)); }
+    catch { return choices[0][0]; }
+  }
+  function save(value, storage) {
+    const next = normalize(value);
+    (storage ?? globalThis.localStorage).setItem(key, next);
+    return next;
+  }
+  return { normalize, load, save };
 }
+
+export const { normalize: normalizeTheme, load: loadTheme, save: saveTheme } = preference(THEME_KEY, THEMES);
 
 export function resolveTheme(preference, systemDark) {
   const value = normalizeTheme(preference);
   return value === 'system' ? systemDark ? 'dark' : 'light' : value;
-}
-
-export function loadTheme(storage) {
-  try { return normalizeTheme((storage ?? globalThis.localStorage).getItem(THEME_KEY)); }
-  catch { return 'system'; }
-}
-
-export function saveTheme(value, storage) {
-  const preference = normalizeTheme(value);
-  (storage ?? globalThis.localStorage).setItem(THEME_KEY, preference);
-  return preference;
 }
 
 export class ThemeController {
