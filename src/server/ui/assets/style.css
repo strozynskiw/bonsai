@@ -725,7 +725,7 @@ button.file-count { color: var(--text); font-weight: 600; }
 .completion .mono { margin-left: 10px; font-weight: 400; }
 button.file-count::after { content: '›'; color: var(--meta); margin-left: 6px; }
 button.file-count:hover { color: var(--link); }
-.completion > ul { order: 1; flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--attention); font-size: var(--type-small); }
+.completion > ul { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--attention); font-size: var(--type-small); }
 
 /* One request at a time. The card grows upwards: its buttons, the list
    below them and the message box stay where they are. */
@@ -1075,7 +1075,6 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .link-button:hover { text-decoration: underline; }
 .completion > .open-review { margin-left: auto; }
 .check-actions { display: inline-flex; gap: 8px; }
-.completion > .check-actions { order: 1; }
 .merge-verification .check-actions { margin-top: 6px; }
 .review-results { order: 2; flex: 1 0 100%; min-width: 0; color: var(--text-2); font-size: var(--type-small); }
 .review-results summary { cursor: pointer; padding: 8px 0; }
@@ -1573,7 +1572,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .compare-edits .diff .more { padding-block: 4px; background: var(--bg); }
 .compare-edits .diff .original { color: var(--text); }
 .reply-checks { min-width: 0; overflow-wrap: anywhere; }
-.completion .reply-checks[open] { order: 1; flex-basis: 100%; }
+.completion .reply-checks[open] { flex-basis: 100%; }
 .reply-checks summary { cursor: pointer; padding: 6px 0; font-size: var(--type-small); }
 .reply-checks button { flex: none; margin-left: auto; min-height: 36px; }
 .report-list li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--hairline); }
@@ -1751,8 +1750,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .composer textarea { max-height: 20dvh; }
   .completion { gap: 4px 10px; align-items: center; justify-content: space-between; padding: 6px 12px 10px; }
   .completion .link-button { min-height: 44px; }
-  .completion > .open-review { margin-left: 0; flex: 1 1 45%; border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
-  .completion > .check-actions { flex: 1 1 auto; flex-wrap: wrap; }
+  .completion > .open-review { margin-left: 0; flex: auto; }
+  .completion > .check-actions { flex: auto; flex-wrap: wrap; }
   .completion .check-actions button { flex: 1; }
   .composer :is(#send, #stop) { grid-area: submit; align-self: end; width: 44px; height: 44px; border-radius: 50%; }
   .composer #stop { font-size: 0; border: 1px solid var(--error); padding: 0; }

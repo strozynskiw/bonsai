@@ -369,6 +369,23 @@ for (const extra of [
   assert.equal(labels(visible.all('span')).includes('No edits recorded'), 'status' in extra);
   assert.equal(labels(visible.all('span')).includes('Checks not run'), 'verification_evidence' in extra);
 }
+// A recovered file edit can have other warnings. Only collapse the
+// redundant no-check message, and only in chat with the matching status.
+{
+  const { renderCompletion, reportVerification } = await import(`${dir}/view.js`);
+  const unchecked = 'No verification run observed after file changes.';
+  const other = 'One tool call failed or was interrupted.';
+  const report = {status:'completed',changed_files:[{path:'query.sql'}],caveats:[other,unchecked]};
+  const panel = (review, data = report) => renderCompletion({report:data}, reportVerification(data), review);
+  const card = panel(false);
+  assert.deepEqual(labels(card.all('li')), [other]);
+  assert.ok(labels(card.all('span')).includes('Checks not run'));
+  assert.deepEqual(labels(card.all('button')), ['1 file changed', 'Review changes']);
+  assert.deepEqual(labels(panel(true).all('li')), [other, unchecked]);
+  for (const extra of [{changed_files:[]}, {verification:{status:'failed'}}]) {
+    assert.deepEqual(labels(panel(false, {...report, ...extra}).all('li')), [other, unchecked]);
+  }
+}
 // A stopped turn has one warning. An edit, a check or an extra caveat
 // must survive even when the ordinary interruption notice is condensed.
 {

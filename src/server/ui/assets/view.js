@@ -1224,11 +1224,11 @@ export function renderCompletion(result, verification, review = false) {
   // Fold only the standard warning into the turn heading. Preserve the
   // original report for Review and keep any other diagnostics verbatim.
   const interrupted = !review && status === 'interrupted';
-  const caveats = interrupted
-    ? report.caveats?.filter(text => text !== 'Run was interrupted; partial work may remain.')
-    : report.caveats;
-  const node = el('div', review ? 'report' : 'item completion');
   const files = changed_files?.length;
+  const caveats = review ? report.caveats : report.caveats?.filter(text =>
+    !(interrupted && text === 'Run was interrupted; partial work may remain.') &&
+    !(files && verification.label === 'Checks not run' && text === 'No verification run observed after file changes.'));
+  const node = el('div', review ? 'report' : 'item completion');
   // Keep the turn boundary and any reply actions attached to a review.
   const complete = status === 'completed';
   const brief = !review && !files && !caveats?.length && !report.verification && !report.verification_evidence;
@@ -1271,7 +1271,7 @@ export function renderCompletion(result, verification, review = false) {
     if (authorization?.decisions) node.append(el('div', '',
       `Permissions · ${authorization.allowed} allowed · ${authorization.denied} denied${authorization.user_approved ? ` · ${authorization.user_approved} by you` : ''}`));
   } else if (files) {
-    const button = el('button', 'link-button open-review', 'Review changes');
+    const button = el('button', 'button open-review', 'Review changes');
     completionLinks.set(button, result);
     node.append(button);
   }
