@@ -690,6 +690,14 @@ impl CommandSandbox {
         (command, SpawnDecision::escaped(self.live.backend.clone()))
     }
 
+    /// Whether a checkout gives child commands a nonempty value for this
+    /// variable. Verification needs to know its presence, never the value.
+    pub(crate) fn sets_checkout_variable(&self, name: &str) -> bool {
+        self.place.environment.iter().any(|(key, value)| {
+            !value.is_empty() && (key == name || cfg!(windows) && key.eq_ignore_ascii_case(name))
+        })
+    }
+
     /// Steer temp/cache writes into the per-session private root. Advisory,
     /// not sufficient on its own: macOS BSD tools (mktemp(1) and friends)
     /// resolve temp via confstr and ignore these variables, which is why the

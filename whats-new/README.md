@@ -11,6 +11,14 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Verify a Make project (unreleased)
+
+In a C, C++, Objective-C or Swift project with a test target, ask “Fix the
+failing test and run `make test`.” Check the command and its result in the
+session. In a disposable copy, break an assertion and repeat the command.
+The new failure should replace the pass. A dry run such as `make -n test`
+doesn’t verify the change.
+
 ## Review a file change on a phone
 
 In a chat set to **Ask**, try “Write a one-line greeting to hello.txt.”

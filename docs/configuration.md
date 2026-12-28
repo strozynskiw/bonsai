@@ -205,6 +205,18 @@ noninteractive surfaces. In headless mode, `bonsai -p /test` or
 `-p /build` expands to the same bounded workflow, and stale, failed,
 interrupted, or incomplete verification exits non-zero.
 
+For a Make project, ask the agent to run `make test` from the project root.
+Bonsai can use that exact command as test evidence when it runs on the
+delivered files and exits successfully. A Makefile alone selects no test
+command. To run it with `/test`, set `test = ["make test"]` under
+`[verification]`.
+
+Have the recipe print a result. Silent runs, common up-to-date or ignored
+error messages, and nonempty `MAKEFLAGS`, `GNUMAKEFLAGS` or `MFLAGS` in
+the environment or worktree settings leave the result unconfirmed. This
+includes flags such as `-j`. As with any project script, the recipe is
+responsible for running the tests and propagating failures.
+
 Bonsai keeps your selected reasoning effort when running checks and reporting
 a pass. If a repair fails, a model that supports higher effort can still use
 it for the next repair. A passing check clears that temporary increase.

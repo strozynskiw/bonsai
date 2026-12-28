@@ -1092,10 +1092,16 @@ async fn language_inputs_expire_known_checks_after_edits() {
         let mut agent = renderer_agent(&fixture, command);
         let args = serde_json::json!({"command": command});
         let call = test_tool_call("check", "bash", &args.to_string());
+        // A silent Make target provides no evidence that the recipe ran.
+        let result = if command == "make test" {
+            make_recipe_result(0)
+        } else {
+            command_result(0)
+        };
         agent
             .record_verification_tool_result(
                 &call,
-                &command_result(0),
+                &result,
                 crate::output::ToolExecutionStatus::Succeeded,
             )
             .await;
@@ -3574,6 +3580,108 @@ async fn the_plan_agent_cannot_run_checks() {
 
     assert!(refused.is_err());
     assert!(agent.verification_runs().is_empty());
+}
+
+fn make_recipe_result(code: i32) -> ToolOutput {
+    let mut result = command_result(code);
+    if let ToolOutput::Command { stdout, .. } = &mut result {
+        *stdout = "./check\n".into();
+    }
+    result
+}
+
+#[tokio::test]
+async fn make_test_in_a_checkout_must_account_for_its_own_flags() {
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+    use VerificationCheckStatus::{Failed as CheckFailed, Pending};
+
+    let fixture = TestFixture::new();
+    fixture.create_file("Makefile", ".PHONY: test\ntest:\n\t./check\n");
+    let call = test_tool_call("native", "bash", r#"{"command":"make test"}"#);
+    for (flag, code, status, expected) in [
+        ("MAKEFLAGS", 0, Succeeded, Pending),
+        ("GNUMAKEFLAGS", 0, Succeeded, Pending),
+        ("MFLAGS", 0, Succeeded, Pending),
+        ("MAKEFLAGS", 2, Failed, CheckFailed),
+    ] {
+        let mut agent = verification_agent(&fixture);
+        agent.sandbox = agent.sandbox().for_checkout(
+            &fixture.project_root,
+            None,
+            [(flag.into(), "n".into())].into(),
+        );
+        // A dry run and a successful recipe can print the same command.
+        let result = make_recipe_result(code);
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &result, status)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        let run = &agent.verification_runs()[0];
+        assert_eq!(run.checks[0].status, expected, "{flag}");
+        assert_eq!(run.checks[0].exit_code, Some(code));
+        assert_eq!(
+            run.status,
+            if code == 0 {
+                VerificationRunStatus::Incomplete
+            } else {
+                VerificationRunStatus::Failed
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn make_test_binds_the_command_result_to_the_project_and_rejects_stale_sources() {
+    use crate::output::ToolExecutionStatus::{Failed, Skipped, Succeeded};
+
+    let fixture = TestFixture::new();
+    fixture.create_file("Makefile", ".PHONY: test\ntest:\n\t./check\n");
+    fixture.create_file("stock.c", "int stock = 1;\n");
+    let call = test_tool_call("native", "bash", r#"{"command":"make test"}"#);
+    for (status, result, expected) in [
+        (Failed, command_result(2), false),
+        (Skipped, command_result(0), false),
+        (
+            Succeeded,
+            ToolOutput::Text("make test passed".into()),
+            false,
+        ),
+        (Succeeded, command_result(0), false),
+        (Succeeded, make_recipe_result(0), true),
+    ] {
+        let mut agent = verification_agent(&fixture);
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &result, status)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        let run = agent
+            .verification_runs()
+            .last()
+            .expect("observed make test");
+        assert_eq!(run.kind, VerificationKind::Test);
+        assert_eq!(
+            run.status == VerificationRunStatus::Passed,
+            expected,
+            "{run:?}"
+        );
+        if expected {
+            assert_eq!(run.checks[0].command, "make test");
+            assert_eq!(run.checks[0].exit_code, Some(0));
+            assert_eq!(run.observed_final_workspace, Some(true));
+            fixture.create_file("stock.c", "int stock = 2;\n");
+            agent.revalidate_verification_for_delivery(0).await;
+            assert_eq!(
+                agent.verification_runs()[0].status,
+                VerificationRunStatus::Stale
+            );
+        }
+    }
 }
 
 #[tokio::test]

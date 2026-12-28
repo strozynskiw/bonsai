@@ -796,7 +796,14 @@ enum VerificationOutput {
     Pytest,
 }
 
+const MAKE_TEST: &str = "make test";
+
 pub(super) fn observed_verification_kind(command: &str) -> Option<VerificationKind> {
+    // Match before shell normalization. Even an assignment such as
+    // MAKEFLAGS=-n could turn the same goal into a dry run.
+    if command == MAKE_TEST {
+        return Some(VerificationKind::Test);
+    }
     let mut result = None;
     for segment in verification_segments(command)?.segments {
         if let Some((kind, _)) = classify_verification_check(&segment.arguments) {
@@ -958,12 +965,49 @@ fn verification_check_format(arguments: &[String]) -> Option<VerificationOutput>
         })
 }
 
+const MAKE_FLAGS: [&str; 3] = ["MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"];
+
+/// The shell also sees settings from [worktree.env], which are absent from
+/// the parent process even when both run in the same project.
+pub(super) fn checkout_changes_make_test(
+    command: &str,
+    sandbox: &crate::sandbox::CommandSandbox,
+) -> bool {
+    command == MAKE_TEST
+        && MAKE_FLAGS
+            .iter()
+            .any(|key| sandbox.sets_checkout_variable(key))
+}
+
 pub(super) fn observed_check_output(
     command: &str,
     stdout: &str,
     stderr: &str,
 ) -> VerificationCheckStatus {
     use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    // Make can exit zero without running a recipe, or after ignoring a
+    // failure. A silent result cannot distinguish a check from a no-op.
+    if command == MAKE_TEST {
+        // Make reads options from its environment, including dry runs,
+        // touch-only updates and ignored failures. Do not guess its mode.
+        if MAKE_FLAGS
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|flags| !flags.is_empty()))
+        {
+            return Pending;
+        }
+        let skipped = stdout.lines().chain(stderr.lines()).any(|line| {
+            line.contains("Nothing to be done for")
+                || line.contains("is up to date.")
+                || line.contains("is up-to-date.")
+                || line.trim_end().ends_with("(ignored)")
+        });
+        if skipped || (stdout.trim().is_empty() && stderr.trim().is_empty()) {
+            return Pending;
+        }
+        return Passed;
+    }
 
     let Some(shell) = verification_segments(command) else {
         return Passed;
@@ -1094,6 +1138,81 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn make_test_requires_a_single_unambiguous_goal() {
+        for command in [
+            "make",
+            "make check",
+            "make test-deploy",
+            "make test install",
+            "make -C other test",
+            "make -n test",
+            "make test --dry-run",
+            "make -q test",
+            "make -t test",
+            "MAKEFLAGS=-n make test",
+            "make test || true",
+            "make test | tail -1",
+            "echo 'make test'",
+            "cd other && make test",
+            "make test && echo done",
+            "./make test",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+        assert_eq!(
+            observed_verification_kind("make test"),
+            Some(VerificationKind::Test)
+        );
+    }
+
+    // A real process boundary keeps the global environment of parallel tests intact.
+    #[test]
+    fn make_test_with_inherited_dry_run_flags_is_inconclusive() {
+        const CHILD: &str = "BONSAI_TEST_MAKE_DRY_RUN";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                observed_check_output("make test", "./check\n", ""),
+                VerificationCheckStatus::Pending
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("make_test_with_inherited_dry_run_flags_is_inconclusive")
+            .env(CHILD, "1")
+            .env("MAKEFLAGS", "n")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn make_test_does_not_certify_an_idle_target_or_ignored_failure() {
+        use VerificationCheckStatus::Pending;
+        for output in [
+            "",
+            "make: Nothing to be done for 'test'.",
+            "make: 'test' is up to date.",
+            "make: \x60test' is up to date.",
+            "make: [test] Error 1 (ignored)",
+        ] {
+            assert_eq!(
+                observed_check_output("make test", output, ""),
+                Pending,
+                "{output}"
+            );
+            assert_eq!(
+                observed_check_output("make test", "", output),
+                Pending,
+                "{output}"
+            );
+        }
+    }
 
     #[test]
     fn a_pass_counts_for_the_same_check_written_differently() {

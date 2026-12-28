@@ -1368,11 +1368,13 @@ impl Agent {
             .tool_registry
             .get("bash")
             .and_then(|tool| tool.verification_command_rewrite(command));
-        let outcome = verification_check_outcome(
-            rewritten_command.as_deref().unwrap_or(command),
-            result,
-            status,
-        );
+        let checked = rewritten_command.as_deref().unwrap_or(command);
+        let mut outcome = verification_check_outcome(checked, result, status);
+        if outcome.0 == VerificationCheckStatus::Passed
+            && checks::checkout_changes_make_test(checked, &self.sandbox)
+        {
+            outcome.0 = VerificationCheckStatus::Pending;
+        }
         let passed = outcome.0 == VerificationCheckStatus::Passed;
         if explicit_requested
             && passed
