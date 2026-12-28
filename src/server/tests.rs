@@ -1433,6 +1433,51 @@ async fn failed_terminal_bookkeeping_preserves_committed_report_without_publicat
 }
 
 #[tokio::test]
+async fn failed_completion_snapshot_keeps_original_error_if_task_write_fails() {
+    let f = Fixture::new().await;
+    f.resume().await;
+    let command = f.controller.message(f.id, "one", "Hello").await.unwrap();
+    f.wait_calls(1).await;
+    let task = f.db.storage.active_task_run(f.id).await.unwrap().unwrap();
+    let pool = failure_pool(&f).await;
+    // RAISE(FAIL) keeps the trigger's diagnostic insert. This lets us verify
+    // that the fallback ran once even though it could not close the task.
+    for trigger in [
+        "CREATE TABLE failed_attempts(task_id INTEGER)",
+        "CREATE TRIGGER reject_snapshot BEFORE INSERT ON transcript_blocks
+         BEGIN SELECT RAISE(ABORT, 'private-snapshot-marker'); END",
+        "CREATE TRIGGER reject_failure BEFORE UPDATE OF outcome ON task_runs
+         WHEN NEW.outcome = 'failed' BEGIN
+           INSERT INTO failed_attempts VALUES (new.id);
+           SELECT RAISE(FAIL, 'private-fallback-marker');
+         END",
+    ] {
+        sqlx::query(trigger).execute(&pool).await.unwrap();
+    }
+    f.mock.release.notify_one();
+    wait_failed(&f).await;
+    let attempts: Vec<i64> = sqlx::query_scalar("SELECT task_id FROM failed_attempts")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, [task.id.as_i64()]);
+    let (snapshot, _) = f.controller.subscribe().await.unwrap();
+    let primary = snapshot.control.failure.as_deref().unwrap();
+    assert!(primary.contains("private-snapshot-marker"));
+    assert!(!primary.contains("private-fallback-marker"));
+    let public = super::contract::snapshot(&snapshot, 0, 100);
+    assert_eq!(public["failure"], "execution_failed");
+    let body = public.to_string();
+    assert!(!body.contains("private-snapshot-marker"));
+    assert!(!body.contains("private-fallback-marker"));
+    let replay = f.controller.message(f.id, "one", "Hello").await.unwrap();
+    assert_eq!(replay, command);
+    assert_eq!(f.mock.calls.load(Ordering::SeqCst), 1);
+    assert!(f.controller.release_idle().await.is_err());
+    f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn snapshot_failure_never_publishes_completion_or_finishes_command() {
     let f = Fixture::new().await;
     f.resume().await;

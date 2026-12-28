@@ -142,8 +142,7 @@ pub(super) async fn execute_turn(
     if let Some(title) = title.filter(|_| settled.answered()) {
         execution.name_untitled(&title).await;
     }
-    let report = execution.build_report(&admission, &settled).await?;
-    execution.complete(&admission, settled, report).await
+    execution.complete(&admission, settled).await
 }
 
 /// The words that can name an untitled session, as the reader sees them.

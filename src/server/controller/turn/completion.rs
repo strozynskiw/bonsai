@@ -7,10 +7,10 @@ use crate::completion_report::{CompletionReport, CompletionStatus};
 use crate::output::OutputSink;
 use crate::run_budget::RunBudgetExhaustion;
 use crate::runtime::run_session::TaskConclusion;
-use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
+use crate::storage::{TaskOutcome, TaskRunId, TaskTerminalReason, TaskTerminalReasonCode};
 
 impl TurnExecution<'_> {
-    pub(super) async fn build_report(
+    async fn save_report(
         &self,
         admission: &TurnAdmission,
         settled: &SettledTurn,
@@ -67,16 +67,31 @@ impl TurnExecution<'_> {
                 budget_exhaustion: exhaustion,
             },
         );
+        self.persist_report(settled, &report).await?;
         Ok(report)
     }
 
     pub(super) async fn complete(
-        &mut self,
+        &self,
         admission: &TurnAdmission,
         settled: SettledTurn,
-        report: CompletionReport,
     ) -> Result<CompletionStatus> {
-        self.persist_report(&settled, &report).await?;
+        let report = match self.save_report(admission, &settled).await {
+            Ok(report) => report,
+            Err(error) => {
+                // Children have drained, but there is no durable report.
+                // The task table may still be writable. Keep the original
+                // failure and leave command recovery to the controller.
+                let failed = TaskConclusion::failed(None, "Could not save the task result.");
+                if self.finish_task(admission.task, failed).await.is_err() {
+                    tracing::warn!(
+                        task_run_id = %admission.task,
+                        "could not record the failed server task"
+                    );
+                }
+                return Err(error);
+            }
+        };
         let outcome = self.settle_task(admission, &settled, &report).await?;
         self.finish_commands(settled.delivered, settled.pending)
             .await?;
@@ -107,13 +122,24 @@ impl TurnExecution<'_> {
         .await
     }
 
+    async fn finish_task(&self, task: TaskRunId, conclusion: TaskConclusion) -> Result<()> {
+        self.core
+            .run_session
+            .complete(
+                task,
+                Some(self.core.agent.take_timing_checkpoint()),
+                conclusion,
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn settle_task(
         &self,
         admission: &TurnAdmission,
         settled: &SettledTurn,
         report: &CompletionReport,
     ) -> Result<TaskOutcome> {
-        let core = &*self.core;
         let storage = self.storage;
         let id = self.id;
         let status = report.status;
@@ -143,12 +169,7 @@ impl TurnExecution<'_> {
                     .unwrap_or("Task did not satisfy its completion contract"),
             )
         });
-        core.run_session
-            .complete(
-                admission.task,
-                Some(core.agent.take_timing_checkpoint()),
-                TaskConclusion { outcome, reason },
-            )
+        self.finish_task(admission.task, TaskConclusion { outcome, reason })
             .await?;
         storage
             .mark_session_termination(id, report.status.session_status(), exhaustion)

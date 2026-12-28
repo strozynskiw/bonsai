@@ -77,6 +77,157 @@ async fn embedded_ui_negotiates_gzip_without_compressing_the_api() {
 }
 
 #[tokio::test]
+async fn failed_completion_snapshot_finishes_the_task_before_reporting_failure() {
+    use crate::server::sink::SessionEvent;
+    use crate::storage::{TaskOutcome, TaskTerminalReasonCode};
+
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    let id = h.f.id;
+    let path = format!("/sessions/{id}/messages");
+    let storage = &h.f.db.storage;
+    let snapshot = async || storage.load_session_snapshot(id).await.unwrap().unwrap();
+    let send = async |request: &str, text: &str| {
+        let response = h
+            .post(&path, json!({"request_id": request, "text": text}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        response.json::<Value>().await.unwrap()
+    };
+    send("first-answer", "Explain the project").await;
+    wait_http_idle(&h).await;
+    let previous = snapshot().await;
+    let first = previous.summary.latest_task.unwrap();
+    assert_eq!(first.outcome, Some(TaskOutcome::Succeeded));
+    assert_eq!(previous.usage_turns.len(), 1);
+
+    // Reject the new answer late enough to exercise rollback of the
+    // transcript and context written in the same transaction.
+    let pool = failure_pool(&h.f).await;
+    sqlx::query(
+        "CREATE TRIGGER reject_answer BEFORE INSERT ON usage_turns
+         WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'private-snapshot-marker'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, mut events) = h.ctl().subscribe().await.unwrap();
+    let prompt = "Explain the architecture";
+    let sent = send("save-fails", prompt).await;
+    tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            match events.recv().await.unwrap().event {
+                SessionEvent::Completion(_) => panic!("unsaved answer published"),
+                SessionEvent::Lifecycle { run_id, state } if state != "running" => {
+                    assert_eq!(state, "failed");
+                    assert_eq!(run_id.as_deref(), sent["run_id"].as_str());
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let failed = snapshot().await;
+    let task = failed.summary.latest_task.unwrap();
+    assert_eq!(task.outcome, Some(TaskOutcome::Failed));
+    assert_ne!(task.id, first.id);
+    assert!(task.ended_at_ms.is_some());
+    let reason = task.terminal_reason.as_ref().unwrap();
+    assert_eq!(reason.code, TaskTerminalReasonCode::ExecutionFailure);
+    assert!(!reason.detail.contains("private-snapshot-marker"));
+    assert_eq!(failed.usage_turns, previous.usage_turns);
+    assert_eq!(
+        serde_json::to_value(&failed.transcript).unwrap(),
+        serde_json::to_value(&previous.transcript).unwrap()
+    );
+    assert_eq!(failed.message_history, previous.message_history);
+    assert_eq!(failed.context_message_ids, previous.context_message_ids);
+    let receipt = storage
+        .server_command(id, "save-fails", prompt)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.state, "accepted");
+    assert_eq!(sent["run_id"], receipt.run_id);
+    let conflict = h
+        .post(
+            &path,
+            json!({
+                "request_id": "premature-retry",
+                "text": "Continue",
+                "retry": {"after_run_id": receipt.run_id}
+            }),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let live: Value = h
+        .get(&format!("/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(live["failure"], "execution_failed");
+    assert!(!live.to_string().contains("private-snapshot-marker"));
+
+    // A failed session cannot be evicted as idle. Remove the fault before
+    // shutdown so an unexpected disconnect save would overwrite the evidence.
+    sqlx::query("DROP TRIGGER reject_answer")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(h.api.0.pool.release_idle(id).await.is_err());
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+    h.f.resume().await;
+    let controller = &h.f.controller;
+    let restored = snapshot().await;
+    assert_eq!(restored.usage_turns, previous.usage_turns);
+    assert_eq!(
+        serde_json::to_value(&restored.transcript).unwrap(),
+        serde_json::to_value(&previous.transcript).unwrap()
+    );
+    let replay = controller.message(id, "save-fails", prompt).await.unwrap();
+    assert_eq!(replay.run_id, receipt.run_id);
+    assert_eq!(replay.state, "interrupted");
+    assert!(
+        controller
+            .retry_message(id, "stale-continuation", "Continue", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 2);
+
+    controller.message(id, "new-answer", prompt).await.unwrap();
+    h.f.wait_idle().await;
+    let saved = snapshot().await;
+    assert_eq!(
+        saved.summary.latest_task.unwrap().outcome,
+        Some(TaskOutcome::Succeeded)
+    );
+    assert_eq!(saved.usage_turns.len(), 2);
+    assert_eq!(saved.usage_turns[0], previous.usage_turns[0]);
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 3);
+    for expected in [first, task] {
+        assert_eq!(
+            storage.task_run(expected.id).await.unwrap(),
+            Some(*expected)
+        );
+    }
+    controller.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_run_recovery_is_fenced_idempotent_and_works_after_resume() {
     for archived in [false, true] {
         let h = HttpFixture::new().await;
