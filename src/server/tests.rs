@@ -462,6 +462,36 @@ async fn goal_snapshot_and_events_preserve_every_transition_in_order() {
 }
 
 #[tokio::test]
+async fn goal_launch_titles_use_the_objective_without_renaming_other_prompts() {
+    const START: &str = "Start working on the current goal.";
+    let objective = "Explain  the\n parser";
+    for (goal, prompt, previous, expected) in [
+        (Some(objective), START, None, "Explain the parser"),
+        (Some(objective), "Show the input", None, "Show the input"),
+        (None, START, None, START),
+        (Some(objective), START, Some("My parser"), "My parser"),
+    ] {
+        let f = Fixture::new().await;
+        f.resume().await;
+        if let Some(text) = goal {
+            let service = f.factory.handles.lock().await.goal.clone().unwrap();
+            service.set(text).await.unwrap();
+        }
+        if let Some(title) = previous {
+            f.db.storage.set_session_summary(f.id, title).await.unwrap();
+        }
+        f.mock.immediate.store(true, Ordering::SeqCst);
+        for (request, text) in [("launch", prompt), ("followup", "Hello")] {
+            f.controller.message(f.id, request, text).await.unwrap();
+            f.wait_idle().await;
+            let stored = f.db.storage.session_summary(f.id).await.unwrap().unwrap();
+            assert_eq!(stored.summary, expected, "{request} with goal {goal:?}");
+        }
+        f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn active_goal_owns_server_task_and_persists_run_timing() {
     let f = Fixture::new().await;
     f.resume().await;

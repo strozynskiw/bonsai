@@ -130,7 +130,12 @@ pub(super) async fn execute_turn(
             inspections,
         },
     };
-    let title = title_source(&input, prompt, sink);
+    let title = title_source(
+        &input,
+        prompt,
+        sink,
+        goal.map(|lease| lease.record.objective.as_str()),
+    );
     let mut admission = execution.admit(&input, keep_alive).await?;
     let executed = execution.execute_admitted(input, &admission).await?;
     let settled = execution.settle_children(&mut admission, executed).await?;
@@ -143,9 +148,20 @@ pub(super) async fn execute_turn(
 
 /// The words that can name an untitled session, as the reader sees them.
 /// Retrying repeats an earlier request, so that request is the subject.
-fn title_source(input: &TurnInput, prompt: &str, sink: &SessionSink) -> Option<String> {
+fn title_source(
+    input: &TurnInput,
+    prompt: &str,
+    sink: &SessionSink,
+    objective: Option<&str>,
+) -> Option<String> {
     match input {
         TurnInput::Checks(_) => None,
+        // The launch message activates a goal but says nothing about it.
+        // Use the objective captured at dispatch, even if it is replaced
+        // or paused before the run settles.
+        TurnInput::Prompt if prompt == crate::server::queue::START_GOAL => {
+            Some(objective.unwrap_or(prompt).to_owned())
+        }
         TurnInput::Review { display, .. } | TurnInput::PlanComment { display } => {
             Some(display.clone())
         }

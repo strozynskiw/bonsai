@@ -17,7 +17,7 @@ use std::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-const START_GOAL: &str = "Start working on the current goal.";
+pub(super) const START_GOAL: &str = "Start working on the current goal.";
 
 /// Immutable execution choices, persisted before a start is acknowledged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
