@@ -335,6 +335,7 @@ pub enum CompletionGap {
     ImplementationStall(usize),
     GoalWorkRemaining,
     GoalCompletionUnconfirmed,
+    GoalAnswerMissing,
 }
 
 impl CompletionGap {
@@ -390,6 +391,9 @@ impl CompletionGap {
                 Some("Bonsai stopped after several turns without progress.")
             }
             Self::GoalWorkRemaining => Some("Work remains on the current goal."),
+            Self::GoalAnswerMissing => {
+                Some("The model repeated its completion claim without a final answer.")
+            }
             Self::GoalCompletionUnconfirmed => {
                 Some("Bonsai could not confirm the goal was complete.")
             }
@@ -425,6 +429,9 @@ impl CompletionGap {
                 format!("implementation stalled after {turns} consecutive tool turns")
             }
             Self::GoalWorkRemaining => "the goal response reports unfinished work".to_string(),
+            Self::GoalAnswerMissing => {
+                "the model repeated its goal claim without a final answer".to_string()
+            }
             Self::GoalCompletionUnconfirmed => {
                 "goal completion has not been explicitly claimed".to_string()
             }
@@ -451,7 +458,9 @@ pub(crate) fn only_goal_continuation_gaps(gaps: &[CompletionGap]) -> bool {
         && gaps.iter().all(|gap| {
             matches!(
                 gap,
-                CompletionGap::GoalWorkRemaining | CompletionGap::GoalCompletionUnconfirmed
+                CompletionGap::GoalWorkRemaining
+                    | CompletionGap::GoalCompletionUnconfirmed
+                    | CompletionGap::GoalAnswerMissing
             )
         })
 }
@@ -1064,15 +1073,36 @@ impl Agent {
                 evidence.verification = tests;
             }
         }
+        self.record_completion_attempt(evidence, signals, &gaps);
+        self.decide_completion(signals, gaps)
+    }
+
+    /// The provider made a claim but never delivered an answer. Keep any
+    /// blockers without treating an empty string as a reply to a reviewer.
+    pub(super) async fn missing_goal_answer(&mut self) -> CompletionGuardFailure {
+        self.revalidate_verification_for_delivery(self.completion.verification_baseline)
+            .await;
+        let signals = CompletionResponseSignals::default();
+        let evidence = self.completion_decision_evidence(signals).await;
+        let mut gaps = completion_gaps(&evidence, true);
+        gaps.push(CompletionGap::GoalAnswerMissing);
+        self.record_completion_attempt(evidence, signals, &gaps);
+        self.record_failure(CompletionGuardFailure::from_gaps(gaps))
+    }
+
+    fn record_completion_attempt(
+        &mut self,
+        evidence: CompletionDecisionEvidence,
+        response_signals: CompletionResponseSignals,
+        gaps: &[CompletionGap],
+    ) {
         let ordinal = self.completion.attempts.len().saturating_add(1);
         self.completion.attempts.push(CompletionGuardAttempt {
             ordinal,
             evidence,
-            response_signals: signals,
-            gaps: gaps.clone(),
+            response_signals,
+            gaps: gaps.to_vec(),
         });
-
-        self.decide_completion(signals, gaps)
     }
 
     fn decide_completion(
@@ -1158,17 +1188,21 @@ impl Agent {
         gaps: Vec<CompletionGap>,
         detail: &str,
     ) -> CompletionGuardVerdict {
-        self.completion.disposition = Some(match outcome {
+        CompletionGuardVerdict::Reject(self.record_failure(CompletionGuardFailure {
+            outcome,
+            gaps,
+            detail: detail.to_string(),
+        }))
+    }
+
+    fn record_failure(&mut self, failure: CompletionGuardFailure) -> CompletionGuardFailure {
+        self.completion.disposition = Some(match failure.outcome {
             CompletionFailureOutcome::Unverified => CompletionGuardDisposition::Unverified,
             CompletionFailureOutcome::Blocked => CompletionGuardDisposition::Blocked,
             CompletionFailureOutcome::Failed => CompletionGuardDisposition::Failed,
             CompletionFailureOutcome::Cancelled => CompletionGuardDisposition::Cancelled,
         });
-        CompletionGuardVerdict::Reject(CompletionGuardFailure {
-            outcome,
-            gaps,
-            detail: detail.to_string(),
-        })
+        failure
     }
 
     async fn completion_decision_evidence(

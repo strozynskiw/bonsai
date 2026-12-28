@@ -338,8 +338,11 @@ Absent from the planning profile, subagents, and SMOL.
 ### `goal_complete` (only while a goal is active)
 Call alone after all other work to claim completion of the active
 [goal](slash-commands.md#persistent-goals). Supply nonblank `evidence` up to
-4,096 characters. The completion gate checks outstanding work and verification
-before the goal closes.
+4,096 characters. After the tool accepts a claim, give the user a final
+answer. A duplicate claim prompts a reminder. Repeating it again without
+an answer or new work stops the run. A missing answer alone pauses the goal.
+Existing blockers still apply. The completion gate checks outstanding work
+and verification before the goal closes.
 
 ### Plan-canvas tools (planning registry only)
 Four `plan_*` tools maintain the live plan canvas:

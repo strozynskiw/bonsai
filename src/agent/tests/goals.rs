@@ -807,3 +807,272 @@ async fn late_wait_and_completion_cannot_override_pause_or_resume() {
         GoalState::Active
     );
 }
+fn goal_claim(id: &str) -> StreamedResponse {
+    StreamedResponse {
+        tool_calls: vec![test_tool_call(
+            id,
+            "goal_complete",
+            &format!(r#"{{"evidence":"Calculated the sum in {id}"}}"#),
+        )],
+        ..StreamedResponse::default()
+    }
+}
+
+fn goal_answer() -> StreamedResponse {
+    StreamedResponse {
+        content: "Adding two pairs gives four.".into(),
+        ..StreamedResponse::default()
+    }
+}
+
+#[tokio::test]
+async fn repeated_goal_claims_pause_for_a_missing_answer_and_can_resume() {
+    use crate::output::ToolExecutionStatus::{Skipped, Succeeded};
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(
+        &fixture,
+        vec![
+            goal_claim("first"),
+            goal_claim("second"),
+            goal_claim("third"),
+            goal_claim("resumed"),
+            goal_answer(),
+        ],
+    );
+    let sink = Arc::new(CaptureSink::default());
+    let goal = agent.goal.set("Explain 2 + 2").await.unwrap();
+    let result = agent
+        .run(&goal.objective, CancellationToken::new(), sink.clone())
+        .await
+        .unwrap();
+    let AgentRunResult::Incomplete { failure, .. } = result else {
+        panic!("Repeated claims must not substitute for the answer");
+    };
+    assert!(failure.detail.contains("final answer"), "{failure:?}");
+    assert!(
+        agent
+            .completion_guard_trace()
+            .unwrap()
+            .stopped_on_unfinished_goal()
+    );
+    let finished = sink.tool_finishes();
+    assert_eq!(
+        finished.iter().map(|(_, _, s)| *s).collect::<Vec<_>>(),
+        [Succeeded, Skipped, Skipped]
+    );
+    assert_eq!(
+        agent.goal.snapshot().await.unwrap().state,
+        GoalState::Paused
+    );
+    agent
+        .goal
+        .transition(&goal.id, GoalState::Active, None)
+        .await
+        .unwrap();
+    let resumed = agent
+        .run("Continue", CancellationToken::new(), sink)
+        .await
+        .unwrap();
+    assert!(matches!(resumed, AgentRunResult::Completed(_)));
+    assert_eq!(
+        agent.goal.snapshot().await.unwrap().state,
+        GoalState::Complete
+    );
+}
+
+#[tokio::test]
+async fn repeated_goal_claims_allow_an_answer_without_reexecuting_the_tool() {
+    use crate::output::ToolExecutionStatus::{Skipped, Succeeded};
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        Ok(goal_claim("first")),
+        Ok(goal_claim("second")),
+        Ok(goal_answer()),
+    ]);
+    let tools = provider.tool_names();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let sink = Arc::new(CaptureSink::default());
+    let goal = agent.goal.set("Explain 2 + 2").await.unwrap();
+    let result = agent
+        .run(&goal.objective, CancellationToken::new(), sink.clone())
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)));
+    let finished = sink.tool_finishes();
+    assert_eq!(
+        finished.iter().map(|(_, _, s)| *s).collect::<Vec<_>>(),
+        [Succeeded, Skipped]
+    );
+    assert!(finished[1].1.contains("final answer"));
+    assert_eq!(
+        agent.goal.snapshot().await.unwrap().state,
+        GoalState::Complete
+    );
+    let schemas = tools.lock().await;
+    assert_eq!(schemas.len(), 3);
+    assert!(
+        schemas
+            .iter()
+            .all(|names| *names == schemas[0] && names.iter().any(|name| name == "goal_complete"))
+    );
+}
+#[tokio::test]
+async fn repeated_goal_claims_cannot_erase_a_denial() {
+    use crate::agent::{CompletionFailureOutcome, CompletionGap};
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(&fixture, vec![]);
+    agent.begin_inferred_completion_task("Inspect the changes");
+    agent.note_completion_permission_denials(vec!["git diff".into()]);
+    let failure = agent.missing_goal_answer().await;
+    assert_eq!(failure.outcome, CompletionFailureOutcome::Blocked);
+    assert!(matches!(
+        failure.gaps.first(),
+        Some(CompletionGap::PermissionDenied(_))
+    ));
+    assert!(failure.gaps.contains(&CompletionGap::GoalAnswerMissing));
+    assert!(agent.completion_guard_trace().unwrap().stopped_on_denial());
+}
+
+#[tokio::test]
+async fn repeated_goal_claims_require_one_valid_standalone_call() {
+    use crate::output::ToolExecutionStatus::{Failed, Skipped, Succeeded};
+    let fixture = TestFixture::new();
+    let mut pair = goal_claim("one");
+    pair.tool_calls.extend(goal_claim("two").tool_calls);
+    let invalid = StreamedResponse {
+        tool_calls: vec![test_tool_call(
+            "empty",
+            "goal_complete",
+            r#"{"evidence":" "}"#,
+        )],
+        ..StreamedResponse::default()
+    };
+    let mut agent = goal_agent(
+        &fixture,
+        vec![pair, invalid, goal_claim("valid"), goal_answer()],
+    );
+    let sink = Arc::new(CaptureSink::default());
+    let goal = agent.goal.set("Explain 2 + 2").await.unwrap();
+    let result = agent
+        .run(&goal.objective, CancellationToken::new(), sink.clone())
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)));
+    assert_eq!(
+        sink.tool_finishes()
+            .iter()
+            .map(|(_, _, s)| *s)
+            .collect::<Vec<_>>(),
+        [Skipped, Skipped, Failed, Succeeded]
+    );
+}
+
+#[tokio::test]
+async fn repeated_goal_claims_cannot_hide_a_failed_check() {
+    use crate::agent::completion::{
+        CompletionFailureOutcome, CompletionGap, TaskCompletionContract,
+    };
+    use crate::output::ToolExecutionStatus;
+    let fixture = TestFixture::new();
+    init_repo(&fixture.project_root);
+    commit_file(
+        &fixture.project_root,
+        "Cargo.toml",
+        "[workspace]\n",
+        "baseline",
+    );
+    let mut agent = goal_agent(&fixture, vec![]);
+    agent.begin_completion_task(TaskCompletionContract::verification_action());
+    agent.note_completion_action();
+    agent
+        .record_verification_tool_result(
+            &test_tool_call(
+                "failed-test",
+                "bash",
+                r#"{"command":"cargo test --locked"}"#,
+            ),
+            &ToolOutput::Command {
+                rendered: "test failed".into(),
+                stdout: String::new(),
+                stderr: "test failed".into(),
+                exit_code: Some(1),
+                timed_out: false,
+                truncation: None,
+            },
+            ToolExecutionStatus::Failed,
+        )
+        .await;
+    let failure = agent.missing_goal_answer().await;
+    assert_eq!(failure.outcome, CompletionFailureOutcome::Blocked);
+    assert!(matches!(
+        failure.gaps.first(),
+        Some(CompletionGap::VerificationBlocked(_))
+    ));
+    assert!(failure.gaps.contains(&CompletionGap::GoalAnswerMissing));
+}
+#[tokio::test]
+async fn repeated_goal_claims_do_not_block_later_real_work() {
+    use crate::output::ToolExecutionStatus::{Skipped, Succeeded};
+    let fixture = TestFixture::new();
+    std::fs::write(
+        fixture.project_root.join("sum.txt"),
+        "Two pairs of apples.\n",
+    )
+    .unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::ReadTool::new(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+    )));
+    let registry = Arc::new(registry);
+    let read = StreamedResponse {
+        tool_calls: vec![test_tool_call("inspect", "read", r#"{"path":"sum.txt"}"#)],
+        ..StreamedResponse::default()
+    };
+    let provider = MockProvider::new(vec![
+        Ok(goal_claim("early")),
+        Ok(goal_claim("duplicate")),
+        Ok(read),
+        Ok(goal_claim("checked")),
+        Ok(goal_answer()),
+    ]);
+    let mut agent = Agent::new(
+        Box::new(provider),
+        registry.clone(),
+        registry,
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let sink = Arc::new(CaptureSink::default());
+    let goal = agent
+        .goal
+        .set("Review sum.txt and explain the sum")
+        .await
+        .unwrap();
+    let result = agent
+        .run(&goal.objective, CancellationToken::new(), sink.clone())
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)));
+    assert_eq!(
+        sink.tool_finishes()
+            .iter()
+            .map(|(_, _, s)| *s)
+            .collect::<Vec<_>>(),
+        [Succeeded, Skipped, Succeeded, Succeeded]
+    );
+    assert_eq!(
+        agent.goal.snapshot().await.unwrap().state,
+        GoalState::Complete
+    );
+}

@@ -47,8 +47,19 @@ impl TurnState {
     }
 }
 
+/// Only consecutive calls on an already accepted claim count. A new
+/// instruction, action or candidate answer gives the goal a fresh window.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum GoalReply {
+    #[default]
+    Ready,
+    Reminded,
+    Missing,
+}
+
 #[derive(Default)]
 struct TurnPolicies {
+    goal_reply: GoalReply,
     session_title: SessionTitleGuard,
     planning_research: PlanningResearchGuard,
     delegated_read: DelegatedReadGuard,
@@ -81,6 +92,7 @@ impl TurnPolicies {
         self.recovery = super::recovery::RecoveryAdvisory::default();
         self.reset_implementation_stall_for_external_progress("user steering received");
         self.goal_progress.reset();
+        self.goal_reply = GoalReply::Ready;
         self.empty_response_nudges = 0;
         self.truncated_response_nudges = 0;
     }
@@ -418,6 +430,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
 
         if response.tool_calls.is_empty() {
+            self.state.policies.goal_reply = GoalReply::Ready;
             return self
                 .finish_or_continue_without_tools(response, response_id, &deferred_sink)
                 .await;
@@ -878,7 +891,31 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
         let implementation_stall = self.observe_tool_execution(&response, &tool_execution)?;
 
-        self.finish_tool_turn(tool_execution, implementation_stall)
+        let outcome = self.finish_tool_turn(tool_execution, implementation_stall)?;
+        if self.state.policies.goal_reply != GoalReply::Missing
+            || !matches!(outcome, TurnOutcome::Continue)
+        {
+            return Ok(outcome);
+        }
+        let failure = self.agent.missing_goal_answer().await;
+        // A stop or steering accepted while collecting evidence wins.
+        self.accept_queued_steering().await?;
+        if self.cancellation_token.is_cancelled()
+            || self
+                .agent
+                .goal_run_lease
+                .as_ref()
+                .is_some_and(|lease| lease.is_invalidated())
+        {
+            return Ok(TurnOutcome::interrupted());
+        }
+        if self.state.policies.goal_reply != GoalReply::Missing {
+            return Ok(TurnOutcome::Continue);
+        }
+        Ok(TurnOutcome::Finished(AgentRunResult::Incomplete {
+            output: failure.detail.clone(),
+            failure,
+        }))
     }
 
     fn finish_tool_turn(
@@ -953,16 +990,35 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             .auto_background_verification_calls(&response.tool_calls)
             .await;
         let mut finalization = self.agent.finalization_rejections(&response.tool_calls);
-        if has_other_tool {
+        let policy = &mut self.state.policies.goal_reply;
+        *policy = if !has_other_tool
+            && self.goal_tool.is_some()
+            && let Some(lease) = &self.agent.goal_run_lease
+            && self.agent.goal.completion_claimed(lease).await
+        {
+            match policy {
+                GoalReply::Ready => GoalReply::Reminded,
+                GoalReply::Reminded | GoalReply::Missing => GoalReply::Missing,
+            }
+        } else {
+            GoalReply::Ready
+        };
+        let reason = match policy {
+            GoalReply::Ready if response.tool_calls.len() == 1 => None,
+            GoalReply::Ready => Some("Call goal_complete alone after all other work has finished."),
+            GoalReply::Reminded | GoalReply::Missing => Some(
+                "Goal completion was already claimed. Give the user the final answer now without repeating goal_complete.",
+            ),
+        };
+        if let Some(reason) = reason {
             for call in response
                 .tool_calls
                 .iter()
                 .filter(|call| call.name == "goal_complete")
             {
-                finalization.insert(
-                    call.id.clone(),
-                    "Call goal_complete alone after all other work has finished.".to_string(),
-                );
+                finalization
+                    .entry(call.id.clone())
+                    .or_insert_with(|| reason.to_owned());
             }
         }
 
