@@ -188,6 +188,10 @@ fn parallel_failure(
     let (outcome, gaps) = match warning {
         Some(BatchWarning::ChecksSkipped) => (Outcome::Unverified, vec![Gap::VerificationMissing]),
         Some(BatchWarning::ChecksStale) => (Outcome::Unverified, vec![Gap::VerificationStale]),
+        Some(BatchWarning::ChecksBlocked) => (
+            Outcome::Blocked,
+            vec![Gap::VerificationBlocked(detail.into())],
+        ),
         Some(BatchWarning::ChecksFailed) => (
             Outcome::Failed,
             vec![Gap::VerificationBlocked(detail.into())],

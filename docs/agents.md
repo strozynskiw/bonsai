@@ -268,6 +268,11 @@ stays visible in the result. The planner can follow up with a single
   If those checks fail, the reply leads with the failure even when every
   task succeeded. Expand the agent tool for file totals, the baseline and
   the recovery command. Review the diff before applying the changes.
+- **If you deny a combined check**, Bonsai leaves the result that needed
+  the check separate for review. It does not send the worker back for a
+  repair or ask again for that command in the same directory during the
+  combination. A blocked final check leaves the combined work available
+  for review without marking verification successful.
 - **What doesn't fit goes back.** When a result conflicts with the others or
   breaks a check, the agent that wrote it gets two attempts to fix that.
   A repair needing wider package access stays separate for review.

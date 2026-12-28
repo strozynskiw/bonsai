@@ -56,6 +56,8 @@ pub(in crate::tui) fn combined_checks_label(
         "checks not run"
     } else if any(FinalResult::Failed) {
         "checks failed"
+    } else if any(FinalResult::Blocked) {
+        "checks blocked"
     } else if any(FinalResult::FilesChanged) {
         "checks outdated"
     } else {

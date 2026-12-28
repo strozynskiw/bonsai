@@ -124,7 +124,7 @@ fn checks_text(runs: &[VerificationRunRecord]) -> String {
         .filter_map(|(command, result)| match result {
             FinalResult::Passed => Some((command, "passed")),
             FinalResult::Failed => Some((command, "failed")),
-            FinalResult::FilesChanged => None,
+            FinalResult::Blocked | FinalResult::FilesChanged => None,
         });
     check_list("Checks when bonsai finished:", results)
 }

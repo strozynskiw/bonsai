@@ -18,7 +18,9 @@ use futures::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::batch::{Allowance, Grounds, TaskLimits, TaskWork, counted, named, recorded_usage};
-use super::checkouts::{Leftover, PassedCheck, Placement, Shell, Workspace, relocated, task_paths};
+use super::checkouts::{
+    Leftover, PassedCheck, Placement, Shell, ShellError, Workspace, relocated, task_paths,
+};
 use super::runner::{SubagentRunSpec, SubagentRunner};
 use crate::agent::{UsageTotals, UsageTurn};
 use crate::output::SharedSink;
@@ -60,6 +62,8 @@ pub(super) struct Combiner<'a> {
     observer: Option<&'a SharedSink>,
     /// `None` until the first results come, and after combining failed.
     assembly: Option<Assembly>,
+    /// A refusal on this combined checkout also applies to later parts.
+    blocked: HashSet<PassedCheck>,
     left_out: Vec<LeftOut>,
     left_behind: BTreeSet<String>,
     /// What the repairs cost.
@@ -82,6 +86,7 @@ struct Assembly {
 pub enum BatchWarning {
     NothingCombined,
     ChecksSkipped,
+    ChecksBlocked,
     ChecksFailed,
     ChecksStale,
 }
@@ -91,6 +96,7 @@ impl BatchWarning {
         match self {
             Self::NothingCombined => "Nothing could be combined.",
             Self::ChecksSkipped => "Combined checks were skipped.",
+            Self::ChecksBlocked => "Combined verification was blocked.",
             Self::ChecksFailed => "Combined checks failed.",
             Self::ChecksStale => "The combined checks are out of date.",
         }
@@ -106,6 +112,13 @@ pub(super) struct Combined {
     pub(super) accepted: Vec<String>,
     /// Every result is in, and the project's checks passed on all of it.
     pub(super) complete: bool,
+}
+
+/// Only a conflict or an observed failure can start a repair.
+enum Fit {
+    Ready,
+    Repair(Problem),
+    Blocked(String),
 }
 
 /// Why a result does not fit yet.
@@ -186,6 +199,7 @@ impl<'a> Combiner<'a> {
             stop,
             observer,
             assembly: None,
+            blocked: HashSet::new(),
             left_out: Vec::new(),
             left_behind: BTreeSet::new(),
             spent: Vec::new(),
@@ -285,14 +299,14 @@ impl<'a> Combiner<'a> {
             now.0.extend(own.iter().cloned());
         }
         let wanted = merged(targets, &own);
-        let mut problem = if added.conflicts.is_empty() {
+        let mut fit = if added.conflicts.is_empty() {
             self.first_failure(workspace, &wanted, &mut now).await?
         } else {
-            Some(Problem::Conflicts(added.conflicts.clone()))
+            Fit::Repair(Problem::Conflicts(added.conflicts.clone()))
         };
         // Repairs run in the combined checkout. Never give a writer the
         // sources of another package by retrying it on a wider scope.
-        if let Some(found) = &problem
+        if let Fit::Repair(found) = &fit
             && !same_scope
         {
             combination.step_back(workspace.checkout()?).await?;
@@ -303,7 +317,7 @@ impl<'a> Combiner<'a> {
         }
         let mut gave_up = None;
         for attempt in 1..=MAX_REPAIRS {
-            let Some(found) = problem.take() else {
+            let Fit::Repair(found) = fit else {
                 break;
             };
             self.say(&format!(
@@ -324,13 +338,13 @@ impl<'a> Combiner<'a> {
             let repaired = combination
                 .record_repair(workspace.checkout()?, &added.conflicts, paths.as_deref())
                 .await?;
-            problem = if let Err(error) = result {
+            fit = if let Err(error) = result {
                 gave_up = Some(format!("{error:#}"));
-                Some(found)
+                Fit::Repair(found)
             } else if !repaired.open.is_empty() {
-                Some(Problem::Conflicts(repaired.open))
+                Fit::Repair(Problem::Conflicts(repaired.open))
             } else if !repaired.outside.is_empty() {
-                Some(Problem::Outside(repaired.outside))
+                Fit::Repair(Problem::Outside(repaired.outside))
             } else {
                 self.first_failure(workspace, &wanted, &mut now).await?
             };
@@ -338,20 +352,26 @@ impl<'a> Combiner<'a> {
                 break;
             }
         }
-        let Some(problem) = problem else {
-            combination
-                .accept(workspace.checkout()?, &part.recovery)
-                .await?;
-            *known = now;
-            *targets = wanted;
-            return Ok(None);
+        let reason = match fit {
+            Fit::Ready => {
+                combination
+                    .accept(workspace.checkout()?, &part.recovery)
+                    .await?;
+                *known = now;
+                *targets = wanted;
+                return Ok(None);
+            }
+            Fit::Blocked(command) => format!("was kept separate because `{command}` was blocked"),
+            Fit::Repair(problem) => {
+                let why = match gave_up {
+                    Some(error) => format!(", and its agent did not finish: {error}"),
+                    None => format!(" after {}", counted(MAX_REPAIRS, "repair")),
+                };
+                problem.describe() + &why
+            }
         };
         combination.step_back(workspace.checkout()?).await?;
-        let why = match gave_up {
-            Some(error) => format!(", and its agent did not finish: {error}"),
-            None => format!(" after {}", counted(MAX_REPAIRS, "repair")),
-        };
-        Ok(Some(problem.describe() + &why))
+        Ok(Some(reason))
     }
 
     /// Keep a clean worker's checks without creating a result for it.
@@ -419,16 +439,15 @@ impl<'a> Combiner<'a> {
             .await?;
         let work = TaskWork { settled, checks };
         let mut text = format!("Combined the results of {}.", quoted(&accepted));
-        let warning = if passed {
+        let any = |result| work.checks.iter().any(|check| check.result == result);
+        let warning = if any(FinalResult::Failed) {
+            Some(BatchWarning::ChecksFailed)
+        } else if any(FinalResult::Blocked) || !self.blocked.is_empty() {
+            Some(BatchWarning::ChecksBlocked)
+        } else if passed {
             None
         } else if work.checks.is_empty() {
             Some(BatchWarning::ChecksSkipped)
-        } else if work
-            .checks
-            .iter()
-            .any(|check| check.result == FinalResult::Failed)
-        {
-            Some(BatchWarning::ChecksFailed)
         } else {
             Some(BatchWarning::ChecksStale)
         };
@@ -511,33 +530,42 @@ impl<'a> Combiner<'a> {
     /// Run the checks in `wanted` that are not `known` to pass yet, until one
     /// fails.
     async fn first_failure(
-        &self,
+        &mut self,
         workspace: &Workspace,
         wanted: &[PassedCheck],
         known: &mut Known,
-    ) -> Result<Option<Problem>> {
+    ) -> Result<Fit> {
         let shell = self.shell(workspace)?;
         for check in wanted {
             if known.0.contains(check) {
                 continue;
             }
-            match shell.run(&check.command, &check.folder).await {
+            let label = || super::checkouts::check_label(&check.command, Some(&check.folder));
+            if self.blocked.contains(check) {
+                return Ok(Fit::Blocked(label()));
+            }
+            let result = shell.run(&check.command, &check.folder).await;
+            ensure!(!self.stop.is_cancelled(), "stopped");
+            match result {
                 Ok(()) => known.0.insert(check.clone()),
-                Err(output) => {
-                    ensure!(!self.stop.is_cancelled(), "stopped");
-                    return Ok(Some(Problem::Check {
-                        command: super::checkouts::check_label(&check.command, Some(&check.folder)),
+                Err(ShellError::Blocked(_)) => {
+                    self.blocked.insert(check.clone());
+                    return Ok(Fit::Blocked(label()));
+                }
+                Err(ShellError::Failed(output)) => {
+                    return Ok(Fit::Repair(Problem::Check {
+                        command: label(),
                         output,
                     }));
                 }
             };
         }
-        Ok(None)
+        Ok(Fit::Ready)
     }
 
     /// The project's own checks on the combined files.
     async fn check_all(
-        &self,
+        &mut self,
         workspace: &Workspace,
         known: &Known,
         targets: &[PassedCheck],
@@ -578,17 +606,24 @@ impl<'a> Combiner<'a> {
         let mut checks = Vec::with_capacity(final_checks.len());
         for check in final_checks {
             let shown = super::checkouts::check_label(&check.command, Some(&check.folder));
-            let passed = known.0.contains(&check) || {
+            let result = if known.0.contains(&check) {
+                FinalResult::Passed
+            } else if self.blocked.contains(&check) {
+                FinalResult::Blocked
+            } else {
                 self.say(&format!("Checking the combined result: {shown}"));
-                shell.run(&check.command, &check.folder).await.is_ok()
+                match shell.run(&check.command, &check.folder).await {
+                    Ok(()) => FinalResult::Passed,
+                    Err(ShellError::Blocked(_)) => {
+                        self.blocked.insert(check);
+                        FinalResult::Blocked
+                    }
+                    Err(ShellError::Failed(_)) => FinalResult::Failed,
+                }
             };
             checks.push(CheckoutCheck {
                 command: shown,
-                result: if passed {
-                    FinalResult::Passed
-                } else {
-                    FinalResult::Failed
-                },
+                result,
             });
         }
         Ok((checks, None))

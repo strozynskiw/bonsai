@@ -386,6 +386,15 @@ pub(super) struct Shell {
     context: ToolExecutionContext,
 }
 
+/// Only a command result can be evidence for a code repair.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShellError {
+    #[error("{0}")]
+    Blocked(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
 impl Shell {
     /// Never replace a custom verification profile with a guessed command,
     /// or retry a targeted failure by opening the rest of the repository.
@@ -419,13 +428,12 @@ impl Shell {
         }
         let result = match self.run(&command, Path::new("")).await {
             Ok(()) => FinalResult::Passed,
-            Err(error) => {
+            Err(ShellError::Blocked(_)) => FinalResult::Blocked,
+            Err(ShellError::Failed(error)) => {
                 if error.contains("failed to load manifest")
                     || error.contains("failed to read") && error.contains("Cargo.toml")
                 {
                     note.push_str(" Cargo needs a missing manifest. Run the full check in a separate, approved checkout.");
-                } else {
-                    note.push_str(" The package check failed or was blocked.");
                 }
                 FinalResult::Failed
             }
@@ -433,9 +441,9 @@ impl Shell {
         (vec![CheckoutCheck { command, result }], note)
     }
 
-    /// Run one command in `folder` of the project. The error is the end of
-    /// what it printed.
-    pub(super) async fn run(&self, command: &str, folder: &Path) -> Result<(), String> {
+    /// Run one command in `folder`. Distinguish an unsuccessful command
+    /// from a missing result, including a refused permission.
+    pub(super) async fn run(&self, command: &str, folder: &Path) -> Result<(), ShellError> {
         let folder = match folder.to_string_lossy() {
             folder if folder.is_empty() => ".".into(),
             folder => folder,
@@ -449,16 +457,21 @@ impl Shell {
             .tool
             .execute_with_context(args, self.context.clone())
             .await;
-        let failure = match output {
+        let redacted = |text: String| crate::redact::redact(&text).into_owned();
+        match output {
             Ok(ToolOutput::Command {
                 exit_code: Some(0),
                 timed_out: false,
                 ..
-            }) => return Ok(()),
-            Ok(output) => tail(output.rendered_summary()),
-            Err(error) => format!("{error:#}"),
-        };
-        Err(crate::redact::redact(&failure).into_owned())
+            }) => Ok(()),
+            Ok(output @ ToolOutput::Command { .. }) => Err(ShellError::Failed(redacted(tail(
+                output.rendered_summary(),
+            )))),
+            Ok(output) => Err(ShellError::Blocked(redacted(tail(
+                output.rendered_summary(),
+            )))),
+            Err(error) => Err(ShellError::Blocked(redacted(format!("{error:#}")))),
+        }
     }
 }
 

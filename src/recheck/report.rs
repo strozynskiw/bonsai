@@ -136,6 +136,7 @@ impl Report {
                 match check.when_finished {
                     Some(FinalResult::Passed) => "passed",
                     Some(FinalResult::Failed) => "failed",
+                    Some(FinalResult::Blocked) => "blocked",
                     Some(FinalResult::FilesChanged) => "out of date: files changed later",
                     None => "did not run",
                 }

@@ -1449,11 +1449,17 @@ async fn worktrees(api: &Api, sessions: &[i64]) -> Result<(WorktreeMap, Worktree
 fn checks_of_result(checks: &[CheckoutCheck]) -> Option<Value> {
     let count = |result| checks.iter().filter(|check| check.result == result).count();
     let passed = count(FinalResult::Passed);
-    let outdated = count(FinalResult::FilesChanged);
+    let status = if count(FinalResult::Failed) > 0 {
+        "failed"
+    } else if count(FinalResult::Blocked) > 0 {
+        "blocked"
+    } else {
+        "passed"
+    };
     (!checks.is_empty()).then(|| {
         json!({
-            "status": if passed + outdated == checks.len() { "passed" } else { "failed" },
-            "freshness": if outdated == 0 { "fresh" } else { "stale" },
+            "status": status,
+            "freshness": if count(FinalResult::FilesChanged) == 0 { "fresh" } else { "stale" },
             "passed": passed,
             "total": checks.len(),
         })
@@ -1859,6 +1865,12 @@ mod contract_tests {
         };
         assert_eq!(of(&[]), None);
         assert_eq!(of(&[passed(), passed()]), said("passed", "fresh", 2));
+        let blocked = || check(FinalResult::Blocked);
+        assert_eq!(of(&[passed(), blocked()]), said("blocked", "fresh", 1));
+        assert_eq!(
+            of(&[blocked(), check(FinalResult::Failed)]),
+            said("failed", "fresh", 0)
+        );
         assert_eq!(
             of(&[passed(), check(FinalResult::FilesChanged)]),
             said("passed", "stale", 1)

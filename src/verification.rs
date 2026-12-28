@@ -357,6 +357,8 @@ pub(crate) struct VerificationRunRecord {
 pub(crate) enum FinalResult {
     Passed,
     Failed,
+    /// No command result was available, for example after a refusal.
+    Blocked,
     /// It ran, but files changed afterwards.
     FilesChanged,
 }
@@ -367,6 +369,7 @@ impl FinalResult {
         match self {
             Self::Passed => "passed",
             Self::Failed => "failed",
+            Self::Blocked => "was blocked",
             Self::FilesChanged => "ran before the last change",
         }
     }

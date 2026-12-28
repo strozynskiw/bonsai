@@ -20,6 +20,7 @@ use crate::tool::ToolWorkspaceEffect;
 use crate::tool::registry_assembly::{ToolRegistryDeps, build_tool_registries, tests::fixture};
 use crate::verification::FinalResult;
 
+mod denied;
 mod packages;
 
 const WRITER: &str = "---\nname: writer\ndescription: Write\n\
