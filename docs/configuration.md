@@ -217,6 +217,13 @@ the environment or worktree settings leave the result unconfirmed. This
 includes flags such as `-j`. As with any project script, the recipe is
 responsible for running the tests and propagating failures.
 
+For Python `unittest`, pytest and `node --test`, a zero exit code alone
+doesn’t confirm that tests ran. Keep the runner’s summary visible. A suite
+with no tests or only skipped tests leaves verification incomplete. Node’s
+TAP and spec counters also apply when visible through a package script
+such as `npm test`. Other package scripts may use a different runner and
+still rely on its exit status.
+
 Bonsai keeps your selected reasoning effort when running checks and reporting
 a pass. If a repair fails, a model that supports higher effort can still use
 it for the next repair. A passing check clears that temporary increase.

@@ -278,7 +278,7 @@ impl VerificationShell {
         !segment.status_masked
             || self.primary_check() == Some(index)
                 && verification_check_format(&segment.arguments)
-                    .is_some_and(|format| format != VerificationOutput::ExitStatus)
+                    .is_some_and(VerificationOutput::can_confirm_masked_status)
     }
 }
 
@@ -794,6 +794,21 @@ enum VerificationOutput {
     CargoTest,
     Unittest,
     Pytest,
+    NodeTest,
+    PackageTest,
+}
+
+impl VerificationOutput {
+    fn can_confirm_masked_status(self) -> bool {
+        matches!(
+            self,
+            Self::CargoBuild | Self::CargoTest | Self::Unittest | Self::Pytest
+        )
+    }
+
+    fn needs_summary(self) -> bool {
+        matches!(self, Self::Unittest | Self::Pytest | Self::NodeTest)
+    }
 }
 
 const MAKE_TEST: &str = "make test";
@@ -820,7 +835,9 @@ fn classify_verification_check(
     arguments: &[String],
 ) -> Option<(VerificationKind, VerificationOutput)> {
     use VerificationKind::{Build, Test};
-    use VerificationOutput::{CargoBuild, CargoTest, ExitStatus, Pytest, Unittest};
+    use VerificationOutput::{
+        CargoBuild, CargoTest, ExitStatus, NodeTest, PackageTest, Pytest, Unittest,
+    };
 
     let (binary, arguments) = arguments.split_first()?;
     let program = binary.rsplit('/').next()?;
@@ -848,11 +865,13 @@ fn classify_verification_check(
         }
         ("pytest" | "py.test", _) | ("python" | "python3", ["-m", "pytest", ..]) => (Test, Pytest),
         ("cargo", ["nextest", "run", ..] | ["bench", ..])
-        | ("go" | "deno" | "pnpm" | "yarn" | "bun", ["test", ..])
-        | ("python" | "python3", ["-m", "doctest", ..])
-        | ("npm", ["test", ..] | ["run", "test", ..])
-        | ("node", ["--test", ..]) => (Test, ExitStatus),
-        ("node", [script, ..]) if is_direct_node_test(script) => (Test, ExitStatus),
+        | ("go" | "deno", ["test", ..])
+        | ("python" | "python3", ["-m", "doctest", ..]) => (Test, ExitStatus),
+        ("npm", ["test", ..] | ["run", "test", ..]) | ("pnpm" | "yarn" | "bun", ["test", ..]) => {
+            (Test, PackageTest)
+        }
+        ("node", ["--test", ..]) => (Test, NodeTest),
+        ("node", [script, ..]) if is_direct_node_test(script) => (Test, PackageTest),
         ("cargo", ["build" | "check" | "clippy" | "doc", ..]) => (Build, CargoBuild),
         ("go", ["build" | "vet", ..])
         | ("npm" | "pnpm" | "yarn" | "bun", ["run", "build" | "lint", ..])
@@ -1031,11 +1050,12 @@ pub(super) fn observed_check_output(
         if summary == Some(Failed) {
             return Failed;
         }
-        // unittest can exit successfully without running any tests.
-        // Require its own positive count and result even without a pipe.
-        if (segment.status_masked || format == VerificationOutput::Unittest)
-            && primary_index == Some(index)
-        {
+        // An explicit empty suite cannot be rescued by a later command.
+        // Node output never substitutes for the runner's own exit status.
+        if summary == Some(Pending) {
+            primary_status = Pending;
+        }
+        if (segment.status_masked || format.needs_summary()) && primary_index == Some(index) {
             // A shared summary cannot identify which of two invocations of
             // the same runner emitted it.
             let same_format = shell
@@ -1043,7 +1063,10 @@ pub(super) fn observed_check_output(
                 .iter()
                 .filter(|other| verification_check_format(&other.arguments) == Some(format))
                 .count();
-            if summary.is_none() || same_format > 1 {
+            if summary.is_none()
+                || same_format > 1
+                || (segment.status_masked && !format.can_confirm_masked_status())
+            {
                 primary_status = Pending;
             }
         }
@@ -1059,7 +1082,6 @@ fn verification_output_summary(
     use VerificationCheckStatus::{Failed, Passed};
 
     let mut result = None;
-    let mut unittest_count = false;
     for line in stdout.lines().chain(stderr.lines()).map(str::trim) {
         if matches!(
             format,
@@ -1084,35 +1106,125 @@ fn verification_output_summary(
                         _ => None,
                     }
                 }),
-            VerificationOutput::Unittest => {
-                if let Some(count) = line
-                    .strip_prefix("Ran ")
-                    .and_then(|rest| rest.split_once(' '))
-                    .filter(|(_, rest)| {
-                        rest.starts_with("test in ") || rest.starts_with("tests in ")
-                    })
-                    .and_then(|(count, _)| count.parse::<u64>().ok())
-                {
-                    if count == 0 {
-                        return None;
-                    }
-                    unittest_count = true;
-                }
-                match line {
-                    "OK" if unittest_count => Some(Passed),
-                    line if unittest_count && line.starts_with("OK (") => Some(Passed),
-                    line if unittest_count && line.starts_with("FAILED (") => Some(Failed),
-                    _ => None,
-                }
+            VerificationOutput::Unittest => return unittest_summary(stdout, stderr),
+            VerificationOutput::NodeTest | VerificationOutput::PackageTest => {
+                return node_test_summary(stdout, stderr);
             }
             VerificationOutput::Pytest => pytest_output_summary(line),
         };
         if summary == Some(Failed) {
             return summary;
         }
-        result = summary.or(result);
+        if result != Some(VerificationCheckStatus::Pending) {
+            result = summary.or(result);
+        }
     }
     result
+}
+
+// Pair the count with its actual result in the same stream. A second
+// report (possibly from a diff) makes a positive count ambiguous.
+fn unittest_summary(stdout: &str, stderr: &str) -> Option<VerificationCheckStatus> {
+    use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    let mut result = None;
+    for stream in [stdout, stderr] {
+        let mut lines = stream
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .peekable();
+        while let Some(line) = lines.next() {
+            let Some(count) = line
+                .strip_prefix("Ran ")
+                .and_then(|rest| rest.split_once(' '))
+                .filter(|(_, rest)| rest.starts_with("test in ") || rest.starts_with("tests in "))
+                .and_then(|(count, _)| count.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let verdict = lines.peek().copied().unwrap_or_default();
+            if verdict.starts_with("FAILED (") {
+                return Some(Failed);
+            }
+            result = Some(
+                if result.is_none() && unittest_skips(verdict).is_some_and(|skips| skips < count) {
+                    Passed
+                } else {
+                    Pending
+                },
+            );
+        }
+    }
+    result
+}
+
+fn unittest_skips(verdict: &str) -> Option<u64> {
+    if verdict == "OK" {
+        return Some(0);
+    }
+    let fields = verdict.strip_prefix("OK (")?.strip_suffix(')')?;
+    let mut skipped = None;
+    for field in fields.split(',') {
+        let (key, value) = field.trim().split_once('=')?;
+        let count = value.parse::<u64>().ok()?;
+        match key {
+            "skipped" if skipped.is_none() => skipped = Some(count),
+            "expected failures" => {}
+            _ => return None,
+        }
+    }
+    Some(skipped.unwrap_or(0))
+}
+
+// TAP and spec use the same adjacent counters with different prefixes.
+// Ordinary package scripts can use an entirely different runner, so only
+// interpret a recognizable Node header, never an isolated "pass" line.
+fn node_test_summary(stdout: &str, stderr: &str) -> Option<VerificationCheckStatus> {
+    use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    let mut result = None;
+    let mut announced = false;
+    for stream in [stdout, stderr] {
+        let mut lines = stream.lines().map(str::trim);
+        while let Some(line) = lines.next() {
+            announced |= line == "> node --test" || line.starts_with("> node --test ");
+            let Some((marker @ ("#" | "ℹ"), total)) = line.split_once(" tests ") else {
+                continue;
+            };
+            let mut rest = lines.clone();
+            let mut read = |key: &str| {
+                rest.next()?
+                    .strip_prefix(marker)?
+                    .strip_prefix(key)?
+                    .parse::<u64>()
+                    .ok()
+            };
+            if read(" suites ").is_none() {
+                continue;
+            }
+            let [pass, fail, cancelled, skipped, todo] =
+                [" pass ", " fail ", " cancelled ", " skipped ", " todo "].map(read);
+            if fail.is_some_and(|n| n > 0) || cancelled.is_some_and(|n| n > 0) {
+                return Some(Failed);
+            }
+            let executed = total
+                .parse::<u64>()
+                .ok()
+                .and_then(|n| n.checked_sub(skipped?))
+                .and_then(|n| n.checked_sub(todo?));
+            let complete = pass.is_some_and(|n| n > 0)
+                && pass == executed
+                && fail == Some(0)
+                && cancelled == Some(0);
+            result = Some(if complete && result.is_none() {
+                Passed
+            } else {
+                Pending
+            });
+        }
+    }
+    result.or(announced.then_some(Pending))
 }
 
 fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
@@ -1128,7 +1240,10 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
         }
         match label {
             "failed" | "error" | "errors" => return Some(Failed),
-            "passed" | "skipped" | "xfailed" | "xpassed" => result = Some(Passed),
+            "passed" | "xpassed" => result = Some(Passed),
+            "skipped" | "xfailed" | "deselected" if result.is_none() => {
+                result = Some(VerificationCheckStatus::Pending)
+            }
             _ => {}
         }
     }
@@ -1138,6 +1253,84 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_suites_require_python_test_execution() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        for (summary, expected) in [
+            ("Ran 0 tests in 0.001s\nOK", Pending),
+            ("Ran 2 tests in 0.001s\nOK (skipped=2)", Pending),
+            ("Ran 2 tests in 0.001s\nOK (skipped=1)", Passed),
+            (
+                "Ran 2 tests in 0.001s\nOK (skipped=1, expected failures=1)",
+                Passed,
+            ),
+            ("Ran 2 tests in 0.001s\nOK (skipped=", Pending),
+            (
+                "Ran 2 tests in 0.001s\nFAILED (failures=1, skipped=1)",
+                Failed,
+            ),
+        ] {
+            assert_eq!(
+                observed_check_output("python3 -m unittest", "", summary),
+                expected,
+                "{summary}"
+            );
+        }
+        for (summary, expected) in [
+            ("", Pending),
+            ("no tests ran in 0.01s", Pending),
+            ("=== 2 skipped in 0.07s ===", Pending),
+            ("1 passed, 1 skipped in 0.03s", Passed),
+            ("1 failed, 1 skipped in 0.05s", Failed),
+            ("1 passed, 1 error in 0.03s", Failed),
+            ("1 passed, 1 skipped in", Pending),
+        ] {
+            assert_eq!(
+                observed_check_output("pytest -q", summary, ""),
+                expected,
+                "{summary}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_suites_check_node_tap_and_spec_without_assuming_every_script_is_node() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+        for marker in ["#", "ℹ"] {
+            for (tests, pass, fail, skipped, expected) in [
+                (0, 0, 0, 0, Pending),
+                (2, 0, 0, 2, Pending),
+                (2, 1, 0, 1, Passed),
+                (2, 0, 1, 1, Failed),
+            ] {
+                let output = format!(
+                    "{marker} tests {tests}\n{marker} suites 0\n{marker} pass {pass}\n{marker} fail {fail}\n{marker} cancelled 0\n{marker} skipped {skipped}\n{marker} todo 0\n{marker} duration_ms 14.8"
+                );
+                for command in ["node --test", "npm test", "npm run test"] {
+                    assert_eq!(
+                        observed_check_output(command, &output, ""),
+                        expected,
+                        "{command} {output}"
+                    );
+                }
+                if expected == Passed {
+                    // A filtered log cannot upgrade an exit-status-only check.
+                    assert_eq!(
+                        observed_check_output("node --test | tail -10", &output, ""),
+                        Pending
+                    );
+                }
+            }
+        }
+        for output in ["", "# pass 1", "ℹ tests 2\nℹ suites 0\nℹ pass 1"] {
+            assert_eq!(observed_check_output("node --test", output, ""), Pending);
+        }
+        for output in ["", "tests 0", "✓ suite OK", "# tests 0\n# note to self"] {
+            assert_eq!(observed_check_output("npm test", output, ""), Passed);
+        }
+    }
 
     #[test]
     fn make_test_requires_a_single_unambiguous_goal() {

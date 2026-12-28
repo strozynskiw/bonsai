@@ -2828,6 +2828,48 @@ async fn post_edit_ask_skips_without_an_interactive_surface() {
 }
 
 #[tokio::test]
+async fn empty_suites_are_incomplete_at_delivery_and_after_restore() {
+    use crate::agent::completion::CompletionCheckEvidence;
+
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    agent.begin_inferred_completion_task("Run the tests");
+    let call = test_tool_call("check", "bash", r#"{"command":"python3 -m unittest"}"#);
+    let mut output = command_result(0);
+    if let ToolOutput::Command { stderr, .. } = &mut output {
+        *stderr = "Ran 2 tests in 0.001s\n\nOK (skipped=2)\n".into();
+    }
+    agent
+        .record_verification_tool_result(
+            &call,
+            &output,
+            crate::output::ToolExecutionStatus::Succeeded,
+        )
+        .await;
+    agent.revalidate_verification_for_delivery(0).await;
+    assert_ne!(
+        agent.issue_verification_evidence(),
+        CompletionCheckEvidence::Satisfied
+    );
+
+    let store = crate::storage::test_utils::TestStorage::new().await;
+    let session = store.start_session().await;
+    store
+        .storage
+        .replace_verification_runs_snapshot(session, agent.verification_runs())
+        .await
+        .unwrap();
+    let mut resumed = verification_agent(&fixture);
+    resumed.restore_verification_runs(store.storage.load_verification_runs(session).await.unwrap());
+    for current in [&agent, &resumed] {
+        let run = &current.verification_runs()[0];
+        assert_eq!(run.status, VerificationRunStatus::Incomplete);
+        assert_eq!(run.checks[0].status, VerificationCheckStatus::Pending);
+        assert_eq!(run.checks[0].exit_code, Some(0));
+    }
+}
+
+#[tokio::test]
 async fn resume_rechecks_the_last_pass_without_executing_a_command() {
     let fixture = TestFixture::new();
     init_repo(&fixture.project_root);
