@@ -206,6 +206,8 @@ jobs:
             e2e/tests/verifier_isolation.sh e2e/cases/{01_execution_modes,39_followup_delivery}.sh; do
           bash -n "$script"
         done
+    - name: Verify suite runner
+      run: bash e2e/tests/runner.sh
     - name: Verify verifier isolation contract
       run: bash e2e/tests/verifier_isolation.sh
     - name: Verify native keyring isolation

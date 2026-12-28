@@ -103,12 +103,15 @@ require_loopback_provider() {
   esac
 }
 
+# Prefer the native checksum tool on Linux and macOS. Read from stdin so
+# filename escaping cannot change the manifest digest. Ignore project PATHs.
 sha256_file() {
-  local path="$1"
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$path" | cut -d ' ' -f 1
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$path" | cut -d ' ' -f 1
+  local path="$1" tool
+  local PATH=/usr/bin:/bin:/sbin:/usr/sbin
+  if tool=$(command -v sha256sum) && [[ "$tool" = /* && -x "$tool" ]]; then
+    "$tool" < "$path" | cut -d ' ' -f 1
+  elif tool=$(command -v shasum) && [[ "$tool" = /* && -x "$tool" ]]; then
+    "$tool" -a 256 < "$path" | cut -d ' ' -f 1
   else
     printf 'unavailable'
   fi

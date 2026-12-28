@@ -54,6 +54,13 @@ if "$VERIFIER" --evidence-dir "$FIXTURE_ROOT" --allow-shared-state \
 fi
 cmp -s "$FIXTURE_ROOT/ungated-before" "$FIXTURE_ROOT/inputs.log"
 
+# Project-local commands must never supply hashes for the evidence.
+mkdir "$FIXTURE_ROOT/shadow"
+for tool in sha256sum shasum; do
+  printf '#!/bin/sh\necho invalid\n' > "$FIXTURE_ROOT/shadow/$tool"
+  chmod +x "$FIXTURE_ROOT/shadow/$tool"
+done
+PATH="$FIXTURE_ROOT/shadow:$PATH" \
 BONSAI_HOME="$parent_home" \
 OPENAI_API_KEY=real-openai-secret \
 DEEPSEEK_API_KEY=real-deepseek-secret \
@@ -78,7 +85,13 @@ grep -qF 'OPENAI_COMPATIBLE_API_KEY=e2e-test' "$probe_output"
 cmp -s "$FIXTURE_ROOT/parent-before.db" "$parent_home/bonsai.db"
 grep -qF 'isolated database sentinel' "$canonical_state_root/bonsai/bonsai.db"
 grep -qF 'exit_code=0' "$evidence_dir/manifest.txt"
-grep -qF 'database_sha256=' "$evidence_dir/manifest.txt"
+python3 -I - "$evidence_dir/manifest.txt" "$probe" "$canonical_state_root/bonsai/bonsai.db" <<'PYTHON'
+import hashlib, pathlib, sys
+manifest, binary, db = map(pathlib.Path, sys.argv[1:])
+lines = manifest.read_text().splitlines()
+for name, path in (("binary", binary), ("database", db)):
+    assert f"{name}_sha256={hashlib.sha256(path.read_bytes()).hexdigest()}" in lines
+PYTHON
 
 if BONSAI_HOME="$parent_home" "$VERIFIER" \
   --allow-reusable-roots --state-root "$parent_home" \

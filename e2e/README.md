@@ -19,7 +19,31 @@ mock provider; no external network or real API keys are used.
 
 Exits non-zero if any case fails, so it drops into CI or a pre-push hook.
 
-**Prerequisite:** `tmux` (`brew install tmux`).
+**Prerequisites:** `tmux` (`brew install tmux`) and Python 3.
+
+### Faster local checks
+
+After a quick test run, reuse that CLI for the terminal scenarios.
+
+```bash
+scripts/quick-test.sh --all
+./e2e/run.sh --quick --jobs 3
+```
+
+`--quick` asks Cargo to check or rebuild the locked integration test
+binary, even when it already exists. The runner uses the executable
+reported by Cargo, including when you set a custom target directory.
+A build error, missing executable or ambiguous result stops the run.
+Use the same Cargo environment for both commands to maximize reuse.
+The default still builds the development binary. Use the release
+build below for latency measurements.
+
+`--jobs` accepts 1 through 8 and defaults to 1. It also works without
+`--quick` and with a list of cases. Isolation runs first. Workers use
+separate evidence roots to keep their retention locks independent.
+Each worker root counts toward the 20 retained runs. Case logs print
+in argument order after the workers finish. More workers use more
+memory and CPU. Reduce the count on a busy machine.
 
 ## How it stays deterministic
 
