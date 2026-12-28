@@ -212,19 +212,20 @@ pub(crate) fn split_goal_prompt(goal: &str) -> String {
 before that.
 
 - For a small change, inspect a few files yourself in one turn. Delegate only broad research.
-- Split along packages listed by `project_info` or independent files. Group tiny changes that \
-share setup. Aim for 2–8 tasks (maximum {MAX_PARALLEL_TASKS}). If the goal cannot split, explain why \
-and draft an ordinary plan.
-- Give each task an `id` and list all files it may change in `files`, including tests. In another \
-opened repository, set `folder` and use paths relative to it. Each repository gets its own review.
-- In `depends_on`, list changes a task needs first, such as a package API it uses. Order tasks \
-that edit the same file.
-- Each agent gets the goal and its own task. Package and repository tasks get no other plan sections. \
-Include the contracts and checks each task needs in that task.
-- Give each task targeted checks. In a single repository Bonsai runs configured project tests \
-on the combined result. In a Cargo workspace, name any shared files explicitly. Package-only \
-workers have file tools and Bonsai attempts targeted tests. If these already fail because several parts are missing, keep the parts \
-independent. Avoid temporary implementations and extra tasks to run those same checks."
+- Split by package (`project_info`) or independent files. Balance by work and group tiny edits \
+with shared setup. For small jobs prefer two balanced tasks unless asked otherwise. Add workers \
+for substantial independent work (maximum {MAX_PARALLEL_TASKS}). If the goal cannot split, \
+explain why and draft an ordinary plan.
+- Give each task an `id` and list every file it may change in `files`, including tests. For another \
+opened repository set `folder` and use paths relative to it. Review repositories separately.
+- Use `depends_on` for true prerequisites such as a package API. Order edits to the same file.
+- Put the common contract and combined check in `Implementation details`. Avoid repeating file lists \
+in prose. Keep each assignment short. Include each task's own constraints and targeted checks.
+- Every agent gets the goal. Package and repository tasks get no other plan sections. Include the \
+relevant contract in each such task. Name shared Cargo files explicitly. Package-only workers have \
+file tools and Bonsai attempts targeted tests.
+- In one repository Bonsai runs configured project tests on the combined result. A test that needs \
+several independent parts does not make those tasks depend on each other. Avoid temporary implementations and extra tasks to run those same checks."
     )
 }
 
@@ -456,6 +457,26 @@ mod tests {
         assert!(prompt.contains("combined result"));
         assert!(prompt.contains("temporary implementations"));
         assert!(!prompt.contains("Every task leaves the project building and its tests passing"));
+    }
+
+    #[test]
+    fn batch_setup_balances_work_without_repeating_the_contract() {
+        let prompt = split_goal_prompt("Update the parser and the API");
+        for instruction in [
+            "Balance by work",
+            "For small jobs prefer two balanced tasks unless asked otherwise",
+            "Avoid repeating file lists",
+            "common contract",
+            "each task's own constraints and targeted checks",
+            "Package and repository tasks get no other plan sections",
+            "relevant contract in each such task",
+        ] {
+            assert!(prompt.contains(instruction), "{instruction}: {prompt}");
+        }
+        assert_eq!(
+            goal_to_split(&prompt),
+            Some("Update the parser and the API")
+        );
     }
 
     #[test]

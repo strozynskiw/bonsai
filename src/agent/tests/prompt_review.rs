@@ -293,6 +293,8 @@ fn planning_prompt_explains_how_to_approve_a_parallel_plan() {
     let content = system_content(AgentMode::Planning, "");
     assert!(content.contains("type `go`"));
     assert!(content.contains("Run in parallel"));
+    assert!(content.contains("For parallel work, default to those two sections"));
+    assert!(content.contains("checks and constraints the worker cannot get from shared context"));
     assert!(
         content.contains("/start"),
         "ordinary plans still need a handoff"
