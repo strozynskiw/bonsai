@@ -651,12 +651,8 @@ pub(crate) fn is_potential_verification_input(path: &str) -> bool {
 
 pub(in crate::agent) fn is_relevant_verification_input(path: &str, command: &str) -> bool {
     let normalized = path.replace('\\', "/");
-    let file_name = Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let known_config = verification_config_file(file_name);
-    known_config
+    let file_name = normalized.rsplit('/').next().unwrap_or_default();
+    verification_config_file(file_name)
         || normalized.starts_with("src/")
         || normalized.starts_with("test/")
         || normalized.starts_with("tests/")
@@ -675,31 +671,40 @@ pub(in crate::agent) fn is_relevant_verification_input(path: &str, command: &str
         || normalized.contains("/snapshots/")
         || normalized.contains("/__snapshots__/")
         || normalized.contains("/testdata/")
-        || normalized.rsplit_once('.').is_some_and(|(_, extension)| {
-            matches!(
-                extension,
-                "c" | "cc"
-                    | "cpp"
-                    | "cxx"
-                    | "go"
-                    | "h"
-                    | "hpp"
-                    | "java"
-                    | "js"
-                    | "jsx"
-                    | "kt"
-                    | "kts"
-                    | "proto"
-                    | "py"
-                    | "rs"
-                    | "sh"
-                    | "sql"
-                    | "swift"
-                    | "ts"
-                    | "tsx"
-            )
-        })
+        || file_name
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| verification_extension(extension))
         || command_mentions_path(command, &normalized)
+}
+
+// A module can change a check even outside conventional source directories.
+// Include all source formats supported by symbol search as well as common
+// inputs to other toolchains. Keep data formats scoped to named manifests.
+fn verification_extension(extension: &str) -> bool {
+    crate::symbol::SYMBOL_EXTENSIONS.contains(&extension)
+        || matches!(
+            extension,
+            "c" | "C" | "cc" | "cpp" | "cxx" | "cppm" | "cmake" | "mk"
+        )
+        || matches!(
+            extension,
+            "h" | "H" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp"
+        )
+        || matches!(extension, "m" | "mm" | "swift")
+        || matches!(extension, "java" | "kt" | "kts" | "proto" | "sql")
+        || matches!(extension, "pl" | "pm" | "t" | "lua" | "tcl" | "awk" | "jq")
+        || matches!(extension, "rb" | "rake" | "gemspec" | "ru")
+        || matches!(extension, "sh" | "bash" | "bats" | "zsh" | "ksh" | "fish")
+        || matches!(extension, "ps1" | "psm1" | "cmd" | "bat")
+        || matches!(extension, "php" | "phpt" | "phtml")
+        || matches!(
+            extension,
+            "cs" | "csx" | "fs" | "fsi" | "fsx" | "vb" | "razor" | "cshtml"
+        )
+        || matches!(
+            extension,
+            "csproj" | "fsproj" | "vbproj" | "sln" | "slnx" | "slnf" | "props" | "targets"
+        )
 }
 
 fn verification_config_file(file_name: &str) -> bool {
@@ -709,11 +714,16 @@ fn verification_config_file(file_name: &str) -> bool {
             | "Cargo.lock"
             | "package.json"
             | "package-lock.json"
+            | "npm-shrinkwrap.json"
             | "pnpm-lock.yaml"
+            | "pnpm-workspace.yaml"
             | "yarn.lock"
             | "bun.lock"
             | "bun.lockb"
-            | "tsconfig.json"
+            | "jsconfig.json"
+            | "deno.json"
+            | "deno.jsonc"
+            | "deno.lock"
             | "pyproject.toml"
             | "requirements.txt"
             | "requirements-dev.txt"
@@ -735,9 +745,12 @@ fn verification_config_file(file_name: &str) -> bool {
             | "justfile"
             | "Rakefile"
             | "Gemfile"
+            | "Gemfile.lock"
+            | ".ruby-version"
             | "Dockerfile"
             | "Containerfile"
             | "CMakeLists.txt"
+            | "CMakePresets.json"
             | "meson.build"
             | "meson_options.txt"
             | "build.ninja"
@@ -747,13 +760,20 @@ fn verification_config_file(file_name: &str) -> bool {
             | "settings.gradle.kts"
             | "pom.xml"
             | "composer.json"
+            | "composer.lock"
+            | "phpunit.xml"
+            | "phpunit.xml.dist"
+            | "global.json"
+            | "packages.lock.json"
+            | "NuGet.Config"
+            | "nuget.config"
             | "mix.exs"
             | "Package.swift"
             | "BUILD"
             | "BUILD.bazel"
             | "WORKSPACE"
             | "WORKSPACE.bazel"
-    )
+    ) || (file_name.starts_with("tsconfig.") && file_name.ends_with(".json"))
 }
 
 fn command_mentions_path(command: &str, path: &str) -> bool {
@@ -1579,6 +1599,105 @@ mod tests {
         )
         .await;
         assert_ne!(indexed, dirty, "equal HEAD must not hide tracked dirt");
+    }
+
+    #[test]
+    fn language_inputs_include_modules_and_project_manifests() {
+        for path in [
+            "lib/total.mjs",
+            "lib/total.cjs",
+            "lib/total.mts",
+            "lib/total.cts",
+            "types/total.pyi",
+            "pnpm-workspace.yaml",
+            "tsconfig.build.json",
+            "lib/total.rb",
+            "tasks/check.rake",
+            "app.gemspec",
+            "Gemfile.lock",
+            "include/total.hh",
+            "include/total.hxx",
+            "Labels.m",
+            "Labels.mm",
+            "lib/ExportId.pm",
+            "bin/export.pl",
+            "t/export.t",
+            "window.lua",
+            "cache.tcl",
+            "bytes.awk",
+            "enabled.jq",
+            "cmake/checks.cmake",
+            "total.bash",
+            "scripts/test.ps1",
+            "total.zsh",
+            "app/Total.php",
+            "composer.lock",
+            "phpunit.xml.dist",
+            "app/Total.cs",
+            "app/Total.fs",
+            "app/Total.vb",
+            "Suite.sln",
+            "app/Total.csproj",
+            "app/Total.fsproj",
+            "app/Total.vbproj",
+            "Directory.Packages.props",
+            "Directory.Build.targets",
+            "global.json",
+        ] {
+            assert!(is_relevant_verification_input(path, "./check"), "{path}");
+        }
+        for path in ["manual.md", "notes.json", "logs/other.lock", "total.rb.bak"] {
+            assert!(!is_relevant_verification_input(path, "./check"), "{path}");
+        }
+    }
+
+    async fn check_language_inputs(mode: WorkspaceCapture) {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("app");
+        std::fs::create_dir_all(project.join("lib")).unwrap();
+        std::fs::create_dir(project.join("dist")).unwrap();
+        if mode == WorkspaceCapture::Git {
+            run_git(root.path(), &["init", "-q"]);
+            std::fs::write(project.join(".gitignore"), "dist/\n").unwrap();
+        }
+        let capture =
+            || capture_verification_workspace_identity(&project, &project, "./check", mode);
+        let module = project.join("lib/total.mjs");
+        std::fs::write(&module, "before").unwrap();
+        let before = capture().await.unwrap();
+        assert_eq!(
+            before.repository_root.is_some(),
+            mode == WorkspaceCapture::Git
+        );
+        std::fs::write(root.path().join("other.mjs"), "sibling").unwrap();
+        std::fs::write(project.join("dist/bundle.mjs"), "compiled").unwrap();
+        std::fs::write(project.join("README.md"), "prose").unwrap();
+        assert_eq!(before, capture().await.unwrap());
+
+        std::fs::write(&module, "after").unwrap();
+        let after = capture().await.unwrap();
+        assert_ne!(
+            before.digest().unwrap(),
+            after.digest().unwrap(),
+            "{mode:?}"
+        );
+        assert!(after.untracked_inputs.contains_key("lib/total.mjs"));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../other.mjs", project.join("redirect.mjs")).unwrap();
+            assert!(capture().await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn language_inputs_bind_untracked_git_files() {
+        check_language_inputs(WorkspaceCapture::Git).await;
+    }
+
+    #[tokio::test]
+    async fn language_inputs_bind_files_outside_git() {
+        check_language_inputs(WorkspaceCapture::FilesOnly).await;
     }
 
     #[tokio::test]

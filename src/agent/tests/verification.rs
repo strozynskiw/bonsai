@@ -1080,6 +1080,43 @@ async fn foreground_profile_checks_feed_self_review_and_verification_evidence() 
 }
 
 #[tokio::test]
+async fn language_inputs_expire_known_checks_after_edits() {
+    let fixture = TestFixture::new();
+    for (command, path) in [
+        ("npm test", "lib/total.mjs"),
+        ("rake test", "lib/total.rb"),
+        ("make test", "include/total.hh"),
+        ("sh test.sh", "total.bash"),
+    ] {
+        fixture.create_file(path, "initial");
+        let mut agent = renderer_agent(&fixture, command);
+        let args = serde_json::json!({"command": command});
+        let call = test_tool_call("check", "bash", &args.to_string());
+        agent
+            .record_verification_tool_result(
+                &call,
+                &command_result(0),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )
+            .await;
+        assert_eq!(
+            agent.verification_runs()[0].status,
+            VerificationRunStatus::Passed
+        );
+
+        fixture.create_file(path, "changed");
+        agent.note_typed_verification_worthy_mutation(vec![path.into()]);
+        let run = &agent.verification_runs()[0];
+        assert_eq!(
+            run.status,
+            VerificationRunStatus::Stale,
+            "{command} after editing {path}"
+        );
+        assert_eq!(run.workspace_changes_after_last_check, [path]);
+    }
+}
+
+#[tokio::test]
 async fn documentation_only_mutation_keeps_passed_verification_fresh_and_unarmed() {
     use crate::agent::completion::CompletionCheckEvidence;
 
