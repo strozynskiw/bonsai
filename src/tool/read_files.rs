@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use super::{Tool, ToolEffectPolicy, ToolOutput, schema};
 use crate::provider::ToolCall;
 
-const MAX_FILES: usize = 4;
+pub(crate) const WAVE_SIZE: usize = 4;
+const MAX_FILES: usize = 2 * WAVE_SIZE;
+pub(super) const PREVIEW_LINES: usize = LINES / 2;
 const MAX_PATH: usize = 512;
 const LINES: usize = 100;
 
@@ -37,6 +39,10 @@ pub(crate) fn paths(args: Value) -> Result<Vec<String>> {
         (2..=MAX_FILES).contains(&paths.len()),
         "read_files needs 2 to {MAX_FILES} paths"
     );
+    ensure!(
+        paths.iter().map(String::len).sum::<usize>() <= WAVE_SIZE * MAX_PATH,
+        "Grouped paths exceed 2048 bytes. Request fewer files."
+    );
     for (i, raw) in paths.iter().enumerate() {
         let path = Path::new(raw);
         ensure!(
@@ -59,6 +65,11 @@ pub(crate) fn paths(args: Value) -> Result<Vec<String>> {
 impl ReadFiles {
     pub(super) fn expand(call: &ToolCall) -> Option<Vec<ToolCall>> {
         let files = paths(serde_json::from_str(&call.arguments).ok()?).ok()?;
+        let lines = if files.len() > WAVE_SIZE {
+            PREVIEW_LINES
+        } else {
+            LINES
+        };
         Some(
             files
                 .into_iter()
@@ -70,7 +81,7 @@ impl ReadFiles {
                         format!("call_{}", uuid::Uuid::now_v7().simple())
                     },
                     name: "read_region".into(),
-                    arguments: json!({"path":path,"start_line":1,"end_line":LINES}).to_string(),
+                    arguments: json!({"path":path,"start_line":1,"end_line":lines}).to_string(),
                 })
                 .collect(),
         )
@@ -84,7 +95,7 @@ impl Tool for ReadFiles {
     }
 
     fn description(&self) -> &str {
-        "Prefer for inspecting 2–4 known text files together. First 100 lines per file, subject to read limits. Use relative paths. Call alone."
+        "Call alone with 2–8 known relative text paths. Up to 4 files: first 100 lines each. For 5–8 small files: first 50 lines each, 12 KiB per file. Read larger files separately."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -116,11 +127,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_files_wide_keeps_the_total_line_budget() {
+        let schema = ReadFiles.parameters_schema();
+        assert_eq!(schema["properties"]["paths"]["maxItems"], 8);
+        for n in 2..=8 {
+            let paths = (0..n).map(|i| format!("file{i}")).collect::<Vec<_>>();
+            let calls = ReadFiles::expand(&ToolCall {
+                id: "inspect".into(),
+                name: "read_files".into(),
+                arguments: json!({"paths": paths}).to_string(),
+            })
+            .unwrap();
+            assert_eq!(calls.len(), n);
+            for (call, path) in calls.iter().zip(paths) {
+                let args: Value = serde_json::from_str(&call.arguments).unwrap();
+                assert_eq!(call.name, "read_region");
+                assert_eq!(args["path"], path);
+                assert_eq!(args["start_line"], 1);
+                assert_eq!(args["end_line"], if n <= 4 { 100 } else { 50 });
+            }
+        }
+    }
+
+    #[test]
+    fn read_files_wide_preserves_the_path_byte_budget() {
+        let selection = |width: usize, len: usize| {
+            let names = (0..width)
+                .map(|i| format!("{i}{}", "é".repeat(len)))
+                .collect::<Vec<_>>();
+            paths(json!({"paths":names}))
+        };
+        assert!(selection(4, 255).is_ok());
+        assert!(selection(8, 127).is_ok());
+        assert!(selection(8, 128).is_err());
+    }
+
+    #[test]
     fn read_files_rejects_an_invalid_selection_in_full() {
         for args in [
             json!({"paths":[]}),
             json!({"paths":["one"]}),
-            json!({"paths":["a","b","c","d","e"]}),
+            json!({"paths":["a","b","c","d","e","f","g","h","i"]}),
+            json!({"paths":["a","b","c","d","./a"]}),
+            json!({"paths":["a","b","c","d","../other"]}),
             json!({"paths":["one","one"]}),
             json!({"paths":["one","./one"]}),
             json!({"paths":["././file","file"]}),

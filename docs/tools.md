@@ -117,10 +117,12 @@ after `symbol_search` when a whole-file read would be too large.
 
 ### `read_files`
 When drafting a parallel plan or working as a built-in batch writer, use
-one call with two to four distinct relative paths, for example
+one call with two to eight distinct relative paths, for example
 `{"paths":["src/list.rs","tests/list.rs"]}`. Each becomes a separate
-`read_region` for lines 1 through 100 in that agent's checkout. The result
-groups them in order. A denial or missing file does not grant read credit.
+`read_region` in that agent's checkout. For two to four files it requests
+the first 100 lines of each. For five to eight it previews up to 50 lines
+of each small file (12 KiB maximum). Oversized files or results, denied
+reads and missing files give no read credit. Results stay in order.
 Use `read` for the whole file before replacing a longer one.
 
 ### `read_symbol`

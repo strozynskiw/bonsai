@@ -291,7 +291,7 @@ fn planning_prompt_requires_structured_task_tools() {
 #[test]
 fn planning_prompt_guides_initial_parallel_drafts_without_demanding_an_extra_reply() {
     let content = system_content(AgentMode::Planning, "");
-    assert!(content.contains("read_files alone for 2–4 known paths when available"));
+    assert!(content.contains("read_files alone for 2–8 known paths when available"));
     assert!(content.contains("without discovering other plan tools"));
     assert!(content.contains("prefer the draft tool's review option when offered"));
     assert!(content.contains("If a reply is needed"));

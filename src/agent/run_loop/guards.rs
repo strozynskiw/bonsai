@@ -216,6 +216,8 @@ pub(super) fn session_title_loop_stop_message() -> String {
 #[derive(Debug, Default)]
 pub(super) struct ToolDecisions {
     pub(super) started_by: crate::tool::StartedBy,
+    /// Only a standalone, expanded read_files can opt into bounded previews.
+    pub(super) preview_read: bool,
     /// Only for the built-in batch draft writer. Key by the exact original
     /// arguments so a malformed sibling can never inherit a valid replacement.
     pub(super) draft_arguments: HashMap<String, String>,

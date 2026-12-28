@@ -282,12 +282,13 @@ was saved. To test this in a development checkout, run
 `scripts/quick-test.sh rejected_worker_checkpoint`. The tests simulate
 a failed save and check that the next tool never runs.
 
-The planner and built-in workers can inspect two to four text files in
+The planner and built-in workers can inspect two to eight text files in
 one request. Try `/batch add JSON output to list and export and test each`.
 Review the split before starting. When a worker uses `read_files`, look
 for separate reads of its source and test files in its own worktree.
-Each keeps its own permission checks and returns at most the first 100
-lines. Try a missing file and check that its failure is reported.
+Each keeps its own permission checks. Up to four files get 100 lines
+each. Try five files including one over 12 KiB. The smaller files should
+show up to 50 lines each and the oversized file should need a separate read.
 
 To try the scheduler, set **parallel agents** to two in a session without
 shared token or cost limits. Put two independent docs tasks before a chain of

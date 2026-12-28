@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::fs;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use crate::symbol::{
     SYMBOL_EXTENSIONS, SYMBOL_KINDS, Symbol, SymbolKind, extractor_for_path, parse_symbol_kind,
@@ -25,6 +25,9 @@ use crate::tool::{
 
 const MAX_REGION_LINES: usize = 1000;
 const MAX_REGION_CHARS: usize = 30_000;
+const PREVIEW_BYTES: u64 = 12 * 1024;
+const PREVIEW_TOO_LARGE: &str =
+    "File too large for a grouped preview. Use read or read_region separately.";
 const REGION_CAP_HINT: &str =
     "Use a narrower read_region range, read_symbol, grep, or symbol_search for targeted content.";
 #[derive(Debug, Deserialize)]
@@ -48,6 +51,7 @@ struct ReadSymbolArgs {
 
 #[derive(Debug, Clone, Copy)]
 struct Region {
+    preview: bool,
     start_line: usize,
     end_line: usize,
 }
@@ -132,7 +136,26 @@ impl Tool for ReadRegionTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
+        self.read(args, false).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: serde_json::Value,
+        context: super::ToolExecutionContext,
+    ) -> Result<ToolOutput> {
+        self.read(args, context.preview_read).await
+    }
+}
+
+impl ReadRegionTool {
+    async fn read(&self, args: serde_json::Value, preview: bool) -> Result<ToolOutput> {
         let args: ReadRegionArgs = parse_args("read_region", args)?;
+        // A hook rewrite must not widen a preview into an unbounded scan.
+        anyhow::ensure!(
+            !preview || args.end_line <= super::read_files::PREVIEW_LINES,
+            "Grouped previews cover only the first 50 lines."
+        );
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("read files")
             .folders(&self.folders)
@@ -160,6 +183,7 @@ impl Tool for ReadRegionTool {
             resolved.canonical_path(),
             &args.path,
             Region {
+                preview,
                 start_line: args.start_line,
                 end_line: args.end_line,
             },
@@ -305,6 +329,7 @@ impl Tool for ReadSymbolTool {
             resolved.canonical_path(),
             &args.path,
             Region {
+                preview: false,
                 start_line: symbol.line,
                 end_line: symbol.end_line,
             },
@@ -340,6 +365,10 @@ async fn read_file_region(
     let metadata = fs::metadata(canonical_path)
         .await
         .with_context(|| format!("Failed to read file: {display_path}"))?;
+    anyhow::ensure!(
+        !region.preview || metadata.len() <= PREVIEW_BYTES,
+        PREVIEW_TOO_LARGE
+    );
     let modified = metadata.modified().ok();
     let requested_line_count = region
         .end_line
@@ -361,7 +390,7 @@ async fn read_file_region(
     )
     .await?;
 
-    let (text, visible_end_line, full) = finish_region(
+    let (mut text, visible_end_line, full) = finish_region(
         text,
         &region,
         &scan,
@@ -369,6 +398,17 @@ async fn read_file_region(
         requested_end,
         requested_was_line_capped,
     );
+    if region.preview {
+        if !full {
+            text.push_str("[Preview incomplete. Use read for the whole file.]\n");
+        }
+        // Escaping control characters can expand a short file substantially.
+        // Check before recording even partial read credit.
+        anyhow::ensure!(
+            serde_json::to_string(&(display_path, &text))?.len() <= 14_000,
+            PREVIEW_TOO_LARGE
+        );
+    }
     let total_lines = scan.reached_eof.then_some(scan.line_no);
     let file_digest = if full || visible_end_line.is_some() {
         record_region(
@@ -552,7 +592,13 @@ async fn scan_region(
     let file = fs::File::open(canonical_path)
         .await
         .with_context(|| format!("Failed to read file: {display_path}"))?;
-    let mut reader = BufReader::new(file);
+    // Metadata alone cannot bound a growing file or a stream reporting size zero.
+    let limit = if region.preview {
+        PREVIEW_BYTES + 1
+    } else {
+        u64::MAX
+    };
+    let mut reader = BufReader::new(file.take(limit));
     let mut line = String::new();
     let mut line_no = 0usize;
     let mut reached_eof = false;
@@ -590,6 +636,10 @@ async fn scan_region(
             digest_bytes = None;
         }
     }
+    anyhow::ensure!(
+        !region.preview || reader.get_ref().limit() != 0,
+        PREVIEW_TOO_LARGE
+    );
     Ok(RegionScan {
         line_no,
         reached_eof,
@@ -600,7 +650,7 @@ async fn scan_region(
 }
 
 async fn read_region_line(
-    reader: &mut BufReader<fs::File>,
+    reader: &mut BufReader<tokio::io::Take<fs::File>>,
     line: &mut String,
     display_path: &str,
 ) -> Result<usize> {
@@ -715,6 +765,24 @@ mod tests {
             ToolOutput::Read { text, evidence } => (text, evidence),
             other => panic!("expected read output, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn read_files_wide_budget_includes_the_encoded_path() {
+        let fixture = TestFixture::new();
+        // Escaping these control characters fits until the path field is included.
+        let path = "p".repeat(112);
+        let file = fixture.create_file(&path, &"\u{1}".repeat(2290));
+        let tool = ReadRegionTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let args = json!({"path":path, "start_line":1, "end_line":50});
+        assert!(tool.read(args.clone(), true).await.is_err());
+        assert!(
+            !fixture
+                .read_tracker
+                .is_read(&file.canonicalize().unwrap())
+                .await
+        );
+        assert!(tool.execute(args).await.is_ok());
     }
 
     #[tokio::test]

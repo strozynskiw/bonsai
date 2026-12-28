@@ -873,6 +873,10 @@ impl Agent {
         let mut changed_scoped_steering = HashSet::new();
         let mut checkpoint_turn = false;
         while let Some(mut batch) = batches.pop_front() {
+            // Keep the original read concurrency and preflight each wave.
+            if tool_decisions.preview_read && batch.len() > crate::tool::read_files::WAVE_SIZE {
+                batches.push_front(batch.split_off(crate::tool::read_files::WAVE_SIZE));
+            }
             // Reserve only for this wave. After settlement the ledger includes
             // actual charges, so unused shares return to the next wave.
             let mut delegates = batch

@@ -911,7 +911,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         response_id: crate::provider::ResponseId,
     ) -> Result<TurnOutcome> {
         super::settlement::checkpoint_child_progress(self.agent).await?;
+        let mut preview_read = false;
         if let Some(reads) = self.tool_discovery.expand_read_files(&response.tool_calls) {
+            preview_read = reads.len() > crate::tool::read_files::WAVE_SIZE;
             self.agent.tool_call_identities.record_read_group(&reads);
             response.tool_calls = reads;
         }
@@ -923,6 +925,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             lease.invalidate_completion_claim();
         }
         let mut tool_decisions = self.evaluate_tool_guards(&response, has_other_tool).await?;
+        tool_decisions.preview_read = preview_read;
 
         self.agent
             .push_model_response_message(build_assistant_message(&response)?, response_id);
