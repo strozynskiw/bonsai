@@ -1,3 +1,4 @@
+import { selectField } from './dom.js';
 // Source mapping keeps comments bound to the exact Markdown the user saw,
 // including ranges crossing inline formatting. The API checks it again.
 import { renderMarkdown } from './markdown.js';
@@ -89,11 +90,7 @@ export class PlanCommentView {
     this.input.rows = 3;
     this.input.placeholder = 'What should change?';
     this.input.setAttribute('aria-label', 'Comment on selected plan text');
-    this.intent = el('select');
-    this.intent.setAttribute('aria-label', 'Comment action');
-    for (const [value, label] of [['revise', 'Revise section'], ['finding', 'Add as finding']]) {
-      const option = el('option', '', label); option.value = value; this.intent.append(option);
-    }
+    this.intent = selectField([['revise', 'Revise section'], ['finding', 'Add as finding']], 'Comment action');
     this.input.addEventListener('input', () => { const draft = this.drafts.get(this.sessionId); if (draft) draft.text = this.input.value; this.render(); });
     this.intent.addEventListener('change', () => { const draft = this.drafts.get(this.sessionId); if (draft) draft.intent = this.intent.value; });
     this.status = el('p', 'meta');

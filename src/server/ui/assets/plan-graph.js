@@ -1,3 +1,4 @@
+import { selectField } from './dom.js';
 // Document, Board and Graph project the same plan. Dependency IDs never come
 // from labels or array positions; old checklists simply have no edges.
 import { el } from './view.js';
@@ -145,8 +146,7 @@ function taskCard(task, rows, actions, graph = false) {
   head.append(mark, el('span', 'meta mono', `#${task.number}`));
   if (graph) head.append(el('span', 'meta', STATE_LABEL[task.state]));
   else {
-    const state = el('select', 'plan-task-state'); state.setAttribute('aria-label', `Status of task ${task.number}`);
-    for (const [value, label] of Object.entries(STATE_LABEL)) { const option = el('option', '', label); option.value = value; state.append(option); }
+    const state = selectField(Object.entries(STATE_LABEL), `Status of task ${task.number}`, 'plan-task-state');
     state.value = task.state; state.disabled = !actions.editable;
     state.addEventListener('change', () => actions.status(task, state.value));
     head.append(state);

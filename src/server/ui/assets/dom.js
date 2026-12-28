@@ -29,6 +29,19 @@ export function button(text, onClick, className = 'button') {
   return node;
 }
 
+/** Display labels are separate from submitted values and optional help. */
+export function selectField(choices, label, style) {
+  const select = /** @type {HTMLSelectElement} */ (el('select', style));
+  if (label) select.setAttribute('aria-label', label);
+  for (const [value, text, help] of choices) {
+    const option = /** @type {HTMLOptionElement} */ (el('option', '', text));
+    option.value = String(value);
+    if (help) option.title = help;
+    select.append(option);
+  }
+  return select;
+}
+
 export function glyph(path) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');

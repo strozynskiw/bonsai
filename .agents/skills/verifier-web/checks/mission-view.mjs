@@ -12,6 +12,7 @@ class Element extends EventTarget {
   setAttribute(name, value) { this[name] = value; }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
+  get selectedOptions() { return this.options.filter(node => node.value === this.value); }
   get options() { return this.children.flatMap(node => node.children.length ? node.children : [node]); }
   focus() { document.activeElement = this; }
   click() { this.dispatchEvent(new Event('click')); }
@@ -203,3 +204,36 @@ finish(true);
 await Promise.resolve();
 assert.equal(view.autonomy.value, 'ask');
 assert.equal(view.model.textContent, 'default-model');
+
+// Menu values are DOM strings even for settings backed by booleans and
+// numeric timeline ranges. Never select by the translated display name.
+{
+  const { selectField } = await import(`${dir}/dom.js`);
+  const select = selectField([[false, 'Off'], [true, 'On', 'Until done'], [30, '30 min']], 'Duration', 'duration');
+  assert.equal(select['aria-label'], 'Duration');
+  assert.equal(select.className, 'duration');
+  assert.deepEqual(select.children.map(option => [option.value, option.textContent]), [
+    ['false', 'Off'], ['true', 'On'], ['30', '30 min'],
+  ]);
+  assert.equal(select.children[1].title, 'Until done');
+  assert.deepEqual(selectField([]).children, []);
+}
+
+const fields = view.form.children.flatMap(n => n.children).map(n => n.children.at(-1)).filter(Boolean);
+for (const [label, selected, title] of [
+  ['Where it runs', 'worktree', 'Use a separate Git worktree'],
+  ['Agent', 'plan', 'Plan first in read-only mode'],
+]) {
+  const menu = fields.find(select => select['aria-label'] === label);
+  const initial = menu.title;
+  assert.ok(initial);
+  menu.value = selected;
+  menu.dispatchEvent(new Event('change'));
+  assert.equal(menu.title, title);
+  view.applyDefaults(defaults, models);
+  assert.equal(menu.value, selected);
+  assert.equal(menu.title, title);
+  view.edited.clear();
+  view.applyDefaults(defaults, models);
+  assert.equal(menu.title, initial);
+}

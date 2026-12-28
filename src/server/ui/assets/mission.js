@@ -7,7 +7,7 @@
 // Closing this page does not cancel a start.
 
 import { axis, track } from './run-timeline.js';
-import { button, leaveGuard } from './dom.js';
+import { button, leaveGuard, selectField } from './dom.js';
 import { strayCommand } from './palette.js';
 import { resizeMessageInput } from './chat.js';
 import { effortLabel, isOffered } from './models.js';
@@ -341,32 +341,14 @@ export class MissionView {
     goal.id = 'spawn-goal';
     goalLabel.append(goal, el('span', '', 'Keep working until done'));
     goalLabel.title = 'Continue across runs until done, blocked or out of budget.';
-    const isolation = /** @type {HTMLSelectElement} */ (el('select', 'spawn-isolation'));
-    isolation.setAttribute('aria-label', 'Where it runs');
-    for (const [value, label, title] of ISOLATIONS) {
-      const option = /** @type {HTMLOptionElement} */ (el('option', '', label));
-      option.value = value;
-      option.title = title;
-      isolation.append(option);
-    }
+    const isolation = selectField(ISOLATIONS, 'Where it runs', 'spawn-isolation');
+    const mode = selectField(MODES, 'Agent', 'spawn-mode');
     const describe = () => {
-      isolation.title = ISOLATIONS.find(([value]) => value === isolation.value)?.[2] ?? '';
+      for (const field of [isolation, mode]) field.title = field.selectedOptions[0]?.title ?? '';
     };
     isolation.addEventListener('change', describe);
+    mode.addEventListener('change', describe);
     describe();
-    const mode = /** @type {HTMLSelectElement} */ (el('select', 'spawn-mode'));
-    mode.setAttribute('aria-label', 'Agent');
-    for (const [value, label, title] of MODES) {
-      const option = /** @type {HTMLOptionElement} */ (el('option', '', label));
-      option.value = value;
-      option.title = title;
-      mode.append(option);
-    }
-    const describeMode = () => {
-      mode.title = MODES.find(([value]) => value === mode.value)?.[2] ?? '';
-    };
-    mode.addEventListener('change', describeMode);
-    describeMode();
     const model = el('button', 'spawn-model');
     model.hidden = true;
     const autonomy = el('select', 'spawn-autonomy');
@@ -412,7 +394,6 @@ export class MissionView {
         else if (key !== 'autonomy' || this.autonomy?.options.length) input.value = values[key];
       }
       describe();
-      describeMode();
       if (!this.edited.has('model')) this.selection = values.model;
       this.setModels(models);
     };
@@ -495,13 +476,7 @@ export class MissionView {
       this.tabs.set(mode, tab);
       modes.append(tab);
     }
-    this.range = el('select');
-    this.range.setAttribute('aria-label', 'Timeline window');
-    for (const [minutes, label] of [[30,'30 min'], [120,'2 hours'], [1440,'24 hours']]) {
-      const option = el('option', '', label);
-      option.value = String(minutes);
-      this.range.append(option);
-    }
+    this.range = selectField([[30,'30 min'], [120,'2 hours'], [1440,'24 hours']], 'Timeline window');
     this.range.onchange = () => {
       this.span = Number(this.range.value) * 60000;
       this.refilter();
@@ -509,13 +484,7 @@ export class MissionView {
     // Only useful, and only shown, while more than one project is open.
     this.choices = [['scope', 'Projects shown', [['all', 'All projects'], ['one', 'This project']]],
       ['group', 'Group by', [['status', 'By status'], ['project', 'By project']]]].map(([key, label, options]) => {
-      const select = el('select');
-      select.setAttribute('aria-label', label);
-      for (const [value, text] of options) {
-        const option = el('option', '', text);
-        option.value = value;
-        select.append(option);
-      }
+      const select = selectField(options, label);
       select.value = this.view[key];
       select.addEventListener('change', () => {
         this.view[key] = select.value;

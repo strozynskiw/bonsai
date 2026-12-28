@@ -1,5 +1,5 @@
 // The settings pages. Server policy stays read-only.
-import { button, el, glyph } from './dom.js';
+import { button, el, glyph, selectField } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -80,12 +80,7 @@ function checkbox(label, detail) {
 function preferenceSelect(label, choices, changed) {
   const row = el('label', 'settings-select');
   row.append(el('span', '', label));
-  const input = /** @type {HTMLSelectElement} */ (el('select'));
-  for (const [id, text] of choices) {
-    const option = /** @type {HTMLOptionElement} */ (el('option', '', text));
-    option.value = id;
-    input.append(option);
-  }
+  const input = selectField(choices);
   input.addEventListener('change', () => changed(input.value));
   row.append(input);
   return { row, input };
@@ -334,13 +329,7 @@ export class SettingsView {
           control.title = control.textContent;
           control.setAttribute('aria-haspopup','dialog');
         } else {
-          control = el('select');
-          for (const [id, text, help] of list) {
-            const item = el('option', '', text);
-            item.value = String(id);
-            if (help) item.title = help;
-            control.append(item);
-          }
+          control = selectField(list);
           control.value = String(value);
           control.disabled = !list.length;
           control.addEventListener('change', () => save(list[control.selectedIndex][0]));
