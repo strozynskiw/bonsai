@@ -111,3 +111,47 @@ assert.equal(s.plan, null);
 // The new agent form offers the plan agent.
 assert.deepEqual(MODES.map(([value]) => value), ['code', 'plan']);
 console.log('plan checks passed');
+
+// A reply from a different plan must not unlock an unrelated pending
+// action, change its error or discard a new draft.
+{
+  const { PlanView } = await import(`${dir}/plan.js`);
+  for (const action of ['start', 'toggle', 'save', 'send']) {
+    const pending = new Map();
+    const view = Object.assign(Object.create(PlanView.prototype), {
+      sessionId: 7, error: '', keys: {}, input: { value: 'Original' },
+      drafts: new Map(), requests: new Set(),
+      actions: {
+        rerender() {},
+        [action]: (first, last) => {
+          const id = action === 'save' ? first : last;
+          assert.equal(id, view.sessionId);
+          assert.ok(!pending.has(id), 'duplicate submission');
+          return new Promise((_, reject) => pending.set(id, reject));
+        },
+      },
+    });
+    const run = () => action === 'start' ? view.start(null)
+      : action === 'toggle' ? view.toggle(phased, 0, 0)
+      : action === 'save' ? view.save(1) : view.submit();
+    const old = run();
+    view.sessionId = 8;
+    view.drafts.set(7, 'Later text');
+    view.input.value = 'Newer request';
+    const current = run();
+    assert.ok(pending.has(8), 'another plan can still act');
+    view.input.value = 'Newer draft';
+    view.error = 'Newer error';
+    pending.get(7)({ code: 'plan_changed' });
+    await old;
+    assert.equal(view.error, 'Newer error');
+    assert.equal(view.drafts.get(7), 'Later text');
+    assert.equal(view.input.value, 'Newer draft');
+    await run();
+    pending.get(8)({ code: 'plan_changed' });
+    await current;
+    assert.equal(view.error, 'Plan updated. Review the latest version.');
+    assert.equal(view.input.value, 'Newer draft');
+    assert.equal(view.requests.size,0);
+  }
+}

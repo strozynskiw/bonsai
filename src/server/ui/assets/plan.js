@@ -206,73 +206,63 @@ export class PlanView {
     this.root.replaceChildren(this.head, this.outline, this.doc, this.side);
     this.keys = { head: '', outline: '', doc: '', findings: '', chat: '' };
     this.error = '';
-    this.busy = false;
-    this.toggling = false;
-    this.saving = false;
+    this.requests = new Set();
     this.savedNotice = '';
     this.savedRevision = null;
     this.sessionId = null;
     this.drafts = new Map();
   }
 
-  async submit(send = this.actions.send) {
+  pending(action) {
+    return this.requests.has(action + this.sessionId);
+  }
+
+  get busy() {
+    return this.pending('send') || this.pending('start');
+  }
+
+  submit(send = this.actions.send) {
     const text = this.input.value.trim();
     if (!text || this.busy) return;
-    this.busy = true;
-    const sessionId = this.sessionId;
-    this.error = '';
     this.input.value = '';
-    try {
-      await send(text, sessionId);
-    } catch (e) {
-      // Give the text back so nothing typed is lost.
-      if (this.sessionId === sessionId) {
-        if (!this.input.value) this.input.value = text;
-        this.error = `Not sent: ${e.code ?? e.message}`;
-      } else this.drafts.set(sessionId, text);
-    } finally {
-      this.busy = false;
-      this.keys.head = '';
-      this.actions.rerender();
-    }
+    return this.change('send', id => send(text, id), why => `Not sent: ${why}`, text);
   }
 
-  async start(phase) {
-    if (this.busy) return;
-    this.busy = true;
-    this.error = '';
-    this.keys.head = '';
-    this.actions.rerender();
-    try {
-      await this.actions.start(phase, this.sessionId);
-    } catch (e) {
-      this.error = `Could not start: ${e.code ?? e.message}`;
-    } finally {
-      this.busy = false;
-      this.keys.head = '';
-      this.keys.doc = '';
-      this.actions.rerender();
-    }
-  }
-
-  async save(revision) {
-    if (this.saving) return;
-    const sessionId = this.sessionId;
-    this.saving = true;
-    this.error = '';
+  // A slow reply belongs to the plan that sent the request. Switching
+  // sessions must not lock another plan or overwrite its draft or error.
+  async change(action, run, explain, draft) {
+    const id = this.sessionId;
+    const key = action + id;
+    if (this.requests.has(key)) return;
+    this.requests.add(key);
     this.savedNotice = '';
+    this.error = '';
     this.actions.rerender();
     try {
-      const saved = await this.actions.save(sessionId, revision);
-      if (this.sessionId === sessionId) {
+      await run(id);
+    } catch (e) {
+      if (this.sessionId === id) {
+        this.error = e.code === 'plan_changed' ? 'Plan updated. Review the latest version.' : explain(e.code ?? e.message);
+        if (draft && !this.input.value) this.input.value = draft;
+      } else if (draft && !this.drafts.has(id)) this.drafts.set(id, draft);
+    } finally {
+      this.requests.delete(key);
+      if (this.sessionId === id) this.actions.rerender();
+    }
+  }
+
+  start(phase) {
+    if (!this.busy) return this.change('start', id => this.actions.start(phase, id), why => `Could not start: ${why}`);
+  }
+
+  save(revision) {
+    return this.change('save', async id => {
+      const saved = await this.actions.save(id, revision);
+      if (this.sessionId === id) {
         this.savedRevision = saved.revision;
         this.savedNotice = `Saved revision ${saved.revision} of “${saved.saved_plan.title}”.`;
       }
-    } catch (e) {
-      if (this.sessionId === sessionId) this.error = e.code === 'plan_changed'
-        ? 'Plan changed. Save again.'
-        : e.code === 'scope_denied' ? 'Saving plans needs workspace-wide control access.' : `Not saved: ${e.code ?? e.message}`;
-    } finally { this.saving = false; this.actions.rerender(); }
+    }, why => why === 'scope_denied' ? 'Saving plans needs workspace-wide control access.' : `Not saved: ${why}`);
   }
 
   /**
@@ -309,7 +299,7 @@ export class PlanView {
     const drafting = view.running && view.mode === 'planning' ? view.drafting : null;
     const can = startState({ plan, running: view.running, readOnly: view.readOnly });
     const canSave = saveState({ plan, readOnly: view.readOnly });
-    const head = JSON.stringify([session.id, title, view.mode, plan?.title, plan?.revision, can, canSave, this.busy, this.saving, this.error, this.savedNotice]);
+    const head = JSON.stringify([session.id, title, view.mode, plan?.title, plan?.revision, can, canSave, this.busy, this.pending('save'), this.error, this.savedNotice]);
     if (head !== this.keys.head) {
       this.keys.head = head;
       this.renderHead(title, view.mode, plan, can, canSave);
@@ -319,7 +309,7 @@ export class PlanView {
       this.keys.outline = outline;
       this.renderOutline(plan, drafting, view.savedPlans ?? [], view.libraryError);
     }
-    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.toggling]);
+    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.pending('toggle')]);
     if (doc !== this.keys.doc) {
       this.keys.doc = doc;
       // A view change must finish layout before focus can move to the
@@ -344,7 +334,7 @@ export class PlanView {
     this.input.disabled = view.readOnly;
     this.send.disabled = view.readOnly || this.busy;
     this.split.disabled = this.send.disabled || view.running;
-    this.note.textContent = this.error || this.savedNotice || (view.mode === 'planning' ? 'The plan agent reads and writes only the plan.' : 'Sending switches this session to the plan agent.');
+    this.note.textContent = this.savedNotice || (view.mode === 'planning' ? 'Plan mode · no code changes' : 'Sending switches to plan mode.');
   }
 
   renderHead(title, mode, plan, can, canSave) {
@@ -390,14 +380,16 @@ export class PlanView {
     this.syncView();
     const exportButton = button('Export', this.actions.exportPlan, '');
     exportButton.disabled = planIsEmpty(plan);
-    const save = button(this.saving ? 'Saving…' : 'Save', () => this.save(plan.revision), '');
-    save.disabled = !canSave.ok || this.saving;
+    const saving = this.pending('save');
+    const save = button(saving ? 'Saving…' : 'Save', () => this.save(plan.revision), '');
+    save.disabled = !canSave.ok || saving;
     save.title = canSave.why;
     const savedStatus = el('span', 'meta plan-save-status', saveStatus(plan, this.savedRevision));
     savedStatus.setAttribute('role', 'status');
     const library = button('Saved plans', () => this.actions.library(), '');
-    const start = button(this.busy ? 'Starting…' : 'Start', () => this.start(null), 'button primary');
-    if (!this.busy) {
+    const starting = this.pending('start');
+    const start = button(starting ? 'Starting…' : 'Start', () => this.start(null), 'button primary');
+    if (!starting) {
       start.append(el('span', '', ' coding'));
       start.setAttribute('aria-label', 'Start coding');
     }
@@ -471,7 +463,7 @@ export class PlanView {
     this.doc.setAttribute('aria-labelledby', `plan-view-${this.viewMode}`);
     if (this.viewMode !== 'document') {
       const actions = {
-        editable: editable && !this.toggling,
+        editable: editable && !this.pending('toggle'),
         status: (task, status) => this.toggle(plan, task.phase, task.index, status),
         inspect: (task) => this.showPart(`[data-task-position="${task.phase ?? 'flat'}-${task.index}"]`),
       };
@@ -561,7 +553,7 @@ export class PlanView {
       mark.setAttribute('role', 'checkbox');
       mark.setAttribute('aria-checked', taskState(task) === 'in_progress' ? 'mixed' : String(task.done));
       mark.setAttribute('aria-label', task.text);
-      mark.disabled = !editable || this.toggling;
+      mark.disabled = !editable || this.pending('toggle');
       mark.title = editable ? (task.done ? 'Mark to do' : 'Mark done') : 'Read-only';
       mark.addEventListener('click', () => this.toggle(plan, phase, index));
       const text = el('span', 'task-text');
@@ -576,25 +568,10 @@ export class PlanView {
   }
 
   /** Flip one task's status on the server; the plan event redraws it. */
-  async toggle(plan, phase, index, status = null) {
+  toggle(plan, phase, index, status = null) {
     const request = status ? {revision: plan.revision, phase, index, status} : toggleRequest(plan, phase, index);
-    if (!request || this.toggling) return;
-    this.toggling = true;
-    this.error = '';
-    this.keys.doc = '';
-    this.actions.rerender();
-    try {
-      await this.actions.toggle(request, this.sessionId);
-    } catch (e) {
-      this.error = e.code === 'plan_changed'
-        ? 'Plan updated. Review the latest version.'
-        : `Not changed: ${e.code ?? e.message}`;
-    } finally {
-      this.toggling = false;
-      this.keys.doc = '';
-      this.keys.head = '';
-      this.actions.rerender();
-    }
+    if (!request) return;
+    return this.change('toggle', id => this.actions.toggle(request, id), why => `Not changed: ${why}`);
   }
 
   renderFindings(findings) {
