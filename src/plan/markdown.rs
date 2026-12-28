@@ -17,6 +17,17 @@ impl PlanDoc {
     }
 
     fn to_markdown_inner(&self, include_title: bool, include_findings: bool) -> String {
+        let mut out = self.overview_markdown(include_title);
+        self.push_phases_markdown(&mut out);
+        self.push_tasks_markdown(&mut out);
+        if include_findings {
+            self.push_findings_markdown(&mut out);
+        }
+        out.trim_end().to_string()
+    }
+
+    /// The common contract. A parallel worker already receives its own task.
+    pub(super) fn overview_markdown(&self, include_title: bool) -> String {
         let mut out = String::new();
         if include_title && !self.title.is_empty() {
             out.push_str(&format!("# {}\n\n", self.title));
@@ -30,12 +41,7 @@ impl PlanDoc {
             }
         }
         self.push_questions_markdown(&mut out);
-        self.push_phases_markdown(&mut out);
-        self.push_tasks_markdown(&mut out);
-        if include_findings {
-            self.push_findings_markdown(&mut out);
-        }
-        out.trim_end().to_string()
+        out
     }
 
     fn push_findings_markdown(&self, out: &mut String) {

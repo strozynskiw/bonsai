@@ -201,6 +201,12 @@ To try the scheduler, set **parallel agents** to two in a session without
 shared token or cost limits. Put two independent docs tasks before a chain of
 three code changes. The first code change should start alongside the first
 docs task. The report keeps the order of the plan.
+
+Each writer receives its own task once. For example, put the JSON field
+names in a shared section and give each command its own test. Check that
+all three commands use the same fields. For package or cross-repository
+plans, include the required fields in each task because the writers do
+not receive the shared sections.
 [Details](../docs/agents.md#split-a-goal-with-batch)
 
 ### Subagents that write at the same time

@@ -200,9 +200,10 @@ relative to that repository. Opening a folder and trusting it are still separate
 steps. A closed or untrusted target stops the batch before any agent starts.
 
 Each writer recalls its own project's notes. Rust diagnostics use a separate
-language server inside the worktree sandbox when available. Plan agents
-receive the tasks for their repository, the shared goal and plan sections,
-and answers from prerequisites. Their file tools have no extra open folders.
+language server inside the worktree sandbox when available. In a plan across
+repositories, each writer receives its task, your request and answers from
+prerequisites. Other tasks and plan sections stay out of its prompt. The
+writer's file tools have no extra open folders.
 The command sandbox limits writes and networking. Shell commands can still
 read outside the worktree, so review their scope.
 
@@ -229,8 +230,11 @@ parallel** in the plan. On a phone, open **⋯** for **Run in parallel**,
 **Board** or **Graph**. The comment icon beside a heading lets you ask
 for a revision before you start work.
 
-- **One agent per task.** Each reads the plan and what you asked for, in your own
-  words. It works in [a worktree of its own](#tasks-that-write) and can write
+- **One agent per task.** Each reads your request and its own assignment.
+  In a single project without package scopes, agents also get the shared
+  plan sections, open questions, unresolved findings and their phase name.
+  In this case, put common requirements in a shared section.
+  Each works in [a worktree of its own](#tasks-that-write) and can write
   only the files its task names, plus the lock files that go with them. Tasks that wait for each other run in order. In a plan with phases, a
   phase waits for the one before it unless its tasks say what they need. A plan
   needs 2–16 open tasks, each with an id.

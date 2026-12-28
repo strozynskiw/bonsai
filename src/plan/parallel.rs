@@ -115,22 +115,30 @@ impl PlanDoc {
         // For package or multi-root plans each writer gets only the files
         // of its task. Prerequisite answers arrive through the scheduler.
         let scoped = across || focus.is_some();
-        let (plan, findings) = if scoped {
+        let (mut plan, findings) = if scoped {
             // Generated sections, open questions and findings may include
             // data from unrelated packages. Send the task itself, the
             // user's own request and any explicit prerequisite answers.
             (String::new(), String::new())
         } else {
-            (
-                self.to_markdown_for_handoff(),
-                self.findings_handoff_block(),
-            )
+            (self.overview_markdown(true), self.findings_handoff_block())
         };
         let mut tasks = Vec::with_capacity(open);
         let mut before: Vec<PlanTaskId> = Vec::new();
-        let phases =
-            std::iter::once(&self.tasks).chain(self.phases.iter().map(|phase| &phase.tasks));
-        for phase in phases {
+        let phases = std::iter::once((None, &self.tasks)).chain(
+            self.phases
+                .iter()
+                .map(|phase| (Some(&phase.name), &phase.tasks)),
+        );
+        // Reuse the common text and replace just the current phase heading.
+        let overview_len = plan.len();
+        for (name, phase) in phases {
+            plan.truncate(overview_len);
+            if !scoped && let Some(name) = name {
+                plan.push_str("## ");
+                plan.push_str(name);
+            }
+            let shared = plan.trim_end();
             let mut here = Vec::new();
             for task in phase.iter().filter(|task| !task.is_done()) {
                 let id = parallel_id(task)?.clone();
@@ -154,7 +162,7 @@ impl PlanDoc {
                             .filter(|_| !across)
                             .and_then(|focus| focus.advice(&task.files)),
                         request,
-                        &plan,
+                        shared,
                         &findings,
                     ),
                     paths: paths(task, scoped),
@@ -211,7 +219,7 @@ and draft an ordinary plan.
 opened repository, set `folder` and use paths relative to it. Each repository gets its own review.
 - In `depends_on`, list changes a task needs first, such as a package API it uses. Order tasks \
 that edit the same file.
-- Each agent reads the goal and code. Package and repository tasks get no other plan sections. \
+- Each agent gets the goal and its own task. Package and repository tasks get no other plan sections. \
 Include the contracts and checks each task needs in that task.
 - Give each task targeted checks. In a single repository Bonsai runs configured project tests \
 on the combined result. In a Cargo workspace, name any shared files explicitly. Package-only \
@@ -321,6 +329,71 @@ mod tests {
     }
 
     #[test]
+    fn parallel_workers_get_the_shared_contract_and_only_their_own_assignment() {
+        let plan = PlanDoc {
+            title: "Decode partner feeds".to_owned(),
+            sections: vec![crate::plan::PlanSection {
+                heading: "Contract".into(),
+                body: "Reject rows with empty ids.".into(),
+            }],
+            questions: vec!["Support a BOM?".to_owned()],
+            findings: vec![crate::plan::Finding {
+                severity: crate::plan::Severity::Blocker,
+                file: Some("common.py".to_owned()),
+                line: Some(12),
+                issue: "Input must be validated".to_owned(),
+                required_fix: "Check the header".to_owned(),
+                acceptance_tests: vec!["Reject empty rows".to_owned()],
+                task: None,
+                source_ids: Vec::new(),
+                resolved: false,
+            }],
+            tasks: vec![done(task("audit", &["old_notes"], &[]))],
+            phases: vec![PlanPhase {
+                name: "Decoders".into(),
+                tasks: (0..8)
+                    .map(|i| {
+                        let path = format!("formats/vendor_{i}.py");
+                        let mut worker = task(&format!("decoder_{i}"), &[&path], &[]);
+                        worker.text = format!(
+                            "Implement partner {i} using the documented delimiter and escaping rules. Test invalid ids."
+                        );
+                        worker
+                    })
+                    .collect(),
+            }],
+            ..Default::default()
+        };
+        let request = "Keep the public Python signatures.";
+        let workers = plan.parallel_tasks_in(None, Some(request)).unwrap();
+        assert_eq!(workers.len(), 8);
+        for (i, worker) in workers.iter().enumerate() {
+            let text = &worker.prompt;
+            assert!(text.contains("Decode partner feeds"));
+            assert!(text.contains("Reject rows with empty ids."));
+            assert!(text.contains(request));
+            assert!(text.contains("Decoders"));
+            assert!(text.contains("Support a BOM?"));
+            assert_eq!(text.matches("Input must be validated").count(), 1);
+            assert!(text.contains("Acceptance: Reject empty rows"));
+            assert_eq!(text.matches(&format!("Implement partner {i} ")).count(), 1);
+            assert!(text.contains(&format!("formats/vendor_{i}.py")));
+            assert!(!text.contains("old_notes"));
+            assert_eq!(text.matches("formats/vendor_").count(), 1);
+        }
+        let full = plan.to_markdown_for_handoff();
+        assert!(full.contains("old_notes"));
+        assert_eq!(full.matches("formats/vendor_").count(), 8);
+
+        // Adding more independent tasks must not increase a writer's input.
+        let mut smaller = plan;
+        smaller.phases[0].tasks.truncate(2);
+        let pair = smaller.parallel_tasks_in(None, Some(request)).unwrap();
+        assert_eq!(workers[0].prompt, pair[0].prompt);
+        assert_eq!(workers[1].prompt, pair[1].prompt);
+    }
+
+    #[test]
     fn open_tasks_keep_their_order_files_and_what_they_wait_for() {
         let plan = PlanDoc {
             title: "Two parts".into(),
@@ -349,7 +422,10 @@ mod tests {
         let mut api = task("server", &["wire.rs"], &[]);
         api.folder = Some("../api".into());
         let plan = PlanDoc {
-            tasks: vec![api, task("page", &["page.ts"], &["server"])],
+            phases: vec![PlanPhase {
+                name: "Other repository details".into(),
+                tasks: vec![api, task("page", &["page.ts"], &["server"])],
+            }],
             ..PlanDoc::default()
         };
         let saved = serde_json::to_string(&plan).unwrap();
@@ -362,8 +438,13 @@ mod tests {
         assert_eq!(after(&tasks, "page"), ["server"]);
         assert!(!tasks[0].prompt.contains("page.ts"));
         assert!(!tasks[1].prompt.contains("wire.rs"));
+        assert!(
+            tasks
+                .iter()
+                .all(|task| !task.prompt.contains("Other repository details"))
+        );
         let mut invalid = restored;
-        invalid.tasks[0].files.clear();
+        invalid.phases[0].tasks[0].files.clear();
         assert!(invalid.validate_task_graph().is_err());
     }
 
@@ -409,6 +490,9 @@ mod tests {
         let tasks = plan.parallel_tasks().unwrap();
         assert_eq!(after(&tasks, "d"), ["a", "b"]);
         assert_eq!(after(&tasks, "e"), ["a"]);
+        assert!(tasks[2].prompt.contains("## Two"));
+        assert!(!tasks[2].prompt.contains("## One"));
+        assert!(!tasks[2].prompt.contains("## Done"));
     }
 
     #[test]
