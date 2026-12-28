@@ -743,10 +743,10 @@ fn apply_region(
 
     if !replace_all && occurrences > 1 && matches!(on_ambiguous, OnAmbiguous::Reject) {
         anyhow::bail!(
-            "old_string appears {} times in file '{}' (lines {}).\nAdd surrounding context to target one occurrence, set replace_all to true to change all, or use an `edits` array.",
+            "old_string appears {} times in file '{}' ({}).\nInclude enough surrounding text to make each old_string unique. Use replace_all only to change every match.",
             occurrences,
             args_path,
-            edit_recovery::occurrence_lines_label(content, old_string),
+            edit_recovery::ambiguous_locations(content, old_string),
         );
     }
 
@@ -1645,6 +1645,56 @@ mod tests {
         assert!(err.contains("once all whitespace is ignored"), "{err}");
         assert!(err.contains("line 2"), "{err}");
         assert!(err.contains("    let x = 1;"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn ambiguous_edit_on_one_line_reports_columns_and_keeps_array_atomic() {
+        let fixture = TestFixture::new();
+        let original = "header\r\n🪴 é = id + id;\r\n";
+        let file = fixture.create_file("test.txt", original);
+        fixture
+            .read_tracker
+            .mark_read(&file.canonicalize().unwrap())
+            .await;
+
+        let tool = EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let err = tool
+            .execute(json!({
+                "path": "test.txt",
+                "edits": [
+                    {"old_string": "header", "new_string": "changed"},
+                    {"old_string": "id", "new_string": "key"}
+                ]
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("edits[1] failed. No changes written"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        assert!(err.contains("line 2, columns 7, 12"), "{err}");
+        assert!(
+            err.contains("unique") && err.contains("replace_all"),
+            "{err}"
+        );
+        assert!(!err.contains("use an `edits` array"), "{err}");
+    }
+
+    #[test]
+    fn ambiguous_edit_caps_columns_without_losing_other_lines() {
+        let row = "π".repeat(100_000);
+        let reject = |contents: &str| {
+            apply_region(contents, "row.txt", "π", "x", false, OnAmbiguous::Reject)
+                .unwrap_err()
+                .to_string()
+        };
+        let single = reject(&row);
+        assert!(
+            single.contains("(line 1, columns 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, …)"),
+            "{single}"
+        );
+        assert!(!reject("ππππππππππ").contains('…'));
+        assert!(reject(&format!("{row}\n\nπ")).contains("(lines 1, 3)"));
     }
 
     #[tokio::test]

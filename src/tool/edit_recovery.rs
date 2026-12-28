@@ -313,11 +313,38 @@ pub(crate) fn occurrence_lines(content: &str, needle: &str, limit: usize) -> (Ve
     (lines, false)
 }
 
-/// `a, b, c` (capped, with a trailing `…` when more distinct lines exist) for the
-/// ambiguous-match error. One linear pass via [`occurrence_lines`].
+/// Distinct lines are usually enough to locate a match. If they all
+/// coincide, report bounded, 1-based Unicode scalar columns instead.
+pub(crate) fn ambiguous_locations(content: &str, needle: &str) -> String {
+    let (lines, more) = occurrence_lines(content, needle, MAX_OCCURRENCES_LISTED);
+    if let [line] = lines.as_slice()
+        && let Some(row) = content.split('\n').nth(line - 1)
+    {
+        // Non-overlapping matches on one line cannot span a newline.
+        // Count only the new characters since the previous match.
+        let mut matches = row.match_indices(needle);
+        let mut columns = Vec::new();
+        let mut previous = 0;
+        let mut column = 1;
+        for (start, _) in matches.by_ref().take(MAX_OCCURRENCES_LISTED) {
+            column += row[previous..start].chars().count();
+            columns.push(column);
+            previous = start;
+        }
+        let list = position_list(&columns, matches.next().is_some());
+        return format!("line {line}, columns {list}");
+    }
+    format!("lines {}", position_list(&lines, more))
+}
+
+/// Capped, comma-separated start lines for a possible replacement.
 pub(crate) fn occurrence_lines_label(content: &str, needle: &str) -> String {
     let (lines, more) = occurrence_lines(content, needle, MAX_OCCURRENCES_LISTED);
-    let mut out = lines
+    position_list(&lines, more)
+}
+
+fn position_list(positions: &[usize], more: bool) -> String {
+    let mut out = positions
         .iter()
         .map(usize::to_string)
         .collect::<Vec<_>>()
