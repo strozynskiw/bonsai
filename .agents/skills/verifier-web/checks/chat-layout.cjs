@@ -104,6 +104,20 @@ async function check() {
     await page.keyboard.press('Escape');
     await review.press('Enter');
     await page.locator('.review-hunks').waitFor();
+    const line = page.locator('.review-hunks .diff-row .code').filter({ hasText: 'written by the mock model' }).first();
+    // The short word fits on its own line. Leave only two cells for it
+    // on the first row to catch arbitrary breaks inside identifiers.
+    const fragments = await line.evaluate(node => {
+      const start = node.textContent.indexOf('mock');
+      const range = document.createRange();
+      range.setStart(node.firstChild, start);
+      range.setEnd(node.firstChild, start + 4);
+      node.style.width = 'calc(' + (start + 2) + 'ch + ' + getComputedStyle(node).paddingRight + ')';
+      const lines = range.getClientRects().length;
+      node.style.removeProperty('width');
+      return lines;
+    });
+    assert.equal(fragments, 1, 'Keep a short word together in a wrapped review line');
     await page.keyboard.press('Escape');
     await page.locator('#conversation').waitFor();
     assert.equal(await page.inputValue('#message'), 'Keep this draft');

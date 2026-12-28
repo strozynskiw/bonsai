@@ -677,7 +677,7 @@ option { background: var(--surface); color: var(--text); }
 }
 .diff { font-family: var(--mono); font-size: var(--type-meta); line-height: 1.7; border-top: 1px solid var(--hairline); padding: 4px 0; overflow-x: auto; }
 .diff div { padding: 0 12px; color: var(--meta); }
-.diff div, .diff-row .code { white-space: pre-wrap; word-break: break-all; }
+.diff div, .diff-row .code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff .added { color: var(--added); background: var(--added-bg); }
 .diff .removed { color: var(--removed); background: var(--removed-bg); }
 .diff .more { font-family: var(--sans); }
