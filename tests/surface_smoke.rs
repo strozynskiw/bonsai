@@ -49,6 +49,20 @@ const RECOVERY_TASK: &str = "Update the producer and consumer to the public valu
 const PRODUCER: &str = include_str!("../eval/fixtures/interrupted-fix/producer.py");
 const CONSUMER: &str = include_str!("../eval/fixtures/interrupted-fix/consumer.py");
 const VERIFY: &str = "python3 -B verify.py";
+const GRADER: &str = include_str!("../eval/fixtures/interrupted-fix/verify.py");
+
+/// The caller may be running tests from a Git hook with its own index.
+/// Give setup and independent checks the same private home as the CLI.
+fn recovery_helper(program: &str, home: &Path, root: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", inherited_path())
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
 
 #[derive(Clone)]
 struct RewindChat {
@@ -122,8 +136,7 @@ impl RecoveryFixture {
         let root = project.path().canonicalize()?;
 
         let git = |args: &[&str]| -> Result<()> {
-            let output = std::process::Command::new("git")
-                .current_dir(&root)
+            let output = recovery_helper("git", home.path(), &root)
                 .args(args)
                 .output()?;
             anyhow::ensure!(
@@ -139,10 +152,7 @@ impl RecoveryFixture {
         let dirty = format!("# local annotation\r\n{PRODUCER}");
         std::fs::write(root.join("producer.py"), &dirty)?;
         std::fs::write(root.join("consumer.py"), CONSUMER)?;
-        std::fs::write(
-            root.join("verify.py"),
-            include_bytes!("../eval/fixtures/interrupted-fix/verify.py"),
-        )?;
+        std::fs::write(root.join("verify.py"), GRADER)?;
 
         Ok(Self {
             server,
@@ -152,6 +162,17 @@ impl RecoveryFixture {
             root,
             dirty,
         })
+    }
+
+    fn grade_fix(&self, root: &Path) -> Result<std::process::Output> {
+        anyhow::ensure!(
+            std::fs::read(root.join("verify.py"))? == GRADER.as_bytes(),
+            "interrupted-fix grader changed"
+        );
+        // Run the known bytes even if the workspace changes after the check.
+        Ok(recovery_helper("python3", self.home.path(), root)
+            .args(["-B", "-c", GRADER])
+            .output()?)
     }
 
     fn command(&self, prompt: &str, isolation: &str) -> Result<tokio::process::Command> {
@@ -273,13 +294,6 @@ impl RecoveryFixture {
     }
 }
 
-fn grade_fix(root: &Path) -> std::io::Result<std::process::Output> {
-    std::process::Command::new("python3")
-        .args(["-B", "verify.py"])
-        .current_dir(root)
-        .output()
-}
-
 fn assert_edit_history(messages: &Value, uncertain: bool, readback: bool) {
     let messages = messages.as_array().unwrap();
     let tasks = messages
@@ -370,7 +384,7 @@ async fn killed_after_edit_resumes_in_original_workspace() -> Result<()> {
             std::fs::read_to_string(execution.join("producer.py"))?,
             edited
         );
-        assert_eq!(grade_fix(&execution)?.status.code(), Some(1));
+        assert_eq!(fixture.grade_fix(&execution)?.status.code(), Some(1));
         let busy = command("Continue")?.output().await?;
         assert!(!busy.status.success(), "accepted a live session");
         assert_eq!(fixture.requests.load(Ordering::SeqCst), 4);
@@ -461,7 +475,7 @@ async fn killed_after_edit_resumes_in_original_workspace() -> Result<()> {
             std::fs::read_to_string(execution.join("consumer.py"))?,
             CONSUMER.replace("old_value", "value")
         );
-        assert!(grade_fix(&execution)?.status.success());
+        assert!(fixture.grade_fix(&execution)?.status.success());
         let index = std::process::Command::new("git")
             .current_dir(&fixture.root)
             .args(["show", ":producer.py"])
@@ -570,8 +584,30 @@ async fn edit_checkpoint_failure_stops_and_never_replays_uncertain_changes() -> 
         );
         assert_eq!(verdict().await?, "stale");
         assert_eq!(std::fs::read_to_string(producer)?, changed);
-        assert_eq!(grade_fix(&fixture.root)?.status.code(), Some(1));
+        assert_eq!(fixture.grade_fix(&fixture.root)?.status.code(), Some(1));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rehearsal_checks_broken_code_even_with_python_optimization() -> Result<()> {
+    let fixture = RecoveryFixture::new().await?;
+    let result = recovery_helper("python3", fixture.home.path(), &fixture.root)
+        .args(["-O", "-B", "verify.py"])
+        .output()?;
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("producer must emit"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn rehearsal_rejects_a_changed_grader_before_running_it() -> Result<()> {
+    let fixture = RecoveryFixture::new().await?;
+    let root = &fixture.root;
+    std::fs::write(root.join("verify.py"), "open('ran', 'w').close()\n")?;
+    let grade = fixture.grade_fix(root);
+    assert!(!root.join("ran").exists());
+    assert!(grade.is_err());
     Ok(())
 }
 
@@ -582,7 +618,7 @@ async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
     let dirty = &fixture.dirty;
     let requests = &fixture.requests;
     let server = &fixture.server;
-    let grade = || grade_fix(&root);
+    let grade = || fixture.grade_fix(&root);
     assert_eq!(grade()?.status.code(), Some(1));
     let command = |prompt: &str| fixture.command(prompt, "off");
     let (pool, session) = fixture.seed().await?;
@@ -695,8 +731,7 @@ async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
     .fetch_all(&pool)
     .await?;
     assert_eq!(user_messages, ["Seed the session"]);
-    let index = std::process::Command::new("git")
-        .current_dir(&root)
+    let index = recovery_helper("git", fixture.home.path(), &root)
         .args(["show", ":producer.py"])
         .output()?;
     assert!(index.status.success());

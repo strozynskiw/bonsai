@@ -3,5 +3,7 @@ from consumer import decode
 from producer import encode
 
 for value in (0, "sample", None):
-    assert encode(value) == {"value": value}, "producer must emit the public field"
-    assert decode({"value": value}) == value, "consumer must read the public field"
+    if encode(value) != {"value": value}:
+        raise SystemExit("producer must emit the public field")
+    if decode({"value": value}) != value:
+        raise SystemExit("consumer must read the public field")
