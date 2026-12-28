@@ -13,7 +13,7 @@ struct ChildProgress {
     lane_id: String,
     totals: UsageTotals,
     turns: Vec<UsageTurn>,
-    resume: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Sender<Result<(), ()>>,
 }
 
 enum BatchEvent {
@@ -25,18 +25,17 @@ tokio::task_local! {
     static CHILD_PROGRESS: mpsc::UnboundedSender<BatchEvent>;
 }
 
-pub(super) async fn checkpoint_child_progress(child: &Agent) {
+pub(super) async fn checkpoint_child_progress(child: &mut Agent) -> Result<()> {
     if child.execution_lane.kind != ExecutionLaneKind::Subagent {
-        return;
+        return Ok(());
     }
     let Ok(sender) = CHILD_PROGRESS.try_with(Clone::clone) else {
-        return;
+        return Ok(());
     };
-    let Some(call_id) = crate::tool::current_tool_call_id() else {
-        return;
-    };
+    let call_id =
+        crate::tool::current_tool_call_id().context("Missing parent for worker checkpoint")?;
     let (resume, checkpointed) = tokio::sync::oneshot::channel();
-    if sender
+    sender
         .send(BatchEvent::Progress(ChildProgress {
             call_id,
             lane_id: child.execution_lane.id.clone(),
@@ -44,10 +43,19 @@ pub(super) async fn checkpoint_child_progress(child: &Agent) {
             turns: child.usage_turns().to_vec(),
             resume,
         }))
-        .is_ok()
-    {
-        let _ = checkpointed.await;
-    }
+        .map_err(|_| anyhow::anyhow!("Parent stopped before saving worker progress"))?;
+    // Only a committed transaction releases the worker. A dropped reply
+    // also stops this turn before permissions, hooks or tools can run.
+    // A worker timeout can drop this future before the reply arrives.
+    child.worker_checkpoint = WorkerCheckpoint::AwaitingParent;
+    checkpointed
+        .await
+        .context("Parent stopped before confirming worker progress")?
+        .map_err(|()| {
+            anyhow::anyhow!("Could not save worker progress. Stopped before running the next tool.")
+        })?;
+    child.worker_checkpoint = WorkerCheckpoint::Ready;
+    Ok(())
 }
 
 /// A provider response is billed before the worker executes its tools.
@@ -248,9 +256,10 @@ impl Agent {
                             .or_default();
                         child.record(&mut self.usage, &call_id, &turns, launch_group_id);
                         child.totals = totals;
-                        self.checkpoint_delegations(&settled, &mut ledger, sink, false)
+                        let saved = self
+                            .checkpoint_delegations(&settled, &mut ledger, false)
                             .await;
-                        let _ = resume.send(());
+                        let _ = resume.send(saved.map_err(|_| ()));
                         continue;
                     }
                     BatchEvent::Finished(index, result, denial) => (index, *result, denial),
@@ -274,9 +283,13 @@ impl Agent {
                     && is_delegation_call(&env.tool_registry, call)
                     && !matches!(result, ToolOutput::SubagentStarted { .. });
                 settled.push((index, completed));
-                if checkpoint {
-                    self.checkpoint_delegations(&settled, &mut ledger, sink, true)
-                        .await;
+                if checkpoint
+                    && self
+                        .checkpoint_delegations(&settled, &mut ledger, true)
+                        .await
+                        .is_err()
+                {
+                    sink.status("Could not save the delegated result. Check available storage before retrying.");
                 }
                 if let Some((_, completed)) = settled.last() {
                     completed.report(sink, denial);
@@ -331,22 +344,17 @@ impl Agent {
         &self,
         settled: &[(usize, ToolCallResult)],
         ledger: &mut DelegationProgress,
-        sink: &SharedSink,
         result_changed: bool,
-    ) {
-        let Some(storage) = &self.session_storage else {
-            return;
-        };
-        let Some(session) = self.parent_session_id() else {
-            return;
-        };
+    ) -> Result<()> {
+        let storage = self
+            .session_storage
+            .as_ref()
+            .context("Missing delegation storage")?;
+        let session = self.parent_session_id().context("Missing parent session")?;
         let ticket = crate::persistence::SnapshotTicket::new(storage, session);
         let totals = ledger.totals(self.usage_totals());
         let result = async {
-            let writer = ticket
-                .lock()
-                .await
-                .context("delegation checkpoint was superseded")?;
+            let writer = ticket.lock_required().await;
             if ledger.checkpointed && !result_changed {
                 // The parent context has not changed since the preceding
                 // checkpoint. Avoid rewriting the conversation on every read.
@@ -361,9 +369,9 @@ impl Agent {
         }
         .await;
         ledger.checkpointed = result.is_ok();
-        if let Err(error) = result {
-            sink.status(&format!("Could not checkpoint delegated result: {error:#}"));
-        }
+        result.inspect_err(|error| {
+            tracing::warn!(error = %crate::redact::redact(&format!("{error:#}")), "worker checkpoint failed");
+        })
     }
 
     /// Keep a complete provider turn on disk without exposing provisional
@@ -423,6 +431,132 @@ mod tests {
     use super::*;
     use crate::agent::{ContextRewriteKind, UsageTurnStatus};
     use crate::storage::test_utils::usage_turn;
+
+    struct UnusedProvider;
+
+    #[async_trait::async_trait]
+    impl crate::provider::test_utils::ScriptedProvider for UnusedProvider {
+        async fn stream(
+            &self,
+            _: &[ChatCompletionRequestMessage],
+            _: &[ChatCompletionTool],
+            _: CancellationToken,
+            _: SharedSink,
+        ) -> crate::provider::ProviderResult<StreamedResponse> {
+            panic!("no model call expected during checkpoint")
+        }
+    }
+
+    fn checkpoint_agent(fixture: &crate::tool::test_utils::TestFixture) -> Agent {
+        let tools = Arc::new(ToolRegistry::new());
+        Agent::builder(
+            Box::new(UnusedProvider),
+            tools.clone(),
+            tools,
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .build()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn foreground_worker_requires_a_positive_checkpoint_reply() {
+        let fixture = crate::tool::test_utils::TestFixture::new();
+        let mut child = checkpoint_agent(&fixture);
+        child.set_execution_lane(ExecutionLane::subagent("sub-1"));
+        child.record_usage(
+            Some(TokenUsage {
+                prompt_tokens: 11,
+                completion_tokens: 7,
+                ..Default::default()
+            }),
+            false,
+        );
+
+        // Non-durable/detached workers have no channel.
+        checkpoint_child_progress(&mut child).await.unwrap();
+        let (sender, mut events) = mpsc::unbounded_channel();
+        // A worker enrolled in the protocol cannot silently skip a missing call id.
+        assert!(
+            CHILD_PROGRESS
+                .scope(sender.clone(), checkpoint_child_progress(&mut child))
+                .await
+                .is_err()
+        );
+        async fn request(child: &mut Agent) -> Result<()> {
+            let context = crate::tool::AuthorizationCallContext::new(
+                "group".to_owned(),
+                Arc::new(crate::output::StdoutSink),
+            );
+            crate::tool::with_authorization_call_context(context, checkpoint_child_progress(child))
+                .await
+                .0
+        }
+        let mut pending = Box::pin(CHILD_PROGRESS.scope(sender.clone(), request(&mut child)));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        let BatchEvent::Progress(update) = events.try_recv().unwrap() else {
+            panic!("expected a progress event");
+        };
+        assert_eq!(update.call_id, "group");
+        assert_eq!(update.lane_id, "sub-1");
+        assert_eq!(update.totals.prompt_tokens, 11);
+        assert_eq!(update.turns.len(), 1);
+        // The parent received the update but disappeared without confirming it.
+        drop(update.resume);
+        assert!(pending.await.is_err());
+
+        // A send to a closed receiver must fail just as safely.
+        drop(events);
+        assert!(
+            CHILD_PROGRESS
+                .scope(sender, request(&mut child))
+                .await
+                .is_err()
+        );
+        assert_eq!(child.usage_totals().completion_tokens, 7);
+    }
+
+    #[tokio::test]
+    async fn newer_periodic_intent_does_not_skip_foreground_checkpoint() {
+        use crate::persistence::SnapshotTicket;
+        let fixture = crate::tool::test_utils::TestFixture::new();
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let session = db.start_session().await;
+        let mut parent = checkpoint_agent(&fixture);
+        parent.set_execution_lane(ExecutionLane::parent(session.to_string()));
+        parent.enable_session_checkpoints(db.storage.clone());
+        let mut ledger = DelegationProgress::default();
+        for seq in 1..=2 {
+            // First the full snapshot, then the usage-only fast path.
+            parent.record_usage(
+                Some(TokenUsage {
+                    prompt_tokens: 11,
+                    completion_tokens: 7,
+                    ..Default::default()
+                }),
+                false,
+            );
+            let lock = crate::persistence::flush::write_lock_for_tests().await;
+            let before = SnapshotTicket::new(&db.storage, session).stamp();
+            let mut checkpoint = Box::pin(parent.checkpoint_delegations(&[], &mut ledger, false));
+            assert!(futures::poll!(checkpoint.as_mut()).is_pending());
+            assert!(
+                !before.is_current(),
+                "checkpoint must already have a ticket"
+            );
+            let _frame = SnapshotTicket::new(&db.storage, session);
+            drop(lock);
+            checkpoint.await.unwrap();
+            let saved = db
+                .storage
+                .load_runtime_session_snapshot(session)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.usage_turns.len(), seq);
+        }
+    }
 
     fn row(owner: &str, seq: usize, chars: usize) -> UsageTurn {
         let mut row = usage_turn(seq, UsageTurnStatus::Reported, ContextRewriteKind::None);

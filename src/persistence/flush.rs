@@ -76,9 +76,9 @@ impl SnapshotTicket {
         self.stamp.is_current().then_some(guard)
     }
 
-    /// Rewinds and terminal usage writes must finish even when a newer
-    /// periodic frame has been queued. Their owners exclude another run
-    /// for the session until the mandatory write returns.
+    /// Rewinds, terminal usage writes and foreground worker checkpoints
+    /// must finish even when a newer periodic frame is queued. Their owners
+    /// exclude another run for the session until the write returns.
     pub(crate) async fn lock_required(&self) -> SnapshotWriteGuard<'_> {
         SnapshotWriteGuard {
             storage: &self.storage,

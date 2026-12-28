@@ -1,6 +1,8 @@
 use super::*;
 use crate::run_budget::RunBudget;
 
+mod checkpoints;
+
 /// Children answer at once, except those whose prompt says otherwise:
 /// "slow-scope" spends one turn and then never returns.
 fn factory(blocked: Arc<Notify>) -> crate::tool::SubagentProviderFactory {

@@ -112,9 +112,14 @@ Mechanics:
   [foreground and whole-run controls](tui.md#keybindings).
 - **Bounded** — built-ins use fixed compiled budgets; custom subagents
   default to 75 turns (cap 500 via `max_turns`) / 30 min. On exhaustion the
-  subagent gets one tools-disabled "conclude now" turn, so even a timeout
-  returns a partial conclusion plus its token usage, which folds into the
-  session totals shown in `/ctx`.
+  subagent normally gets one final turn without tools. Its token usage
+  counts toward the session totals shown in `/ctx`.
+- **Saving progress** — in a saved session, a foreground worker waits
+  for the parent to save the response before running its next tool.
+  If that save fails or the reply is lost, the worker stops. A timeout
+  during the wait also skips the final model call. Check available
+  storage and inspect `bonsai recovery list` before retrying. Earlier
+  edits may still exist in a worker's checkout.
 - **Isolated** — fresh conversation, own read tracker; its file reads don't
   disturb the parent's read-before-write state. Delegated read evidence and
   workspace effects return with the conclusion for attribution.

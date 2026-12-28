@@ -496,6 +496,14 @@ type ProviderFallbackModelObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 type MutationTranscript = Box<dyn Fn() -> Vec<crate::protocol::TranscriptItem> + Send + Sync>;
 
+/// A worker may exhaust its time while its parent is saving a billed
+/// response. Dropping that wait must not authorize a final model call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerCheckpoint {
+    Ready,
+    AwaitingParent,
+}
+
 pub struct Agent {
     mutation_transcript: Option<MutationTranscript>,
     session_storage: Option<crate::storage::Storage>,
@@ -603,6 +611,7 @@ pub struct Agent {
     /// without a run selection.
     active_model_identity: Option<ActiveModelIdentity>,
     execution_lane: ExecutionLane,
+    worker_checkpoint: WorkerCheckpoint,
     /// Retry timing policy. Interactive and headless runs keep production
     /// backoff; deterministic evals can exercise recovery without wall-clock
     /// sleeps.
@@ -795,6 +804,11 @@ impl Agent {
         if self.is_delegated_lane() {
             self.refresh_system_context_message();
         }
+    }
+
+    /// True if the worker has sent usage that its parent has yet to confirm.
+    pub(crate) fn awaiting_worker_checkpoint(&self) -> bool {
+        self.worker_checkpoint == WorkerCheckpoint::AwaitingParent
     }
 
     /// Replace every user-facing run limit. Unset fields restore the normal

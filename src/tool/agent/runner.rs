@@ -1027,7 +1027,7 @@ impl SubagentRunner {
             ),
             Err(_) => {
                 run_cancellation.cancel();
-                let timeout_message = format!(
+                let mut timeout_message = format!(
                     "'{}' subagent timed out after {}s",
                     spec.label,
                     if limit_expired {
@@ -1036,6 +1036,9 @@ impl SubagentRunner {
                         spec.limits.timeout.as_secs()
                     }
                 );
+                if subagent.awaiting_worker_checkpoint() {
+                    timeout_message.push_str(" while waiting for worker progress to be saved");
+                }
                 settlement.fail_with_partial(
                     SubagentStatus::TimedOut,
                     &timeout_message,
@@ -1066,6 +1069,11 @@ impl SubagentRunner {
         let mut outcome = tokio::time::timeout(timeout, run).await;
         if outcome.is_err() {
             initial_cancellation.cancel();
+            if subagent.awaiting_worker_checkpoint() {
+                // A conclusion request would spend more tokens before the
+                // parent confirmed the previous response was saved.
+                return (outcome, false);
+            }
         }
         let limit_expired = match &outcome {
             Err(_) => true,

@@ -251,6 +251,11 @@ until `/finish`. Stop one run halfway
 with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
 use **Split for agents** in a plan.
 
+A foreground worker now stops if Bonsai cannot confirm that its progress
+was saved. To test this in a development checkout, run
+`scripts/quick-test.sh rejected_worker_checkpoint`. The tests simulate
+a failed save and check that the next tool never runs.
+
 The planner and built-in workers can inspect two to four text files in
 one request. Try `/batch add JSON output to list and export and test each`.
 Review the split before starting. When a worker uses `read_files`, look

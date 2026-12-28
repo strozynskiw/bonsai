@@ -309,6 +309,7 @@ impl Agent {
             restored_session_time: crate::agent::timing::RestoredSessionTime::default(),
             active_model_identity: builder.active_model_identity,
             execution_lane: builder.execution_lane,
+            worker_checkpoint: WorkerCheckpoint::Ready,
             retry_backoff: RetryBackoff::Exponential,
             usage_limit_wait: UsageLimitWait::Never,
             message_ids: vec![format_context_message_id(0)],
