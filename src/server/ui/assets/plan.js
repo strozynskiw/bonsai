@@ -305,12 +305,11 @@ export class PlanView {
     }
     const plan = session.plan ?? null;
     this.currentPlan = plan;
-    this.root.classList.toggle('projection-view', this.viewMode !== 'document');
     this.comment.update(session.id, plan?.revision, view.readOnly, view.running);
     const drafting = view.running && view.mode === 'planning' ? view.drafting : null;
     const can = startState({ plan, running: view.running, readOnly: view.readOnly });
     const canSave = saveState({ plan, readOnly: view.readOnly });
-    const head = JSON.stringify([session.id, title, view.mode, plan?.title, plan?.revision, can, canSave, this.busy, this.saving, this.error, this.savedNotice, this.viewMode]);
+    const head = JSON.stringify([session.id, title, view.mode, plan?.title, plan?.revision, can, canSave, this.busy, this.saving, this.error, this.savedNotice]);
     if (head !== this.keys.head) {
       this.keys.head = head;
       this.renderHead(title, view.mode, plan, can, canSave);
@@ -320,10 +319,16 @@ export class PlanView {
       this.keys.outline = outline;
       this.renderOutline(plan, drafting, view.savedPlans ?? [], view.libraryError);
     }
-    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.viewMode, this.toggling]);
+    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.toggling]);
     if (doc !== this.keys.doc) {
       this.keys.doc = doc;
-      this.renderDoc(plan, drafting, can.ok, view.mode, !view.readOnly);
+      // A view change must finish layout before focus can move to the
+      // composer. Otherwise the new document can push it off screen.
+      this.showView = () => {
+        this.root.classList.toggle('projection-view', this.viewMode !== 'document');
+        this.renderDoc(plan, drafting, can.ok, view.mode, !view.readOnly);
+      };
+      this.showView();
     }
     const findings = JSON.stringify(plan?.findings ?? []);
     if (findings !== this.keys.findings) {
@@ -349,34 +354,40 @@ export class PlanView {
     back.title = title;
     const picker = el('select', 'plan-picker');
     picker.setAttribute('aria-label', 'Plan view');
-    picker.addEventListener('change', () => {
-      this.selectView(picker.value);
-      requestAnimationFrame(() => this.head.querySelector('.plan-picker')?.focus());
-    });
+    picker.addEventListener('change', () => this.selectView(picker.value));
     const tabs = el('div', 'plan-tabs');
     tabs.setAttribute('role', 'tablist');
     for (const label of ['Document', 'Board', 'Graph']) {
-      const value = label.toLowerCase(), on = value === this.viewMode;
+      const value = label.toLowerCase();
       const option = el('option', '', label);
       option.value = value;
-      option.selected = on;
       picker.append(option);
-      const tab = button(label, () => this.selectView(value), on ? 'active' : '');
+      const tab = button(label, () => this.selectView(value), '');
       tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-selected', String(on));
       tab.id = `plan-view-${value}`;
       tab.dataset.view = value;
-      tab.tabIndex = on ? 0 : -1;
       tab.setAttribute('aria-controls', this.doc.id);
       tab.addEventListener('keydown', (event) => {
         const values = ['document','board','graph'];
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : event.key === 'ArrowRight' ? (values.indexOf(value)+1)%3 : event.key === 'ArrowLeft' ? (values.indexOf(value)+2)%3 : null;
         if (next == null) return;
         event.preventDefault(); this.selectView(values[next]);
-        requestAnimationFrame(() => this.head.querySelector(`[data-view="${values[next]}"]`)?.focus());
+        tabs.children[next].focus();
       });
       tabs.append(tab);
     }
+    // Keep the controls mounted during view changes. A delayed focus
+    // callback could otherwise dismiss a menu opened in the meantime.
+    this.syncView = () => {
+      picker.value = this.viewMode;
+      for (const tab of tabs.children) {
+        const on = tab.dataset.view === this.viewMode;
+        tab.classList.toggle('active', on);
+        tab.setAttribute('aria-selected', String(on));
+        tab.tabIndex = on ? 0 : -1;
+      }
+    };
+    this.syncView();
     const exportButton = button('Export', this.actions.exportPlan, '');
     exportButton.disabled = planIsEmpty(plan);
     const save = button(this.saving ? 'Saving…' : 'Save', () => this.save(plan.revision), '');
@@ -446,8 +457,8 @@ export class PlanView {
       this.root.scrollTop = 0;
     }
     this.viewMode = view;
-    this.keys.head = ''; this.keys.doc = '';
-    this.actions.rerender();
+    this.syncView();
+    this.showView();
   }
 
   showPart(selector) {

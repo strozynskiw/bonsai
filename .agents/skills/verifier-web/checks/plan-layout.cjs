@@ -46,14 +46,51 @@ async function check() {
     await head.getByRole('tab', {name:'Document'}).press('ArrowRight');
     await page.locator('.plan-board').waitFor();
     await page.waitForFunction(() => document.activeElement.id === 'plan-view-board');
+    // Switch and immediately open the menu before the next paint.
+    // A deferred focus callback must not dismiss a newer interaction.
+    const options = head.getByRole('button', {name:'Plan options'});
+    const menu = head.locator('.menu');
+    async function changeAndOpen(control, key) {
+      await control.evaluate((field, key) => {
+        field.focus();
+        const arrow = key => new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true});
+        if (key) field.dispatchEvent(arrow(key));
+        else {
+          field.value = 'document';
+          field.dispatchEvent(new Event('change', {bubbles:true}));
+        }
+        const trigger = document.querySelector('.plan-options');
+        trigger.focus();
+        trigger.dispatchEvent(arrow('ArrowDown'));
+      }, key);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.ok(await menu.evaluate(n => !n.hidden && n.contains(document.activeElement)),
+        'Keep keyboard focus inside a newly opened menu through a view change');
+      await page.keyboard.press('Escape');
+      assert.ok(await options.evaluate(n => n === document.activeElement));
+    }
+    await changeAndOpen(head.getByRole('tab', {name:'Board'}), 'ArrowLeft');
     await page.setViewportSize({width:320,height:568});
     const picker = head.getByRole('combobox', {name:'Plan view'});
+    await picker.focus();
     await picker.selectOption('graph');
     await page.locator('.plan-graph').waitFor();
-    await picker.selectOption('document');
-    const options = head.getByRole('button', {name:'Plan options'});
+    assert.ok(await picker.evaluate(n => n === document.activeElement));
+    await changeAndOpen(picker, null);
+    await picker.selectOption('graph');
+    await page.locator('.plan-graph').waitFor();
+    await picker.evaluate(field => {
+      field.focus();
+      field.value = 'document';
+      field.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('.plan-composer textarea').focus();
+    });
+    await page.locator('.plan-doc h1').waitFor();
+    assert.ok(await page.locator('.plan-composer textarea').evaluate(n => {
+      const box = n.getBoundingClientRect();
+      return n === document.activeElement && box.top >= 0 && box.bottom <= innerHeight;
+    }), 'Keep the focused planner input visible when changing views');
     await options.press('ArrowDown');
-    const menu = head.locator('.menu');
     await menu.waitFor();
     assert.ok(await menu.getByRole('button', {name:'Run in parallel'}).isEnabled());
     await page.keyboard.press('ArrowUp');
