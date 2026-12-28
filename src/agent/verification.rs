@@ -449,6 +449,7 @@ impl Agent {
     }
 
     pub(super) fn note_typed_verification_worthy_mutation(&mut self, paths: Vec<String>) {
+        self.note_issue_paths(&paths);
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
             self.mark_latest_verification_stale(&relevant, None);
@@ -466,6 +467,7 @@ impl Agent {
         paths: Vec<String>,
         checked_by: Option<&str>,
     ) {
+        self.note_issue_paths(&paths);
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
             self.mark_latest_verification_stale(&relevant, checked_by);
@@ -744,6 +746,71 @@ impl Agent {
         focus
             .check(&files)
             .filter(|check| !self.has_fresh_pass(&check.command))
+    }
+
+    /// Apply the same project selection as Run checks. A successful focused
+    /// command cannot stand in for the whole suite, or an earlier task for this one.
+    pub(super) fn issue_verification_evidence(&self) -> super::completion::CompletionCheckEvidence {
+        use super::completion::CompletionCheckEvidence as Evidence;
+        let runs = self.current_completion_verification_runs();
+        let profile = VerificationProfile::resolve(&self.project_root, self.verification_config());
+        let Some(workflow) = profile.check_run(None) else {
+            // With no project workflow, require a recognized check in this checkout.
+            let Some(run) = runs.last() else {
+                return Evidence::Missing;
+            };
+            if !run.checks.iter().all(|check| {
+                check
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| self.ran_in_project_folder(binding))
+            }) {
+                return Evidence::Missing;
+            }
+            return Self::issue_check_result(run);
+        };
+        let members = DefaultMembers::of(&self.project_root);
+        for required in &workflow.checks {
+            let latest = runs
+                .iter()
+                .flat_map(|run| run.checks.iter().map(move |check| (run, check)))
+                .filter(|(_, check)| {
+                    check
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| self.ran_in_project_folder(binding))
+                        && is_pass_of(&check.command, &required.command, members)
+                })
+                .max_by_key(|(run, check)| check.completed_at_ms.unwrap_or(run.started_at_ms));
+            let Some((run, _)) = latest else {
+                return Evidence::Missing;
+            };
+            let evidence = Self::issue_check_result(run);
+            if evidence != Evidence::Satisfied {
+                return evidence;
+            }
+        }
+        Evidence::Satisfied
+    }
+
+    fn issue_check_result(
+        run: &VerificationRunRecord,
+    ) -> super::completion::CompletionCheckEvidence {
+        use super::completion::CompletionCheckEvidence as Evidence;
+        match Self::verification_run_evidence(run) {
+            // A deliberate skip is not permission to try again.
+            Evidence::Skipped(reason) => Evidence::Blocked(reason),
+            Evidence::Satisfied
+                if run.status != VerificationRunStatus::Passed
+                    || run
+                        .checks
+                        .iter()
+                        .any(|check| check.status != VerificationCheckStatus::Passed) =>
+            {
+                Evidence::Blocked(run.status.label().into())
+            }
+            evidence => evidence,
+        }
     }
 
     /// Whether `command` passed on the current files, in the project's folder.

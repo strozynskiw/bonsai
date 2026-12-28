@@ -1443,7 +1443,8 @@
           <span class="feature-icon" aria-hidden="true">#→</span>
           <span class="branch-no">BRANCH 14</span>
           <h3>From issue to pull request</h3>
-          <p><code>bonsai work issue 30</code> reads a GitHub issue, its comments and milestone, then starts work in a separate worktree. <code>/pr</code> opens the draft. Press <code>w</code> there to watch for one failed check or inline review comment and prepare a fix. <code>bonsai review --pr 12</code> compares its findings with the code before you see them, and <code>bonsai recheck</code> repeats your checks on a clean copy of the commit. Bonsai asks before pushing or posting and records your approval with the destination and commit.</p>
+          <p><code>bonsai work issue 30</code> brings the GitHub discussion into a separate worktree. On master, Bonsai checks for a fix and fresh check results before it marks the task done.</p>
+          <p>Review the diff, commit with <code>/finish</code> and run <code>bonsai recheck</code> on a clean copy. Preview the draft in <code>/pr</code> and approve the destination before pushing.</p>
           <div class="tags"><span>GitHub issues</span><span>PR review</span><span>failed checks</span><span>conflicts</span></div>
         </article>
       </div>

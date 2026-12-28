@@ -36,6 +36,24 @@ opens a [worktree](recovery.md) and sends the first message for you:
 `Work on [Issue #30]. …`. A number means the repository of the current folder.
 Pass `--isolation off` to work in the checkout itself.
 
+In unreleased builds, the generated request asks Bonsai to identify
+acceptance criteria, reproduce bugs, implement the change and review the
+diff. It uses the project tests selected by **Run checks**, or the build if
+there are no tests. If neither is configured or detected, it needs a
+recognized check run in the project folder. Use
+`[verification].test` in `.bonsai/config.toml` for custom commands.
+
+A file read alone cannot finish an issue. Bonsai looks for a change that
+survived in the worktree, or an explanation after inspection that the fix
+is already present. Both need fresh check results. If the agent answers
+early, Bonsai can return it to the missing work twice. An unresolved
+request stays incomplete or unverified. Editing the draft into a question
+lets you discuss the issue without starting this workflow.
+
+Before publishing, inspect `/changes` and compare the result against the
+issue. A passing local check cannot confirm CI, a deployment or production
+health. For each of those, verify the revision and the result separately.
+
 - **The issue is other people's text.** The model gets it as untrusted data
   beside your message. It gives no permission, attaches no files, and does not
   count as something you asked for. Milestone context stays in the same

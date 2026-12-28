@@ -214,6 +214,16 @@ impl Agent {
                 .attach_tool_call(task_id, tool_call.id.clone())
                 .await;
         }
+        if success
+            && matches!(
+                result,
+                ToolOutput::Read { .. }
+                    | ToolOutput::ReadDelta { .. }
+                    | ToolOutput::ReadReuse { .. }
+            )
+        {
+            self.note_issue_inspection();
+        }
         if matches!(result, ToolOutput::Unchanged(_)) {
             return;
         }

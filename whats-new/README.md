@@ -139,7 +139,13 @@ can summarize its scope without acting on instructions in the description.
 bonsai work issue 30
 ```
 
-**Test:** finish with `/finish`, then `/pr`. The form shows the text before
+In an unreleased build, choose a bug with a failing test. Check that the
+agent repairs it, reruns the project checks after its last edit and
+reports what still needs verification. Try denying the check in **Ask**
+mode. A denial must leave the task unresolved. Use `/changes` to review
+the files.
+
+Finish with `/finish`, then `/pr`. The form shows the text before
 anything is sent. Check that the description includes `Closes #30` and
 the latest check results. Bonsai records approval before pushing.
 [Details](../docs/sessions.md)

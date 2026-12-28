@@ -11943,7 +11943,7 @@ impl FirstTask {
 async fn an_issue_request_waits_for_setup_and_is_then_sent_whole() {
     let mut first = FirstTask::new().await;
     let issue = crate::forge::test_issue();
-    draft_issue_request(&mut first.app, &issue);
+    first.app.composer.draft_issue_request(&issue);
     first.app.onboarding.send_when_connected = true;
     first.app.modal = Some(ModalKind::Wizard(
         crate::tui::event::WizardModal::Onboarding {
@@ -11965,6 +11965,10 @@ async fn an_issue_request_waits_for_setup_and_is_then_sent_whole() {
             .starts_with("Work on [Issue #30]. ")
     );
     assert_eq!(submission.content.input.references, [issue.reference()]);
+    assert_eq!(
+        submission.content.input.completion,
+        crate::agent::CompletionSource::Workflow(crate::agent::TaskCompletionContract::issue_work())
+    );
     assert!(!first.sends(), "it is sent once");
 }
 

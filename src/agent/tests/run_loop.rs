@@ -1751,6 +1751,272 @@ fn messages_contain_self_review(messages: &[ChatCompletionRequestMessage]) -> bo
         .any(|message| format!("{message:?}").contains("Self-review before finishing"))
 }
 
+mod issue_work {
+    use super::*;
+    use crate::agent::{CompletionGap, CompletionSource, TaskCompletionContract, UserInput};
+    use crate::verification::VerificationRunStatus;
+
+    type Turn = crate::provider::ProviderResult<StreamedResponse>;
+    const EARLY: &str = "I fixed the issue. Ready for production.";
+    const OLD: &str = "export const maxDepth = 1;\n";
+    const FIXED: &str = "export const maxDepth = 64;\n";
+    const WRONG: &str = "export const maxDepth = 2;\n";
+
+    fn tool(id: &str, name: &str, arguments: &str) -> Turn {
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(id, name, arguments)],
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::Stop,
+            ),
+            ..StreamedResponse::default()
+        })
+    }
+
+    fn check() -> Turn {
+        tool("check", "bash", r#"{"command":"sh check_renderer.sh"}"#)
+    }
+
+    // Only the provider is scripted. The check runs against the file written by the agent.
+    async fn run(
+        fixture: &TestFixture,
+        initial: &str,
+        actions: Vec<Turn>,
+        answer: &str,
+    ) -> (Agent, AgentRunResult) {
+        run_with_profile(fixture, initial, actions, answer, &["sh check_renderer.sh"]).await
+    }
+
+    async fn run_with_profile(
+        fixture: &TestFixture,
+        initial: &str,
+        actions: Vec<Turn>,
+        answer: &str,
+        checks: &[&str],
+    ) -> (Agent, AgentRunResult) {
+        let root = &fixture.project_root;
+        init_repo(root);
+        fixture.create_file(
+            "check_renderer.sh",
+            "IFS= read -r line < markdown.js && test \"$line\" = 'export const maxDepth = 64;'\n",
+        );
+        run_git(root, &["add", "check_renderer.sh"]);
+        commit_file(root, "markdown.js", initial, "renderer");
+        let mut config = crate::config::Config::empty();
+        config.verification.test =
+            Some(checks.iter().map(|command| (*command).to_owned()).collect());
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(crate::tool::ReadTool::new(
+            root.clone(),
+            fixture.read_tracker.clone(),
+        )));
+        tools.register(Arc::new(crate::tool::WriteTool::new(
+            root.clone(),
+            fixture.read_tracker.clone(),
+        )));
+        tools.register(Arc::new(crate::tool::BashTool::new(
+            root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        )));
+        let mut script = vec![tool("inspect", "read", r#"{"path":"markdown.js"}"#)];
+        script.extend(actions);
+        // Keep claiming success when prompted again. A runaway retry exhausts the script.
+        script.extend((0..6).map(|_| finished_response(answer)));
+        let mut agent = Agent::builder(
+            Box::new(MockProvider::new(script)),
+            Arc::new(tools),
+            empty_registry(),
+            fixture.read_tracker.clone(),
+            root.clone(),
+        )
+        .auto_background_verification(false)
+        .config(Arc::new(config))
+        .build()
+        .unwrap();
+        agent.set_self_review_mode(crate::self_review::SelfReviewMode::Off);
+
+        let mut issue = crate::forge::test_issue();
+        issue.title = "Raise the renderer depth limit".into();
+        issue.body = "Set maxDepth to 64 in markdown.js.".into();
+        let mut input = UserInput::from_text("Work on [Issue #30].");
+        input.references.push(issue.reference());
+        input.completion = CompletionSource::Workflow(TaskCompletionContract::issue_work());
+        let sink = Arc::new(CaptureSink::default());
+        let result = agent
+            .run_input(input, CancellationToken::new(), sink.clone())
+            .await
+            .unwrap();
+        let finishes = sink.tool_finishes();
+        assert!(
+            finishes
+                .iter()
+                .any(|(id, _, status)| id == "inspect" && status.is_success()),
+            "{finishes:?}"
+        );
+        assert!(
+            finishes
+                .iter()
+                .all(|(id, _, status)| id == "check" || status.is_success()),
+            "{finishes:?}"
+        );
+        (agent, result)
+    }
+
+    #[tokio::test]
+    async fn early_answer_recovers_to_an_edit_and_a_check_of_the_final_file() {
+        for early_after_edit in [false, true] {
+            let fixture = TestFixture::new();
+            let edit = write_file_response("fix", "markdown.js", FIXED);
+            let early = finished_response(EARLY);
+            let actions = if early_after_edit {
+                vec![edit, early, check()]
+            } else {
+                vec![early, edit, check()]
+            };
+            let answer = "Verified the depth limit.";
+            let (agent, result) = run(&fixture, OLD, actions, answer).await;
+            assert_eq!(result, AgentRunResult::Completed(answer.into()));
+            assert_eq!(
+                std::fs::read_to_string(fixture.project_root.join("markdown.js")).unwrap(),
+                FIXED
+            );
+            let run = agent.verification_runs().last().unwrap();
+            assert_eq!(run.status, VerificationRunStatus::Passed);
+            assert!(run.checks[0].delivered_identity().is_some());
+            assert_eq!(run.observed_final_workspace, Some(true));
+        }
+    }
+
+    #[tokio::test]
+    async fn reading_or_writing_an_unchecked_note_cannot_finish_the_issue() {
+        for note in [false, true] {
+            let fixture = TestFixture::new();
+            let actions = if note {
+                vec![write_file_response("note", "note.txt", "unrelated")]
+            } else {
+                vec![]
+            };
+            let (_, result) = run(&fixture, OLD, actions, EARLY).await;
+            assert_eq!(fixture.project_root.join("note.txt").exists(), note);
+            let AgentRunResult::Incomplete { failure, .. } = result else {
+                panic!("note written = {note}, got {result:?}");
+            };
+            let missing = if note {
+                CompletionGap::VerificationMissing
+            } else {
+                CompletionGap::WorkspaceMutationMissing
+            };
+            assert!(failure.gaps.contains(&missing), "{failure:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_successful_command_does_not_verify_the_issue() {
+        let fixture = TestFixture::new();
+        let actions = vec![
+            write_file_response("fix", "markdown.js", FIXED),
+            tool("other", "bash", r#"{"command":"echo ok"}"#),
+        ];
+        let (_, result) = run(&fixture, OLD, actions, EARLY).await;
+        assert_eq!(
+            std::fs::read_to_string(fixture.project_root.join("markdown.js")).unwrap(),
+            FIXED
+        );
+        let AgentRunResult::Incomplete { failure, .. } = result else {
+            panic!("expected missing verification, got {result:?}");
+        };
+        assert!(
+            failure.gaps.contains(&CompletionGap::VerificationMissing),
+            "{failure:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_or_a_pass_before_the_last_edit_leaves_the_issue_incomplete() {
+        for (first, expected) in [
+            (WRONG, VerificationRunStatus::Failed),
+            (FIXED, VerificationRunStatus::Stale),
+        ] {
+            let fixture = TestFixture::new();
+            let mut actions = vec![write_file_response("edit", "markdown.js", first), check()];
+            if first == FIXED {
+                actions.push(write_file_response("regress", "markdown.js", WRONG));
+            }
+            let (agent, result) = run(&fixture, OLD, actions, EARLY).await;
+            assert_eq!(
+                std::fs::read_to_string(fixture.project_root.join("markdown.js")).unwrap(),
+                WRONG
+            );
+            assert_eq!(agent.verification_runs()[0].status, expected);
+            assert!(
+                matches!(result, AgentRunResult::Incomplete { .. }),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn one_of_two_checks_cannot_finish_an_issue() {
+        let fixture = TestFixture::new();
+        let actions = vec![write_file_response("fix", "markdown.js", FIXED), check()];
+        let (agent, result) = run_with_profile(
+            &fixture,
+            OLD,
+            actions,
+            EARLY,
+            &["sh check_renderer.sh", "sh another_check.sh"],
+        )
+        .await;
+        assert!(
+            matches!(result, AgentRunResult::Incomplete { .. }),
+            "{result:?}"
+        );
+        let trace = agent.completion_guard_trace().unwrap();
+        assert_eq!(trace.attempts.len(), 3);
+        assert!(
+            trace
+                .attempts
+                .last()
+                .unwrap()
+                .gaps
+                .contains(&CompletionGap::VerificationMissing)
+        );
+    }
+
+    #[tokio::test]
+    async fn undoing_the_only_edit_does_not_count_as_a_delivered_fix() {
+        let fixture = TestFixture::new();
+        let actions = vec![
+            write_file_response("edit", "markdown.js", WRONG),
+            write_file_response("undo", "markdown.js", FIXED),
+            check(),
+        ];
+        let (_, result) = run(&fixture, FIXED, actions, EARLY).await;
+        let AgentRunResult::Incomplete { failure, .. } = result else {
+            panic!("accepted a reverted edit: {result:?}");
+        };
+        assert!(
+            failure
+                .gaps
+                .contains(&CompletionGap::WorkspaceMutationMissing)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_inspected_and_verified_existing_fix_needs_no_write() {
+        let fixture = TestFixture::new();
+        let answer = "No change was needed. The maxDepth export in markdown.js is already 64.";
+        let (agent, result) = run(&fixture, FIXED, vec![check()], answer).await;
+        assert_eq!(result, AgentRunResult::Completed(answer.into()));
+        let trace = agent.completion_guard_trace().unwrap();
+        let evidence = &trace.attempts.last().unwrap().evidence;
+        assert!(!evidence.workspace_mutated);
+        assert!(evidence.mutation_declared_unnecessary);
+        assert_eq!(trace.verification_is_unresolved(), Some(false));
+    }
+}
+
 #[tokio::test]
 async fn completion_guard_unverified_completes_without_a_retry() {
     let fixture = TestFixture::new();

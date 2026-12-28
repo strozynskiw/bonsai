@@ -376,7 +376,7 @@ impl Agent {
                 explicit_goal.as_ref().map(|goal| goal.id.as_str()),
             );
             if let CompletionSource::Workflow(contract) = input.completion {
-                self.begin_completion_task(contract);
+                self.begin_workflow_task(contract).await;
             } else {
                 continuation_goal = self.begin_inferred_completion_task(
                     explicit_goal

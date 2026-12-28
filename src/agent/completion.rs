@@ -62,6 +62,8 @@ pub(crate) enum CompletionEffectRequirement {
     None,
     AnyAction,
     WorkspaceMutation,
+    /// A change in the current checkout (or an inspected no-op) and fresh checks.
+    IssueResolution,
     PlanMutation,
 }
 
@@ -98,7 +100,11 @@ impl TaskCompletionContract {
     fn in_mode(mut self, mode: AgentMode) -> Self {
         if mode == AgentMode::Planning {
             self.verification_required = false;
-            if self.effect == CompletionEffectRequirement::WorkspaceMutation {
+            if matches!(
+                self.effect,
+                CompletionEffectRequirement::WorkspaceMutation
+                    | CompletionEffectRequirement::IssueResolution
+            ) {
                 self.effect = CompletionEffectRequirement::None;
             }
         }
@@ -113,6 +119,18 @@ impl TaskCompletionContract {
             verification_required: false,
             bounded_read_only: false,
         }
+    }
+
+    pub(crate) const fn issue_work() -> Self {
+        Self {
+            effect: CompletionEffectRequirement::IssueResolution,
+            verification_required: true,
+            ..Self::workspace_action()
+        }
+    }
+
+    fn is_issue(self) -> bool {
+        self.effect == CompletionEffectRequirement::IssueResolution
     }
 
     pub(crate) const fn workspace_action() -> Self {
@@ -231,6 +249,10 @@ impl TaskCompletionContract {
 
     fn merge(self, other: Self) -> Self {
         let effect = match (self.effect, other.effect) {
+            (CompletionEffectRequirement::IssueResolution, _)
+            | (_, CompletionEffectRequirement::IssueResolution) => {
+                CompletionEffectRequirement::IssueResolution
+            }
             (CompletionEffectRequirement::WorkspaceMutation, _)
             | (_, CompletionEffectRequirement::WorkspaceMutation) => {
                 CompletionEffectRequirement::WorkspaceMutation
@@ -360,6 +382,12 @@ impl CompletionGap {
             Self::PermissionDenied(_) => {
                 Some("An action was denied. Check whether the task is complete.")
             }
+            Self::VerificationBlocked(reason) if reason == "failed" => {
+                Some("A required check failed.")
+            }
+            Self::VerificationBlocked(reason) if reason == "unstable" => {
+                Some("A required check was unstable.")
+            }
             Self::VerificationBlocked(_) => Some("Bonsai could not run the required checks."),
             Self::ReviewBlocked(_) => Some("Bonsai could not finish the required review."),
             Self::InteractionPending(_) => Some("Bonsai is waiting for your input."),
@@ -413,6 +441,9 @@ impl CompletionGap {
             Self::PermissionDenied(subject) => format!("permission denied by user for {subject}"),
             Self::VerificationMissing => "required verification is missing".to_string(),
             Self::VerificationStale => "verification is stale".to_string(),
+            Self::VerificationBlocked(reason) if reason == "failed" => {
+                "a required check failed".to_string()
+            }
             Self::VerificationBlocked(reason) => format!("verification blocked: {reason}"),
             Self::TestPassUnconfirmed => "no passing test result for the current files".to_string(),
             Self::ReviewMissing => "required self-review disposition is missing".to_string(),
@@ -686,6 +717,8 @@ pub(super) struct CompletionGuardState {
     review_baseline: usize,
     action_observed: bool,
     workspace_mutated: bool,
+    /// Only issue tasks pay for a baseline and surviving path comparison.
+    issue: Option<IssueEvidence>,
     /// Subagents finished changes the user has yet to apply.
     changes_await_merge: bool,
     pub(super) plan_mutated: bool,
@@ -701,6 +734,36 @@ pub(super) struct CompletionGuardState {
     superseded_goals: usize,
     attempts: Vec<CompletionGuardAttempt>,
     disposition: Option<CompletionGuardDisposition>,
+}
+
+#[derive(Debug)]
+struct IssueEvidence {
+    before: Option<super::verification::workspace::WorktreeSnapshot>,
+    changed: std::collections::BTreeSet<String>,
+    inspected: bool,
+}
+
+impl IssueEvidence {
+    async fn has_change(&self, agent: &Agent) -> bool {
+        if self.changed.is_empty() {
+            return false;
+        }
+        let Some(before) = &self.before else {
+            return false;
+        };
+        let current = super::verification::workspace::capture_worktree_snapshot_including(
+            &agent.project_root,
+            &before.paths(),
+            agent.workspace_capture(),
+        )
+        .await;
+        current.is_some_and(|after| {
+            before
+                .changed_paths(&after)
+                .iter()
+                .any(|path| self.changed.contains(path))
+        })
+    }
 }
 
 impl CompletionGuardState {
@@ -809,7 +872,8 @@ impl Agent {
             contract = contract.merge(TaskCompletionContract::action());
         }
         if self.execution_lane.kind == ExecutionLaneKind::Parent
-            && prompt_kind == TaskPromptKind::Continuation
+            && (prompt_kind == TaskPromptKind::Continuation
+                || (contract.is_issue() && prompt_kind.is_continuation()))
             && self.latest_request_is_open()
         {
             // The same request goes on, so what it already did still counts.
@@ -883,6 +947,10 @@ impl Agent {
     pub(super) fn forget_completion_effects(&mut self) {
         self.completion.action_observed = false;
         self.completion.workspace_mutated = false;
+        if let Some(issue) = &mut self.completion.issue {
+            issue.changed.clear();
+            issue.inspected = false;
+        }
         self.completion.verification_relevant_mutation = false;
     }
 
@@ -900,6 +968,33 @@ impl Agent {
             (!text.is_empty() && !TaskPromptKind::classify(text).is_continuation())
                 .then(|| text.to_owned())
         })
+    }
+
+    pub(super) async fn begin_workflow_task(&mut self, contract: TaskCompletionContract) {
+        self.begin_completion_task(contract);
+        if contract.in_mode(self.mode).is_issue() {
+            self.completion.issue = Some(IssueEvidence {
+                before: super::verification::workspace::capture_worktree_snapshot(
+                    &self.project_root,
+                    self.workspace_capture(),
+                )
+                .await,
+                changed: Default::default(),
+                inspected: false,
+            });
+        }
+    }
+
+    pub(super) fn note_issue_paths(&mut self, paths: &[String]) {
+        if let Some(issue) = &mut self.completion.issue {
+            issue.changed.extend(paths.iter().cloned());
+        }
+    }
+
+    pub(super) fn note_issue_inspection(&mut self) {
+        if let Some(issue) = &mut self.completion.issue {
+            issue.inspected = true;
+        }
     }
 
     pub(super) fn begin_completion_task(&mut self, contract: TaskCompletionContract) {
@@ -1029,9 +1124,8 @@ impl Agent {
         self.finalize_pending_self_review(response);
         let signals = response_signals(response);
         let mut evidence = self.completion_decision_evidence(signals).await;
-        // Verification/review evidence is reported, but only an explicit goal
-        // run waits on it: the harness cannot reliably see checks the model ran
-        // itself, and Tier A showed it downgrading 41 of 42 passing runs (#265).
+        // Ordinary prompts can use checks outside our evidence system (#265).
+        // An issue workflow requires verification, a goal also requires review.
         let mut gaps = completion_gaps(&evidence, self.goal_run_lease.is_some());
         if matches!(
             evidence.contract.intent,
@@ -1177,7 +1271,32 @@ impl Agent {
             self.completion.disposition = Some(CompletionGuardDisposition::Accepted);
             return CompletionGuardVerdict::Accept;
         }
-        // A gap is reported, never retried automatically (#265).
+        // One correction for implementation and one for the final checks.
+        // Never reinterpret ordinary chat, retry a denial, or relax a gate.
+        if self.completion.contract.in_mode(self.mode).is_issue()
+            && self.completion.attempts.len() <= 2
+            && gaps.iter().all(|gap| {
+                matches!(
+                    gap,
+                    CompletionGap::WorkspaceMutationMissing
+                        | CompletionGap::VerificationMissing
+                        | CompletionGap::VerificationStale
+                ) || matches!(gap, CompletionGap::VerificationBlocked(reason) if reason == "failed")
+            })
+        {
+            let missing = gaps
+                .iter()
+                .map(CompletionGap::label)
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.completion.disposition = Some(CompletionGuardDisposition::Continued);
+            return CompletionGuardVerdict::Continue {
+                note: format!(
+                    "The issue is still open locally ({missing}). Check the acceptance criteria against the files. Fix what is missing or show why the existing implementation already satisfies them. Run the project tests directly on the final files, or its build if there are no tests. Address failures within scope. If blocked, explain the precise blocker. Keep permissions unchanged and do not publish."
+                ),
+            };
+        }
+        // Ordinary task gaps are reported without another model turn (#265).
         let failure = CompletionGuardFailure::from_gaps(gaps);
         self.reject_reported_completion(failure.outcome, failure.gaps, &failure.detail)
     }
@@ -1239,14 +1358,30 @@ impl Agent {
                 .as_ref()
                 .is_some_and(|runner| runner.subagents().has_running()),
         );
+        let contract = self.completion.contract.in_mode(self.mode);
+        let (workspace_mutated, mutation_declared_unnecessary) = if contract.is_issue() {
+            match &self.completion.issue {
+                Some(issue) => (
+                    self.completion.workspace_mutated && issue.has_change(self).await,
+                    issue.inspected
+                        && signals.mutation_unnecessary
+                        && !self.completion.changes_await_merge,
+                ),
+                None => (false, false),
+            }
+        } else {
+            (
+                self.completion.workspace_mutated,
+                signals.mutation_unnecessary || self.completion.changes_await_merge,
+            )
+        };
         CompletionDecisionEvidence {
-            contract: self.completion.contract.in_mode(self.mode),
+            contract,
             todos,
             action_observed: self.completion.action_observed,
-            workspace_mutated: self.completion.workspace_mutated,
+            workspace_mutated,
             plan_mutated: self.completion.plan_mutated,
-            mutation_declared_unnecessary: signals.mutation_unnecessary
-                || self.completion.changes_await_merge,
+            mutation_declared_unnecessary,
             permission_denials: self.completion.permission_denials.clone(),
             pending_work_started: self.completion.pending_work_started,
             verification: self.completion_verification_evidence(),
@@ -1315,12 +1450,13 @@ impl Agent {
             CompletionCheckEvidence::Missing => CompletionGap::VerificationMissing,
             CompletionCheckEvidence::Stale => CompletionGap::VerificationStale,
             CompletionCheckEvidence::Blocked(reason)
-                if self
-                    .current_completion_verification_runs()
-                    .last()
-                    .is_some_and(|run| {
-                        run.status == crate::verification::VerificationRunStatus::Blocked
-                    }) =>
+                if self.completion.contract.is_issue()
+                    || self
+                        .current_completion_verification_runs()
+                        .last()
+                        .is_some_and(|run| {
+                            run.status == crate::verification::VerificationRunStatus::Blocked
+                        }) =>
             {
                 CompletionGap::VerificationBlocked(reason)
             }
@@ -1361,6 +1497,9 @@ impl Agent {
             }) {
                 return missing;
             }
+        }
+        if self.completion.contract.in_mode(self.mode).is_issue() {
+            return self.issue_verification_evidence();
         }
         let run = if self.completion.contract.verification_required && !requested.is_empty() {
             runs.iter().rev().find(|run| {
@@ -1426,7 +1565,7 @@ impl Agent {
                 })
     }
 
-    fn verification_run_evidence(
+    pub(super) fn verification_run_evidence(
         run: &crate::verification::VerificationRunRecord,
     ) -> CompletionCheckEvidence {
         use crate::verification::{VerificationBinding, VerificationRunStatus};
@@ -1523,6 +1662,7 @@ fn completion_gaps(
             gaps.push(CompletionGap::RequestedActionMissing);
         }
         CompletionEffectRequirement::WorkspaceMutation
+        | CompletionEffectRequirement::IssueResolution
             if !evidence.workspace_mutated && !evidence.mutation_declared_unnecessary =>
         {
             gaps.push(CompletionGap::WorkspaceMutationMissing);
@@ -1532,10 +1672,13 @@ fn completion_gaps(
         }
         CompletionEffectRequirement::AnyAction
         | CompletionEffectRequirement::WorkspaceMutation
+        | CompletionEffectRequirement::IssueResolution
         | CompletionEffectRequirement::PlanMutation => {}
     }
-    if include_checks {
+    if include_checks || evidence.contract.is_issue() {
         push_check_gap(&mut gaps, &evidence.verification, true);
+    }
+    if include_checks {
         push_check_gap(&mut gaps, &evidence.review, false);
     }
     let structured_work = evidence.contract.goal_kind == CompletionGoalKind::Action
