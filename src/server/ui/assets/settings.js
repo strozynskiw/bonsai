@@ -148,21 +148,6 @@ export class SettingsView {
     });
     notifications.body.append(master.row, this.notice, this.test, this.testError, this.alertError, kinds);
     const appearance = section('Appearance', desktop ? 'Application' : 'This browser');
-    const choices = el('div', 'theme-choices');
-    this.themes = new Map();
-    for (const [id, label] of THEMES) {
-      const tile = button('', () => this.#save('theme', id), 'theme-choice');
-      const scene = el('span', 'theme-scene ' + id);
-      scene.setAttribute('aria-hidden', 'true');
-      for (const color of id === 'system' ? ['light', 'dark'] : [id]) {
-        const sample = el('span', color);
-        sample.append(el('i'), el('i'), el('i'), el('i'));
-        scene.append(sample);
-      }
-      tile.append(scene, el('span', '', label));
-      choices.append(tile);
-      this.themes.set(id, tile);
-    }
     const segment = (name, key, values) => {
       const row = el('div', 'settings-choice');
       const group = segments(name, values, values[0][0], id => this.#save(key, id));
@@ -170,7 +155,7 @@ export class SettingsView {
       appearance.body.append(row);
       return value => values.forEach(([id], i) => group.children[i].setAttribute('aria-pressed', String(id === value)));
     };
-    appearance.body.append(choices);
+    this.showTheme = segment('Theme', 'theme', THEMES);
     this.showSize = segment('Text size', 'size', TEXT_SIZES);
     this.showDensity = segment('Density', 'density', DENSITIES);
     const motion = checkbox('Reduce motion', 'Limit animation and smooth scrolling throughout Bonsai.');
@@ -388,7 +373,7 @@ export class SettingsView {
     for (const [id, input] of this.kindInputs) { input.disabled = !!notifications.busy; input.checked = notifications.kinds[id]; }
     this.showDensity(density);
     this.showSize(size);
-    for (const [id, tile] of this.themes) tile.setAttribute('aria-pressed', String(id === theme));
+    this.showTheme(theme);
     this.motion.checked = motion;
   }
 }

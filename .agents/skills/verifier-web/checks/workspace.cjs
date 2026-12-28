@@ -512,25 +512,30 @@ async function check() {
     await page.fill('#spawn-text', 'First task');
     await click('#settings-open');
     await visible('#settings-title');
-    await click('.theme-choice:has(.theme-scene.dark)');
-    await visible('html[data-theme=dark] #settings');
-    const activeTheme = page.locator('.theme-choice[aria-pressed=true]:has(.theme-scene.dark)');
-    await activeTheme.waitFor();
-    assert.equal(await activeTheme.locator('span').evaluateAll(nodes =>
-      nodes.filter(node => getComputedStyle(node, '::after').content.includes('✓')).length),
-      1, 'Only the theme label gets a check mark');
-    for (const [label, initial, next] of [
-      ['Text size', 'Standard', 'Large'], ['Density', 'Comfortable', 'Compact'],
+    for (const [label, choices] of [
+      ['Theme', ['System', 'Light', 'Dark']],
+      ['Text size', ['Standard', 'Large', 'Larger']],
+      ['Density', ['Comfortable', 'Compact']],
     ]) {
       const row = page.getByRole('group', {name:label, exact:true});
       const selected = name => row.getByRole('button', {name, pressed:true, exact:true});
-      await selected(initial).press('ArrowRight');
-      await selected(next).waitFor();
-      assert.ok(await selected(next).evaluate(node => document.activeElement === node), 'Focus follows the selection');
-      await key('ArrowLeft');
-      await selected(initial).waitFor();
+      await selected(choices[0]).focus();
+      const navigate = async (direction, expected) => {
+        await key(direction);
+        await selected(expected).waitFor();
+        assert.equal(await row.getByRole('button', {pressed:true}).count(), 1);
+        assert.ok(await selected(expected).evaluate(node => document.activeElement === node),
+          label + ' focus follows the selection');
+        if (label === 'Theme' && expected !== 'System') {
+          await visible('html[data-theme=' + expected.toLowerCase() + '] #settings');
+        }
+      };
+      for (const value of choices.slice(1)) await navigate('ArrowRight', value);
+      await navigate('ArrowRight', choices.at(-1));
+      for (const value of choices.slice(0, -1).reverse()) await navigate('ArrowLeft', value);
+      await navigate('ArrowLeft', choices[0]);
     }
-    await click('.theme-choice:has(.system)');
+    assert.equal(await page.inputValue('#spawn-text'), 'First task');
     await click('#settings .settings-choice input');
     await visible('html[data-motion=reduce] #settings');
     await click('#settings .settings-choice input');

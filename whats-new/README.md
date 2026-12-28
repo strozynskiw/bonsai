@@ -40,6 +40,14 @@ After an edit, type a draft and open **Review changes**. Go back and
 confirm that your draft is still there. Tap the context percentage to
 open **Checks**.
 
+## Change appearance with the keyboard (unreleased)
+
+In the browser or desktop app, leave a draft in the composer and open
+**Settings → Appearance**. Focus **System** in the Theme row. Press **→**
+twice to preview Dark, then **←** twice to follow your system again.
+Try the same keys in Text size and Density. Go back and check that your
+draft is still there.
+
 ## Pick up work from the terminal welcome screen
 
 Once you connect a model, open a fresh chat. Type a task such as
