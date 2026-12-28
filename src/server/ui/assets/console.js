@@ -866,7 +866,9 @@ export function createConsole({
   function renderChecks(s) {
     const result = latestResult(s);
     const card = result && state.cache.get(result.key)?.node;
-    const shown = card && !card.hidden && checksReady(s) ? card : null;
+    // A reply may include its own review links. Target only the
+    // persistent action row, never those links or the dynamic span.
+    const shown = card && !card.hidden && checksReady(s) ? card.querySelector('div.check-actions') ?? card : null;
     if (state.checkActions?.parentNode && state.checkActions.parentNode === shown) return;
     state.checkActions?.remove();
     state.checkActions = shown && checkActions(result);

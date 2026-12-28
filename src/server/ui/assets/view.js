@@ -1274,7 +1274,9 @@ export function renderCompletion(result, verification, review = false) {
   } else if (files) {
     const button = el('button', 'button open-review', 'Review changes');
     completionLinks.set(button, result);
-    node.append(button);
+    const actions = el('div', 'check-actions');
+    actions.append(button);
+    node.append(actions);
   }
   return node;
 }

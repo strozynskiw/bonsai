@@ -99,21 +99,23 @@ async function check() {
     const review = card.getByRole('button', {name:'Review changes'});
     const checks = card.getByRole('button', {name:'Run checks'});
     await checks.waitFor();
-    for (const width of [390,320]) {
+    for (const width of [480,520,600,768,430,360,320,390]) {
       await page.setViewportSize({width,height:568});
-      // Locator unions follow DOM order. Keep the identity of each
-      // button so swapping the actions cannot pass the position check.
-      const actions = await review.or(checks).evaluateAll(buttons => buttons.map(button =>
-        [button.textContent.trim(), button.getBoundingClientRect().toJSON()]));
-      assert.deepEqual(actions.map(([label]) => label), ['Review changes', 'Run checks']);
-      const [[, a], [, b]] = actions;
-      assert.ok(a && b && a.height >= 44 && b.height >= 44 && Math.abs(a.y - b.y) < 1);
-      assert.ok(a.x + a.width < b.x && b.x + b.width <= width);
-      assert.ok(await card.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
-      await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
-      assert.ok(await card.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
-      await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
+      for (const scale of ['default', 'larger']) {
+        await page.evaluate(value => { document.documentElement.dataset.textSize = value; }, scale);
+        // Keep both identities and positions from one frame even as the chat
+        // restores its scroll anchor after a resize.
+        const actions = await review.or(checks).evaluateAll(buttons => buttons.map(button =>
+          [button.textContent.trim(), button.getBoundingClientRect().toJSON()]));
+        assert.deepEqual(actions.map(([label]) => label), ['Review changes', 'Run checks']);
+        const [[, a], [, b]] = actions;
+        assert.ok(Math.abs(a.y - b.y) < 1, 'Completion actions split at ' + width + ' ' + scale);
+        if (width <= 600) assert.ok(a.height >= 44 && b.height >= 44);
+        assert.ok(a.x + a.width < b.x && b.x + b.width <= width);
+        assert.ok(await card.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      }
     }
+    await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     await page.fill('#message', 'Keep this draft');
     await page.press('#ctx-meter', 'Enter');
     await page.locator('#side-drawer[open] #run-context').waitFor();

@@ -1055,7 +1055,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .file-link:hover .path { color: var(--text); text-decoration: underline; }
 .files .review-link button, .link-button { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font: var(--type-small) var(--sans); }
 .link-button:hover { text-decoration: underline; }
-.completion > .open-review { margin-left: auto; }
+.completion > .check-actions { margin-left: auto; }
 .check-actions { display: inline-flex; gap: 8px; }
 .merge-verification .check-actions { margin-top: 6px; }
 .review-results { order: 2; flex: 1 0 100%; min-width: 0; color: var(--text-2); font-size: var(--type-small); }
@@ -1732,9 +1732,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .composer textarea { max-height: 20dvh; }
   .completion { gap: 4px 10px; align-items: center; justify-content: space-between; padding: 6px 12px 10px; }
   .completion .link-button { min-height: 44px; }
-  .completion > .open-review { margin-left: 0; flex: auto; }
-  .completion > .check-actions { flex: auto; flex-wrap: wrap; }
-  .completion .check-actions button { flex: 1; }
+  .completion .check-actions { margin-left: 0; flex: auto; flex-wrap: wrap; }
+  .completion .check-actions button { flex: auto; }
   .composer :is(#send, #stop) { grid-area: submit; align-self: end; width: 44px; height: 44px; border-radius: 50%; }
   .composer #stop { font-size: 0; border: 1px solid var(--error); padding: 0; }
   .composer #stop::before { content: ''; display: block; width: 14px; height: 14px; margin: auto; border-radius: 3px; background: currentColor; }
