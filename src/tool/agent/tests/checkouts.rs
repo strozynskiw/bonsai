@@ -1078,6 +1078,59 @@ async fn a_task_can_change_another_repository_that_the_user_opened_and_trusts() 
 }
 
 #[tokio::test]
+async fn batch_writer_uses_its_checkout_cwd_without_repeating_the_path_or_session_database() {
+    let project = Project::new("").await;
+    std::fs::write(project.root.join("AGENTS.md"), "root steering marker").unwrap();
+    let mut job = task(
+        "job",
+        "batch",
+        &[],
+        vec![read("tracked.txt"), write("one.txt", "1\n")],
+    );
+    // An explicit absolute reference in the assignment must still move with it.
+    job["prompt"] = json!(format!(
+        "{}\nInspect {}",
+        job["prompt"].as_str().unwrap(),
+        project.root.join("tracked.txt").display()
+    ));
+    let other = task("other", "writer", &[], vec![write("two.txt", "2\n")]);
+    let report = project.combine(vec![job, other]).await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    let requests = project.script.requests.lock().unwrap();
+    for id in ["job", "other"] {
+        let messages: Vec<Value> = serde_json::from_str(&requests[id]).unwrap();
+        let system = messages[0]["content"].as_str().unwrap();
+        let cwd = system
+            .lines()
+            .find_map(|s| s.strip_prefix("- cwd: "))
+            .unwrap();
+        let assignment = messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .find(|s| s.contains(" STEPS "))
+            .unwrap();
+        assert!(std::path::Path::new(cwd).is_absolute());
+        assert_ne!(std::path::Path::new(cwd), project.root);
+        assert!(system.contains("root steering marker"));
+        assert!(assignment.contains("leave them uncommitted"));
+        if id == "job" {
+            let path = PathBuf::from(cwd).join("tracked.txt");
+            assert!(assignment.contains(&format!("Inspect {}", path.display())));
+            assert_eq!(assignment.matches(cwd).count(), 1);
+            assert!(!system.contains("- local data:"));
+        } else {
+            assert!(assignment.contains(cwd));
+            assert!(system.contains("- local data:"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn checkout_steering_comes_from_the_project_and_not_the_storage_directory() {
     let project = Project::new("").await;
     std::fs::write(

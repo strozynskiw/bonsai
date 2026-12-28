@@ -223,6 +223,13 @@ pub(super) struct SubagentRunSpec {
     pub(super) limits: SubagentRunLimits,
 }
 
+impl SubagentRunSpec {
+    pub(super) fn is_batch_writer(&self) -> bool {
+        self.batch_task.is_some()
+            && self.label == crate::subagent::BuiltinSubagentId::Batch.as_str()
+    }
+}
+
 /// One reviewer with a fresh context that can only read the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReviewerRun {
@@ -918,6 +925,13 @@ impl SubagentRunner {
             &self.project_root,
             &project_info_runtime,
             skills_index,
+            // Writers work only in a checkout. The session database and
+            // its table names are outside their scope.
+            if spec.is_batch_writer() {
+                crate::context::EnvironmentScope::Project
+            } else {
+                crate::context::EnvironmentScope::ProjectAndSession
+            },
         ))
         .system_prompt_suffix(std::mem::take(&mut spec.instructions))
         .workspace_trust(trust)
@@ -1060,9 +1074,7 @@ impl SubagentRunner {
         let timeout = spec.limits.timeout;
         let initial_cancellation = run_cancellation.child_token();
         let mut input = crate::agent::UserInput::from_text(&spec.task);
-        if spec.batch_task.is_some()
-            && spec.label == crate::subagent::BuiltinSubagentId::Batch.as_str()
-        {
+        if spec.is_batch_writer() {
             input.discovery = crate::tool::discovery::DiscoveryMode::BatchWriter;
         }
         let run = Box::pin(subagent.run_input(input, initial_cancellation.clone(), sink.clone()));

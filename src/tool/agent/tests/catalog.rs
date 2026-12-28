@@ -151,13 +151,13 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
     for (mode, registry) in [
         (DiscoveryMode::BatchWriter, custom),
         (DiscoveryMode::Standard, writer),
+        (DiscoveryMode::Standard, planner.clone()),
         (DiscoveryMode::BatchDraft, planner),
     ] {
         let (dispatch, advertised) = ToolDiscovery::new(mode).project(registry).unwrap();
         let mut tools = advertised.to_openai_tools();
         if mode == DiscoveryMode::BatchDraft {
-            // The draft advertises one extra flag. Everything else,
-            // including the file tools' ordinary help, must match dispatch.
+            // Compare the same set of fields, excluding the draft-only review flag.
             let draft = tools
                 .iter_mut()
                 .find(|tool| tool.function.name == "plan_replace_draft")
@@ -168,6 +168,49 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
                 .remove("request_review")
                 .unwrap();
             assert_eq!(flag["type"], "boolean");
+            let ordinary = regular_help(&dispatch, &advertised);
+            let (full, compact) = (size(&ordinary), size(&tools));
+            eprintln!("planner file help (bytes, local tokens) {full:?} -> {compact:?}");
+            assert!(compact.1 + 100 <= full.1);
+            assert!(advertised.get("read_files").is_some());
+            let single = advertised.filtered(|name| name != "read_files");
+            let read = single
+                .to_openai_tools()
+                .into_iter()
+                .find(|tool| tool.function.name == "read")
+                .unwrap();
+            assert!(
+                !read
+                    .function
+                    .description
+                    .as_deref()
+                    .unwrap()
+                    .contains("read_files")
+            );
+            for name in ["read", "glob", "grep"] {
+                let t = tools.iter_mut().find(|t| t.function.name == name).unwrap();
+                let writer = after.iter().find(|t| t.function.name == name).unwrap();
+                assert_eq!(t.function.parameters, writer.function.parameters);
+                if name == "read" {
+                    assert!(
+                        t.function
+                            .description
+                            .as_deref()
+                            .unwrap()
+                            .contains("read_files")
+                    );
+                } else {
+                    assert_eq!(&*t, writer);
+                }
+                // Restore only the help fields for the comparison with dispatch.
+                let old = ordinary.iter().find(|t| t.function.name == name).unwrap();
+                let mut a = serde_json::to_value(&*t).unwrap();
+                let mut b = serde_json::to_value(old).unwrap();
+                remove_help(&mut a);
+                remove_help(&mut b);
+                assert_eq!(a, b);
+                *t = old.clone();
+            }
         }
         assert_eq!(tools, regular_help(&dispatch, &advertised));
     }

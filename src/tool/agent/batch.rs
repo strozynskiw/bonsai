@@ -846,10 +846,16 @@ async fn run_in_checkout(
 your changes are reviewed and applied later"
         )
     };
+    // Built-in writers already receive the checkout path in their system
+    // context. Explicit paths in assignments still need relocation.
+    let location = if spec.is_batch_writer() {
+        "the cwd shown in Project context".into()
+    } else {
+        root.to_string_lossy()
+    };
     spec.task = format!(
-        "{}\n\nYou work in {}, {place}.",
+        "{}\n\nYou work in {location}, {place}.",
         relocated(&spec.task, &from, &root),
-        root.display()
     );
     let child = workspace.runner(runner);
     let run = child

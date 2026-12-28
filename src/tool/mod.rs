@@ -1220,6 +1220,7 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
     /// Optional shorter wording for a parallel writer's advertised schema.
+    /// A parallel planner can reuse the inspection tools' compact wording.
     /// Pass `None` for the tool summary. Fields keep their ordinary help
     /// unless this implementation provides a replacement.
     fn batch_writer_description(&self, _parameter: Option<&str>) -> Option<&'static str> {
@@ -1474,7 +1475,7 @@ pub struct ToolRegistry {
     /// turn and every `/ctx` is wasted work. Lazily built on first access;
     /// `register` invalidates it.
     openai_tools: OnceLock<Vec<ChatCompletionTool>>,
-    batch_writer_help: bool,
+    batch_help: discovery::DiscoveryMode,
     id: u64,
     version: u64,
     authorization_ledger: AuthorizationLedger,
@@ -1503,7 +1504,7 @@ impl ToolRegistry {
             resolved: std::sync::Mutex::new(None),
             order: Vec::new(),
             openai_tools: OnceLock::new(),
-            batch_writer_help: false,
+            batch_help: discovery::DiscoveryMode::Standard,
             id: NEXT_TOOL_REGISTRY_ID.fetch_add(1, Ordering::Relaxed),
             version: 0,
             authorization_ledger: AuthorizationLedger::disabled(),
@@ -1533,6 +1534,13 @@ impl ToolRegistry {
             }
         }
         registry.deferred = self.deferred.as_ref().map(|view| view.filtered(keep));
+        // A narrower projection keeps the same help unless it drops the
+        // grouped reader recommended by the parallel planner.
+        if self.batch_help != discovery::DiscoveryMode::BatchDraft
+            || registry.tools.contains_key("read_files")
+        {
+            registry.batch_help = self.batch_help;
+        }
         registry
     }
 
@@ -1725,8 +1733,7 @@ impl ToolRegistry {
             .filter_map(|name| self.get(&name))
             .map(|tool| {
                 let mut parameters = tool.parameters_schema();
-                let description = if self.batch_writer_help
-                    && let Some(summary) = tool.batch_writer_description(None)
+                let description = if let Some(summary) = self.batch_help.file_help(tool.as_ref())
                 {
                     discovery::apply_writer_help(tool.as_ref(), &mut parameters);
                     summary

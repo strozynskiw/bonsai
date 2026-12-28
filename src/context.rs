@@ -734,14 +734,25 @@ pub(crate) fn project_context_in_worktree(root: &Path, source: &Path) -> Project
 /// Build context without invoking Git or loading project steering before the
 /// workspace has been trusted. Git status may execute configured filters.
 pub(crate) fn restricted_project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
-    minimal_project_context_snapshot(root).restrict_untrusted_workspace()
+    minimal_project_context_snapshot(root, EnvironmentScope::ProjectAndSession)
+        .restrict_untrusted_workspace()
 }
 
-fn minimal_project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
+/// Whether to include the local session database in the environment hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnvironmentScope {
+    Project,
+    ProjectAndSession,
+}
+
+fn minimal_project_context_snapshot(
+    root: &Path,
+    scope: EnvironmentScope,
+) -> ProjectContextSnapshot {
     ProjectContextSnapshot {
         environment: format!(
             "## Environment\n{}",
-            project_environment_lines(root).join("\n")
+            environment_lines(root, scope).join("\n")
         ),
         volatile_state: String::new(),
         steering_files: Vec::new(),
@@ -760,13 +771,14 @@ pub(crate) fn subagent_project_context_snapshot(
     root: &Path,
     runtime: &crate::tool::ProjectInfoRuntime,
     skills_index: String,
+    scope: EnvironmentScope,
 ) -> ProjectContextSnapshot {
+    let mut context = minimal_project_context_snapshot(root, scope);
     match runtime.workspace_trust() {
         crate::workspace_trust::WorkspaceTrust::Restricted => {
-            restricted_project_context_snapshot(root)
+            context.restrict_untrusted_workspace()
         }
         crate::workspace_trust::WorkspaceTrust::Trusted => {
-            let mut context = minimal_project_context_snapshot(root);
             context.steering_files = runtime.steering_files(root);
             context
         }
@@ -864,6 +876,10 @@ fn volatile_state_section(lines: Vec<String>) -> String {
 }
 
 fn project_environment_lines(root: &Path) -> Vec<String> {
+    environment_lines(root, EnvironmentScope::ProjectAndSession)
+}
+
+fn environment_lines(root: &Path, scope: EnvironmentScope) -> Vec<String> {
     let mut env = vec![
         format!("- cwd: {}", root.display()),
         format!(
@@ -882,7 +898,9 @@ fn project_environment_lines(root: &Path) -> Vec<String> {
     if let Some(kind) = project_type(root) {
         env.push(format!("- project: {kind}"));
     }
-    if let Ok(paths) = crate::storage::BonsaiPaths::discover() {
+    if scope == EnvironmentScope::ProjectAndSession
+        && let Ok(paths) = crate::storage::BonsaiPaths::discover()
+    {
         env.push(format!(
             "- local data: {} (key tables: sessions, usage_turns, tool_calls, inspection_events, verification_runs, self_review_runs, episodes)",
             paths.db_path().display()
@@ -1065,11 +1083,14 @@ mod tests {
     fn worktree_agents_are_told_their_edits_stay_isolated() {
         let dir = tempfile::TempDir::new().unwrap();
         let source = Path::new("/work/project");
-        let plain = minimal_project_context_snapshot(dir.path()).render();
+        let plain =
+            minimal_project_context_snapshot(dir.path(), EnvironmentScope::ProjectAndSession)
+                .render();
         assert!(!plain.contains("worktree"));
-        let isolated = minimal_project_context_snapshot(dir.path())
-            .with_isolated_worktree(source)
-            .render();
+        let isolated =
+            minimal_project_context_snapshot(dir.path(), EnvironmentScope::ProjectAndSession)
+                .with_isolated_worktree(source)
+                .render();
         assert!(isolated.contains("isolated Git worktree of /work/project"));
         assert!(isolated.contains("only when the user merges"));
         // A session moved here from the checkout reads old paths correctly.

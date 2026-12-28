@@ -24,6 +24,21 @@ pub(crate) enum DiscoveryMode {
 }
 
 impl DiscoveryMode {
+    pub(super) fn file_help(self, tool: &dyn Tool) -> Option<&'static str> {
+        match self {
+            Self::BatchWriter => tool.batch_writer_description(None),
+            Self::BatchDraft => match tool.name() {
+                "read" => tool.batch_writer_description(None).map(|_| {
+                    "Read numbered text, directories, images or PDF (offset and limit in pages). \
+                     For several known text paths prefer read_files alone."
+                }),
+                "glob" | "grep" => tool.batch_writer_description(None),
+                _ => None,
+            },
+            Self::Standard => None,
+        }
+    }
+
     fn defer(self, name: &str, planning: bool) -> bool {
         // The first pass needs a draft and direct inspection. Each writer
         // pays separately for the schemas on its first request.
@@ -228,7 +243,11 @@ impl ToolDiscovery {
         });
         // Only this new advertised projection owns the shorter descriptions.
         // Dispatch, shared tool handles and the source registry stay unchanged.
-        advertised.batch_writer_help = mode == DiscoveryMode::BatchWriter && !planning;
+        if (mode == DiscoveryMode::BatchWriter && !planning)
+            || (batch_draft.is_some() && grouped_reads)
+        {
+            advertised.batch_help = mode;
+        }
         if let Some(writer) = &batch_draft {
             advertised.register(writer.clone());
         }
