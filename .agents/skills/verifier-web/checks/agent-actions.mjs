@@ -27,9 +27,42 @@ function fixture() {
   };
   return {
     calls, state,
-    ...createSpawn({ ...hooks, select: chat.select, openPlan: record('plan') }),
+    ...createSpawn({ ...hooks, select: chat.select, openPlan: record('plan'), refreshModels: record('models') }),
     ...createLanding(hooks),
   };
+}
+
+// A size override is saved during session creation, before the queue reply.
+{
+  const { calls, state, spawn } = fixture();
+  const ids = [];
+  state.api.queueStart = async id => {
+    ids.push(id);
+    if (ids.length === 1) throw new Error('offline');
+    return {id};
+  };
+  const selection = {provider_id:'mock', model:'model', context_size:32000};
+  await assert.rejects(spawn('draft', false, selection), /offline/);
+  assert.equal(selection.context_size, undefined);
+  await spawn('draft', false, selection);
+  assert.deepEqual(ids, [2, 2], 'retry reuses the configured session');
+  assert.equal(calls.filter(([kind]) => kind === 'models').length, 1);
+}
+
+// A deliberate change after losing the response is a different submission.
+for (const change of [{context_size:64000}, {model:'other'}, {text:'new goal'}]) {
+  const { state, spawn } = fixture();
+  const ids = [];
+  state.api.queueStart = async id => {
+    ids.push(id);
+    if (ids.length === 1) throw new Error('offline');
+    return {id};
+  };
+  const selection = {provider_id:'mock', model:'model', context_size:32000};
+  await assert.rejects(spawn('draft', false, selection), /offline/);
+  const {text, ...settings} = change;
+  await spawn(text ?? 'draft', false, {...selection, ...settings});
+  assert.deepEqual(ids, [2, 3]);
 }
 
 // A lost queue reply must reuse the created session on retry.
@@ -43,6 +76,7 @@ function fixture() {
   };
   const plan = () => spawn('draft', false, null, 'worktree', 'plan', 'balanced');
   await assert.rejects(plan(), /offline/);
+  assert.deepEqual(calls.splice(0), [['refresh']], 'look for the accepted task before suggesting a retry');
   await plan();
   const request = [2, { text: 'draft', goal: false, mode: 'planning', isolation: 'worktree', max_autonomy: 'balanced' }];
   assert.deepEqual(starts, [request, request]);

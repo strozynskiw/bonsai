@@ -318,6 +318,43 @@ async function checkSupervision(page) {
   assert.equal(recoveries, 2, 'opening the next issue must not retry it');
 }
 
+// Lose the HTTP response after the real server accepted the request. The
+// context preference is saved on creation, before this failure occurs.
+async function checkLostStart(page) {
+  const sessions = [], admissions = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/sessions')) {
+      sessions.push(request.postDataJSON().context_size);
+    }
+  });
+  await page.route('**/sessions/*/queue', async route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.continue();
+    admissions.push([new URL(request.url()).pathname, request.postDataJSON().request_id]);
+    if (admissions.length !== 1) return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 202);
+    await route.abort('failed');
+  });
+  const draft = page.locator('#spawn-text');
+  await draft.fill('Describe the fixture');
+  await page.locator('.spawn-model').click();
+  await page.getByLabel('Another size, in thousands of tokens').fill('64');
+  await page.press('#palette-input', 'Enter');
+  await page.locator('#spawn-text:focus').waitFor();
+  await draft.press('Enter');
+  await page.locator('.spawn-error').filter({hasText:'Start unconfirmed'}).waitFor();
+  assert.equal(await draft.inputValue(), 'Describe the fixture');
+  await draft.press('Enter');
+  await page.locator('.assistant').first().waitFor();
+  await page.locator('#sessions .session').first().waitFor();
+  assert.deepEqual(sessions, [64000]);
+  assert.equal(admissions.length, 2);
+  assert.ok(admissions[0][1]);
+  assert.deepEqual(admissions[1], admissions[0]);
+  assert.equal(await page.locator('#sessions .session').count(), 1);
+}
+
 async function check() {
   const root = path.resolve(__dirname, '../../../../target/web-verification');
   const run = fs.realpathSync(path.join(root, 'current'));
@@ -351,6 +388,12 @@ async function check() {
     await page.goto(launch);
     await visible('#new-chat .spawn-model');
     await visible('#sessions .empty-list');
+    if (process.argv.includes('--lost-start')) {
+      await checkLostStart(page);
+      assert.deepEqual(errors, []);
+      console.log('PASS one session and one queue admission after a lost response');
+      return;
+    }
     if (process.argv.includes('--supervision')) {
       await checkSupervision(page);
       assert.deepEqual(errors, []);

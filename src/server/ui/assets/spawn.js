@@ -6,7 +6,8 @@ export function createSpawn({ state, confirmInPage, refreshSessions, select, ope
   let pendingSpawn = null;
   async function spawn(text, goal, selection, isolation = 'auto', mode = 'code', autonomy = 'ask') {
     if (autonomy === 'yolo' && !(await confirmInPage('Start this agent in yolo?', 'Yolo removes every guardrail for this agent: no prompts, no project confinement, no destructive-command floor.', 'Use yolo'))) return false;
-    const key = JSON.stringify([text, goal, selection, isolation, mode, autonomy]);
+    const draft = () => JSON.stringify([text, goal, selection, isolation, mode, autonomy]);
+    const key = draft();
     const waiting = agentsBusy(state.sessions, state.agentLimit) || state.queue.length > 0;
     if (pendingSpawn?.key !== key) pendingSpawn = {key, id: null};
     const pending = pendingSpawn;
@@ -14,17 +15,23 @@ export function createSpawn({ state, confirmInPage, refreshSessions, select, ope
     // The size is saved for the model now; the next chat must not set it again.
     if (selection?.context_size != null) {
       delete selection.context_size;
+      // A retry now sees the saved size, not the one-off picker override.
+      pending.key = draft();
       refreshModels();
     }
     const id = pending.id;
-    const entry = await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
-    pendingSpawn = null;
-    rememberBrief(id, text);
-    if (!waiting || !state.session) {
-      state.queue = [...state.queue.filter(q => q.id !== id), entry];
-      await select(id, { starting: true });
+    try {
+      const entry = await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
+      pendingSpawn = null;
+      rememberBrief(id, text);
+      if (!waiting || !state.session) {
+        state.queue = [...state.queue.filter(q => q.id !== id), entry];
+        await select(id, { starting: true });
+      }
+    } finally {
+      // The server can accept the task even if its response never arrives.
+      await refreshSessions().catch(() => {});
     }
-    await refreshSessions().catch(() => {});
     if (!waiting && mode === 'plan' && state.session?.id === id) openPlan();
   }
 

@@ -448,7 +448,8 @@ export class MissionView {
       } catch (e) {
         error.textContent = e.code === 'worktree_unavailable'
           ? 'Worktrees require a trusted Git repository.'
-          : `Not started: ${e.code ?? e.message}`;
+          : e.status >= 400 && e.status < 500 ? `Not started: ${e.code ?? e.message}`
+          : 'Start unconfirmed. Check your chats before retrying.';
       } finally {
         this.starting = false;
         updateStart();
