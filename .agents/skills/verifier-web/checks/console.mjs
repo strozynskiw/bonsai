@@ -776,3 +776,24 @@ assert.equal(contextRow.children[1].tag, 'span', 'searchable code has its own el
 assert.equal(contextRow.children[1].textContent, '  same');
 const other = renderEditPreview(source, 'two', 1).all('button')[0];
 assert.equal(previewComment(other, [{key:'two',diff:{path:'b.py',additional_files:[source]}}]).anchor, 'two:1:0:0');
+
+// Worker changes can be held for review independently of the direct
+// edits recorded by the parent run. An old delegation cannot affect a
+// new run, or hide its non-empty direct file list.
+{
+  const { renderCompletion, reportVerification } = await import(`${dir}/view.js`);
+  const agent = { kind:'tool', name:'agent', status:'failed' };
+  const failed = { status:'failed', changed_files:[], caveats:['Keep this reason'] };
+  for (const review of [false,true]) {
+    const render = (items,report=failed) => renderCompletion({report},
+      reportVerification(report,[...items,{kind:'completion',report}]), review);
+    const delegated = render([agent]);
+    assert.ok(!labels(delegated.all('span')).includes('No edits recorded'), 'a delegated run can leave changes for review');
+    assert.ok(labels(delegated.all('li')).includes('Keep this reason'));
+    for (const kind of ['user','retried','completion']) {
+      assert.ok(labels(render([agent,{kind}]).all('span')).includes('No edits recorded'));
+    }
+    const changed = render([agent],{...failed,changed_files:[{path:'direct.rs'}]});
+    assert.ok(labels(changed.all(review?'summary':'button')).includes('1 file changed'));
+  }
+}

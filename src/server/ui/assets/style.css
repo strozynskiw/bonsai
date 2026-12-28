@@ -812,6 +812,7 @@ time[data-start] { flex: none; font-variant-numeric: tabular-nums; color: var(--
 .wait-bar { display: flex; align-items: center; gap: 14px; margin: 0 var(--inset) 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: var(--type-small); }
 .wait-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wait-bar .button { flex: none; }
+#wait-bar:has(#review-combined:not([hidden])) { padding: 0; gap: 6px; border: 0; }
 
 .composer, .spawn { position: relative; flex: none; min-width: 0; border: 1px solid var(--border); border-radius: 18px; background: var(--bg); padding: 11px 12px 8px; box-shadow: 0 2px 10px color-mix(in srgb, var(--shadow) 25%, transparent); }
 .composer { margin: 2px var(--inset) 18px; font-size: .875rem; }
@@ -865,7 +866,7 @@ time[data-start] { flex: none; font-variant-numeric: tabular-nums; color: var(--
 input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .button { min-height: 34px; padding: 0 13px; border-radius: 8px; border: 1px solid var(--border); background: none; color: var(--text-2); cursor: pointer; }
 .button.primary { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.button.quiet { border: 0; color: var(--muted); }
+.button.quiet, #review-combined + .button { border: 0; color: var(--muted); }
 .button.quiet:hover:not(:disabled) { color: var(--text); }
 .button:disabled { color: var(--meta); border-color: var(--hairline); cursor: default; }
 /* A dimmed accent still reads as the action to take; show it inert. */

@@ -83,3 +83,14 @@ assert.equal(retryTarget(reportOnly).key,undefined);
 // Failing project checks are a result, not a broken run to retry.
 reportOnly.items.at(-1).report.verification = { status: 'failed', checks: [] };
 assert.equal(retryTarget(reportOnly), null);
+
+// Only a generic retry can share the pending review controls. Retain
+// instructions and specific error feedback in the dedicated recovery row.
+{
+  const report = {kind:'completion',report:{status:'failed',changed_files:[]}};
+  const request = {kind:'user',text:'Retry me'};
+  const session = {state:'idle',items:[request,report]};
+  assert.equal(retryTarget(session).generic,true);
+  assert.equal(retryTarget({...session,todos:[{status:'pending',content:'Check types'}]}).generic,false);
+  assert.equal(retryTarget({...session,items:[request,{kind:'error',key:'rate',text:'429'},report]}).generic,false);
+}

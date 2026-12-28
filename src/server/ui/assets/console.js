@@ -230,7 +230,6 @@ export function createConsole({
       dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
     }
     const pending = s?.pending ?? [];
-    renderRecovery(s);
     renderChecks(s);
     const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
@@ -284,6 +283,7 @@ export function createConsole({
       dom.continueWorktree.disabled = state.movingToWorktree;
       dom.continueWorktree.textContent = state.movingToWorktree ? 'Moving…' : 'Continue in a worktree';
     }
+    renderRecovery(s, wait?.combined);
     dom.approval.inert = offline;
     dom.stop.hidden = !running || state.readOnly;
     dom.stop.disabled = s?.stopping || offline;
@@ -795,7 +795,7 @@ export function createConsole({
   dom.waitBar.before(resume);
 
   /** Recovery lives on the latest turn; historical errors have no actions. */
-  function renderRecovery(s) {
+  function renderRecovery(s, combined) {
     const target = retryTarget(s);
     resume.hidden = !target || !!target.key || !!replies.get(s?.id)?.interrupt;
     const saved = target && state.retries.get(s.id);
@@ -806,6 +806,12 @@ export function createConsole({
       if (recap.textContent !== text) recap.textContent = text;
       again.disabled = !canRetryRun(retryPolicy(s, target));
     }
+    // A generic retry can sit beside review. Keep instructions, next
+    // steps, recovery failures and interrupted requests in their own row.
+    const share = combined && !resume.hidden && target.generic && !attempt?.message;
+    const parent = share ? dom.waitBar : resume;
+    if (again.parentNode !== parent) parent.append(again);
+    if (share) resume.hidden = true;
     const card = target?.key ? state.cache.get(target.key)?.node : null;
     const button = card?.querySelector('.retry-run');
     if (state.retryButton && state.retryButton !== button) {

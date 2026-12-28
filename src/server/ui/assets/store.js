@@ -141,9 +141,9 @@ export function prependTranscript(session, entries, offset) {
   for (const item of older.running) session.running.add(item);
   for (const item of older.attemptItems) session.attemptItems.add(item);
   const added = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId)));
-  // Only the turn spanning the page boundary can gain or lose an output link.
+  // Only the turn spanning the page boundary can gain a check link or worker evidence.
   const first = session.items.find(item => ['user', 'completion', 'retried'].includes(item.kind));
-  if (first?.report?.verification?.checks?.length) touch(session, first);
+  if (first?.report) touch(session, first);
   session.items = added.concat(session.items);
   session.receipts.push(...older.receipts);
   session.seq = older.seq;

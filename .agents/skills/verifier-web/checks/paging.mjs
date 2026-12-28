@@ -410,3 +410,18 @@ for (const transition of ['idle','new attempt','another session']) {
   assert.equal(s.running.size,0);
 }
 console.log('paging checks passed');
+
+// A delegation may be on the previous page even without linked checks.
+{
+  const { reportVerification } = await import(`${dir}/view.js`);
+  const report = { status:'failed', changed_files:[] };
+  const session = applySnapshot(emptySession(7), {state:'idle', offset:2, total:3,
+    transcript:[{type:'completion_report',data:report}]});
+  const completion = session.items[0], before = completion.version;
+  const older = [user('work'),{type:'tool_activity',data:{
+    id:'batch',name:'agent',arguments:'{}',status:'failed',
+  }}];
+  prependTranscript(session, older, 0);
+  assert.notEqual(completion.version, before, 'paging refreshes the parent receipt');
+  assert.equal(reportVerification(report,session.items).delegated,true);
+}

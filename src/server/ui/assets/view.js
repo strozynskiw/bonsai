@@ -186,10 +186,12 @@ export function renderTranscript(container, session, cache, inspect, images, req
   let focused = document.activeElement;
   const unique = uniqueReviewRequests(items, requests);
   const turns = completedReviewTurns(items, unique);
-  const keep = new Set(items.map((item) => item.key));
+  // Keep the report positions too. Searching the whole history for
+  // each completion would make long conversations quadratic.
+  const keep = new Map(items.map((item, index) => [item.key, index]));
   const rows = groupActivity(items);
   if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, offset, paging });
-  for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.add(row.key);
+  for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.set(row.key, -1);
   for (const [key, entry] of cache) {
     if (!keep.has(key)) {
       entry.node.remove();
@@ -207,7 +209,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
       if (entry?.waiting === waiting && updateItem(entry.node, item)) {
         entry.version = item.version;
       } else {
-        const node = renderItem(item, inspect, images, request, items, waiting);
+        const node = renderItem(item, inspect, images, request, items, waiting, keep.get(item.key));
         if (entry) {
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) {
             focused = restoreDisclosure(node, disclosure(entry.node, focused)) ?? focused;
@@ -467,7 +469,7 @@ export function earlierButton({ offset, paging }) {
   return button;
 }
 
-function renderItem(item, inspect, images, request, items, waiting) {
+function renderItem(item, inspect, images, request, items, waiting, index) {
   switch (item.kind) {
     case 'earlier':
       return earlierButton(item);
@@ -527,7 +529,7 @@ function renderItem(item, inspect, images, request, items, waiting) {
     case 'tool':
       return renderTool(item, inspect, false, waiting);
     case 'completion':
-      return renderCompletion(item, reportVerification(item.report, items));
+      return renderCompletion(item, reportVerification(item.report, items, index));
     case 'error':
       return renderError(item);
     default:
@@ -1244,7 +1246,10 @@ export function renderCompletion(result, verification, review = false) {
     }
     completionLinks.set(changes, result);
     node.append(changes);
-  } else if (review || !complete) node.append(el('span', '', count));
+  } else if (!verification.delegated && (review || !complete)) {
+    // Only direct edits are counted. Workers can have their own results.
+    node.append(el('span', '', count));
+  }
   // Without edits there was nothing to verify.
   if (review || files || report.verification || report.verification_evidence) node.append(verificationPanel(verification));
   if (caveats?.length) {
@@ -1266,8 +1271,7 @@ export function renderCompletion(result, verification, review = false) {
 
 // A retry, new prompt or previous report ends the search even if the same
 // file or tool id occurs on the other side of that boundary.
-export function* reportTools(report, items) {
-  const end = report ? items.findIndex(item => item.report === report) : items.length;
+export function* reportTools(report, items, end = report ? items.findIndex(item => item.report === report) : items.length) {
   for (let i = end - 1; i >= 0; i--) {
     const item = items[i];
     if (['completion', 'user', 'retried'].includes(item.kind)) break;
@@ -1275,19 +1279,19 @@ export function* reportTools(report, items) {
   }
 }
 
-export function reportVerification(report, items = []) {
+export function reportVerification(report, items = [], index) {
   const checks = report?.verification?.checks ?? [];
   const summary = verificationSummary({ status: report?.verification?.status,
     freshness: report?.verification_evidence?.freshness,
     passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
   // Provider call IDs can repeat. Never link to another turn or guess by command.
   const tools = new Map();
-  if (checks.length) {
-    for (const item of reportTools(report, items)) {
-      if (item.id) addUnique(tools, item.id, item);
-    }
+  let delegated = false;
+  for (const item of reportTools(report, items, index)) {
+    if (item.name === 'agent') delegated = true;
+    if (checks.length && item.id) addUnique(tools, item.id, item);
   }
-  return { ...summary, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
+  return { ...summary, delegated, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
     checks: checks.map(check => {
       const { name, command, status, exit_code, attempt_count, tool_call_id } = check;
       // Shared jobs may have run in a different process with the same call ID.

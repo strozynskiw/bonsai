@@ -38,7 +38,7 @@ export function retryTarget(session) {
   if (!error && report.verification?.status === 'failed') return null;
   const runId = session.runId ?? null;
   const summary = [failureHint(error?.text) || 'Retry continues from the current workspace', remaining].filter(Boolean).join(' · ');
-  return { key: error?.key, summary, runId, token: JSON.stringify([runId, request]) };
+  return { key: error?.key, generic: !error && !remaining, summary, runId, token: JSON.stringify([runId, request]) };
 }
 
 export function failureHint(message) {
