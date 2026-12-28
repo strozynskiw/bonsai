@@ -406,6 +406,23 @@ impl Agent {
         )
         .await;
         self.push_live_user_message(input).await?;
+        // Scope the advice to the trusted issue opener. A title, pasted draft
+        // or continuation should never create another harness instruction.
+        if input.completion == CompletionSource::Workflow(TaskCompletionContract::issue_work())
+            && self.execution_lane.kind == ExecutionLaneKind::Parent
+            && self.active_persona.builtin() == Some(AgentMode::Coding)
+            && !self.pure_mode
+            && self.tool_registry_for_current_task().get("agent").is_some()
+        {
+            self.push_harness_note(
+                "For this issue only, honor requested delegation and required reviews. \
+                 For local fixes, inspect known files and review the diff yourself by default. \
+                 Each optional helper starts fresh. Assign a distinct question or risk, \
+                 reuse findings and read the relevant code before editing. \
+                 Run each required check in its own tool call so a later command \
+                 cannot mask its exit status.",
+            );
+        }
         self.remind_explicit_no_commands(&input.text);
         self.last_retryable_turn = true;
         // Memory recall runs only after the live user message is
