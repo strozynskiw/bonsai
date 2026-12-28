@@ -43,7 +43,7 @@ export function downloadText(path, saved) {
 
 export class Api {
   #token;
-  #planRequests = new Map();
+  #submissions = new Map();
   #messageRequests = new Map();
 
   /** @param {string} token */
@@ -98,26 +98,31 @@ export class Api {
 
   savedPlans(offset = 0, limit = 50) { return this.#call('GET', `/plans?offset=${offset}&limit=${limit}`); }
   savedPlan(id) { return this.#call('GET', `/plans/${id}`); }
-  openSavedPlan(id) { return this.#planMutation(`open:${id}`, `/plans/${id}/open`, {}); }
-  savePlan(id, revision) { return this.#planMutation(`save:${id}:${revision}`, `/sessions/${id}/plan/save`, { revision }); }
-  splitGoal(id, goal) { return this.#planMutation(`split:${id}:${goal}`, `/sessions/${id}/plan/split`, { goal }); }
-  commentPlan(id, comment) { return this.#planMutation(`comment:${id}:${JSON.stringify(comment)}`, `/sessions/${id}/plan/comments`, { comment }); }
-  fixReview(id, comments) { return this.#planMutation(`fix:${id}:${JSON.stringify(comments)}`, `/sessions/${id}/review/fixes`, { comments }); }
-  askReview(id, questions) { return this.#planMutation(`ask:${id}:${JSON.stringify(questions)}`, `/sessions/${id}/review/questions`, { questions }); }
+  openSavedPlan(id) { return this.#submit(`/plans/${id}/open`, {}); }
+  savePlan(id, revision) { return this.#submit(`/sessions/${id}/plan/save`, { revision }); }
+  splitGoal(id, goal) { return this.#submit(`/sessions/${id}/plan/split`, { goal }); }
+  commentPlan(id, comment) { return this.#submit(`/sessions/${id}/plan/comments`, { comment }); }
+  fixReview(id, comments) { return this.#submit(`/sessions/${id}/review/fixes`, { comments }); }
+  askReview(id, questions) { return this.#submit(`/sessions/${id}/review/questions`, { questions }); }
 
   /**
    * A lost response retries the same admitted request, never a new copy.
    * @param {boolean} [refusable] a 409 is the answer, so trying again is a new request
    */
-  async #planMutation(key, path, body, refusable = false) {
-    const request = this.#planRequests.get(key) ?? requestId();
-    this.#planRequests.set(key, request);
+  async #submit(path, body, refusable = false) {
+    const key = JSON.stringify([path, body]);
+    const request = this.#submissions.get(key) ?? requestId();
+    this.#submissions.set(key, request);
+    const forget = () => {
+      // A late duplicate can arrive after a new submission to the same route.
+      if (this.#submissions.get(key) === request) this.#submissions.delete(key);
+    };
     try {
       const result = await this.#call('POST', path, { request_id: request, ...body });
-      this.#planRequests.delete(key);
+      forget();
       return result;
     } catch (e) {
-      if (e.status && e.status < 500 && (refusable || e.status !== 409)) this.#planRequests.delete(key);
+      if (e.status && e.status < 500 && (refusable || e.status !== 409)) forget();
       throw e;
     }
   }
@@ -162,7 +167,7 @@ export class Api {
 
   /** @param {{provider_id: string, model: string}|null} [selection] the server's default when omitted */
   createSession(selection = null, autonomy = null) {
-    return this.#planMutation(`create:${JSON.stringify([selection, autonomy])}`, '/sessions', { ...(selection ?? {}), ...(autonomy == null ? {} : { autonomy }) });
+    return this.#submit('/sessions', { ...(selection ?? {}), ...(autonomy == null ? {} : { autonomy }) });
   }
 
   deleteHistory(sessions, project) {
@@ -170,10 +175,10 @@ export class Api {
   }
 
   queueStart(id, spec) {
-    return this.#planMutation(`queue:${id}:${JSON.stringify(spec)}`, `/sessions/${id}/queue`, spec);
+    return this.#submit(`/sessions/${id}/queue`, spec);
   }
   releaseStart(id, queueId, maxAutonomy) {
-    return this.#planMutation(`release:${queueId}:${maxAutonomy}`, `/sessions/${id}/queue/release`, {queue_id: queueId, max_autonomy: maxAutonomy});
+    return this.#submit(`/sessions/${id}/queue/release`, {queue_id: queueId, max_autonomy: maxAutonomy});
   }
   cancelStart(id, queueId) {
     return this.#call('DELETE', `/sessions/${id}/queue`, {request_id: requestId(), queue_id: queueId});
@@ -273,7 +278,7 @@ export class Api {
    * @param {{revision: string, files: string[], message: string, branch?: string}} request
    */
   commit(id, request) {
-    return this.#planMutation(`finish:${id}:${JSON.stringify(request)}`, `/sessions/${id}/finish`, request, true);
+    return this.#submit(`/sessions/${id}/finish`, request, true);
   }
 
   /**
@@ -282,7 +287,7 @@ export class Api {
    * @param {'test'|'build'|null} kind null: the tests, or the build without tests
    */
   runChecks(id, kind = null) {
-    return this.#planMutation(`checks:${id}:${kind}`, `/sessions/${id}/checks`, kind ? { kind } : {}, true);
+    return this.#submit(`/sessions/${id}/checks`, kind ? { kind } : {}, true);
   }
 
   /** Where the session's branch would be pushed. Sends nothing. @param {number} id */
@@ -296,7 +301,7 @@ export class Api {
    * @param {{revision: string, branch: string, title: string, body: string}} request
    */
   publish(id, request) {
-    return this.#planMutation(`publish:${id}:${JSON.stringify(request)}`, `/sessions/${id}/publish`, request, true);
+    return this.#submit(`/sessions/${id}/publish`, request, true);
   }
 
   /** @param {number} id */
@@ -325,7 +330,7 @@ export class Api {
    * @returns {Promise<{open: string[], request: string|null}>}
    */
   settleConflicts(id, request) {
-    return this.#planMutation(`conflicts:${id}:${JSON.stringify(request)}`, `/sessions/${id}/worktree/conflicts`, request, true);
+    return this.#submit(`/sessions/${id}/worktree/conflicts`, request, true);
   }
 
   /**

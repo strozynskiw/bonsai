@@ -28,5 +28,43 @@ try {
   await assert.rejects(api.createSession(null,'ask'));
   await api.createSession(null,'ask');
   assert.deepEqual(requests[4],requests[5],'creation also survives a lost response without making another agent');
+
+  // Even an identical queue entry belongs to a specific session and policy.
+  const submit=async (id,policy)=>{
+    lose=true;
+    await assert.rejects(api.releaseStart(id,'entry',policy));
+    return requests.at(-1).body.request_id;
+  };
+  const entry=await submit(7,'ask');
+  assert.notEqual(await submit(8,'ask'),entry);
+  assert.notEqual(await submit(7,'balanced'),entry);
+  assert.equal(await submit(7,'ask'),entry);
+
+  // Two overlapping submissions share an ID. A late reply for that pair
+  // must not forget a later admission whose response was lost.
+  for (const status of [200,400,409]) {
+    const calls=[];
+    globalThis.fetch=(url,options)=>new Promise((resolve,reject)=>{
+      calls.push({id:JSON.parse(options.body).request_id,reject,reply:(code=200)=>resolve(
+        new Response('{}',{status:code,headers:{'Bonsai-API-Version':'experimental-v0'}}))});
+    });
+    const send=status===409 ? ()=>api.runChecks(7) : ()=>api.queueStart(7,spec);
+    const first=send();
+    const duplicate=send();
+    assert.equal(calls[0].id,calls[1].id);
+    calls[0].reply();
+    await first;
+    const next=send();
+    assert.notEqual(calls[2].id,calls[1].id);
+    calls[1].reply(status);
+    if (status===200) await duplicate;
+    else await assert.rejects(duplicate,error=>error.status===status);
+    calls[2].reject(new TypeError('response lost after admission'));
+    await assert.rejects(next);
+    const retry=send();
+    calls[3].reply();
+    await retry;
+    assert.equal(calls[3].id,calls[2].id,'an older response must not clear the new retry ID');
+  }
 } finally {globalThis.fetch=original;}
 console.log('server queue client checks passed');
