@@ -676,7 +676,7 @@ pub(crate) fn settled_text(done: &ConflictsSettled) -> Option<String> {
 
 /// The transcript line for a push.
 pub(crate) fn publish_text(receipt: &PublishReceipt) -> String {
-    if receipt.created {
+    let mut text = if receipt.created {
         format!(
             "Pushed {} and opened a draft pull request: {}",
             receipt.branch, receipt.url
@@ -686,7 +686,11 @@ pub(crate) fn publish_text(receipt: &PublishReceipt) -> String {
             "Pushed {} to its open pull request: {}",
             receipt.branch, receipt.url
         )
+    };
+    if !receipt.linked {
+        text.push_str("\nBonsai could not save the link in this session. Keep the URL. No further push is needed.");
     }
+    text
 }
 
 #[cfg(test)]

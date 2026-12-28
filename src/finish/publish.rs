@@ -191,6 +191,8 @@ pub(crate) struct PublishReceipt {
     pub url: String,
     /// False when an open pull request was updated instead.
     pub created: bool,
+    /// Whether this session saved the link after the push succeeded.
+    pub linked: bool,
 }
 
 /// Runs Git and `gh` for one repository.
@@ -605,28 +607,33 @@ impl Publisher {
                 now.branch, now.remote
             )
         })?;
-        if let Some(open) = now.pull_request {
-            return Ok(PublishReceipt {
-                branch: now.branch,
-                commit: now.commit,
-                url: open.url,
-                created: false,
-            });
-        }
-        let url = self
-            .create_pull_request(&now, &target, title, &request.body)
+        let (url, created) = if let Some(open) = now.pull_request {
+            (open.url, false)
+        } else {
+            let url = self
+                .create_pull_request(&now, &target, title, &request.body)
+                .await
+                .with_context(|| {
+                    format!(
+                        "{} was pushed to {}, but no pull request was opened",
+                        now.branch, now.remote
+                    )
+                })?;
+            (url, true)
+        };
+        // Publication is complete. A local save failure must not invite
+        // another push or hide the URL that the user needs to keep.
+        let linked = storage
+            .record_session_pull_request(session, &now.branch, &now.commit, &url)
             .await
-            .with_context(|| {
-                format!(
-                    "{} was pushed to {}, but no pull request was opened",
-                    now.branch, now.remote
-                )
-            })?;
+            .inspect_err(|_| tracing::warn!(%session, "could not save the pull request link"))
+            .is_ok();
         Ok(PublishReceipt {
             branch: now.branch,
             commit: now.commit,
             url,
-            created: true,
+            created,
+            linked,
         })
     }
 

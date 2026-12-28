@@ -113,6 +113,11 @@ Bonsai checks again once a minute, up to three more times if no results
 appear. It keeps checking while a job is pending. Choose **Refresh** in
 **Comments & finish** to check again yourself.
 
+If the push succeeds but Bonsai cannot save the pull request link,
+copy the URL from the receipt. Open it to review the change. The
+session may not show checks for this pull request. You do not need
+to push the commit again.
+
 ## Repair a failed check
 
 Open `/pr` in the session that owns the branch. Press `f` to repair a

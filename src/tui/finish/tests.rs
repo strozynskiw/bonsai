@@ -243,6 +243,7 @@ fn nothing_is_published_without_a_separate_yes() {
             commit: "0123456789ab".into(),
             url: "https://github.com/ada/project/pull/7".into(),
             created: true,
+            linked: true,
         }))))
     );
 }

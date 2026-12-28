@@ -764,9 +764,6 @@ impl AgentPool {
         let receipt = crate::finish::Publisher::new(&self.root)
             .publish(request, &self.storage, id)
             .await?;
-        self.storage
-            .record_session_pull_request(id, &receipt.branch, &receipt.commit, &receipt.url)
-            .await?;
         Ok(receipt)
     }
 

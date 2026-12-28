@@ -174,6 +174,11 @@ passing check. In the browser, watch the new commit. The previous pass
 should disappear until GitHub reports checks for this commit. Try
 **Refresh** in **Comments & finish** after a job finishes or while
 offline. Only a confirmed result should say **checks passed**.
+
+To test a failed local save without contacting GitHub, run
+`scripts/quick-test.sh publishing_`. The local remote should receive
+the approved commit once. The receipt should include the pull request
+URL and warn when the session could not save it.
 [Details](../docs/sessions.md)
 
 ### More work on the same branch, and failed checks

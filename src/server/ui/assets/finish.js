@@ -181,7 +181,7 @@ function field(key, label, owner, value, busy, update) {
 export class FinishPanel {
   #sessions = new Map();
 
-  /** @param {{load: (id: number) => Promise<FinishPreview>, commit: (id: number, request: object) => Promise<Receipt>, destination?: (id: number) => Promise<Destination>, publish?: (id: number, request: object) => Promise<{url: string, created: boolean}>, pullRequests?: PullRequests, rerender: () => void}} actions */
+  /** @param {{load: (id: number) => Promise<FinishPreview>, commit: (id: number, request: object) => Promise<Receipt>, destination?: (id: number) => Promise<Destination>, publish?: (id: number, request: object) => Promise<{url: string, created: boolean, linked: boolean}>, pullRequests?: PullRequests, rerender: () => void}} actions */
   constructor(actions) {
     this.actions = actions;
   }
@@ -239,7 +239,7 @@ export class FinishPanel {
     if (entry.loading !== request) return;
     // Keep an in-flight publication's receipt even if the branch moves.
     const { push } = entry;
-    if (push && !(push.busy && push.to) && !matchesTip(preview?.last_commit, entry.preview?.last_commit)) entry.push = null;
+    if (push && !push.done && !(push.busy && push.to) && !matchesTip(preview?.last_commit, entry.preview?.last_commit)) entry.push = null;
     entry.preview = preview;
     // Keep Git's reason for a refused commit until the next attempt.
     entry.error = error || entry.refusal;
@@ -291,9 +291,10 @@ export class FinishPanel {
     push.error = '';
     this.actions.rerender();
     try {
-      const { created } = await this.actions.publish(id, publishRequest(push.to, push.title));
-      push.done = created ? 'Pushed and opened a draft pull request.' : 'Pushed to the pull request.';
-      this.actions.pullRequests?.refresh(id);
+      const { created, linked, url } = await this.actions.publish(id, publishRequest(push.to, push.title));
+      push.done = 'Pushed ' + push.to.commit.slice(0, 8) + (created ? '. Draft PR opened.' : '.');
+      if (linked === false) push.done += ` Session link not saved. ${url}`;
+      else this.actions.pullRequests?.refresh(id);
     } catch (e) {
       if (!matchesTip(entry.preview?.last_commit, push.to)) push.to = null;
       else if (e.code === 'changes_moved') return this.#askToPush(id, entry, push);
@@ -307,7 +308,7 @@ export class FinishPanel {
   #pushForm(id, entry) {
     const push = entry.push;
     const { to, busy, done, error } = push;
-    if (done) return liveRegion('status', 'p', 'land-status ok', done);
+    if (done) return liveRegion('status', 'p', 'land-status ok md', done);
     const box = el('div', 'finish-push');
     const cancel = control('cancel', actionButton('Not now', () => {
       entry.push = null;
@@ -367,8 +368,12 @@ export class FinishPanel {
       section.append(el('p', eligible ? 'land-status md' : 'review-error',
         receiptText(saved) + (eligible ? '' : saved.tip ? '. Branch changed.' : '. Branch unavailable.')));
     }
-    if (entry.push) section.append(this.#pushForm(id, entry));
-    else if (eligible && this.actions.destination) {
+    const { push } = entry;
+    if (push) {
+      section.append(this.#pushForm(id, entry));
+      if (!push.done || matchesTip(saved, push.to)) return;
+    }
+    if (eligible && this.actions.destination) {
       const label = pr?.state === 'open' ? 'Push new commits…' : 'Open pull request…';
       section.append(control('ask', actionButton(label, () => this.#askToPush(id, entry)), !idle || entry.busy));
     }

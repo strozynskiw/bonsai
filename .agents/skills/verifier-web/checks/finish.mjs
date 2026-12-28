@@ -241,8 +241,47 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   assert.equal(form().field('finish:push').disabled, true);
   finish({ created: true });
   await settle();
-  assert.match(form().text(), /opened a draft pull request/);
+  assert.match(form().text(), /Pushed 01234567\. Draft PR opened\./);
   assert.equal(form().field('finish:ask'), undefined);
+}
+
+// A confirmed remote write is complete even if only the local link failed.
+{
+  const url = 'https://github.com/ada/project/pull/4';
+  const settle = () => new Promise(resolve => setTimeout(resolve));
+  let sent = 0;
+  let last_commit = saved;
+  const panel = new FinishPanel({
+    load: async () => ({ ...preview, files: [], last_commit }),
+    destination: async () => ({ ...to, pull_request: { number: 4, title: 'Update' } }),
+    publish: async () => { sent++; return { url, created: false, linked: false }; },
+    pullRequests: { get: () => null, refresh: () => assert.fail('no link to refresh') },
+    rerender() {},
+  });
+  const form = () => panel.render(4, ready);
+  panel.sync(4, 'a');
+  await settle();
+  form().field('finish:ask').dispatchEvent(new Event('click'));
+  await settle();
+  const push = form().field('finish:push');
+  push.dispatchEvent(new Event('click'));
+  await settle();
+  assert.match(form().text(), /Pushed 01234567\. Session link not saved/);
+  assert(form().text().includes(url));
+  assert.equal(form().field('finish:push'), undefined);
+  push.dispatchEvent(new Event('click'));
+  assert.equal(sent, 1, 'a late activation does not repeat the push');
+  last_commit = { ...saved, tip: 'later' };
+  panel.sync(4, 'b');
+  await settle();
+  assert(form().text().includes(url), 'moving the branch must not erase the only receipt');
+  assert.equal(form().field('finish:ask'), undefined);
+  last_commit = { ...saved, commit: 'f'.repeat(40), tip: 'f'.repeat(40) };
+  panel.sync(4, 'c');
+  await settle();
+  assert.ok(form().field('finish:ask'), 'a newly committed session tip has its own destination review');
+  assert(form().text().includes(url), 'the earlier receipt stays available');
+  assert.equal(sent, 1);
 }
 
 // A local commit can succeed while saving its session record fails.
@@ -303,7 +342,7 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   press('finish:push');
   await settle();
   assert.equal(sent[1].revision, 'p2', 'a moved destination is shown again before anything is sent');
-  assert.match(render().text(), /opened a draft pull request/);
+  assert.match(render().text(), /Pushed 01234567\. Draft PR opened\./);
   assert.equal(render().field('finish:push'), undefined);
 
   destinations.push({ ...to, blocked: 'main is the default branch.' });

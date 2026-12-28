@@ -496,19 +496,6 @@ async fn apply(
                 let result = Publisher::new(&work.root)
                     .publish(&request, &work.storage, work.session)
                     .await;
-                if let Ok(receipt) = &result
-                    && let Err(error) = work
-                        .storage
-                        .record_session_pull_request(
-                            work.session,
-                            &receipt.branch,
-                            &receipt.commit,
-                            &receipt.url,
-                        )
-                        .await
-                {
-                    tracing::warn!(error = %format!("{error:#}"), "pull request not linked to its session");
-                }
                 let moved = matches!(result, Err(FinishError::Changed));
                 work.send(FinishUpdate::Published(
                     result

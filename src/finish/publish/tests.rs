@@ -216,10 +216,27 @@ async fn publishing_pushes_the_branch_and_opens_a_draft() {
     let publisher = fixture.publisher();
     let preview = publisher.preview("feat/x").await.unwrap();
 
-    let receipt = approved(&publisher, &preview).await.unwrap();
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    let receipt = publisher
+        .publish(&request(&preview), &db.storage, id)
+        .await
+        .unwrap();
 
     assert_eq!(receipt.url, "https://github.com/ada/project/pull/7");
     assert!(receipt.created);
+    assert_eq!(serde_json::json!(receipt)["linked"], true);
+    let saved = db.storage.session_branch(id).await.unwrap().unwrap();
+    assert_eq!(saved.branch, receipt.branch);
+    assert_eq!(saved.commit, receipt.commit);
+    assert_eq!(
+        saved.pull_request_url.as_deref(),
+        Some(receipt.url.as_str())
+    );
+    assert_eq!(
+        crate::tui::finish::publish_text(&receipt),
+        "Pushed feat/x and opened a draft pull request: https://github.com/ada/project/pull/7"
+    );
     assert!(
         fixture
             .pushed()
@@ -336,6 +353,67 @@ async fn an_open_pull_request_is_updated() {
     assert_eq!(receipt.url, "https://github.com/ada/project/pull/4");
     assert!(fixture.pushed().contains("feat/x"));
     assert!(!fixture.calls().contains("pr create"));
+}
+
+#[tokio::test]
+async fn publishing_preserves_the_receipt_when_the_session_link_fails() {
+    let fixture = Fixture::new();
+    fixture.git(&["push", "--quiet", "origin", "main:feat/x"]);
+    fixture.answer("list", &open_on("main"));
+    let publisher = fixture.publisher();
+    let preview = publisher.preview("feat/x").await.unwrap();
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    db.storage
+        .record_session_commit(id, &preview.branch, &preview.commit)
+        .await
+        .unwrap();
+    db.storage
+        .with_session_snapshot_tx("refuse only the PR link", async |tx, _| {
+            sqlx::query(
+                "CREATE TRIGGER reject_link BEFORE UPDATE OF pull_request_url ON session_branches
+                 WHEN NEW.pull_request_url IS NOT NULL
+                 BEGIN SELECT RAISE(ABORT, 'private database diagnostic'); END",
+            )
+            .execute(&mut **tx)
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let receipt = publisher
+        .publish(&request(&preview), &db.storage, id)
+        .await
+        .unwrap();
+
+    assert!(!receipt.created);
+    assert_eq!(receipt.url, "https://github.com/ada/project/pull/4");
+    assert_eq!(receipt.commit, preview.commit);
+    assert!(
+        fixture
+            .pushed()
+            .contains(&format!("feat/x {}", receipt.commit))
+    );
+    assert!(!fixture.calls().contains("pr create"));
+    let saved = db.storage.session_branch(id).await.unwrap().unwrap();
+    assert_eq!(saved.commit, receipt.commit);
+    assert_eq!(saved.pull_request_url, None);
+    let approvals = db
+        .storage
+        .recent_authorization_decisions(id, 10)
+        .await
+        .unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].decision, "allow");
+
+    let response = serde_json::json!(receipt);
+    assert_eq!(response["linked"], false);
+    assert!(!response.to_string().contains("private database diagnostic"));
+    let text = crate::tui::finish::publish_text(&receipt);
+    assert!(text.contains("Pushed feat/x") && text.contains(&receipt.url));
+    assert!(text.contains("could not save") && text.contains("session"));
+    assert!(!text.contains("private database diagnostic"));
 }
 
 #[tokio::test]

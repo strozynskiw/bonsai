@@ -1981,6 +1981,7 @@ mod contract_tests {
             commit: "0123456789abcdef0123456789abcdef01234567".into(),
             url: url.into(),
             created: true,
+            linked: true,
         })
         .unwrap();
         receipt["session_id"] = json!(7);
