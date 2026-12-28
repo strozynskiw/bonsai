@@ -65,7 +65,7 @@ pub(crate) use action_policy::{
     AuthorizationVerdict, MutationTarget, authorization_verdict, current_tool_call_id,
     record_tool_denial, with_authorization_call_context,
 };
-pub use agent::AgentTool;
+pub use agent::{AgentTool, BatchWarning};
 pub(crate) use agent::{
     GRANTABLE_AGENT_TOOLS, ReviewerRun, SelfReviewRunOptions, SubagentProviderConfig,
     SubagentProviderFactory, SubagentRunner, SubagentToolRegistryFactory,
@@ -196,6 +196,8 @@ pub enum ToolOutput {
         delegated_read_evidence: Vec<read_evidence::DelegatedReadEvidence>,
         /// Approved plan tasks completed by this batch. Never parsed from model text.
         completed_plan_tasks: Vec<String>,
+        /// Why a combined result needs attention, independent of the worker count.
+        batch_warning: Option<BatchWarning>,
         workspace_effect: ToolWorkspaceEffect,
     },
     TrustedContext {
@@ -1892,6 +1894,7 @@ mod rendered_summary_tests {
                 usage_turns: Vec::new(),
                 delegated_read_evidence: Vec::new(),
                 completed_plan_tasks: Vec::new(),
+                batch_warning: None,
                 workspace_effect: ToolWorkspaceEffect::NoMutation,
             }
             .rendered_summary(),

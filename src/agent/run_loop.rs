@@ -97,6 +97,7 @@ struct ToolExecutionOutcome {
     interrupted_mid_tools: bool,
     detached_subagent_ids: Vec<String>,
     completed_plan_tasks: Vec<String>,
+    batch_warning: Option<crate::tool::BatchWarning>,
     wait_reason: Option<WaitReason>,
     tool_observations: Vec<ToolCallObservation>,
     reset_loop_guards: bool,
@@ -1507,10 +1508,12 @@ impl Agent {
             }
             if let ToolOutput::TextWithUsage {
                 completed_plan_tasks,
+                batch_warning,
                 ..
             } = &mut completed.output
             {
                 outcome.completed_plan_tasks.append(completed_plan_tasks);
+                outcome.batch_warning = outcome.batch_warning.or(*batch_warning);
             }
             let tool_call = &completed.call;
             let result = &completed.output;

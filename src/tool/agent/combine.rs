@@ -77,10 +77,30 @@ struct Assembly {
     known: Known,
 }
 
+/// A combined result that requires attention even if every task finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchWarning {
+    NothingCombined,
+    ChecksSkipped,
+    ChecksFailed,
+    ChecksStale,
+}
+
+impl BatchWarning {
+    pub(crate) const fn summary(self) -> &'static str {
+        match self {
+            Self::NothingCombined => "Nothing could be combined.",
+            Self::ChecksSkipped => "Combined checks were skipped.",
+            Self::ChecksFailed => "Combined checks failed.",
+            Self::ChecksStale => "The combined checks are out of date.",
+        }
+    }
+}
+
 /// What came of combining.
 pub(super) struct Combined {
     /// Replaces the worker count when it could suggest a verified result.
-    pub(super) warning: Option<&'static str>,
+    pub(super) warning: Option<BatchWarning>,
     pub(super) text: String,
     /// Tasks whose changes made it into the saved result.
     pub(super) accepted: Vec<String>,
@@ -364,7 +384,7 @@ impl<'a> Combiner<'a> {
             let mut text = String::new();
             describe_left_out(&mut text, &self.left_out);
             return Ok(Some(Combined {
-                warning: Some("Nothing could be combined."),
+                warning: Some(BatchWarning::NothingCombined),
                 text: text.trim_start().to_owned(),
                 accepted,
                 complete: false,
@@ -402,15 +422,15 @@ impl<'a> Combiner<'a> {
         let warning = if passed {
             None
         } else if work.checks.is_empty() {
-            Some("Combined checks were skipped.")
+            Some(BatchWarning::ChecksSkipped)
         } else if work
             .checks
             .iter()
             .any(|check| check.result == FinalResult::Failed)
         {
-            Some("Combined checks failed.")
+            Some(BatchWarning::ChecksFailed)
         } else {
-            Some("The combined checks are out of date.")
+            Some(BatchWarning::ChecksStale)
         };
         text.push_str(&work.check_summary());
         if let Some(note) = note {

@@ -108,6 +108,13 @@ applied to the project."
         self.emit_context_updated(&sink);
         Ok(if outcome.interrupted_mid_tools {
             AgentRunResult::Interrupted(text)
+        } else if let Some(failure) =
+            parallel_failure(outcome.batch_warning, &outcome.tool_observations)
+        {
+            AgentRunResult::Incomplete {
+                output: text,
+                failure,
+            }
         } else {
             self.note_completion_answered();
             AgentRunResult::Completed(text)
@@ -166,6 +173,33 @@ applied to the project."
             .map(|message| message_content_text(&message))
             .unwrap_or_default()
     }
+}
+
+/// A checked task describes worker progress. The status of the single
+/// coordinator call determines whether the combined run completed.
+fn parallel_failure(
+    warning: Option<crate::tool::BatchWarning>,
+    observations: &[ToolCallObservation],
+) -> Option<CompletionGuardFailure> {
+    use crate::agent::{CompletionFailureOutcome as Outcome, CompletionGap as Gap};
+    use crate::tool::BatchWarning;
+
+    let detail = warning.map_or("Some parallel tasks did not finish.", BatchWarning::summary);
+    let (outcome, gaps) = match warning {
+        Some(BatchWarning::ChecksSkipped) => (Outcome::Unverified, vec![Gap::VerificationMissing]),
+        Some(BatchWarning::ChecksStale) => (Outcome::Unverified, vec![Gap::VerificationStale]),
+        Some(BatchWarning::ChecksFailed) => (
+            Outcome::Failed,
+            vec![Gap::VerificationBlocked(detail.into())],
+        ),
+        None if matches!(observations, [call] if call.status.is_success()) => return None,
+        Some(BatchWarning::NothingCombined) | None => (Outcome::Failed, vec![]),
+    };
+    Some(CompletionGuardFailure {
+        outcome,
+        gaps,
+        detail: detail.into(),
+    })
 }
 
 /// The `agent` call for these tasks.

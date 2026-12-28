@@ -29,7 +29,7 @@ use super::catalog::{
 use super::checkouts::{
     CheckoutHost, Leftover, PassedCheck, Placement, Workspace, relocated, task_paths,
 };
-use super::combine::{Combiner, Part};
+use super::combine::{BatchWarning, Combiner, Part};
 use super::runner::{SubagentRunSpec, SubagentRunner};
 use super::tool::AgentTool;
 use crate::agent::{UsageTotals, UsageTurn};
@@ -400,6 +400,7 @@ struct BatchReport {
     usage_turns: Vec<UsageTurn>,
     evidence: Vec<DelegatedReadEvidence>,
     completed_plan_tasks: Vec<String>,
+    batch_warning: Option<BatchWarning>,
     workspace_effect: ToolWorkspaceEffect,
 }
 
@@ -591,6 +592,7 @@ are unavailable. Report outstanding checks instead of attempting to run them.",
             usage_turns,
             evidence,
             completed_plan_tasks,
+            batch_warning,
             workspace_effect,
         } = crate::agent::run_wave(budget, count, run).await;
         Ok(ToolOutput::TextWithUsage {
@@ -600,6 +602,7 @@ are unavailable. Report outstanding checks instead of attempting to run them.",
             usage_turns,
             delegated_read_evidence: evidence,
             completed_plan_tasks,
+            batch_warning,
             workspace_effect,
         })
     }
@@ -1223,10 +1226,8 @@ async fn run_tasks(
     }
     let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
     // Task success does not imply the combined checkout passed.
-    let mut text = combined
-        .as_ref()
-        .and_then(|result| result.warning)
-        .map_or(heading, str::to_owned);
+    let batch_warning = combined.as_ref().and_then(|result| result.warning);
+    let mut text = batch_warning.map_or(heading, |warning| warning.summary().to_owned());
     if results != Results::Separate {
         text.push_str(&not_done(&labels, &outcomes));
     }
@@ -1326,6 +1327,7 @@ async fn run_tasks(
         usage_turns,
         evidence,
         completed_plan_tasks,
+        batch_warning,
         workspace_effect,
     }
 }

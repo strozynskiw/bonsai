@@ -709,9 +709,24 @@ async fn package_batch_parent_does_not_fingerprint_other_working_files() {
         )
         .await
         .unwrap();
-    let crate::agent::AgentRunResult::Completed(text) = result else {
+    // The configured custom command is unsupported in a partial checkout.
+    let crate::agent::AgentRunResult::Incomplete {
+        output: text,
+        failure,
+    } = result
+    else {
         panic!("{result:?}")
     };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Unverified
+    );
+    assert_eq!(
+        failure.gaps,
+        [crate::agent::CompletionGap::VerificationMissing]
+    );
+    assert!(text.starts_with("Combined checks were skipped."), "{text}");
+    assert!(store.lock().await.all_tasks().all(|task| task.is_done()));
     assert!(text.contains("Combined the results"), "{text}");
     let marker = project.root.join(".git/read-private");
     assert!(!marker.exists(), "Bonsai read an unrelated file");
@@ -750,6 +765,40 @@ async fn an_approved_plan_of_clean_checks_finishes_without_recovery_points() {
 }
 
 #[tokio::test]
+async fn an_approved_plan_reports_failed_checks_without_losing_its_completed_tasks() {
+    let project = Project::new(TOGETHER).await;
+    let plan = crate::plan::PlanDoc {
+        tasks: vec![
+            planned("one", &[], vec![write("one.txt", "1")]),
+            planned("two", &[], vec![write("two.txt", "2")]),
+        ],
+        ..Default::default()
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(plan.clone()));
+    let result = plan_agent(&project)
+        .run_plan_in_parallel(
+            &plan,
+            &store,
+            CancellationToken::new(),
+            Arc::new(crate::output::StdoutSink),
+        )
+        .await
+        .unwrap();
+    let crate::agent::AgentRunResult::Incomplete { output, failure } = result else {
+        panic!("failed checks must not complete the run: {result:?}");
+    };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Failed
+    );
+    assert!(output.starts_with("Combined checks failed."), "{output}");
+    assert!(output.contains("/finish"));
+    assert!(store.lock().await.all_tasks().all(|task| task.is_done()));
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+}
+
+#[tokio::test]
 async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
     let project = Project::new("").await;
     let before = project.state();
@@ -779,9 +828,17 @@ async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
         )
         .await
         .unwrap();
-    let crate::agent::AgentRunResult::Completed(text) = result else {
-        panic!("{result:?}");
+    let crate::agent::AgentRunResult::Incomplete {
+        output: text,
+        failure,
+    } = result
+    else {
+        panic!("a partial batch must not complete the run: {result:?}");
     };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Failed
+    );
     assert!(
         text.contains("Combined the results of 'base', 'next'.") && text.contains("- 'clash'"),
         "{text}"

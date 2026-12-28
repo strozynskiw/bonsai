@@ -20,6 +20,7 @@ pub(crate) use catalog::{
 pub(crate) use checkouts::{
     CheckoutAccess, CheckoutHost, CheckoutTools, Elsewhere, FolderContext, ReadScope,
 };
+pub use combine::BatchWarning;
 pub(crate) use runner::{
     ReviewerRun, SelfReviewRunOptions, SubagentProviderConfig, SubagentProviderFactory,
     SubagentRunner, SubagentToolRegistryFactory, ToolPolicy,
