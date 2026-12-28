@@ -2110,7 +2110,7 @@ mod tests {
             )
             .status_line()
             .as_deref(),
-            Some("Permission was denied for a required action.")
+            Some("An action was denied. No workspace change was confirmed.")
         );
     }
 

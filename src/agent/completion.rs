@@ -351,7 +351,14 @@ impl CompletionGap {
     /// of the short status shown in chat.
     pub(crate) fn blocker_message(gaps: &[Self]) -> Option<&'static str> {
         gaps.iter().find_map(|gap| match gap {
-            Self::PermissionDenied(_) => Some("Permission was denied for a required action."),
+            // The guard knows which actions were denied, not whether each
+            // was necessary. Only report missing work we actually checked.
+            Self::PermissionDenied(_) if gaps.contains(&Self::WorkspaceMutationMissing) => {
+                Some("An action was denied. No workspace change was confirmed.")
+            }
+            Self::PermissionDenied(_) => {
+                Some("An action was denied. Check whether the task is complete.")
+            }
             Self::VerificationBlocked(_) => Some("Bonsai could not run the required checks."),
             Self::ReviewBlocked(_) => Some("Bonsai could not finish the required review."),
             Self::InteractionPending(_) => Some("Bonsai is waiting for your input."),

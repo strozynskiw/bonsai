@@ -1839,6 +1839,52 @@ fn agent_asking_before_writes(
 }
 
 #[tokio::test]
+async fn a_denial_and_a_successful_edit_do_not_prove_the_denied_action_was_required() {
+    use crate::interaction::PermissionDecision;
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        write_file_response("extra", "private-draft.txt", "unused"),
+        write_file_response("requested", "notes.txt", "a reminder"),
+        finished_response("Created notes.txt. The separate draft was declined."),
+    ]);
+    let requests = provider.requests();
+    let (mut agent, respond) = agent_asking_before_writes(
+        &fixture,
+        provider,
+        vec![PermissionDecision::Deny, PermissionDecision::AllowOnce],
+    );
+    let result = agent
+        .run(
+            "Create notes.txt containing a reminder.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    respond.await.unwrap();
+
+    let AgentRunResult::Incomplete { failure, .. } = result else {
+        panic!("one successful edit cannot prove every requested action succeeded");
+    };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Blocked
+    );
+    assert!(!fixture.project_root.join("private-draft.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(fixture.project_root.join("notes.txt")).unwrap(),
+        "a reminder"
+    );
+    assert_eq!(requests.lock().await.len(), 3);
+    let trace = agent.completion_guard_trace().unwrap();
+    assert!(trace.stopped_on_denial());
+    assert_eq!(
+        trace.blocker_message(),
+        Some("An action was denied. Check whether the task is complete.")
+    );
+}
+
+#[tokio::test]
 async fn completion_guard_blocks_on_the_first_user_denial() {
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![
@@ -1926,7 +1972,7 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
     assert_eq!(blocked.authorization.denied, 1);
     assert_eq!(
         blocked.caveats,
-        ["Permission was denied for a required action."]
+        ["An action was denied. No workspace change was confirmed."]
     );
     let unrelated = summary("other");
     assert!(
