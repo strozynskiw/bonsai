@@ -27,14 +27,13 @@ impl AdmittedRun {
                     baseline.usage.start(&agent),
                 )
             };
-            let current = &turns[start..];
-            if !current.is_empty() {
+            if !turns.is_empty() {
                 let ticket =
                     crate::persistence::SnapshotTicket::new(&runtime.storage, timing.session_id);
                 ticket
                     .lock_required()
                     .await
-                    .persist_usage_checkpoint(totals, current)
+                    .persist_usage_checkpoint(totals, &turns, start)
                     .await?;
             }
         }

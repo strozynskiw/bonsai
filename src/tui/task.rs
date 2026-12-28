@@ -1928,10 +1928,20 @@ mod tests {
             TaskOutcome::Succeeded,
             TaskOutcome::Cancelled,
             TaskOutcome::Failed,
+            TaskOutcome::Failed,
+            TaskOutcome::Succeeded,
         ]
         .into_iter()
         .enumerate()
         {
+            if index == 4 {
+                let mut tx = storage.begin_write().await.unwrap();
+                sqlx::query("DROP TRIGGER reject_third")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
             let agent = completion.agent.clone();
             tasks
                 .spawn_agent_task(
@@ -1979,7 +1989,12 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(result.is_err(), index == 2);
+            assert_eq!(
+                result.is_err(),
+                matches!(index, 2 | 3),
+                "response {}",
+                index + 1
+            );
             tokio::time::timeout(Duration::from_secs(10), async {
                 while tasks.poll_finished().await.is_none() {
                     tokio::task::yield_now().await;
@@ -1993,7 +2008,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(saved.summary.latest_task.unwrap().outcome, Some(expected));
-            let count = (index + 1).min(2);
+            let count = if index == 4 { 5 } else { (index + 1).min(2) };
+            assert!(saved.usage_turns.iter().map(|turn| turn.seq).eq(1..=count));
             assert_eq!(saved.usage_turns.len(), count);
             assert_eq!(saved.summary.prompt_token_count, count as i64 * 1000);
             assert_eq!(saved.summary.completion_token_count, count as i64 * 200);
@@ -2014,7 +2030,7 @@ mod tests {
                 .fetch_all(&mut *tx)
                 .await
                 .unwrap();
-        assert_eq!(observed, [1, 2, 2]);
+        assert_eq!(observed, [1, 2, 2, 2, 5]);
     }
 
     #[tokio::test]

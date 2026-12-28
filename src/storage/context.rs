@@ -457,6 +457,19 @@ impl Storage {
         turns: &[UsageTurn],
         now: i64,
     ) -> Result<()> {
+        self.sync_usage_checkpoint_in_tx(tx, session_id, turns, 0, now)
+            .await
+    }
+
+    /// Skip a stable prefix only if the previous checkpoint reached disk.
+    pub(crate) async fn sync_usage_checkpoint_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        turns: &[UsageTurn],
+        stable_prefix: usize,
+        now: i64,
+    ) -> Result<()> {
         let persisted_max_seq: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(seq), 0) FROM usage_turns WHERE session_id = ?",
         )
@@ -465,7 +478,20 @@ impl Storage {
         .await
         .context("Failed to inspect persisted usage turns")?;
 
-        for turn in turns {
+        // An earlier transaction may have rolled back. Replay the complete
+        // ledger in that case, including any cache corrections it contained,
+        // before a later insert can advance MAX(seq) past the missing turn.
+        let pending = match turns.split_at_checked(stable_prefix) {
+            Some((prior, rest))
+                if prior
+                    .last()
+                    .is_none_or(|t| usize_to_i64(t.seq) <= persisted_max_seq) =>
+            {
+                rest
+            }
+            _ => turns,
+        };
+        for turn in pending {
             if usize_to_i64(turn.seq) <= persisted_max_seq {
                 self.update_mutable_usage_turn_fields_in_tx(tx, session_id, turn)
                     .await?;

@@ -351,7 +351,7 @@ impl Agent {
                 // The parent context has not changed since the preceding
                 // checkpoint. Avoid rewriting the conversation on every read.
                 return writer
-                    .persist_usage_checkpoint(totals, self.usage_turns())
+                    .persist_usage_checkpoint(totals, self.usage_turns(), 0)
                     .await;
             }
             let mut state = crate::persistence::AgentStateSnapshot::capture(self);

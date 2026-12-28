@@ -115,6 +115,7 @@ impl SnapshotWriteGuard<'_> {
         &self,
         totals: crate::agent::UsageTotals,
         turns: &[crate::agent::UsageTurn],
+        stable_prefix: usize,
     ) -> anyhow::Result<()> {
         self.storage
             .with_session_snapshot_tx("usage checkpoint", async |tx, now| {
@@ -122,7 +123,7 @@ impl SnapshotWriteGuard<'_> {
                     .update_session_usage_in_tx(tx, self.session_id, &totals, now)
                     .await?;
                 self.storage
-                    .sync_usage_turns_snapshot_in_tx(tx, self.session_id, turns, now)
+                    .sync_usage_checkpoint_in_tx(tx, self.session_id, turns, stable_prefix, now)
                     .await
             })
             .await
