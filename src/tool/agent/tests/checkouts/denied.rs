@@ -1,6 +1,6 @@
 //! Refusing a combined check is not a request for a worker to fix it.
 
-use super::super::combine::limited;
+use super::super::combine::{answer, limited};
 use super::*;
 use crate::interaction::{
     InteractionOutcome, InteractionRequest, InteractionService, PermissionDecision,
@@ -15,6 +15,15 @@ async fn refuse(
     tasks: Vec<Value>,
     setup: impl FnOnce(&Project),
 ) -> (Project, Report, Vec<String>) {
+    reply_to_checks(settings, tasks, setup, |_| false).await
+}
+
+async fn reply_to_checks(
+    settings: &str,
+    tasks: Vec<Value>,
+    setup: impl FnOnce(&Project),
+    approve: impl Fn(&str) -> bool,
+) -> (Project, Report, Vec<String>) {
     let (interaction, mut requests) = InteractionService::new();
     let interaction = Arc::new(interaction);
     let project = Project::with(settings, |deps| ToolRegistryDeps {
@@ -25,7 +34,7 @@ async fn refuse(
     .await;
     setup(&project);
     let before = project.state();
-    let mut refused = Vec::new();
+    let mut prompted = Vec::new();
     let report = {
         let run = project.combine(tasks);
         tokio::pin!(run);
@@ -36,12 +45,13 @@ async fn refuse(
                     let Some(InteractionRequest::Permission {request_id, command, origin, ..}) = request else {
                         panic!("unexpected approval");
                     };
-                    let decision = if origin.as_deref() == Some("batch checks") {
-                        refused.push(command);
-                        PermissionDecision::Deny
-                    } else {
-                        PermissionDecision::AllowOnce
-                    };
+                    let mut decision = PermissionDecision::AllowOnce;
+                    if origin.as_deref() == Some("batch checks") {
+                        if !approve(&command) {
+                            decision = PermissionDecision::Deny;
+                        }
+                        prompted.push(command);
+                    }
                     interaction.respond(request_id, InteractionOutcome::Permission(decision)).await.unwrap();
                 }
             }
@@ -54,7 +64,7 @@ async fn refuse(
         "{}",
         report.text
     );
-    (project, report, refused)
+    (project, report, prompted)
 }
 
 #[tokio::test]
@@ -90,6 +100,75 @@ async fn denied_replay_keeps_the_workers_without_repairs_or_repeated_prompts() {
             .unwrap();
         assert_eq!(point.state, RecoveryState::Ready);
     }
+    assert_eq!(project.settled(3).await.len(), 3);
+}
+
+#[tokio::test]
+async fn denied_replay_avoids_an_earlier_prompt_on_an_unverifiable_candidate() {
+    const EARLIER: &str = "printf earlier";
+    let profile = "[verification]\ntest = ['printf earlier', 'printf ok']\n";
+    let tasks = vec![
+        task(
+            "first",
+            "writer",
+            &[],
+            vec![write("first.txt", "1\n"), bash(EARLIER), bash(CHECK)],
+        ),
+        task("second", "writer", &[], vec![write("second.txt", "2\n")]),
+        task("third", "writer", &[], vec![write("third.txt", "3\n")]),
+    ];
+    let (project, report, prompted) =
+        reply_to_checks(profile, tasks, |_| {}, |command| command == EARLIER).await;
+    // The second candidate needs both checks. The third cannot pass the second one.
+    assert_eq!(prompted, [EARLIER, CHECK], "{}", report.text);
+    assert!(
+        report
+            .text
+            .starts_with("Combined verification was blocked.")
+    );
+    assert_eq!(project.settled(3).await.len(), 3);
+}
+
+#[tokio::test]
+async fn denied_replay_avoids_a_conflict_repair_that_cannot_be_accepted() {
+    let tasks = vec![
+        task(
+            "first",
+            "writer",
+            &[],
+            vec![
+                read("tracked.txt"),
+                write("tracked.txt", "first\n"),
+                bash(CHECK),
+            ],
+        ),
+        task("second", "writer", &[], vec![write("second.txt", "2\n")]),
+        task(
+            "third",
+            "writer",
+            &[],
+            vec![
+                read("tracked.txt"),
+                write("tracked.txt", "third\n"),
+                answer(),
+                read("tracked.txt"),
+                write("tracked.txt", "first and third\n"),
+            ],
+        ),
+    ];
+    let (project, report, refused) = refuse(PROFILE, tasks, |_| {}).await;
+    assert_eq!(refused, [CHECK], "{}", report.text);
+    assert_eq!(
+        project.script.position.lock().unwrap()["third"],
+        3,
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .contains("'third' was kept separate because `printf ok` was blocked")
+    );
     assert_eq!(project.settled(3).await.len(), 3);
 }
 

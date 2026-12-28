@@ -320,6 +320,12 @@ impl<'a> Combiner<'a> {
             let Fit::Repair(found) = fit else {
                 break;
             };
+            // Repair invalidates every check. Even a successful fix would
+            // have to replay anything already refused in this checkout.
+            if let Some(blocked) = self.blocked_replay(&wanted, &Known::default()) {
+                fit = blocked;
+                break;
+            }
             self.say(&format!(
                 "'{}' {}. Sending it back to its agent ({attempt} of {MAX_REPAIRS}).",
                 part.id,
@@ -527,6 +533,20 @@ impl<'a> Combiner<'a> {
         })
     }
 
+    /// Avoid starting other checks for a candidate that cannot be accepted.
+    fn blocked_replay(&self, wanted: &[PassedCheck], known: &Known) -> Option<Fit> {
+        if self.blocked.is_empty() {
+            return None;
+        }
+        let check = wanted
+            .iter()
+            .find(|check| self.blocked.contains(*check) && !known.0.contains(*check))?;
+        Some(Fit::Blocked(super::checkouts::check_label(
+            &check.command,
+            Some(&check.folder),
+        )))
+    }
+
     /// Run the checks in `wanted` that are not `known` to pass yet, until one
     /// fails.
     async fn first_failure(
@@ -535,15 +555,15 @@ impl<'a> Combiner<'a> {
         wanted: &[PassedCheck],
         known: &mut Known,
     ) -> Result<Fit> {
+        if let Some(blocked) = self.blocked_replay(wanted, known) {
+            return Ok(blocked);
+        }
         let shell = self.shell(workspace)?;
         for check in wanted {
             if known.0.contains(check) {
                 continue;
             }
             let label = || super::checkouts::check_label(&check.command, Some(&check.folder));
-            if self.blocked.contains(check) {
-                return Ok(Fit::Blocked(label()));
-            }
             let result = shell.run(&check.command, &check.folder).await;
             ensure!(!self.stop.is_cancelled(), "stopped");
             match result {
