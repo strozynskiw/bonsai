@@ -493,10 +493,18 @@ impl Storage {
         };
         for turn in pending {
             if usize_to_i64(turn.seq) <= persisted_max_seq {
+                #[cfg(test)]
+                self.usage_statements
+                    .updates
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.update_mutable_usage_turn_fields_in_tx(tx, session_id, turn)
                     .await?;
                 continue;
             }
+            #[cfg(test)]
+            self.usage_statements
+                .inserts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Self::insert_usage_turn(tx, session_id, turn, now).await?;
         }
 

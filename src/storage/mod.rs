@@ -230,6 +230,8 @@ impl BonsaiPaths {
 pub struct Storage {
     #[cfg(test)]
     pub(crate) read_counts: std::sync::Arc<test_utils::ReadCounts>,
+    #[cfg(test)]
+    pub(crate) usage_statements: std::sync::Arc<test_utils::UsageStatementCounts>,
     pool: SqlitePool,
     paths: BonsaiPaths,
 }
@@ -544,6 +546,8 @@ impl Storage {
             paths,
             #[cfg(test)]
             read_counts: Default::default(),
+            #[cfg(test)]
+            usage_statements: Default::default(),
         };
         // Nothing is new to someone who just installed bonsai.
         if !database_existed

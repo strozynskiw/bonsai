@@ -121,15 +121,22 @@ impl ChildLedger {
     }
 }
 
-#[derive(Default)]
 struct DelegationProgress {
-    // The append-only ledger keeps its original sequence numbers across
-    // sibling completions. Totals remain provisional until each call settles.
+    // Totals remain provisional until each call settles.
     active: HashMap<String, ChildLanes>,
-    checkpointed: bool,
+    batch_start: usize,
+    saved: Option<UsageBaseline>,
 }
 
 impl DelegationProgress {
+    fn new(agent: &Agent) -> Self {
+        Self {
+            active: HashMap::new(),
+            batch_start: agent.usage_turns().len(),
+            saved: None,
+        }
+    }
+
     fn totals(&self, parent: UsageTotals) -> UsageTotals {
         let children = self.active.values().flat_map(HashMap::values);
         combined_usage(std::iter::once(parent).chain(children.map(|child| child.totals)))
@@ -237,7 +244,7 @@ impl Agent {
         // finish an authorization write before the checkpoint can take the lock.
         let settle = async {
             let mut settled = Vec::with_capacity(started_calls.len());
-            let mut ledger = DelegationProgress::default();
+            let mut ledger = DelegationProgress::new(self);
             while let Some(event) = events.recv().await {
                 let (index, completed, denial) = match event {
                     BatchEvent::Progress(update) => {
@@ -355,11 +362,12 @@ impl Agent {
         let totals = ledger.totals(self.usage_totals());
         let result = async {
             let writer = ticket.lock_required().await;
-            if ledger.checkpointed && !result_changed {
-                // The parent context has not changed since the preceding
-                // checkpoint. Avoid rewriting the conversation on every read.
+            if !result_changed && let Some(previous) = ledger.saved {
+                // A worker can still fill in inspections anywhere in this batch.
+                // Revisit earlier turns if a resumed lane backfilled cache usage.
+                let stable_prefix = ledger.batch_start.min(previous.start(self));
                 return writer
-                    .persist_usage_checkpoint(totals, self.usage_turns(), 0)
+                    .persist_usage_checkpoint(totals, self.usage_turns(), stable_prefix)
                     .await;
             }
             let mut state = crate::persistence::AgentStateSnapshot::capture(self);
@@ -368,7 +376,8 @@ impl Agent {
             writer.persist_agent_checkpoint(&state, None).await
         }
         .await;
-        ledger.checkpointed = result.is_ok();
+        // After a rollback the next save must reconcile the full snapshot.
+        ledger.saved = result.is_ok().then(|| UsageBaseline::capture(self));
         result.inspect_err(|error| {
             tracing::warn!(error = %crate::redact::redact(&format!("{error:#}")), "worker checkpoint failed");
         })
@@ -526,7 +535,7 @@ mod tests {
         let mut parent = checkpoint_agent(&fixture);
         parent.set_execution_lane(ExecutionLane::parent(session.to_string()));
         parent.enable_session_checkpoints(db.storage.clone());
-        let mut ledger = DelegationProgress::default();
+        let mut ledger = DelegationProgress::new(&parent);
         for seq in 1..=2 {
             // First the full snapshot, then the usage-only fast path.
             parent.record_usage(
@@ -564,6 +573,130 @@ mod tests {
         row.lane_id = owner.to_owned();
         row.inspection_returned_chars = chars;
         row
+    }
+
+    fn report(
+        progress: &mut DelegationProgress,
+        agent: &mut Agent,
+        call: &str,
+        turns: &[UsageTurn],
+    ) {
+        let child = progress
+            .active
+            .entry(call.into())
+            .or_default()
+            .entry(turns[0].lane_id.clone())
+            .or_default();
+        child.totals.prompt_tokens = turns.iter().filter_map(|row| row.prompt_tokens).sum();
+        child.totals.completion_tokens = turns.iter().filter_map(|row| row.completion_tokens).sum();
+        child.record(&mut agent.usage, call, turns, Some("group"));
+    }
+
+    #[tokio::test]
+    async fn delegation_progress_revisits_only_mutable_rows_and_recovers_failed_saves() {
+        let fixture = crate::tool::test_utils::TestFixture::new();
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let session = db.start_session().await;
+        let mut agent = checkpoint_agent(&fixture);
+        agent.set_execution_lane(ExecutionLane::parent(session.to_string()));
+        agent.enable_session_checkpoints(db.storage.clone());
+        let mut older = row("resumed", 1, 123);
+        older.cache_read_input_tokens = None;
+        older.cache_creation_input_tokens = None;
+        older.cache_measured_input_tokens = None;
+        older.actual_cache_read_percent = None;
+        agent.restore_usage_totals(2_000, 400, None, None, None);
+        agent.usage.absorb_turns(&[older, row("other", 1, 456)]);
+        let mut progress = DelegationProgress::new(&agent);
+        let db = &db.storage;
+        let mut worker = [row("worker", 1, 0), row("worker", 2, 0)];
+        report(&mut progress, &mut agent, "a", &worker[..1]);
+        agent
+            .checkpoint_delegations(&[], &mut progress, false)
+            .await
+            .unwrap();
+        assert_eq!(db.usage_statements.take(), (0, 3));
+
+        report(&mut progress, &mut agent, "b", &[row("worker-b", 1, 7)]);
+        worker[0].inspection_returned_chars = 99;
+        report(&mut progress, &mut agent, "a", &worker);
+        agent
+            .checkpoint_delegations(&[], &mut progress, false)
+            .await
+            .unwrap();
+        // Revisit the first worker, then append its sibling and second turn.
+        // Neither historical row should cost a SQLite UPDATE.
+        assert_eq!(db.usage_statements.take(), (1, 2));
+
+        // A resumed worker now reports cache usage. Force a failed transaction
+        // after changing the original row, before inserting the new response.
+        let before = db.load_session_snapshot(session).await.unwrap().unwrap();
+        assert_eq!(before.summary.prompt_token_count, 5_000);
+        report(&mut progress, &mut agent, "c", &[row("resumed", 1, 1)]);
+        let mut tx = db.begin_write().await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_resume BEFORE INSERT ON usage_turns
+            WHEN NEW.seq = 6 BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        agent
+            .checkpoint_delegations(&[], &mut progress, false)
+            .await
+            .unwrap_err();
+        assert_eq!(db.usage_statements.take(), (5, 1));
+        let saved = db.load_session_snapshot(session).await.unwrap().unwrap();
+        assert_eq!(saved.summary.prompt_token_count, 5_000);
+        assert_eq!(saved.usage_turns, before.usage_turns);
+        assert_eq!(saved.usage_turns.len(), 5);
+        assert_eq!(saved.usage_turns[0].cache_read_input_tokens, None);
+        assert_eq!(saved.usage_turns[2].inspection_returned_chars, 99);
+        assert_eq!(
+            saved.usage_turns[3].parent_tool_call_id.as_deref(),
+            Some("b")
+        );
+
+        let mut tx = db.begin_write().await.unwrap();
+        sqlx::query("DROP TRIGGER reject_resume")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        agent
+            .checkpoint_delegations(&[], &mut progress, false)
+            .await
+            .unwrap();
+        assert_eq!(db.usage_statements.take(), (5, 1));
+        let saved = db.load_session_snapshot(session).await.unwrap().unwrap();
+        assert_eq!(saved.summary.prompt_token_count, 6_000);
+        assert_eq!(saved.usage_turns.len(), 6);
+        assert_eq!(saved.usage_turns[0].cache_read_input_tokens, Some(0));
+        assert_eq!(saved.usage_turns[0].inspection_returned_chars, 123);
+        assert_eq!(saved.usage_turns[5].lane_seq, 2);
+        assert_eq!(
+            saved.usage_turns[5].parent_tool_call_id.as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            saved.usage_turns[5].launch_group_id.as_deref(),
+            Some("group")
+        );
+        assert!(saved.usage_turns.iter().map(|t| t.seq).eq(1..=6));
+
+        // Once the backfill has committed the fast path is available again.
+        // Result checkpoints still reconcile the full ledger.
+        agent
+            .checkpoint_delegations(&[], &mut progress, false)
+            .await
+            .unwrap();
+        assert_eq!(db.usage_statements.take(), (4, 0));
+        agent
+            .checkpoint_delegations(&[], &mut progress, true)
+            .await
+            .unwrap();
+        assert_eq!(db.usage_statements.take(), (6, 0));
     }
 
     #[test]

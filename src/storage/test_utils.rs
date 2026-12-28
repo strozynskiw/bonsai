@@ -171,6 +171,23 @@ impl ReadCounts {
     }
 }
 
+/// Count statements issued, including updates whose WHERE matches no rows.
+#[derive(Debug, Default)]
+pub(crate) struct UsageStatementCounts {
+    pub(super) updates: AtomicUsize,
+    pub(super) inserts: AtomicUsize,
+}
+
+impl UsageStatementCounts {
+    /// Return (mutable updates, inserts) since the previous observation.
+    pub(crate) fn take(&self) -> (usize, usize) {
+        (
+            self.updates.swap(0, Ordering::Relaxed),
+            self.inserts.swap(0, Ordering::Relaxed),
+        )
+    }
+}
+
 pub(crate) fn usage_turn(
     seq: usize,
     status: crate::agent::UsageTurnStatus,
