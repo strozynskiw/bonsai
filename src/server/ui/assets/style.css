@@ -1420,7 +1420,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 #new-chat h1::before { content: ''; display: block; margin: 0 auto 15px; width: 36px; height: 36px; background: var(--accent); mask: url(/ui/favicon.svg) center/contain; }
 .spawn { max-width: 730px; margin: auto; }
 .spawn-actions { position: absolute; top: 100%; left: 0; right: 0; color: var(--muted); gap: 6px 12px; padding-top: 6px; }
-.spawn-goal { cursor: pointer; display: inline-flex; gap: 6px; align-items: center; font-size: var(--type-meta); }
+.spawn-goal { min-height: 44px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; font-size: var(--type-meta); }
 .spawn-goal input { margin: 0; accent-color: var(--accent); }
 .spawn-error { color: var(--error); }
 @media (max-width: 760px) { #new-chat { grid-column: 1; padding-inline: 10px; } }
@@ -1724,7 +1724,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .approval:not([hidden]) + .status-line,
   .shell:has(#approval:not([hidden])) #run-summary { display: none; }
   .composer { margin: 4px 10px max(10px, env(safe-area-inset-bottom)); }
-  .spawn { padding: 10px; }
+  .spawn { padding: 6px; }
+  .spawn-fields { gap: 0; }
   /* Keep the actions beside the draft and give the pickers a full row. */
   .composer {
     display: grid;
@@ -1745,7 +1746,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   #message::placeholder { font-size: .875rem; }
   .composer .model-pick { flex: 1 1 44px; text-align: center; }
   .composer #mode-wrap { max-width: 34vw; }
-  .composer :is(#mode, #chat-mode, #model) { font-size: .8125rem; padding-inline: 6px 19px; }
+  .composer :is(#mode, #chat-mode, #model), .spawn-fields :is(select, .spawn-model) { font-size: .8125rem; padding-inline: 6px 19px; }
   .composer textarea { max-height: 20dvh; }
   .completion { gap: 4px 10px; align-items: center; justify-content: space-between; padding: 6px 12px 10px; }
   .completion .link-button { min-height: 44px; }

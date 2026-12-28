@@ -481,6 +481,22 @@ async function check() {
       }));
       assert.deepEqual(state, { visible: true, value: beforeResize, selection, focused: true });
     }
+    // A short label should fit in the picker at the largest text size.
+    // On a wrapped row a short goal target could tap the workspace above it.
+    await page.setViewportSize({width:320,height:568});
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+    const goal = page.locator('.spawn-goal');
+    const box = await goal.boundingBox();
+    assert.ok(box.height >= 44, 'Give the goal label a full touch target');
+    assert.ok(await page.locator('.spawn-model').evaluate(n => n.scrollWidth <= n.clientWidth),
+      'Keep the short model name visible');
+    const checkbox = page.locator('#spawn-goal');
+    assert.equal(await checkbox.isChecked(), false);
+    await goal.click({position:{x:10,y:5}});
+    assert.equal(await checkbox.isChecked(), true);
+    await checkbox.press('Space');
+    assert.equal(await checkbox.isChecked(), false);
+    await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     await draftBox.fill('More details\n'.repeat(20));
     await page.setViewportSize({width:320,height:320});
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
