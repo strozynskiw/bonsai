@@ -132,7 +132,10 @@ async function check() {
         await p.click(selector);
         await p.waitForSelector(selector+'[aria-current="true"]');
         // The sidebar selects immediately, before the session snapshot arrives.
-        await p.waitForSelector('#transcript .completion');
+        // A clean answer with no file changes hides its completion card.
+        // Require the finished record and the actual visible mock reply.
+        await p.locator('#transcript .completion[data-status="completed"], #transcript .completion[data-status="unverified"]').waitFor({state:'attached'});
+        await p.locator('#transcript .assistant .body').getByText(/^(Answer received\.|Done\.)$/).waitFor();
         await p.fill('#message','progress showcase');
         await p.click('#send:enabled');
         await p.waitForSelector('#stop:visible');
