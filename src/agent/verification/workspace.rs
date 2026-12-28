@@ -456,6 +456,9 @@ async fn verification_command_config(
         "requirements.txt",
         "requirements-dev.txt",
         "pytest.ini",
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
         "setup.cfg",
         "tox.ini",
         "uv.lock",
@@ -728,6 +731,9 @@ fn verification_config_file(file_name: &str) -> bool {
             | "requirements.txt"
             | "requirements-dev.txt"
             | "pytest.ini"
+            | ".pytest.ini"
+            | "pytest.toml"
+            | ".pytest.toml"
             | "setup.cfg"
             | "tox.ini"
             | "uv.lock"
@@ -1846,6 +1852,32 @@ mod tests {
                 capture_verification_workspace_binding(root, &member, "cargo check", mode).await;
             assert!(matches!(binding, VerificationBinding::Blocked { .. }));
         }
+    }
+
+    #[tokio::test]
+    async fn python_runner_settings_invalidate_existing_test_evidence() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let command = "python3 -m unittest discover -s tests -v";
+        let snapshot = || {
+            capture_verification_workspace_binding(root, root, command, WorkspaceCapture::FilesOnly)
+        };
+        let mut previous = snapshot().await;
+        assert!(matches!(previous, VerificationBinding::Bound { .. }));
+        let mut missed = Vec::new();
+        for marker in ["pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"] {
+            std::fs::write(root.join(marker), "").unwrap();
+            let current = snapshot().await;
+            assert!(matches!(current, VerificationBinding::Bound { .. }));
+            if previous == current {
+                missed.push(marker);
+            }
+            previous = current;
+        }
+        assert!(
+            missed.is_empty(),
+            "unchanged binding after adding {missed:?}"
+        );
     }
 
     #[tokio::test]

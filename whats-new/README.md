@@ -19,6 +19,14 @@ session. In a disposable copy, break an assertion and repeat the command.
 The new failure should replace the pass. A dry run such as `make -n test`
 doesn’t verify the change.
 
+## Run Python tests without installing pytest (unreleased)
+
+In a copy of `eval/suites/fixtures/language_acceptance/python`, enter
+`/test`. Check that Bonsai selects `unittest` and runs both tests. Fix the
+discount calculation and rerun `/test`. Both tests should pass. If your
+project mixes pytest functions with `TestCase` classes, Bonsai keeps the
+pytest command so it can find both kinds of tests.
+
 ## Review a file change on a phone
 
 In a chat set to **Ask**, try “Write a one-line greeting to hello.txt.”

@@ -8,6 +8,7 @@ use crate::provider::ReasoningSelection;
 
 mod focus;
 mod history;
+mod python;
 
 pub(crate) use focus::{Focus, plain_cargo_test};
 pub(crate) use history::{CheckHistory, Instability, PastCheck, PastOutcome, about};
@@ -550,7 +551,7 @@ impl VerificationProfile {
         config: &VerificationConfig,
         spelling: fn(&str) -> &str,
     ) -> Self {
-        let detected = Self::detect(project_root);
+        let detected = Self::detect(project_root, config.test.is_none());
         Self {
             tests: configured_checks(config.test.as_deref(), detected.tests, "test", spelling),
             builds: configured_checks(config.build.as_deref(), detected.builds, "build", spelling),
@@ -606,7 +607,7 @@ impl VerificationProfile {
         })
     }
 
-    fn detect(project_root: &Path) -> Self {
+    fn detect(project_root: &Path, detect_python_tests: bool) -> Self {
         let mut profile = Self::default();
         if project_root.join("Cargo.toml").is_file() {
             let locked = project_root.join("Cargo.lock").is_file();
@@ -645,11 +646,11 @@ impl VerificationProfile {
                 command: "go build ./...".to_string(),
             });
         }
-        if let Some(project) = python_project(project_root) {
-            if project.has_pytest {
+        if let Some(project) = python::detect(project_root, detect_python_tests) {
+            if let Some(command) = project.test_command {
                 profile.tests.push(VerificationCheck {
                     name: "Python tests".to_string(),
-                    command: "python -m pytest".to_string(),
+                    command: command.to_string(),
                 });
             }
             if project.has_build_system {
@@ -723,41 +724,6 @@ fn package_scripts(project_root: &Path) -> Option<std::collections::BTreeSet<Str
             .cloned()
             .collect(),
     )
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PythonProject {
-    has_pytest: bool,
-    has_build_system: bool,
-}
-
-fn python_project(project_root: &Path) -> Option<PythonProject> {
-    let pyproject_path = project_root.join("pyproject.toml");
-    let document = std::fs::read_to_string(&pyproject_path)
-        .ok()
-        .and_then(|content| toml::from_str::<toml::Value>(&content).ok());
-    let has_python_marker = pyproject_path.is_file()
-        || project_root.join("pytest.ini").is_file()
-        || project_root.join("setup.cfg").is_file()
-        || project_root.join("setup.py").is_file()
-        || project_root.join("requirements.txt").is_file();
-    if !has_python_marker {
-        return None;
-    }
-    let has_pytest = document
-        .as_ref()
-        .and_then(|document| document.get("tool"))
-        .and_then(|tool| tool.get("pytest"))
-        .is_some()
-        || project_root.join("pytest.ini").is_file()
-        || project_root.join("tests").is_dir();
-    Some(PythonProject {
-        has_pytest,
-        has_build_system: document
-            .as_ref()
-            .and_then(|document| document.get("build-system"))
-            .is_some(),
-    })
 }
 
 fn configured_checks(

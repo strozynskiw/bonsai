@@ -227,6 +227,16 @@ the filter selected no tests. A filename alone leaves the result
 unconfirmed. Other package scripts may use a different runner and still
 rely on its exit status.
 
+For a Python project with a small, flat `tests/` directory, Bonsai can
+recognize `unittest.TestCase` modules and select
+`python3 -m unittest discover -s tests -v` (on Windows, `python -m unittest
+discover -s tests -v`). Detection reads project files without importing
+modules or invoking Python. Pytest settings, mixed suites and layouts too
+large or ambiguous to classify keep the existing `python -m pytest`
+fallback. Set `[verification].test` explicitly to choose a different
+interpreter, runner or test directory. An empty list disables test
+discovery. Bonsai does not install a test runner.
+
 Bonsai keeps your selected reasoning effort when running checks and reporting
 a pass. If a repair fails, a model that supports higher effort can still use
 it for the next repair. A passing check clears that temporary increase.
