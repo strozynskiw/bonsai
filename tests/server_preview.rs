@@ -20,6 +20,73 @@ use wiremock::{
     matchers::{method, path},
 };
 
+/// Decode the server fixture's single-line JSON frames. A transport chunk
+/// may contain several events or split a line, even in the middle of UTF-8.
+#[derive(Default)]
+struct PreviewFrames {
+    partial: Vec<u8>,
+    events: Vec<Value>,
+}
+
+impl PreviewFrames {
+    fn push(&mut self, chunk: &[u8]) -> Result<()> {
+        for &byte in chunk {
+            if byte == b'\r' {
+                continue;
+            }
+            self.partial.push(byte);
+            if !self.partial.ends_with(b"\n\n") {
+                continue;
+            }
+            let frame = std::str::from_utf8(&self.partial)?;
+            let field = |key: &str| frame.lines().find_map(|line| line.strip_prefix(key));
+            if let Some(data) = field("data: ") {
+                self.events.push(json!({
+                    "event":field("event: ").context("SSE event")?,
+                    "id":field("id: "),
+                    "data":serde_json::from_str::<Value>(data)?
+                }));
+            }
+            self.partial.clear();
+        }
+        Ok(())
+    }
+}
+
+async fn first_frames(response: &mut reqwest::Response, count: usize) -> Result<Vec<Value>> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut frames = PreviewFrames::default();
+        while frames.events.len() < count {
+            frames.push(&response.chunk().await?.context("SSE ended early")?)?;
+        }
+        Ok(frames.events)
+    })
+    .await?
+}
+
+#[test]
+fn preview_stream_handles_any_split_between_or_inside_frames() -> Result<()> {
+    let stream = concat!(
+        ": keep-alive\r\n\r\n",
+        "event: reset\ndata: {}\n\n",
+        "event: snapshot\r\nid: fresh\r\ndata: {\"title\":\"工具\"}\r\n\r\n",
+    )
+    .as_bytes();
+    for split in 0..=stream.len() {
+        let mut frames = PreviewFrames::default();
+        frames.push(&stream[..split])?;
+        frames.push(&stream[split..])?;
+        assert_eq!(
+            frames.events,
+            [
+                json!({"event":"reset","id":null,"data":{}}),
+                json!({"event":"snapshot","id":"fresh","data":{"title":"工具"}}),
+            ],
+            "split {split}"
+        );
+    }
+    Ok(())
+}
 fn binary() -> PathBuf {
     std::env::var_os("BONSAI_SURFACE_BINARY")
         .map(PathBuf::from)
@@ -809,10 +876,10 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
         .send()
         .await?
         .error_for_status()?;
-    let initial = String::from_utf8(stream.chunk().await?.context("snapshot")?.to_vec())?;
-    let cursor = initial
-        .lines()
-        .find_map(|l| l.strip_prefix("id: "))
+    let initial = first_frames(&mut stream, 1).await?;
+    assert_eq!(initial[0]["event"], "snapshot");
+    let cursor = initial[0]["id"]
+        .as_str()
         .context("snapshot cursor")?
         .to_owned();
     drop(stream);
@@ -954,11 +1021,28 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
         .client
         .get(format!("{}{events_path}", restarted.url))
         .bearer_auth(&restarted.token)
-        .header("last-event-id", cursor)
+        .header("last-event-id", &cursor)
         .send()
         .await?;
-    let reset = String::from_utf8(replay.chunk().await?.context("reset")?.to_vec())?;
-    assert!(reset.contains("event: reset"), "{reset}");
+    let frames = first_frames(&mut replay, 2).await?;
+    let contract: Value = serde_json::from_str(include_str!("../docs/server-contract.json"))?;
+    let restart = &contract["restart"];
+    assert_eq!(frames[0], restart["reset"]);
+    let next = &frames[1];
+    assert_eq!(next["event"], restart["snapshot"]["event"]);
+    let fresh = next["id"].as_str().context("missing new cursor")?;
+    assert!(!fresh.is_empty() && fresh != cursor);
+    let data = &next["data"];
+    for field in restart["snapshot"]["required"]
+        .as_array()
+        .context("required fields")?
+    {
+        let field = field.as_str().context("field name")?;
+        assert!(data.get(field).is_some(), "missing snapshot field {field}");
+    }
+    assert_eq!(data["session_id"], id);
+    assert_eq!(data["pending"], json!([]));
+    assert!(data["transcript"].to_string().contains("fixture complete"));
     drop(replay);
     restarted.stop().await?;
     // Same model/tool script through headless. Its noninteractive surface must

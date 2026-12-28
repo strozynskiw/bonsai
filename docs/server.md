@@ -626,8 +626,19 @@ list, and changes apply to chats loaded afterwards.
 
 ## Event stream
 
-`GET /sessions/{id}/events` streams Server-Sent Events; each data frame is one
-JSON object whose `kind` selects the payload. The published set is fixed in
+`GET /sessions/{id}/events` streams Server-Sent Events. Read complete SSE
+frames even when a transport chunk contains several frames or only part
+of one. The SSE event name determines how to read the JSON data.
+
+- `snapshot` replaces local state and supplies a new cursor.
+- `reset` with `reason: cursor_unavailable` has no ID. Discard the old
+  cursor and read the snapshot that follows on the same connection.
+  See the `restart` fixture in [server-contract.json](server-contract.json).
+- `reset` with `resync_required: true` ends the stream. Reconnect without
+  a cursor. A heartbeat never changes the cursor.
+
+For an SSE frame named `event`, the JSON object's `kind` selects the
+payload. The published set is fixed in
 [server-contract.json](server-contract.json) under `event_kinds`, and a normal
 `cargo test` run fails when the server projects a kind that is not published or
 when this table lists one it no longer emits, so code, fixtures and this table
@@ -784,6 +795,12 @@ Repeat with a server restart and an old event cursor to test recovery.
 | --- | --- | --- |
 | Built-in web UI, Bonsai 0.10.0 development build, Chrome 159 | Approved once and compared the added line at phone width | Stopped, reloaded and resumed in the browser |
 | `server_preview` integration test, same build | Rust driver and Python example share a session. The driver checks approval and the saved diff | Interrupted, restarted, resumed and verified no replay |
+
+A repeat on macOS with the v0.11.0 tag and Chrome 159 checked
+`requests@0`, `events@0` and `snapshot@0`. After the server restarted,
+the harness supplied the old cursor on the first browser stream. The
+browser received a reset and a fresh snapshot, then asked about a second
+write. Denying it left the first file unchanged and the second absent.
 
 These are first-party checks. The integration driver and example together
 count as one workflow. The v1 freeze still needs a result from an independent

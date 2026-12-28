@@ -1,6 +1,13 @@
 {
   "version": "experimental-v0",
   "prefix": "/api/experimental/v0",
+  "restart": {
+    "reset": {"event":"reset","id":null,"data":{"reason":"cursor_unavailable"}},
+    "snapshot": {
+      "event":"snapshot",
+      "required":["session_id","watermark","state","pending","transcript","total","offset"]
+    }
+  },
   "session_model_selection": {"provider_id":"openai-compatible","model":"mock-model","model_choice":"openai-compatible/mock-model"},
   "about": {
     "version": "0.7.5",
