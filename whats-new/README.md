@@ -84,6 +84,13 @@ Follow the [terminal pilot](../docs/ssh-workspace.md) to pin a remote CLI.
 Ask it to write `fruit.txt`, approve once and check `!git status --short`.
 Reconnect and use `/resume` to check that the edit and conversation survived.
 
+## Check links before relying on a test result (unreleased)
+
+In a disposable project, link a test input such as `tests/example.py` to
+a file outside the project. Run `/test` and check that Bonsai cannot confirm
+the result, even if the test command succeeds. Replace the link with a
+project file and rerun the checks. [How Bonsai verifies inputs](../docs/configuration.md#verification-evidence-and-freshness)
+
 ## Keep your chosen effort during checks
 
 Select high reasoning in `/model` and run `/test` in a project with passing

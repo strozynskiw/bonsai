@@ -168,12 +168,21 @@ fn strip_trailing_stderr_merge(command: &str) -> &str {
 /// `None` means the strategy is not fully known, which disables coordination
 /// rather than risking two unrelated jobs sharing — or two related jobs not
 /// sharing — one build lock.
-pub(crate) fn cargo_target_directory(worktree_root: &Path, cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn cargo_target_directory(
+    worktree_root: &Path,
+    project_root: &Path,
+    cwd: &Path,
+) -> Option<PathBuf> {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
-    target_directory(worktree_root, cwd, target)
+    target_directory(worktree_root, project_root, cwd, target)
 }
 
-fn target_directory(worktree_root: &Path, cwd: &Path, target: Option<PathBuf>) -> Option<PathBuf> {
+fn target_directory(
+    worktree_root: &Path,
+    project_root: &Path,
+    cwd: &Path,
+    target: Option<PathBuf>,
+) -> Option<PathBuf> {
     if let Some(value) = target {
         if value.as_os_str().is_empty() {
             return None;
@@ -186,28 +195,37 @@ fn target_directory(worktree_root: &Path, cwd: &Path, target: Option<PathBuf>) -
         return Some(canonicalize_allow_missing(&absolute));
     }
 
-    match configured_target_directory(worktree_root, cwd) {
+    match configured_target_directory(project_root, cwd) {
         // The override is ambiguous, so the artifact directory is not known.
         Some(None) => None,
         Some(Some(overridden)) => Some(canonicalize_allow_missing(&overridden)),
+        // Higher Cargo config files are outside this project's authority.
+        // Without an explicit target, a nested project's lane is unknown.
+        None if project_root != worktree_root => None,
         None => Some(canonicalize_allow_missing(&worktree_root.join("target"))),
     }
 }
 
-/// Read `build.target-dir` from the nearest `.cargo/config.toml` at or above
-/// `cwd`, stopping at the worktree root.
-///
-/// `None` means no override was found; `Some(None)` means an override exists
-/// that the scheduler declines to resolve (a relative path, whose base Cargo
-/// defines in terms of the config file's own directory), which disables
-/// coordination rather than risking a mis-scoped build lock.
-fn configured_target_directory(worktree_root: &Path, cwd: &Path) -> Option<Option<PathBuf>> {
-    let mut directory = Some(cwd);
-    while let Some(current) = directory {
+/// Look for Cargo target overrides from the invocation directory up to the
+/// project root. `None` means absent, `Some(None)` means unsafe or ambiguous.
+fn configured_target_directory(project_root: &Path, cwd: &Path) -> Option<Option<PathBuf>> {
+    let (Ok(root), Ok(cwd)) = (project_root.canonicalize(), cwd.canonicalize()) else {
+        return Some(None);
+    };
+    if !cwd.starts_with(&root) {
+        return Some(None);
+    }
+    for current in cwd.ancestors() {
         for name in [".cargo/config.toml", ".cargo/config"] {
-            let candidate = current.join(name);
-            let Ok(content) = std::fs::read_to_string(&candidate) else {
-                continue;
+            let path = match current.join(name).canonicalize() {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Some(None),
+            };
+            let Ok(content) =
+                crate::agent::open_project_file(&root, &path).and_then(std::io::read_to_string)
+            else {
+                return Some(None);
             };
             let Ok(document) = toml::from_str::<toml::Value>(&content) else {
                 continue;
@@ -225,10 +243,9 @@ fn configured_target_directory(worktree_root: &Path, cwd: &Path) -> Option<Optio
             }
             return Some(None);
         }
-        if current == worktree_root {
+        if current == root {
             break;
         }
-        directory = current.parent();
     }
     None
 }
@@ -373,9 +390,10 @@ mod tests {
         let nested = temp.path().join("crates/member");
         std::fs::create_dir_all(&nested).unwrap();
 
-        let from_member = target_directory(temp.path(), &nested, None).expect("default target dir");
-        let from_root =
-            target_directory(temp.path(), temp.path(), None).expect("default target dir");
+        let from_member =
+            target_directory(temp.path(), temp.path(), &nested, None).expect("default target dir");
+        let from_root = target_directory(temp.path(), temp.path(), temp.path(), None)
+            .expect("default target dir");
 
         assert_eq!(from_member, from_root);
         assert_eq!(
@@ -385,16 +403,37 @@ mod tests {
     }
 
     #[test]
+    fn nested_project_requires_an_explicit_artifact_directory() {
+        let worktree = root();
+        let project = worktree.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(worktree.path().join(".cargo")).unwrap();
+        std::fs::write(
+            worktree.path().join(".cargo/config"),
+            format!("[build]\ntarget-dir = {:?}\n", worktree.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            target_directory(worktree.path(), &project, &project, None),
+            None
+        );
+        assert_eq!(
+            target_directory(worktree.path(), &project, &project, Some("build".into())),
+            Some(canonicalize_allow_missing(&project.join("build")))
+        );
+    }
+
+    #[test]
     fn an_explicit_cargo_target_is_relative_to_the_invocation_directory() {
         let temp = root();
         let member = temp.path().join("member");
         std::fs::create_dir(&member).unwrap();
         assert_eq!(
-            target_directory(temp.path(), &member, Some("build".into())),
+            target_directory(temp.path(), temp.path(), &member, Some("build".into())),
             Some(canonicalize_allow_missing(&member.join("build")))
         );
         assert_eq!(
-            target_directory(temp.path(), &member, Some(PathBuf::new())),
+            target_directory(temp.path(), temp.path(), &member, Some(PathBuf::new())),
             None
         );
     }
@@ -420,8 +459,63 @@ mod tests {
         )
         .unwrap();
         assert!(
-            target_directory(temp.path(), temp.path(), None).is_none(),
+            target_directory(temp.path(), temp.path(), temp.path(), None).is_none(),
             "an ambiguous relative override must disable coordination"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn intermediate_cargo_config_stays_inside_the_project() {
+        use std::os::unix::fs::symlink;
+
+        let project = root();
+        let other = root();
+        let member = project.path().join("crates/member");
+        let config = project.path().join("crates/.cargo");
+        let local = project.path().join("settings");
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::create_dir(&local).unwrap();
+        let target = other.path().join("artifacts");
+        let contents = format!("[build]\ntarget-dir = {target:?}\n");
+        std::fs::write(other.path().join("config.toml"), &contents).unwrap();
+        symlink(other.path(), &config).unwrap();
+        assert_eq!(
+            configured_target_directory(project.path(), &member),
+            Some(None)
+        );
+        std::fs::remove_file(&config).unwrap();
+
+        symlink(&local, &config).unwrap();
+        let file = local.join("config.toml");
+        symlink(other.path().join("config.toml"), &file).unwrap();
+        assert_eq!(
+            configured_target_directory(project.path(), &member),
+            Some(None)
+        );
+        std::fs::remove_file(&file).unwrap();
+
+        // A safe config may still select a separate artifact directory.
+        std::fs::write(&file, contents).unwrap();
+        assert_eq!(
+            configured_target_directory(project.path(), &member),
+            Some(Some(target))
+        );
+    }
+
+    #[test]
+    fn cargo_config_lookup_rejects_an_unrelated_working_directory() {
+        let project = root();
+        let other = root();
+        std::fs::create_dir(other.path().join(".cargo")).unwrap();
+        std::fs::write(
+            other.path().join(".cargo/config"),
+            format!("[build]\ntarget-dir = {:?}\n", other.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            configured_target_directory(project.path(), other.path()),
+            Some(None)
         );
     }
 

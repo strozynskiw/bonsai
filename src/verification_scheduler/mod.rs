@@ -300,15 +300,12 @@ impl VerificationScheduler {
         else {
             return Ok(None);
         };
-        // Resolve the artifact directory from the captured worktree rather than
-        // from wherever this process happens to have been launched: a session
-        // started inside a member crate of a Cargo workspace still writes to the
-        // workspace root's `target/`, and two such sessions must derive one lane
-        // key for it. A strategy that cannot be resolved keeps ordinary
-        // execution instead of risking an unscoped lane.
+        // Use the canonical paths captured for this identity. A member
+        // project may not own its entire Git worktree.
         let Some(target_directory) = identity::cargo_target_directory(
             std::path::Path::new(&workspace.worktree_root),
-            &request.cwd,
+            std::path::Path::new(&workspace.project_root),
+            std::path::Path::new(&workspace.command_cwd),
         ) else {
             return Ok(None);
         };
@@ -952,7 +949,7 @@ pub(crate) fn canonical_target_directory(
     worktree_root: &std::path::Path,
     cwd: &std::path::Path,
 ) -> Option<PathBuf> {
-    identity::cargo_target_directory(worktree_root, cwd)
+    identity::cargo_target_directory(worktree_root, worktree_root, cwd)
         .map(|path| identity::canonicalize_allow_missing(&path))
 }
 

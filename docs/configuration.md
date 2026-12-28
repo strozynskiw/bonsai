@@ -258,6 +258,16 @@ change the capture cannot classify — an unscoped mutation attributed to the
 active agent task, a non-UTF-8 path, or a diff too large to path-scope — remains
 conservatively invalidating.
 
+Automatic snapshots record a project link without reading file contents
+outside the project. A relevant input that points outside the project or
+cannot be checked blocks verification evidence, even if the command exits
+successfully. A link to an ordinary file inside the project includes that
+file's content. Installed tools on the system search path remain separate.
+For nested Cargo checks, the binding includes intermediate Cargo config
+files inside the project. If the artifact directory cannot be established
+within this scope, Bonsai runs the command without sharing a result.
+Shell commands still use the normal permissions and sandbox.
+
 Manual recognized Bash checks (including auto-backgrounded checks) and
 `/test`/`/build` workflows use the same evidence path. A logical check persists
 its binding, exit state, tool-call id, attempt count and timestamps,

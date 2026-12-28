@@ -10,7 +10,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::workspace::{
     WorkspaceCapture, WorktreeSnapshot, capture_worktree_snapshot,
-    capture_worktree_snapshot_including, change_stamp, git_stdout, settled,
+    capture_worktree_snapshot_including, change_stamp, git_stdout, open_project_file, settled,
 };
 use crate::diff::{FileDiff, build_deleted_file_diff, build_file_diff};
 
@@ -34,7 +34,9 @@ enum FileText {
 }
 
 impl FileText {
-    fn read(path: &Path) -> Self {
+    fn read(root: &Path, path: &Path) -> Self {
+        use std::io::Read;
+
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::Missing,
@@ -43,7 +45,15 @@ impl FileText {
         if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
             return Self::Unavailable;
         }
-        std::fs::read(path).map_or(Self::Unavailable, Self::from_bytes)
+        // A command can replace an ancestor of a retained path with a link.
+        let Ok(file) = open_project_file(root, path) else {
+            return Self::Unavailable;
+        };
+        let mut bytes = Vec::new();
+        match file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
+            Ok(len) if len as u64 <= MAX_FILE_BYTES => Self::from_bytes(bytes),
+            _ => Self::Unavailable,
+        }
     }
 
     fn from_bytes(bytes: Vec<u8>) -> Self {
@@ -66,6 +76,9 @@ pub(in crate::agent) struct FileTextCache(Arc<Mutex<HashMap<PathBuf, (String, Fi
 
 impl FileTextCache {
     fn read_all(&self, root: &Path, paths: Vec<String>) -> BTreeMap<String, FileText> {
+        // Use the canonical spelling also used by the bounded file opener.
+        let canonical = root.canonicalize().ok();
+        let root = canonical.as_deref().unwrap_or(root);
         let mut known = self
             .0
             .lock()
@@ -86,7 +99,7 @@ impl FileTextCache {
                 {
                     FileText::Unavailable
                 }
-                _ => FileText::read(&path),
+                _ => FileText::read(root, &path),
             };
             let text = match text {
                 FileText::Text(content) if content.len() > left => FileText::Unavailable,
@@ -202,10 +215,12 @@ impl CommandBaseline {
 }
 
 fn diff_files(root: &Path, before: BTreeMap<String, FileText>) -> Option<FileDiff> {
+    let canonical = root.canonicalize().ok();
+    let root = canonical.as_deref().unwrap_or(root);
     let mut left = MAX_DIFF_BYTES;
     let mut files = Vec::new();
     for (path, before) in before {
-        let after = FileText::read(&root.join(&path));
+        let after = FileText::read(root, &root.join(&path));
         let diff = match (before, after) {
             (FileText::Missing, FileText::Text(new)) => build_file_diff(path, None, &new),
             (FileText::Text(old), FileText::Missing) => build_deleted_file_diff(path, &old),
@@ -365,6 +380,34 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replaced_directory_never_supplies_external_text_to_a_command_diff() {
+        for capture in [WorkspaceCapture::Git, WorkspaceCapture::FilesOnly] {
+            let root = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            git(root.path(), &["init", "-q"]);
+            let folder = root.path().join("src");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("before.py"), "local").unwrap();
+            std::fs::write(outside.path().join("before.py"), "outside").unwrap();
+            let before = baseline(root.path(), capture).await;
+            std::fs::rename(&folder, root.path().join("moved")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), &folder).unwrap();
+
+            let changes = before.changes(root.path()).await;
+            assert!(changes.paths.iter().any(|path| path == "src/before.py"));
+            assert!(
+                summary(&changes)
+                    .iter()
+                    .all(|line| !line.contains("outside"))
+            );
+            let cached =
+                FileTextCache::default().read_all(root.path(), vec!["src/before.py".into()]);
+            assert_eq!(cached["src/before.py"], FileText::Unavailable);
+        }
     }
 
     #[tokio::test]
