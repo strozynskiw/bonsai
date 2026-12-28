@@ -1206,6 +1206,18 @@ impl Agent {
             .verification
             .pending_verification_bindings
             .remove(&tool_call.id);
+        if status == ToolExecutionStatus::Started {
+            self.record_started_verification(
+                &command,
+                source,
+                &command_cwd,
+                tool_call,
+                result,
+                pending_binding,
+            )
+            .await;
+            return;
+        }
         let not_executed = matches!(
             status,
             ToolExecutionStatus::Skipped | ToolExecutionStatus::Interrupted
@@ -1234,14 +1246,22 @@ impl Agent {
                 // A failed chain may have stopped at the check or at Git.
                 // Neither a previous pass nor the shell's combined exit code
                 // establishes the latest result for this check.
-                if matches!(result, ToolOutput::Command { .. }) {
-                    self.record_observed_verification(
+                if let ToolOutput::Command {
+                    exit_code,
+                    timed_out,
+                    ..
+                } = result
+                    && let Some(run) = self.record_observed_verification(
                         &command,
                         tool_call,
                         result,
                         (VerificationCheckStatus::Pending, None),
                         binding,
-                    );
+                    )
+                    && status == ToolExecutionStatus::Failed
+                    && (*timed_out || *exit_code != Some(0))
+                {
+                    run.terminal_reason_kind = Some(VerificationTerminalReason::CommandChainFailed);
                 }
                 return;
             }
@@ -1249,17 +1269,6 @@ impl Agent {
         } else {
             pending_binding
         };
-        if status == ToolExecutionStatus::Started {
-            self.record_started_verification(
-                &command,
-                &command_cwd,
-                tool_call,
-                result,
-                pending_binding,
-            )
-            .await;
-            return;
-        }
         let binding = match pending_binding {
             Some(binding) => binding,
             None if not_executed => VerificationBinding::Blocked {
@@ -1454,6 +1463,7 @@ impl Agent {
     async fn record_started_verification(
         &mut self,
         command: &str,
+        source: CheckSource,
         command_cwd: &Path,
         tool_call: &ToolCall,
         result: &ToolOutput,
@@ -1479,6 +1489,19 @@ impl Agent {
             );
             return;
         };
+        // The binding belongs to the configured check, but completion must
+        // still validate the whole chain. Its exit code can also belong to Git.
+        let captured_command = match source {
+            CheckSource::Command => command.to_owned(),
+            CheckSource::BeforeDiff => {
+                if checks::configured_check_before_diff(&task.command, self.verification_config())
+                    != Some(command)
+                {
+                    return;
+                }
+                task.command
+            }
+        };
         let binding = pending_binding
             .filter(|binding| binding_matches_background_start(binding, &task.cwd))
             .unwrap_or(VerificationBinding::Blocked {
@@ -1497,7 +1520,7 @@ impl Agent {
             BackgroundVerificationCapture {
                 binding,
                 record_index,
-                command: command.to_string(),
+                command: captured_command,
             },
         );
     }
@@ -1744,10 +1767,8 @@ impl Agent {
         result: &ToolOutput,
         outcome: (VerificationCheckStatus, Option<i32>),
         binding: VerificationBinding,
-    ) {
-        let Some(kind) = self.verification_kind_for_call(command, &tool_call.arguments) else {
-            return;
-        };
+    ) -> Option<&mut VerificationRunRecord> {
+        let kind = self.verification_kind_for_call(command, &tool_call.arguments)?;
         let normalized = normalize_verification_command(command);
         let check_name = self.observed_check_name(kind, &normalized);
         let (check_status, exit_code) = outcome;
@@ -1767,9 +1788,10 @@ impl Agent {
             failure_signature,
             now,
         };
-        if let Some(existing) = self.observed_run_mut(&normalized, &binding) {
+        if let Some(index) = self.observed_run_index(&normalized, &binding) {
+            let existing = self.latest_verification_run_mut(index)?;
             Self::update_observed_run(existing, command, tool_call, attempt);
-            return;
+            return Some(existing);
         }
         let record_index = self.verification.verification_runs.len();
         self.verification
@@ -1780,6 +1802,7 @@ impl Agent {
         self.verification
             .observed_verification_run_indices
             .insert(normalized, record_index);
+        self.verification.verification_runs.last_mut()
     }
 
     fn new_observed_run(
@@ -1849,13 +1872,8 @@ impl Agent {
             .unwrap_or_else(|| format!("Observed {} command", kind.label()))
     }
 
-    fn observed_run_mut(
-        &mut self,
-        normalized: &str,
-        binding: &VerificationBinding,
-    ) -> Option<&mut VerificationRunRecord> {
-        let existing_index = self
-            .verification
+    fn observed_run_index(&self, normalized: &str, binding: &VerificationBinding) -> Option<usize> {
+        self.verification
             .observed_verification_run_indices
             .get(normalized)
             .copied()
@@ -1868,9 +1886,7 @@ impl Agent {
                             && normalize_verification_command(&run.checks[0].command) == normalized
                             && run.checks[0].binding.as_ref() == Some(binding)
                     })
-            });
-
-        self.latest_verification_run_mut(existing_index?)
+            })
     }
 
     /// Reports and storage use the last row as the latest result. A workflow
@@ -1928,6 +1944,9 @@ impl Agent {
         let repeated_failure = previous_status.is_failure()
             && failure_signature.is_some()
             && previous_signature.as_ref() == failure_signature.as_ref();
+        if existing.terminal_reason_kind == Some(VerificationTerminalReason::CommandChainFailed) {
+            existing.terminal_reason_kind = None;
+        }
         existing.status = if let Some(reason) = binding_blocker {
             check.terminal_reason_kind = Some(reason);
             existing.terminal_reason_kind = Some(reason);
@@ -2227,6 +2246,7 @@ fn verification_status_for_terminal_reason(
         VerificationTerminalReason::Irrelevant
         | VerificationTerminalReason::PolicyDisabled
         | VerificationTerminalReason::UserSkipped
+        | VerificationTerminalReason::CommandChainFailed
         | VerificationTerminalReason::Delegated => VerificationRunStatus::Incomplete,
     }
 }

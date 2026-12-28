@@ -452,6 +452,17 @@ for (const code of [0, 1]) {
   const spans = labels(result.all('span'));
   assert.ok(spans.includes(`unconfirmed · exit ${code}`), spans.join(', '));
 }
+{
+  const result = render({kind:'completion', report:{
+    status:'failed', verification:{status:'incomplete',checks:[
+      {command:'sh check.sh',status:'pending',attempt_count:1,exit_code:null},
+      {command:'npm test',status:'pending',attempt_count:0,exit_code:null},
+    ]},
+  }});
+  const spans = labels(result.all('span'));
+  assert.ok(spans.includes('unconfirmed'), spans.join(', '));
+  assert.equal(spans.filter(label => label === 'not run').length, 1);
+}
 const { completionLinks } = await import(`${dir}/view.js`);
 for (const button of changed.all('button')) assert.equal(completionLinks.get(button).key, 'one');
 {
@@ -459,7 +470,7 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
     args: JSON.stringify({command:'cargo test'}), content:{type:'command',exit_code:101,stderr:'assertion failed'}};
   const report = {status:'failed',verification:{status:'failed', checks:[
     {command:'cargo test',tool_call_id:'check',status:'failed',exit_code:101,attempt_count:2},
-    {command:'cargo build',status:'pending',terminal_reason_kind:'environment_blocked'},
+    {command:'cargo build',status:'pending',attempt_count:1,terminal_reason_kind:'environment_blocked'},
     {command:'npm test',status:'timed_out'},
   ]}, verification_evidence:{freshness:'blocked',reason:'repair_budget_exhausted'}};
   const outcome = {kind:'completion',key:'result',report};

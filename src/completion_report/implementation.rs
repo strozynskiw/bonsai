@@ -11,7 +11,9 @@ use crate::output::ToolExecutionStatus;
 use crate::run_budget::RunBudgetExhaustion;
 use crate::self_review::{SelfReviewDisposition, SelfReviewRunRecord, SelfReviewRunStatus};
 use crate::storage::AuthorizationDecisionRecord;
-use crate::verification::{VerificationRunRecord, VerificationRunStatus};
+use crate::verification::{
+    VerificationRunRecord, VerificationRunStatus, VerificationTerminalReason,
+};
 
 const MAX_INTENT_CHARS: usize = 240;
 const MAX_RENDERED_FILES: usize = 5;
@@ -211,6 +213,11 @@ pub(crate) fn verification_freshness(
         | VerificationRunStatus::Passed
         | VerificationRunStatus::Unstable => CompletionVerificationFreshness::Stale,
         VerificationRunStatus::Blocked => CompletionVerificationFreshness::Blocked,
+        VerificationRunStatus::Incomplete
+            if run.terminal_reason_kind == Some(VerificationTerminalReason::CommandChainFailed) =>
+        {
+            CompletionVerificationFreshness::Blocked
+        }
         VerificationRunStatus::Incomplete | VerificationRunStatus::Interrupted => {
             CompletionVerificationFreshness::Skipped
         }
@@ -701,8 +708,8 @@ fn format_session_alert(alert: crate::run_budget::SessionBudgetAlertState) -> St
 /// verification green, 105/116 calls succeeded, still `failed`) and, in phased
 /// runs, cascaded into halting the plan without marking the finished phase
 /// done. Tool noise now stays a report caveat; only loops and genuinely failed
-/// verification demote the run. Non-`Failed` verification states
-/// (stale/unstable/blocked) likewise stay caveats, not failures.
+/// verification demote the run. A failed check-and-diff command is a
+/// known failure even when we cannot attribute its exit to either step.
 pub(crate) fn classify_completion_status(
     status: CompletionStatus,
     evidence: &CompletionEvidenceSnapshot,
@@ -714,8 +721,11 @@ pub(crate) fn classify_completion_status(
     ) {
         return status;
     }
-    let verification_failed =
-        verification.is_some_and(|run| run.status == VerificationRunStatus::Failed);
+    let verification_failed = verification.is_some_and(|run| {
+        run.status == VerificationRunStatus::Failed
+            || (run.status == VerificationRunStatus::Incomplete
+                && run.terminal_reason_kind == Some(VerificationTerminalReason::CommandChainFailed))
+    });
     if evidence.repeated_tool_failure || verification_failed {
         CompletionStatus::Failed
     } else {
@@ -1204,8 +1214,10 @@ mod tests {
             ),
             CompletionStatus::Failed
         );
-        // Stale/unstable stay caveats, not failures.
+        // These alone are insufficient evidence of a failed command.
         for status in [
+            VerificationRunStatus::Incomplete,
+            VerificationRunStatus::Blocked,
             VerificationRunStatus::Stale,
             VerificationRunStatus::Unstable,
         ] {

@@ -472,6 +472,7 @@ async fn verification_terminal_reason_kinds_all_roundtrip() {
         VerificationTerminalReason::RepeatedDeterministicFailure,
         VerificationTerminalReason::RepairBudgetExhausted,
         VerificationTerminalReason::UnstableFailure,
+        VerificationTerminalReason::CommandChainFailed,
     ];
     let runs = reasons
         .into_iter()
@@ -495,6 +496,7 @@ async fn verification_terminal_reason_kinds_all_roundtrip() {
                 VerificationTerminalReason::Irrelevant
                 | VerificationTerminalReason::PolicyDisabled
                 | VerificationTerminalReason::UserSkipped
+                | VerificationTerminalReason::CommandChainFailed
                 | VerificationTerminalReason::Delegated => VerificationRunStatus::Incomplete,
             };
             run.finished_at_ms = Some(run.started_at_ms);

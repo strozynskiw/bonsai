@@ -63,6 +63,51 @@ fn renderer_agent(fixture: &TestFixture, check: &str) -> Agent {
 }
 
 #[tokio::test]
+async fn the_latest_chain_failure_must_not_hide_behind_an_older_unrelated_pass() {
+    use crate::agent::completion::{CompletionCheckEvidence, TaskCompletionContract};
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    let mut config = crate::config::Config::empty();
+    let other = "node other.mjs";
+    config.verification.test = Some(vec![RENDERER.into(), other.into()]);
+    agent.config = Arc::new(config);
+    agent.begin_completion_task(TaskCompletionContract::verification_action());
+
+    let combined = format!("{RENDERER} && git diff --check");
+    for (id, command, status, exit) in [
+        ("direct", RENDERER, Succeeded, 0),
+        ("other", other, Succeeded, 0),
+        ("recheck", combined.as_str(), Failed, 1),
+        ("retry", RENDERER, Succeeded, 0),
+    ] {
+        let args = serde_json::json!({"command": command});
+        let call = test_tool_call(id, "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(exit), status)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        if matches!(id, "recheck" | "retry") {
+            let passed = exit == 0;
+            assert_eq!(
+                agent.completion_verification_evidence() == CompletionCheckEvidence::Satisfied,
+                passed,
+                "{id}: {:?}",
+                agent.verification_runs()
+            );
+            // TUI run_local_last and server save_report both consume the last run.
+            let latest = agent.verification_runs().last().unwrap();
+            assert_chain_outcome(latest, !passed);
+            assert_eq!(latest.checks[0].tool_call_id.as_deref(), Some(id));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_configured_check_before_diff_needs_a_success_and_the_original_files_and_folder() {
     use crate::agent::completion::CompletionCheckEvidence;
     use crate::output::ToolExecutionStatus::{Failed, Skipped, Succeeded};
@@ -111,6 +156,235 @@ async fn a_configured_check_before_diff_needs_a_success_and_the_original_files_a
             assert_eq!(check.name, "Configured test 1");
             assert_eq!(check.binding, check.delivered_binding);
         }
+    }
+}
+
+#[cfg(unix)]
+mod background_check_before_diff {
+    use super::*;
+    use crate::agent::completion::CompletionCheckEvidence;
+    use crate::background::{BackgroundTaskSnapshot, BackgroundTaskStatus};
+
+    const CHECK: &str = "sh check.sh";
+    const CHAIN: &str = "sh check.sh && git diff --check";
+
+    async fn launch(fixture: &TestFixture, command: &str) -> (Agent, BackgroundTaskSnapshot) {
+        let mut agent = renderer_agent(fixture, CHECK);
+        let args = serde_json::json!({"command": command, "run_in_background": true});
+        let call = test_tool_call("launch", "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        let task = agent
+            .background_tasks
+            .start(
+                "/bin/sh",
+                command,
+                &fixture.project_root.canonicalize().unwrap(),
+                30,
+            )
+            .await
+            .unwrap();
+        agent
+            .background_tasks
+            .attach_tool_call(&task.id, call.id.clone())
+            .await
+            .unwrap();
+        agent
+            .record_verification_tool_result(
+                &call,
+                &ToolOutput::BackgroundTaskStarted {
+                    task_id: task.id.clone(),
+                    message: "started".into(),
+                },
+                crate::output::ToolExecutionStatus::Started,
+            )
+            .await;
+        agent
+            .record_background_verification_results(std::slice::from_ref(&task))
+            .await;
+        assert!(
+            agent.verification_runs().is_empty(),
+            "a launch is not a pass"
+        );
+        let done = agent
+            .background_tasks
+            .wait_for_task(&task.id, std::time::Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_ne!(done.status, BackgroundTaskStatus::Running);
+        (agent, done)
+    }
+
+    #[tokio::test]
+    async fn only_the_configured_prefix_earns_durable_credit_on_completion() {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        fixture.create_file("check.sh", "exit 0\n");
+        let (mut agent, done) = launch(&fixture, CHAIN).await;
+        assert_eq!(done.status, BackgroundTaskStatus::Succeeded);
+        agent.record_background_verification_results(&[done]).await;
+        agent.revalidate_verification_for_delivery(0).await;
+        assert_eq!(
+            agent.issue_verification_evidence(),
+            CompletionCheckEvidence::Satisfied
+        );
+
+        let store = crate::storage::test_utils::TestStorage::new().await;
+        let session = store.start_session().await;
+        store
+            .storage
+            .replace_verification_runs_snapshot(session, agent.verification_runs())
+            .await
+            .unwrap();
+        let runs = store.storage.load_verification_runs(session).await.unwrap();
+        assert_eq!(runs, agent.verification_runs());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, VerificationRunStatus::Passed);
+        assert_eq!(runs[0].checks.len(), 1);
+        let check = &runs[0].checks[0];
+        assert_eq!(check.command, CHECK);
+        assert_eq!(check.tool_call_id.as_deref(), Some("launch"));
+        assert!(matches!(
+            check.binding,
+            Some(VerificationBinding::Bound { .. })
+        ));
+        assert_eq!(check.binding, check.delivered_binding);
+    }
+
+    #[tokio::test]
+    async fn a_failed_chain_does_not_assign_the_shell_exit_to_the_check() {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        fixture.create_file("check.sh", "exit 5\n");
+        let (mut agent, done) = launch(&fixture, CHAIN).await;
+        assert_eq!(done.exit_code, Some(5));
+        agent.record_background_verification_results(&[done]).await;
+        let run = agent.verification_runs().last().unwrap();
+        assert_eq!(run.status, VerificationRunStatus::Incomplete);
+        assert_eq!(run.checks[0].command, CHECK);
+        assert_eq!(run.checks[0].status, VerificationCheckStatus::Pending);
+        assert_eq!(run.checks[0].exit_code, None);
+        assert_chain_outcome(run, true);
+    }
+
+    #[tokio::test]
+    async fn a_failed_chain_without_an_exit_code_is_not_a_completed_task() {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        fixture.create_file("check.sh", "exit 5\n");
+        let (mut agent, mut done) = launch(&fixture, CHAIN).await;
+        assert_eq!(done.status, BackgroundTaskStatus::Failed);
+        // Unix ExitStatus::code() returns None for a process killed by a signal.
+        done.exit_code = None;
+        assert!(!done.timed_out);
+        agent.record_background_verification_results(&[done]).await;
+        agent.revalidate_verification_for_delivery(0).await;
+        let run = agent.verification_runs().last().unwrap();
+        assert_eq!(run.status, VerificationRunStatus::Incomplete);
+        assert_eq!(run.checks[0].status, VerificationCheckStatus::Pending);
+        assert_eq!(run.checks[0].exit_code, None);
+        assert_chain_outcome(run, true);
+    }
+
+    #[tokio::test]
+    async fn stale_inputs_wrong_folder_stopped_or_masked_commands_cannot_pass() {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        fixture.create_file("nested/main.py", "print(1)\n");
+        for case in ["edit", "cwd", "stopped", "masked"] {
+            let command = if case == "masked" {
+                fixture.create_file("check.sh", "exit 1\n");
+                "sh check.sh ; git diff --check"
+            } else {
+                fixture.create_file("check.sh", "exit 0\n");
+                CHAIN
+            };
+            let (mut agent, mut done) = launch(&fixture, command).await;
+            assert_eq!(done.status, BackgroundTaskStatus::Succeeded);
+            match case {
+                "edit" => {
+                    fixture.create_file("check.sh", "exit 7\n");
+                }
+                "cwd" => done.cwd.push("nested"),
+                "stopped" => done.status = BackgroundTaskStatus::Stopped,
+                _ => {}
+            }
+            agent.record_background_verification_results(&[done]).await;
+            agent.revalidate_verification_for_delivery(0).await;
+            assert_ne!(
+                agent.issue_verification_evidence(),
+                CompletionCheckEvidence::Satisfied,
+                "{case}"
+            );
+            assert!(
+                agent
+                    .verification_runs()
+                    .iter()
+                    .all(|run| run.status != VerificationRunStatus::Passed),
+                "{case}"
+            );
+        }
+    }
+}
+
+fn assert_chain_outcome(run: &crate::verification::VerificationRunRecord, failed: bool) {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionStatus, classify_completion_status,
+    };
+    assert_eq!(
+        run.terminal_reason_kind,
+        failed.then_some(crate::verification::VerificationTerminalReason::CommandChainFailed),
+    );
+    if failed {
+        assert_eq!(
+            crate::completion_report::verification_freshness(run),
+            crate::completion_report::CompletionVerificationFreshness::Blocked,
+        );
+    }
+    assert_eq!(run.checks[0].terminal_reason_kind, None);
+    let evidence = CompletionEvidenceSnapshot::default();
+    for initial in [
+        CompletionStatus::Completed,
+        CompletionStatus::Unverified,
+        CompletionStatus::Interrupted,
+        CompletionStatus::BudgetExhausted,
+    ] {
+        let expected = if failed
+            && matches!(
+                initial,
+                CompletionStatus::Completed | CompletionStatus::Unverified
+            ) {
+            CompletionStatus::Failed
+        } else {
+            initial
+        };
+        assert_eq!(
+            classify_completion_status(initial, &evidence, Some(run)),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn check_before_diff_nonzero_is_a_failed_command_even_with_unattributed_exit() {
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+    let fixture = TestFixture::new();
+    let mut agent = renderer_agent(&fixture, RENDERER);
+    let command = format!("{RENDERER} && git diff --check");
+    for (id, status, exit) in [("failed", Failed, 2), ("fixed", Succeeded, 0)] {
+        let args = serde_json::json!({"command": command});
+        let call = test_tool_call(id, "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(exit), status)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        let latest = agent.verification_runs().last().unwrap();
+        assert_chain_outcome(latest, exit != 0);
+        assert_eq!(latest.checks[0].exit_code, (exit == 0).then_some(0));
     }
 }
 

@@ -1639,12 +1639,17 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
                 name: "suite".into(),
                 command: "node --test".into(),
             },
+            VerificationCheck {
+                name: "chain".into(),
+                command: "sh check.sh".into(),
+            },
         ],
     );
     run.checks[0].status = VerificationCheckStatus::Failed;
     run.checks[0].exit_code = Some(2);
     run.checks[0].attempt_count = 2;
     run.checks[2].record_attempt("suite", VerificationCheckStatus::Pending, Some(0), 1);
+    run.checks[3].record_attempt("chain", VerificationCheckStatus::Pending, None, 2);
     let report = CompletionReport::from_evidence(
         CompletionStatus::Completed,
         CompletionEvidenceSnapshot {
@@ -1688,10 +1693,13 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
         "$ cargo clippy",
         "unconfirmed · exit 0",
         "$ node --test",
+        "$ sh check.sh",
     ] {
         assert!(text.contains(row), "{row} missing in {text}");
     }
     assert!(!text.contains('\u{1b}'));
+    assert_eq!(text.matches("unconfirmed").count(), 2, "{text}");
+    assert_eq!(text.matches("not run").count(), 1, "{text}");
     assert_eq!(max_modal_scroll(&app, area), Some(0));
     assert!(max_modal_scroll(&app, Rect::new(0, 0, 55, 10)).is_some_and(|max| max > 0));
 }

@@ -156,6 +156,8 @@ pub(crate) enum VerificationTerminalReason {
     RepeatedDeterministicFailure,
     RepairBudgetExhausted,
     UnstableFailure,
+    /// The shell failed, but the exit may belong to a later command.
+    CommandChainFailed,
 }
 
 impl VerificationTerminalReason {
@@ -171,6 +173,7 @@ impl VerificationTerminalReason {
             Self::RepeatedDeterministicFailure => "repeated_deterministic_failure",
             Self::RepairBudgetExhausted => "repair_budget_exhausted",
             Self::UnstableFailure => "unstable_failure",
+            Self::CommandChainFailed => "command_chain_failed",
         }
     }
 
@@ -186,6 +189,7 @@ impl VerificationTerminalReason {
             "repeated_deterministic_failure" => Some(Self::RepeatedDeterministicFailure),
             "repair_budget_exhausted" => Some(Self::RepairBudgetExhausted),
             "unstable_failure" => Some(Self::UnstableFailure),
+            "command_chain_failed" => Some(Self::CommandChainFailed),
             _ => None,
         }
     }
