@@ -723,7 +723,7 @@ impl Tool for PlanReplaceDraftTool {
         );
         if matches!(self.schema, DraftSchema::Batch) {
             schema["properties"]["request_review"] = crate::tool::schema::boolean_property(
-                "When ready for review, set true in a single call without prose. Bonsai asks the user to review. Only the user can start workers.",
+                "For a complete parallel split, call alone with request_review=true and no prose. Bonsai asks for review. Only the user can start workers.",
             );
         }
         schema
@@ -1330,10 +1330,12 @@ mod tests {
                         .as_object_mut()
                         .unwrap()
                         .remove("request_review");
-                    assert_eq!(
-                        flag.expect("BatchDraft must advertise request_review")["type"],
-                        "boolean"
-                    );
+                    let flag = flag.expect("BatchDraft must advertise request_review");
+                    assert_eq!(flag["type"], "boolean");
+                    let help = flag["description"].as_str().unwrap();
+                    assert!(help.contains("request_review=true"));
+                    assert!(help.contains("alone") && help.contains("no prose"));
+                    assert!(help.contains("Only the user can start workers"));
                 }
                 assert_eq!(projected, schema, "{mode:?}");
             }
