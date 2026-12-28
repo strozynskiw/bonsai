@@ -2245,6 +2245,52 @@ fn check_wake(
 }
 
 #[tokio::test]
+async fn tui_exact_wake_reports_a_rerun_of_the_same_check_before_parking() {
+    use crate::completion_report::CompletionStatus;
+    use crate::output::ToolExecutionStatus;
+
+    for (script, expected) in [
+        ("exit 7", CompletionStatus::Failed),
+        ("exit 0", CompletionStatus::Completed),
+    ] {
+        let fixture = TestFixture::new();
+        let mut agent = renderer_agent(&fixture, "sh check.sh");
+        fixture.create_file("check.sh", script);
+        // Model an earlier successful attempt on these same inputs.
+        let first = test_tool_call("direct", "bash", r#"{"command":"sh check.sh"}"#);
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&first))
+            .await;
+        agent
+            .record_verification_tool_result(
+                &first,
+                &command_result(0),
+                ToolExecutionStatus::Succeeded,
+            )
+            .await;
+        assert_eq!(agent.verification_runs().len(), 1);
+        let done = completed_background_check(&fixture, &mut agent, script, false).await;
+        let mut unrelated = check_wake(&done);
+        unrelated.wait.target_incarnation = "different-process".to_string();
+        agent.push_background_work_wake(&unrelated);
+        assert_eq!(agent.verification_report_baseline(), 1);
+        agent.push_background_work_wake(&check_wake(&done));
+        let agent = Arc::new(tokio::sync::Mutex::new(agent));
+        let report = crate::tui::task::resumed_completion_report(agent.clone(), async move {
+            let mut agent = agent.lock().await;
+            assert!(agent.drain_background_completions().await);
+            assert!(!agent.drain_background_completions().await);
+        })
+        .await;
+        let check = &report.verification.as_ref().expect("resumed check").checks[0];
+        assert_eq!(check.tool_call_id.as_deref(), Some("background-check"));
+        assert_eq!(check.exit_code, done.exit_code);
+        assert_eq!(check.attempt_count, 2);
+        assert_eq!(report.status, expected);
+    }
+}
+
+#[tokio::test]
 async fn exact_background_wake_records_the_real_result_without_another_message() {
     use VerificationRunStatus::{Failed, Interrupted, Passed, Stale};
     for (script, expected) in [

@@ -1418,7 +1418,7 @@ async fn capture_completion_baseline(
         let agent = context.agent.lock().await;
         (
             crate::agent::UsageBaseline::capture(&agent),
-            agent.verification_runs().len(),
+            agent.verification_report_baseline(),
             agent.self_review_runs().len(),
         )
     };
@@ -1653,6 +1653,38 @@ fn perf_report_title(input: &str) -> Option<&'static str> {
         Some("/cost") => Some("Usage"),
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn resumed_completion_report(
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    drain: impl std::future::Future<Output = ()> + Send + 'static,
+) -> CompletionReport {
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(sender);
+    let (mut context, _) = tests::completion_context();
+    context.agent = agent;
+    tasks
+        .spawn_agent_task(
+            crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+            None,
+            Vec::new(),
+            TaskRunIntent::ContinueActive,
+            Some(context),
+            move |_, _, _| async move {
+                drain.await;
+                Ok(AgentRunResult::Completed(String::new()))
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        receiver.recv().await,
+        Some(RuntimeEvent::Run(RunEvent::Started))
+    ));
+    let Some(RuntimeEvent::Run(RunEvent::CompletionReport(report))) = receiver.recv().await else {
+        panic!("expected completion report");
+    };
+    *report
 }
 
 #[cfg(test)]

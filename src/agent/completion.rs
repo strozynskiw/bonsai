@@ -1473,6 +1473,21 @@ impl Agent {
         }
     }
 
+    /// A check waking the terminal continues the same task. The result can
+    /// update a check opened before the wait, so a new length snapshot would
+    /// omit it. Other wakes must not bring earlier checks into a new report.
+    pub(crate) fn verification_report_baseline(&self) -> usize {
+        if let Some((wait, _)) = &self.delivered_background_wake
+            && self
+                .verification
+                .background_verification_bindings
+                .contains_key(&wait.target_incarnation)
+        {
+            return self.completion.verification_baseline;
+        }
+        self.verification_runs().len()
+    }
+
     pub(super) fn current_completion_verification_runs(
         &self,
     ) -> &[crate::verification::VerificationRunRecord] {
