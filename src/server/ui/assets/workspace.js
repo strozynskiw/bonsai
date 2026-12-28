@@ -923,45 +923,52 @@ export function createWorkspace({ state, dom, $ }) {
       const leader = Date.now() - state.leader < 1000;
       state.leader = 0;
       if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]:not(#palette):not(#side-drawer)')) return;
-      if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
+      const shortcut = mod && !e.shiftKey && e.key.toLowerCase();
+      if (shortcut === 'k') {
         e.preventDefault();
         if (palette.isOpen) palette.close();
         else openPalette();
         return;
       }
       if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
-      if (state.api && (e.metaKey || e.ctrlKey) && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (!e.shiftKey && key === 'i') {
-          e.preventDefault();
-          if (!e.repeat) showInbox();
-          return;
-        }
-        if (e.shiftKey && key === 'm' && (fresh || (state.session && !dom.model.disabled)) && !state.settings && !state.library) {
-          e.preventDefault();
-          if (!e.repeat) pickModel(fresh);
-          return;
-        }
+
+      const browsing = state.settings || state.library;
+      const otherView = browsing || state.reviewing || state.planning;
+      if (shortcut === 'i' && state.api) {
+        e.preventDefault();
+        if (!e.repeat) showInbox();
+        return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === ',' && !e.shiftKey && !e.altKey) {
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'm' && state.api &&
+          !browsing && (fresh || (state.session && !dom.model.disabled))) {
+        e.preventDefault();
+        if (!e.repeat) pickModel(fresh);
+        return;
+      }
+      if (shortcut === ',') {
         e.preventDefault();
         openSettings();
         return;
       }
-      if (state.session && !state.reviewing && !state.planning && !state.library && !state.settings &&
-          (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+      if (shortcut === 'f' && state.session && !otherView) {
         e.preventDefault();
         chat.find();
         return;
       }
-      if (panels.state.canFocus && e.key === '\\' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      if (shortcut === '\\' && panels.state.canFocus) {
         e.preventDefault();
         if (!e.repeat) toggleFocus();
         return;
       }
+      if (shortcut === '.') {
+        e.preventDefault();
+        chat.stop();
+        return;
+      }
       if (state.api && isPlainKey(e)) {
-        const otherView = state.reviewing || state.planning || state.settings || state.library;
-        if (state.reviewing && !state.settings && !state.library && (e.key === 'n' || e.key === 'p')) {
+        const reviewing = state.reviewing && !browsing;
+        if (reviewing && (e.key === 'n' || e.key === 'p')) {
           if (views.stepRequest(e.key === 'n' ? 1 : -1)) e.preventDefault();
           return;
         }
@@ -973,7 +980,7 @@ export function createWorkspace({ state, dom, $ }) {
           return;
         }
         const step = { j: 1, k: -1 }[e.key];
-        if (step && state.reviewing && !state.settings && !state.library) {
+        if (step && reviewing) {
           if (views.stepFile(step)) e.preventDefault();
           return;
         }
@@ -1008,17 +1015,13 @@ export function createWorkspace({ state, dom, $ }) {
           return;
         }
       }
-      if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
-        e.preventDefault();
-        chat.stop();
-      }
       // Esc leaves the message box and filter, so single-key shortcuts work.
       if (e.key !== 'Escape') return;
       if (e.target === dom.message || e.target === mission.text || e.target === dom.filter) {
         /** @type {HTMLElement} */ (e.target).blur();
         return;
       }
-      if (state.settings || state.library) return backToWork();
+      if (browsing) return backToWork();
       if (/** @type {Element} */ (e.target).closest('textarea, input')) return;
       if (state.reviewing) views.closeReview();
       else if (state.planning) views.closePlan();
