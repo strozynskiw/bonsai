@@ -1370,11 +1370,11 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .card-progress progress::-webkit-progress-bar { background: var(--hairline); }
 .card-progress progress::-webkit-progress-value { background: var(--accent); }
 .card-progress progress::-moz-progress-bar { background: var(--accent); }
-.card-verification { margin: 0; font-size: var(--type-meta); }
-.card-verification.verified, .verification.verified { color: var(--added); }
-.card-verification.attention, .verification.attention { color: var(--attention); }
-.card-verification.error, .verification.error { color: var(--error); }
-.card-verification.muted, .verification.muted { color: var(--muted); }
+p.verification { margin: 0; font-size: var(--type-meta); }
+.verification.verified { color: var(--added); }
+.verification.attention { color: var(--attention); }
+.verification.error { color: var(--error); }
+.verification.muted { color: var(--muted); }
 .inbox { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .inbox > .label { margin: 0; color: var(--attention); font-weight: 600; font-size: var(--type-body); }
 .inbox-count { font-size: var(--type-meta); font-weight: 400; }

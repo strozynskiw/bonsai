@@ -871,7 +871,7 @@ export class MissionView {
     if (activity) body.append(el('p', 'card-activity mono', activity));
     const evidence = !card.queued && cardVerification(summary);
     if (evidence) {
-      const badge = el('p', `card-verification ${evidence.tone}`, evidence.label);
+      const badge = el('p', `verification ${evidence.tone}`, evidence.label);
       badge.title = `Last run · ${evidence.detail}`;
       body.append(badge);
     }

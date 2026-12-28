@@ -374,7 +374,7 @@ for (const extra of [
   assert.ok(!visible.hidden);
   // A finished answer only names what needs a look.
   assert.equal(labels(visible.all('span')).includes('No edits recorded'), 'status' in extra);
-  assert.equal(labels(visible.all('span')).includes('Checks not run'), 'verification_evidence' in extra);
+  assert.equal(labels(visible.all('span')).includes('No checks recorded'), 'verification_evidence' in extra);
 }
 // A recovered file edit can have other warnings. Only collapse the
 // redundant no-check message, and only in chat with the matching status.
@@ -386,7 +386,7 @@ for (const extra of [
   const panel = (review, data = report) => renderCompletion({report:data}, reportVerification(data), review);
   const card = panel(false);
   assert.deepEqual(labels(card.all('li')), [other]);
-  assert.ok(labels(card.all('span')).includes('Checks not run'));
+  assert.ok(labels(card.all('span')).includes('No checks recorded'));
   assert.deepEqual(labels(card.all('button')), ['1 file changed', 'Review changes']);
   assert.deepEqual(labels(panel(true).all('li')), [other, unchecked]);
   const timedOut = {status:'timed_out'};

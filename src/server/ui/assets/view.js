@@ -1225,7 +1225,7 @@ export function renderCompletion(result, verification, review = false) {
   const files = changed_files?.length;
   const caveats = review ? report.caveats : report.caveats?.filter(text =>
     !(interrupted && text === 'Run was interrupted; partial work may remain.') &&
-    !(files && verification.label === 'Checks not run' && text === 'No verification run observed after file changes.'));
+    !(files && verification.label === 'No checks recorded' && text === 'No verification run observed after file changes.'));
   const node = el('div', review ? 'report' : 'item completion');
   // Keep the turn boundary and any reply actions attached to a review.
   const complete = status === 'completed';
@@ -1348,13 +1348,13 @@ export function verificationPanel({ tone, label, detail, checks, reason }) {
 /** A completed run alone never proves that its delivered work was verified. */
 export function verificationSummary(evidence) {
   const { status, freshness, passed = 0, total = 0 } = evidence ?? {};
-  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'Checks not run';
+  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'No checks recorded';
   if (status === 'failed') return { label: 'Verification failed', tone: 'error', detail };
   if (freshness === 'stale' || status === 'stale') return { label: 'Verification stale', tone: 'attention', detail };
   if (status === 'blocked' || freshness === 'blocked') return { label: status === 'blocked' && total > 0 && passed === total ? 'Final files unverified' : 'Verification blocked', tone: 'attention', detail };
   if (status === 'passed' && freshness === 'fresh' && total > 0 && passed === total) return { label: 'Verified', tone: 'verified', detail };
   if (total > 0 && passed > 0 && ['passed', 'unstable', 'incomplete', 'interrupted'].includes(status)) return { label: 'Partially verified', tone: 'attention', detail };
-  return { label: total > 0 ? 'Checks not finished' : 'Checks not run', tone: 'muted', detail };
+  return { label: total > 0 ? 'Checks not finished' : 'No checks recorded', tone: 'muted', detail };
 }
 
 /** Preserve keyboard focus, expanded rules and multiple-choice selections
