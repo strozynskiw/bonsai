@@ -93,7 +93,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
         // Nothing visible (empty transcript or all items suppressed): the
         // welcome screen. Its lines are not card-padded to the content width,
         // so keep the legacy wrap-and-scroll Paragraph for this branch only.
-        let text = empty_state(app);
+        let text = empty_state(app, content_width);
         let text_rows = wrapped_rows_for_lines(&text, content_width);
         let max_scroll = text_rows.saturating_sub(viewport_height);
         let scroll = welcome_scroll(app, max_scroll);
@@ -251,7 +251,7 @@ fn transcript_scroll_limit(app: &AppState, area: Rect) -> Option<usize> {
 
 fn welcome_scroll_limit(app: &AppState, area: Rect) -> usize {
     let content_width = area.width.saturating_sub(4).max(20) as usize;
-    wrapped_rows_for_lines(&empty_state(app), content_width)
+    wrapped_rows_for_lines(&empty_state(app, content_width), content_width)
         .saturating_sub(transcript_viewport_height(area))
 }
 
@@ -306,7 +306,7 @@ pub(super) fn transcript_viewport_height(area: Rect) -> usize {
 pub(super) fn transcript_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     let lines = app.transcript_layout.all_lines(app, width);
     if lines.is_empty() {
-        empty_state(app)
+        empty_state(app, width)
     } else {
         lines
     }

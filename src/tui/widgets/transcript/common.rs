@@ -50,27 +50,33 @@ pub(super) fn fill(text: &str, width: usize) -> String {
 
 /// Empty chats show setup until a provider is connected, then common tasks.
 /// The plan view has its own authoring commands.
-pub(super) fn empty_state(app: &AppState) -> Vec<Line<'static>> {
-    match app.view {
-        View::Agent if !app.choices.has_authorized_provider => no_provider_welcome(),
-        View::Agent => agent_welcome(&app.resources.keys),
+pub(super) fn empty_state(app: &AppState, width: usize) -> Vec<Line<'static>> {
+    // At 40 columns the composer can leave just five lines for the chat.
+    // Spend the first screen on actions, keeping the command column aligned.
+    let narrow = width < 43;
+    let mut lines = match app.view {
+        View::Agent if !app.choices.has_authorized_provider => no_provider_welcome(narrow),
+        View::Agent => agent_welcome(&app.resources.keys, narrow),
         View::Plan => plan_welcome(),
+    };
+    if !narrow {
+        lines.insert(0, Line::default());
     }
+    lines
 }
 
-/// The first-launch state: no provider is authorized yet, so the model cannot
-/// be reached. Everything on screen funnels into fixing exactly that.
-fn no_provider_welcome() -> Vec<Line<'static>> {
-    let mut lines = welcome_heading(
-        "Welcome to bonsai",
-        "No provider is authorized yet — connect one to start working.",
-    );
+fn no_provider_welcome(narrow: bool) -> Vec<Line<'static>> {
+    let mut lines = welcome_heading("Welcome to bonsai", "No provider is authorized yet.");
     welcome_section(
         &mut lines,
-        "Use a provider account",
+        if narrow { "" } else { "Use a provider account" },
         &[(
             "/authorize",
-            "pick a built-in provider and add its API key or login",
+            if narrow {
+                "sign in"
+            } else {
+                "sign in or add an API key"
+            },
         )],
     );
     welcome_section(
@@ -79,48 +85,49 @@ fn no_provider_welcome() -> Vec<Line<'static>> {
         &[
             (
                 "/providers add",
-                "detects LM Studio, Ollama, llama.cpp, vLLM",
+                if narrow {
+                    "find local servers"
+                } else {
+                    "find Ollama, LM Studio and other servers"
+                },
             ),
-            ("/wizard <id>", "any OpenAI/Anthropic URL, local or LAN"),
+            ("/wizard <id>", "use a custom URL"),
         ],
     );
     welcome_section(
         &mut lines,
         "Then",
-        &[
-            ("/model", "pick the model to work with"),
-            ("/help", "see everything else"),
-        ],
+        &[("/model", "choose a model"), ("/help", "see all commands")],
     );
     lines
 }
 
-fn agent_welcome(keys: &KeyBindings) -> Vec<Line<'static>> {
-    let mut lines = welcome_heading("Welcome to bonsai", "Describe a task or resume a session.");
+fn agent_welcome(keys: &KeyBindings, narrow: bool) -> Vec<Line<'static>> {
+    let mut lines = welcome_heading("Welcome to bonsai", "Describe a task to get started.");
     welcome_section(
         &mut lines,
-        "Your work",
+        if narrow { "" } else { "Your work" },
         &[
-            ("/sessions", "resume a saved session"),
+            ("/sessions", "resume a chat"),
             (
                 "/work",
-                &format!("{} · tasks and results", keys.label(KeyAction::Work)),
+                &format!("{} · view tasks", keys.label(KeyAction::Work)),
             ),
-            ("/changes", "inspect edits and diffs"),
-            ("/review", "review pending changes"),
+            ("/changes", "inspect diffs"),
+            ("/review", "review changes"),
             (
                 "/find",
-                &format!("{} · search this chat", keys.label(KeyAction::Find)),
+                &format!("{} · search chat", keys.label(KeyAction::Find)),
             ),
-            ("/new", "start a fresh session"),
+            ("/new", "start a new chat"),
         ],
     );
     welcome_section(
         &mut lines,
         "Controls",
         &[
-            ("/mode", "set the approval level"),
-            ("/sandbox", "manage command isolation"),
+            ("/mode", "change approvals"),
+            ("/sandbox", "command isolation"),
         ],
     );
     welcome_section(
@@ -128,15 +135,15 @@ fn agent_welcome(keys: &KeyBindings) -> Vec<Line<'static>> {
         "Models",
         &[
             ("/model", "switch models"),
-            ("/authorize", "connect another provider"),
+            ("/authorize", "connect a provider"),
         ],
     );
     welcome_section(
         &mut lines,
         "Local models",
         &[
-            ("/providers add", "detect local servers"),
-            ("/wizard <id>", "set up a custom endpoint"),
+            ("/providers add", "find local servers"),
+            ("/wizard <id>", "use a custom URL"),
         ],
     );
     lines
@@ -157,10 +164,9 @@ fn plan_welcome() -> Vec<Line<'static>> {
     lines
 }
 
-/// A blank line, the bold accent title, and a muted one-line blurb beneath it.
+/// The title and a muted line of guidance.
 fn welcome_heading(title: &str, blurb: &str) -> Vec<Line<'static>> {
     vec![
-        Line::from(""),
         Line::from(vec![
             Span::raw("  "),
             Span::styled(title.to_string(), md_bold(theme::palette().border_active)),
@@ -176,10 +182,12 @@ fn welcome_heading(title: &str, blurb: &str) -> Vec<Line<'static>> {
 /// `command  description` row per entry.
 fn welcome_section(lines: &mut Vec<Line<'static>>, title: &str, rows: &[(&str, &str)]) {
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled(title.to_string(), md_bold(theme::palette().border_active)),
-    ]));
+    if !title.is_empty() {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(title.to_string(), md_bold(theme::palette().border_active)),
+        ]));
+    }
     for (cmd, what) in rows {
         lines.push(Line::from(vec![
             Span::raw("  "),

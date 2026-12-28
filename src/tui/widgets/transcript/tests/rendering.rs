@@ -866,10 +866,43 @@ fn welcome_text(view: crate::tui::event::View) -> Vec<String> {
 }
 
 fn welcome_text_for(app: &AppState) -> Vec<String> {
-    empty_state(app)
+    empty_state(app, 76)
         .iter()
         .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
         .collect()
+}
+
+#[test]
+fn narrow_welcome_shows_the_first_actions_without_wrapping_the_heading() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    // A 40 × 12 terminal leaves five rows inside the chat frame.
+    let mut app = crate::tui::test_utils::app();
+    let area = Rect::new(0, 0, 40, 7);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    for connected in [true, false] {
+        app.choices.has_authorized_provider = connected;
+        terminal.draw(|frame| render(frame, area, &app)).unwrap();
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks_exact(usize::from(area.width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let text = rows.join("\n");
+        assert!(text.contains("Welcome to bonsai"), "{text}");
+        if connected {
+            assert!(text.contains("Describe a task"), "{text}");
+            assert!(
+                text.contains("/sessions") && text.contains("/work"),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("No provider is authorized"), "{text}");
+            assert!(text.contains("/authorize"), "{text}");
+        }
+    }
 }
 
 #[test]

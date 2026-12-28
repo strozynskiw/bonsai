@@ -95,7 +95,7 @@ const SAFETY_TITLE: &str = "Choose what this project may do";
 
 const PROVIDER_CHOICES: [(&str, &str); 3] = [
     ("Connect", "choose where to sign in"),
-    ("Local model server", "Ollama or LM Studio, for example"),
+    ("Local model server", "e.g. Ollama or LM Studio"),
     ("Later", "ask on first use"),
 ];
 
@@ -402,7 +402,7 @@ fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     lines.push(Line::from(""));
     lines.push(if app.input().is_empty() {
         Line::from(Span::styled(
-            "  Change these anytime with /sandbox, /autonomy and /model.",
+            "  Later, use /sandbox, /autonomy or /model.",
             theme::muted(),
         ))
     } else {
@@ -685,6 +685,12 @@ mod tests {
                     |row| row.contains("> Trust this workspace") && row.contains("next launch")
                 ),
                 "{trust}"
+            );
+            assert!(
+                trust
+                    .lines()
+                    .any(|row| row.contains("/sandbox") && row.contains("/model")),
+                "keep the settings shortcuts together at {width}×{height}\n{trust}"
             );
             let connect = rendered_at_size(FirstRunStep::Provider, 0, width, height);
             assert!(
