@@ -330,6 +330,23 @@ fn render_phases(phases: &[PlanPhase], width: usize) -> Vec<Line<'static>> {
     lines
 }
 
+// Match complete paths in the label, including spaces and brackets.
+// A longer path, filename or extension must keep its own scope entry.
+fn mentions_file(text: &str, file: &str) -> bool {
+    let edge = |ch: char| ch.is_whitespace() || "`'\"()[]{},:;!?".contains(ch);
+    !file.is_empty()
+        && text.match_indices(file).any(|(start, _)| {
+            let after = &text[start + file.len()..];
+            text[..start].chars().next_back().is_none_or(edge)
+                && after
+                    .strip_prefix('.')
+                    .unwrap_or(after)
+                    .chars()
+                    .next()
+                    .is_none_or(edge)
+        })
+}
+
 /// The checklist body shared by `render_tasks` and `render_phases`: one
 /// `[x]`/`[ ]`-marked, wrapped row per task, without a heading.
 fn render_task_rows(tasks: &[PlanTask], width: usize) -> Vec<Line<'static>> {
@@ -374,8 +391,14 @@ fn render_task_rows(tasks: &[PlanTask], width: usize) -> Vec<Line<'static>> {
         if let Some(folder) = &task.folder {
             detail.push(format!("Repository: {folder}"));
         }
-        if !task.files.is_empty() {
-            detail.push(task.files.join(", "));
+        let files = task
+            .files
+            .iter()
+            .map(String::as_str)
+            .filter(|file| !mentions_file(&task.text, file))
+            .collect::<Vec<_>>();
+        if !files.is_empty() {
+            detail.push(files.join(", "));
         }
         if !task.depends_on.is_empty() {
             detail.push(format!(
@@ -1126,6 +1149,67 @@ mod tests {
             questions < tasks,
             "open questions should render before the tasks block: {text:?}"
         );
+    }
+
+    #[test]
+    fn task_paths_already_in_the_label_do_not_repeat_below_it() {
+        let task = PlanTask {
+            folder: Some("core".into()),
+            files: ["src/a.rs", "a.rs", "src/a.rs.bak", "src/b.rs", "src/c.rs"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            depends_on: vec![crate::plan::PlanTaskId::try_from("prepare".to_owned()).unwrap()],
+            ..PlanTask::new("Edit `src/a.rs`, then\n(src/b.rs).")
+        };
+        let text = rendered(&render_tasks(std::slice::from_ref(&task), 120)).join("\n");
+        assert!(
+            text.contains("Repository: core · a.rs, src/a.rs.bak, src/c.rs · after prepare"),
+            "{text}"
+        );
+        assert_eq!(text.matches("src/b.rs").count(), 1);
+        assert_eq!(task.files.len(), 5);
+        for (text, repeated) in [
+            ("Edit src/a.rs", false),
+            ("Check src/a.rs.", false),
+            ("src/a.rs:2", false),
+            ("Another src/a.rs.old", true),
+            ("test/src/a.rs", true),
+            ("Add src/a.rs_v2", true),
+            ("Review", true),
+        ] {
+            let item = PlanTask {
+                files: vec!["src/a.rs".into()],
+                ..PlanTask::new(text)
+            };
+            let lines = rendered(&render_task_rows(&[item], 46));
+            assert_eq!(
+                lines.iter().any(|line| line.trim() == "src/a.rs"),
+                repeated,
+                "{text}: {lines:?}"
+            );
+        }
+        let path = "app/[slug]/New post.tsx";
+        for (text, repeated) in [
+            ("Check `app/[slug]/New post.tsx`.", false),
+            ("Edit app/[slug]/New post.tsx.old", true),
+            ("Use 'other/app/[slug]/New post.tsx'", true),
+            (
+                "Review app/[slug]/New post.tsx.old, then app/[slug]/New post.tsx.",
+                false,
+            ),
+        ] {
+            let item = PlanTask {
+                files: vec![path.into()],
+                ..PlanTask::new(text)
+            };
+            let lines = rendered(&render_task_rows(&[item], 100));
+            assert_eq!(
+                lines.iter().any(|line| line.trim() == path),
+                repeated,
+                "{text}: {lines:?}"
+            );
+        }
     }
 
     #[test]

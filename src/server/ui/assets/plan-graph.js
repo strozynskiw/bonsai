@@ -21,13 +21,26 @@ export function planTasks(plan) {
   return rows;
 }
 
+// Match full paths, including spaces and brackets, without matching
+// a suffix of another path or a different extension.
+function mentionsFile(text, file) {
+  const edge = ch => !ch || /[\s`'"()[\]{},:;!?]/.test(ch);
+  for (let i = 0; file && (i = text.indexOf(file, i)) >= 0; i += file.length) {
+    const end = i + file.length;
+    if (edge(text[i - 1]) && edge(text[text[end] === '.' ? end + 1 : end])) return true;
+  }
+  return false;
+}
+
+const blocked = (task, rows) => task.state !== 'done' && task.after.some(n => rows[n - 1]?.state !== 'done');
+
 export function taskDetails(task, rows) {
-  return { files: task.files ?? [], after: task.after,
-    blocked: task.state !== 'done' && task.after.some(n => rows[n - 1]?.state !== 'done') };
+  const files = (task.files ?? []).filter(file => !mentionsFile(task.text, file));
+  return { files, after: task.after, blocked: blocked(task, rows) };
 }
 
 export function taskProgress(rows) {
-  const ready = rows.filter(t => t.state !== 'done' && !taskDetails(t, rows).blocked);
+  const ready = rows.filter(t => t.state !== 'done' && !blocked(t, rows));
   return { done: rows.filter(t => t.state === 'done').length,
     next: ready.find(t => t.state === 'in_progress') ?? ready[0] };
 }
