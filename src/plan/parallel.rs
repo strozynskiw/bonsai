@@ -86,6 +86,15 @@ impl PlanDoc {
         Ok(open)
     }
 
+    /// Before launch we do not yet know the package focus. Check the
+    /// widest possible write scopes, including implicit shared lockfiles,
+    /// without building prompts or granting any paths to a worker.
+    pub(crate) fn parallel_paths_for_review(&self) -> impl Iterator<Item = String> + '_ {
+        self.all_tasks()
+            .filter(|task| !task.is_done())
+            .flat_map(|task| paths(task, false).unwrap_or_default())
+    }
+
     /// The open tasks, each ready for an agent of its own.
     ///
     /// Without dependencies of its own, a task of a later phase waits for the

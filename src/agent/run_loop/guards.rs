@@ -216,6 +216,9 @@ pub(super) fn session_title_loop_stop_message() -> String {
 #[derive(Debug, Default)]
 pub(super) struct ToolDecisions {
     pub(super) started_by: crate::tool::StartedBy,
+    /// Only for the built-in batch draft writer. Key by the exact original
+    /// arguments so a malformed sibling can never inherit a valid replacement.
+    pub(super) draft_arguments: HashMap<String, String>,
     /// Title calls after the one metadata attempt permitted at a human boundary.
     pub(super) session_title: HashMap<String, String>,
     /// Mutations planned before newly discovered or changed scoped steering was

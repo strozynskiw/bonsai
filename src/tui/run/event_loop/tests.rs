@@ -589,6 +589,10 @@ async fn batch_sends_the_goal_to_the_planner_and_starts_its_plan_in_parallel() {
     let resolved = resolve_composer_submit(&mut app).unwrap();
     assert_eq!(resolved.route, SubmissionRoute::SplitGoal);
     assert_eq!(
+        resolved.content.input.discovery,
+        crate::tool::discovery::DiscoveryMode::BatchDraft
+    );
+    assert_eq!(
         resolved.content.transcript_text,
         "/batch make search faster"
     );

@@ -538,8 +538,68 @@ pub struct PlanSetTitleTool {
     active_session_id: SharedActiveSessionId,
 }
 
+#[derive(Clone, Copy)]
+enum DraftSchema {
+    Standard,
+    Batch,
+}
+
+/// One specific replacement must still be on the canvas when the coordinator
+/// offers review. Reading this token cannot approve or launch any task.
+#[derive(Debug)]
+pub(crate) struct DraftReview {
+    store: SharedPlanStore,
+    expected_revision: u64,
+}
+
+impl DraftReview {
+    /// Check only after a successful write, and again after any finalization
+    /// waits. Leave contended canvases and implicit phase ordering to the planner.
+    pub(crate) fn ready_tasks(&self) -> Option<usize> {
+        let plan = self.store.try_lock().ok()?;
+        if plan.revision != self.expected_revision
+            || !plan.questions.is_empty()
+            || plan.findings.iter().any(|finding| !finding.resolved)
+            || !plan.phases.is_empty()
+            || plan.tasks.iter().any(|task| {
+                // Only the launcher can resolve aliases of an opened repository.
+                task.status != crate::plan::PlanTaskStatus::Todo
+                    || task.folder.is_some()
+                    || task.files.is_empty()
+            })
+        {
+            return None;
+        }
+        let count = plan.validate_parallel_tasks().ok()?;
+        // A task scope can name a directory or a glob. Keep the shortcut
+        // lexical and conservative, without inspecting anything on disk.
+        let mut files = Vec::new();
+        for file in plan.parallel_paths_for_review() {
+            if file.contains(['*', '?', '[', '\\', ':']) || file.chars().any(char::is_control) {
+                return None;
+            }
+            let name = file.trim().trim_start_matches("./");
+            let path = std::path::Path::new(name);
+            if path.file_name().is_none() || !crate::tool::is_safe_relative_path(path) {
+                return None;
+            }
+            // Case alone cannot establish that two paths are independent.
+            files.push(std::path::PathBuf::from(name.to_lowercase()));
+        }
+        // Component order puts an ancestor immediately before its first
+        // descendant, even with a similarly spelled sibling such as src.rs.
+        files.sort_unstable_by(|a, b| Iterator::cmp(a.components(), b.components()));
+        if files.windows(2).any(|pair| pair[1].starts_with(&pair[0])) {
+            return None;
+        }
+        Some(count)
+    }
+}
+
 /// Atomically replace the editable plan draft while preserving review findings.
+#[derive(Clone)]
 pub struct PlanReplaceDraftTool {
+    schema: DraftSchema,
     store: SharedPlanStore,
     storage: Storage,
     active_session_id: SharedActiveSessionId,
@@ -552,15 +612,37 @@ impl PlanReplaceDraftTool {
         active_session_id: SharedActiveSessionId,
     ) -> Self {
         Self {
+            schema: DraftSchema::Standard,
             store,
             storage,
             active_session_id,
         }
     }
+
+    pub(super) fn begin_review(&self) -> Option<DraftReview> {
+        let plan = self.store.try_lock().ok()?;
+        if !plan.questions.is_empty() || plan.findings.iter().any(|finding| !finding.resolved) {
+            return None;
+        }
+        // Canvas edits saturate. At the maximum a subsequent edit could
+        // otherwise pass as the same replacement.
+        let expected_revision = plan.revision.checked_add(1)?;
+        (expected_revision < u64::MAX).then(|| DraftReview {
+            store: self.store.clone(),
+            expected_revision,
+        })
+    }
 }
 
 #[async_trait]
 impl Tool for PlanReplaceDraftTool {
+    fn batch_draft_schema(&self) -> Option<std::sync::Arc<Self>> {
+        Some(std::sync::Arc::new(Self {
+            schema: DraftSchema::Batch,
+            ..self.clone()
+        }))
+    }
+
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
         crate::tool::ToolEffectPolicy::LocalState
     }
@@ -584,7 +666,7 @@ impl Tool for PlanReplaceDraftTool {
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        closed_object(
+        let mut schema = closed_object(
             [
                 (
                     "title",
@@ -638,7 +720,13 @@ impl Tool for PlanReplaceDraftTool {
                 ),
             ],
             &["title", "episode_action", "sections"],
-        )
+        );
+        if matches!(self.schema, DraftSchema::Batch) {
+            schema["properties"]["request_review"] = crate::tool::schema::boolean_property(
+                "When ready for review, set true in a single call without prose. Bonsai asks the user to review. Only the user can start workers.",
+            );
+        }
+        schema
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
@@ -1174,6 +1262,7 @@ mod tests {
             })
             .unwrap();
         let tool = plan_replace_tool(store.clone()).await;
+        assert!(tool.begin_review().is_none(), "unresolved finding");
         tool.execute(serde_json::json!({
             "title": "Fast plan",
             "episode_action": "new_topic",
@@ -1207,6 +1296,271 @@ mod tests {
         assert_eq!(plan.tasks.len(), 2);
         assert!(plan.questions.is_empty());
         assert_eq!(plan.findings.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_changes_only_the_initial_advertised_schema() {
+        use crate::tool::ToolRegistry;
+        use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
+
+        let store = store();
+        let writer: Arc<dyn Tool> = Arc::new(plan_replace_tool(store.clone()).await);
+        let schema = writer.parameters_schema();
+        assert!(schema["properties"].get("request_review").is_none());
+        for with_optional_tool in [false, true] {
+            let mut registry = ToolRegistry::new();
+            registry.register(writer.clone());
+            if with_optional_tool {
+                registry.register(Arc::new(PlanTasksTool::new(store.clone())));
+            }
+            let registry = Arc::new(registry);
+            for mode in [
+                DiscoveryMode::Standard,
+                DiscoveryMode::BatchWriter,
+                DiscoveryMode::BatchDraft,
+            ] {
+                let mut discovery = ToolDiscovery::new(mode);
+                let (dispatch, advertised) = discovery.project(registry.clone()).unwrap();
+                let original = dispatch.get(writer.name()).unwrap();
+                assert!(Arc::ptr_eq(&original, &writer));
+                assert_eq!(original.parameters_schema(), schema);
+                let mut projected = advertised.get(writer.name()).unwrap().parameters_schema();
+                if mode == DiscoveryMode::BatchDraft {
+                    let flag = projected["properties"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("request_review");
+                    assert_eq!(
+                        flag.expect("BatchDraft must advertise request_review")["type"],
+                        "boolean"
+                    );
+                }
+                assert_eq!(projected, schema, "{mode:?}");
+            }
+        }
+    }
+
+    fn parallel_draft() -> serde_json::Value {
+        serde_json::json!({
+            "title": "Invoices", "episode_action": "new_topic",
+            "sections": [{"heading":"Implementation details", "body":"Check both paths."}],
+            "tasks": [
+                {"id":"a","text":"Test refunds","files":["refund.rs"]},
+                {"id":"b","text":"Test prorating","files":["prorate.rs"]}
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_consumes_only_explicit_builtin_booleans() {
+        use crate::tool::ToolRegistry;
+        use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
+
+        let store = store();
+        let writer = Arc::new(plan_replace_tool(store.clone()).await);
+        let mut registry = ToolRegistry::new();
+        registry.register(writer.clone());
+        let registry = Arc::new(registry);
+        let call = |arguments: &str| crate::provider::ToolCall {
+            name: writer.name().into(),
+            id: "call".into(),
+            arguments: arguments.into(),
+        };
+        let mut draft = parallel_draft();
+        draft["request_review"] = true.into();
+        let original = draft.to_string();
+        for mode in [DiscoveryMode::Standard, DiscoveryMode::BatchWriter] {
+            let mut discovery = ToolDiscovery::new(mode);
+            discovery.project(registry.clone()).unwrap();
+            let mut request = call(&original);
+            assert!(discovery.take_draft_review(&mut request).is_none());
+            assert_eq!(request.arguments, original);
+        }
+        let mut discovery = ToolDiscovery::new(DiscoveryMode::BatchDraft);
+        discovery.project(registry).unwrap();
+        for raw in [
+            r#"{"title":"unchanged"}"#,
+            r#"{"request_review":"true"}"#,
+            r#"{"request_review":null}"#,
+            r#"{"request_review":1}"#,
+            r#"{"request_review":false,"request_review":true}"#,
+            r#"{"request_review":true"#,
+        ] {
+            let mut request = call(raw);
+            assert!(discovery.take_draft_review(&mut request).is_none(), "{raw}");
+            assert_eq!(request.arguments, raw);
+        }
+        let mut other = call(&original);
+        other.name = "read".into();
+        assert!(discovery.take_draft_review(&mut other).is_none());
+        assert_eq!(other.arguments, original);
+
+        let mut declined = call(r#"{"request_review":false,"unrecognized":42}"#);
+        assert!(discovery.take_draft_review(&mut declined).is_none());
+        assert_eq!(declined.arguments, r#"{"unrecognized":42}"#);
+
+        let mut request = call(&original);
+        let review = discovery.take_draft_review(&mut request).unwrap();
+        let args: serde_json::Value = serde_json::from_str(&request.arguments).unwrap();
+        assert_eq!(args, parallel_draft());
+        assert_eq!(review.ready_tasks(), None);
+        writer.execute(args).await.unwrap();
+        assert_eq!(review.ready_tasks(), Some(2));
+        let mut canvas = store.lock().await;
+        assert_eq!(review.ready_tasks(), None);
+        let mut contended = call(&original);
+        assert!(discovery.take_draft_review(&mut contended).is_none());
+        assert_eq!(contended.arguments, parallel_draft().to_string());
+        canvas.edit().set_title_checked("Updated").unwrap();
+        drop(canvas);
+        assert_eq!(review.ready_tasks(), None);
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_rejects_an_edit_while_the_writer_waits_for_the_session() {
+        let store = store();
+        let writer = plan_replace_tool(store.clone()).await;
+        let review = writer.begin_review().unwrap();
+        let session = writer.active_session_id.lock().await;
+        let mut write = writer.execute(parallel_draft());
+        // Poll once, through the canvas update and up to the held session lock.
+        tokio::select! {
+            biased;
+            result = &mut write => panic!("write returned before the session unlocked: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(review.ready_tasks(), Some(2));
+        store
+            .lock()
+            .await
+            .edit()
+            .set_title_checked("Changed")
+            .unwrap();
+        drop(session);
+        write.await.unwrap();
+        assert_eq!(review.ready_tasks(), None);
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_requires_unambiguous_project_paths() {
+        let store = store();
+        let writer = plan_replace_tool(store.clone()).await;
+        for (left, right, expected) in [
+            ("src/", "src/lib.rs", None),
+            ("./src/net/inner.rs", "src/./net", None),
+            ("src/lib.rs", " ./src/lib.rs ", None),
+            ("src/Lib.rs", "src/lib.rs", None),
+            (r"src\lib.rs", "src/lib.rs", None),
+            ("src/*.rs", "src/lib.rs", None),
+            ("src/[ab].rs", "src/a.rs", None),
+            ("../src/lib.rs", "docs/index.md", None),
+            ("C:/src/lib.rs", "docs/index.md", None),
+            ("src/lib.rs", "./src/main.rs", Some(2)),
+            ("src", "src-extra/lib.rs", Some(2)),
+        ] {
+            let mut draft = parallel_draft();
+            // A plain string sort could put src.rs between src and src/lib.rs.
+            draft["tasks"][0]["files"] = serde_json::json!([left, "src.rs"]);
+            draft["tasks"][1]["files"] = serde_json::json!([right]);
+            let review = writer.begin_review().unwrap();
+            writer.execute(draft).await.unwrap();
+            assert_eq!(review.ready_tasks(), expected, "{left:?} and {right:?}");
+        }
+
+        // Only launch can resolve an opened folder name and its path.
+        let mut draft = parallel_draft();
+        draft["tasks"][0]["folder"] = "accounts".into();
+        draft["tasks"][1]["folder"] = "../accounts".into();
+        draft["tasks"][1]["files"] = serde_json::json!(["refund.rs"]);
+        let review = writer.begin_review().unwrap();
+        writer.execute(draft).await.unwrap();
+        assert_eq!(review.ready_tasks(), None);
+        let plan = store.lock().await;
+        assert_eq!(plan.validate_parallel_tasks().unwrap(), 2);
+        assert_eq!(plan.tasks[1].folder.as_deref(), Some("../accounts"));
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_accounts_for_lockfiles_in_the_launch_scope() {
+        let store = store();
+        let writer = plan_replace_tool(store.clone()).await;
+        for (left, right, shared) in [
+            (
+                "package.json",
+                "package-lock.json",
+                Some("package-lock.json"),
+            ),
+            ("api/go.mod", "api/go.sum", Some("api/go.sum")),
+            ("a/package.json", "b/package.json", Some("yarn.lock")),
+            ("pyproject.toml", "uv.lock", Some("uv.lock")),
+            ("Cargo.toml", "Cargo.lock", Some("Cargo.lock")),
+            ("package.json", "src/index.js", None),
+        ] {
+            let mut draft = parallel_draft();
+            draft["tasks"][0]["files"] = serde_json::json!([left]);
+            draft["tasks"][1]["files"] = serde_json::json!([right]);
+            let review = writer.begin_review().unwrap();
+            writer.execute(draft).await.unwrap();
+            let tasks = store.lock().await.parallel_tasks().unwrap();
+            if let Some(lock) = shared {
+                assert!(
+                    tasks.iter().all(|task| task
+                        .paths
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .any(|file| file == lock))
+                );
+            }
+            assert_eq!(
+                review.ready_tasks(),
+                shared.is_none().then_some(2),
+                "{left}, {right}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_leaves_uncertain_canvases_to_the_planner() {
+        let store = store();
+        let writer = plan_replace_tool(store.clone()).await;
+        for case in ["missing files", "started", "phase cycle", "explicit cycle"] {
+            let mut draft = parallel_draft();
+            let tasks = &mut draft["tasks"];
+            match case {
+                "missing files" => tasks[1]["files"] = serde_json::json!([]),
+                "started" => tasks[0]["status"] = "in_progress".into(),
+                "phase cycle" => {
+                    // A waits for B explicitly. B waits for A via phase order.
+                    tasks[0]["depends_on"] = serde_json::json!(["b"]);
+                    let items = tasks.take();
+                    *tasks = serde_json::json!([]);
+                    draft["phases"] = serde_json::json!([
+                        {"name":"First","tasks":[items[0]]},
+                        {"name":"Next","tasks":[items[1]]}
+                    ]);
+                }
+                "explicit cycle" => {
+                    tasks[0]["depends_on"] = serde_json::json!(["b"]);
+                    tasks[1]["depends_on"] = serde_json::json!(["a"]);
+                }
+                _ => unreachable!(),
+            }
+            let review = writer.begin_review().unwrap();
+            assert_eq!(
+                writer.execute(draft).await.is_err(),
+                case == "explicit cycle",
+                "{case}"
+            );
+            assert_eq!(review.ready_tasks(), None, "{case}");
+        }
+        store.lock().await.questions.push("Which currency?".into());
+        assert!(writer.begin_review().is_none());
+        let mut canvas = store.lock().await;
+        canvas.questions.clear();
+        canvas.revision = u64::MAX - 1;
+        drop(canvas);
+        assert!(writer.begin_review().is_none());
     }
 
     #[tokio::test]

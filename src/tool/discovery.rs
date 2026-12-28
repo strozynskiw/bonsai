@@ -66,6 +66,7 @@ pub(crate) struct ToolDiscovery {
 struct DiscoveryProjection {
     docs_attached: bool,
     grouped_reads: bool,
+    batch_draft: Option<Arc<super::plan::PlanReplaceDraftTool>>,
     base: ToolRegistryCacheKey,
     enabled: BTreeSet<String>,
     dispatch: Arc<ToolRegistry>,
@@ -108,6 +109,33 @@ fn discovery_description(available: &[String], enabled: &BTreeSet<String>) -> St
 }
 
 impl ToolDiscovery {
+    /// Apply to execution copies after recording the original assistant calls.
+    /// Consume both boolean values even when other guards will require another
+    /// model turn. Invalid and duplicate flags stay in the call for validation.
+    pub(crate) fn take_draft_review(
+        &self,
+        call: &mut crate::provider::ToolCall,
+    ) -> Option<super::plan::DraftReview> {
+        #[derive(Deserialize)]
+        struct DraftArguments {
+            request_review: bool,
+            #[serde(flatten)]
+            draft: serde_json::Map<String, serde_json::Value>,
+        }
+
+        let writer = self.projection.as_ref()?.batch_draft.as_ref()?;
+        if call.name != writer.name() {
+            return None;
+        }
+        let args: DraftArguments = serde_json::from_str(&call.arguments).ok()?;
+        call.arguments = serde_json::Value::Object(args.draft).to_string();
+        if args.request_review {
+            writer.begin_review()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn expand_read_files(
         &self,
         calls: &[crate::provider::ToolCall],
@@ -154,7 +182,14 @@ impl ToolDiscovery {
         let mode = self.mode;
         let hidden = move |name: &str| mode.defer(name, planning);
         let available: Vec<_> = base.names().filter(|name| hidden(name)).collect();
-        if available.is_empty() || base.get(DISCOVERY_NAME).is_some() {
+        let batch_draft = if mode == DiscoveryMode::BatchDraft {
+            base.get("plan_replace_draft")
+                .and_then(|tool| tool.batch_draft_schema())
+        } else {
+            None
+        };
+        let discover = !available.is_empty() && base.get(DISCOVERY_NAME).is_none();
+        if !discover && batch_draft.is_none() {
             self.projection = None;
             if hide_docs {
                 let advertised = Arc::new(base.filtered(visible));
@@ -162,11 +197,13 @@ impl ToolDiscovery {
             }
             return Ok((base.clone(), base));
         }
-        let grouped_reads = match mode {
-            DiscoveryMode::Standard => false,
-            DiscoveryMode::BatchDraft => planning,
-            DiscoveryMode::BatchWriter => !planning,
-        } && base.get("read").is_some()
+        let grouped_reads = discover
+            && match mode {
+                DiscoveryMode::Standard => false,
+                DiscoveryMode::BatchDraft => planning,
+                DiscoveryMode::BatchWriter => !planning,
+            }
+            && base.get("read").is_some()
             && base.get("read_files").is_none()
             && base
                 .get("read_region")
@@ -176,22 +213,31 @@ impl ToolDiscovery {
         } else {
             base
         };
-        let dispatch = base.with_extra(Arc::new(DiscoverTools {
-            description: discovery_description(&available, &enabled),
-            available,
-            enabled: self.enabled.clone(),
-        }))?;
+        let dispatch = if discover {
+            base.with_extra(Arc::new(DiscoverTools {
+                description: discovery_description(&available, &enabled),
+                available,
+                enabled: self.enabled.clone(),
+            }))?
+        } else {
+            base
+        };
         let selection = enabled.clone();
-        let mut advertised = dispatch
-            .filtered(move |name| visible(name) && (!hidden(name) || selection.contains(name)));
+        let mut advertised = dispatch.filtered(move |name| {
+            visible(name) && (!discover || !hidden(name) || selection.contains(name))
+        });
         // Only this new advertised projection owns the shorter descriptions.
         // Dispatch, shared tool handles and the source registry stay unchanged.
         advertised.batch_writer_help = mode == DiscoveryMode::BatchWriter && !planning;
+        if let Some(writer) = &batch_draft {
+            advertised.register(writer.clone());
+        }
         let advertised = Arc::new(advertised);
         self.projection = Some(DiscoveryProjection {
             base: key,
             docs_attached,
             grouped_reads,
+            batch_draft,
             enabled,
             dispatch: dispatch.clone(),
             advertised: advertised.clone(),

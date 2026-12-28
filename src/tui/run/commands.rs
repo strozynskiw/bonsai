@@ -1265,6 +1265,7 @@ pub(in crate::tui::run) fn resolve_composer_submit(
             && !goal.trim().is_empty()
         {
             content.input.text = crate::plan::split_goal_prompt(goal.trim());
+            content.input.discovery = crate::tool::discovery::DiscoveryMode::BatchDraft;
             content.transcript_text = input;
             return Some(ResolvedSubmission {
                 route: SubmissionRoute::SplitGoal,

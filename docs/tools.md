@@ -27,6 +27,12 @@ and load the other plan tools for revisions. Both the draft and its writers
 load Git and symbol inspection tools on demand. Writers can also discover
 `project_info`. This keeps each worker's first request smaller.
 
+On the initial split only, the built-in `plan_replace_draft` schema
+accepts an optional `request_review` boolean. A single successful call
+with `true` can end planning with a local review invitation if the plan
+is complete and still current. This flag grants no permission to run
+the plan. Ordinary plan edits keep their existing schema.
+
 ## Concepts
 
 Each tool declares one of these effect policies.

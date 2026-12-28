@@ -163,7 +163,7 @@ fn title_source(
         }
         TurnInput::QueuedGoal { objective: display }
         | TurnInput::Review { display, .. }
-        | TurnInput::PlanComment { display } => Some(display.clone()),
+        | TurnInput::PlanComment { display, .. } => Some(display.clone()),
         TurnInput::Resume(_) => sink
             .transcript()
             .into_iter()

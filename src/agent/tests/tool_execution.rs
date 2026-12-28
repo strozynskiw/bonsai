@@ -753,12 +753,12 @@ async fn batch_setup_advertises_the_draft_first_and_loads_delegation_on_request(
     .build()
     .unwrap();
     agent.set_mode(AgentMode::Planning);
-    for prompt in [
-        crate::plan::split_goal_prompt("Four decoders"),
-        "Review the draft".into(),
+    for input in [
+        batch_input("Four decoders"),
+        crate::agent::UserInput::from_text("Review the draft"),
     ] {
         agent
-            .run(&prompt, CancellationToken::new(), Arc::new(StdoutSink))
+            .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
             .await
             .unwrap();
     }

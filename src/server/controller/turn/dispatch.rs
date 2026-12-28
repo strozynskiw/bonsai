@@ -59,8 +59,9 @@ impl TurnExecution<'_> {
                 input.checkpoint_position = Some(checkpoint);
                 ExecutionInput::Checks { input, workflow }
             }
-            TurnInput::PlanComment { .. } => {
+            TurnInput::PlanComment { discovery, .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
+                input.discovery = discovery;
                 input.checkpoint_position = Some(checkpoint);
                 input.completion = crate::agent::CompletionSource::Workflow(
                     crate::agent::TaskCompletionContract::plan_action(),

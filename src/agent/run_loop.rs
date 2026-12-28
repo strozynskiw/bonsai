@@ -95,6 +95,7 @@ impl SessionTitleRunPolicy {
 #[derive(Debug, Default, Clone)]
 struct ToolExecutionOutcome {
     interrupted_mid_tools: bool,
+    reused_missing_path: bool,
     detached_subagent_ids: Vec<String>,
     completed_plan_tasks: Vec<String>,
     batch_warning: Option<crate::tool::BatchWarning>,
@@ -413,10 +414,16 @@ impl Agent {
         self.inject_recalled_memory(&input.text).await;
         self.emit_context_updated(sink);
         Ok(OpeningPrompt {
-            discovery: if self.mode == AgentMode::Planning
-                && crate::plan::goal_to_split(&input.text).is_some()
-            {
-                crate::tool::discovery::DiscoveryMode::BatchDraft
+            // Only a fresh /batch submission owns the review shortcut. A
+            // pasted prompt, queued steering or retry is not a new split.
+            discovery: if input.discovery == crate::tool::discovery::DiscoveryMode::BatchDraft
+                && (self.mode != AgentMode::Planning
+                    || input.completion == CompletionSource::LatestRequest
+                    || !crate::plan::goal_to_split(&input.text).is_some_and(|goal| {
+                        !goal.trim().is_empty()
+                            && input.text == crate::plan::split_goal_prompt(goal)
+                    })) {
+                crate::tool::discovery::DiscoveryMode::Standard
             } else {
                 input.discovery
             },
@@ -1518,6 +1525,9 @@ impl Agent {
             let tool_call = &completed.call;
             let result = &completed.output;
             let status = completed.status;
+            // Reusing a prior missing path is a successful lookup, but still
+            // leaves the planner without the requested file.
+            outcome.reused_missing_path |= matches!(result, ToolOutput::MissingPathReuse { .. });
             let mut observation = ToolCallObservation::new(tool_call, status);
             let effect_policy = tool_registry
                 .get(&tool_call.name)

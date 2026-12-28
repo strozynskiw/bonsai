@@ -105,7 +105,10 @@ async fn fallback_recounts_schemas_without_expanding_the_requested_registry() {
         .await
         .unwrap();
 
-    assert!(matches!(result, ModelCallOutcome::Response(..)));
+    assert!(matches!(
+        result,
+        ModelCallOutcome::Response(_, _, super::model_call::RequestAttempt::Retried)
+    ));
     assert_eq!(
         *primary_tools.lock().unwrap(),
         vec![vec!["ready".to_string()]]

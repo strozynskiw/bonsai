@@ -51,12 +51,12 @@ async fn batch_setup_can_read_files_in_one_turn_with_separate_evidence() {
     )
     .unwrap();
     agent.set_mode(AgentMode::Planning);
-    for prompt in [
-        crate::plan::split_goal_prompt("Compare left and right"),
-        "Review the plan".into(),
+    for input in [
+        batch_input("Compare left and right"),
+        crate::agent::UserInput::from_text("Review the plan"),
     ] {
         agent
-            .run(&prompt, CancellationToken::new(), Arc::new(StdoutSink))
+            .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
             .await
             .unwrap();
     }
@@ -196,8 +196,8 @@ async fn inspect_fixture(
     let mut agent = builder.build().unwrap();
     agent.set_mode(AgentMode::Planning);
     agent
-        .run(
-            &crate::plan::split_goal_prompt("Compare requested files"),
+        .run_input(
+            batch_input("Compare requested files"),
             CancellationToken::new(),
             Arc::new(StdoutSink),
         )

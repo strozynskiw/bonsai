@@ -154,10 +154,22 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
         (DiscoveryMode::BatchDraft, planner),
     ] {
         let (dispatch, advertised) = ToolDiscovery::new(mode).project(registry).unwrap();
-        assert_eq!(
-            advertised.to_openai_tools(),
-            regular_help(&dispatch, &advertised)
-        );
+        let mut tools = advertised.to_openai_tools();
+        if mode == DiscoveryMode::BatchDraft {
+            // The draft advertises one extra flag. Everything else,
+            // including the file tools' ordinary help, must match dispatch.
+            let draft = tools
+                .iter_mut()
+                .find(|tool| tool.function.name == "plan_replace_draft")
+                .unwrap();
+            let flag = draft.function.parameters.as_mut().unwrap()["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("request_review")
+                .unwrap();
+            assert_eq!(flag["type"], "boolean");
+        }
+        assert_eq!(tools, regular_help(&dispatch, &advertised));
     }
 }
 

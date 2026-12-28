@@ -37,6 +37,7 @@ use super::{
 };
 
 mod approval_review;
+mod batch_draft;
 mod delegation;
 mod git;
 mod goals;
@@ -49,6 +50,12 @@ mod verification;
 
 use git::*;
 use mocks::*;
+
+fn batch_input(goal: &str) -> crate::agent::UserInput {
+    let mut input = crate::agent::UserInput::from_text(crate::plan::split_goal_prompt(goal));
+    input.discovery = crate::tool::discovery::DiscoveryMode::BatchDraft;
+    input
+}
 
 fn find_context_node<'a>(
     nodes: &'a [ContextNode],

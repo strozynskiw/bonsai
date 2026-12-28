@@ -13,8 +13,19 @@ use crate::agent::usage_wait::UsageWait;
 /// compaction was cancelled mid-preflight and the turn should end as
 /// interrupted rather than treat that as an error.
 pub(super) enum ModelCallOutcome {
-    Response(StreamedResponse, crate::provider::ResponseId),
+    Response(
+        StreamedResponse,
+        crate::provider::ResponseId,
+        RequestAttempt,
+    ),
     Interrupted,
+}
+
+/// A replacement response still needs the ordinary planning follow-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestAttempt {
+    First,
+    Retried,
 }
 
 #[derive(Debug)]
@@ -143,6 +154,13 @@ impl Agent {
                 Ok(ModelCallOutcome::Interrupted) if failovers > 0 => {
                     self.clear_drop_next_turn_controls();
                     return Ok(ModelCallOutcome::Interrupted);
+                }
+                Ok(ModelCallOutcome::Response(response, id, _)) if waited || failovers > 0 => {
+                    return Ok(ModelCallOutcome::Response(
+                        response,
+                        id,
+                        RequestAttempt::Retried,
+                    ));
                 }
                 Ok(outcome) => return Ok(outcome),
                 Err(ModelCallFailure::Provider(error)) => {
@@ -362,6 +380,12 @@ impl Agent {
         .then_some(
             budget_exhaustion.unwrap_or(crate::run_budget::RunBudgetExhaustion::ProviderGeneration),
         );
+        // Includes transport retries and the optional lower-effort retry.
+        let attempt = if all_attempts.len() == 1 {
+            RequestAttempt::First
+        } else {
+            RequestAttempt::Retried
+        };
         self.store_perf_report(&perf, all_attempts, tool_schema, request_messages);
         self.clear_drop_next_turn_controls();
         self.timing.end(perf.span);
@@ -379,7 +403,7 @@ impl Agent {
             return Err(anyhow::Error::new(exhaustion).into());
         }
 
-        Ok(ModelCallOutcome::Response(response, response_id))
+        Ok(ModelCallOutcome::Response(response, response_id, attempt))
     }
 
     /// The lower reasoning effort to retry at when the first stream produced

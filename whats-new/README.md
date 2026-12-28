@@ -263,6 +263,12 @@ until `/finish`. Stop one run halfway
 with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
 use **Split for agents** in a plan.
 
+In an unreleased build, a complete split can go straight to review without
+a separate model reply. Try `/batch add tests for the CSV and JSON parsers`
+in a project with separate test files. At the review prompt, ask for a
+change to one task. Check the revised plan and confirm no worker starts
+until you approve it.
+
 A foreground worker now stops if Bonsai cannot confirm that its progress
 was saved. To test this in a development checkout, run
 `scripts/quick-test.sh rejected_worker_checkpoint`. The tests simulate

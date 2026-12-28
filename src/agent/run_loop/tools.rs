@@ -172,15 +172,26 @@ impl Agent {
             effect_policy = ?effect_policy,
             "executing tool under declared effect contract"
         );
+        // Keep the advertised call intact for history, tool events and the
+        // repeated-failure guard. Only strict writer validation sees this copy.
+        let arguments = if tool_call.name == "plan_replace_draft" {
+            tool_decisions
+                .draft_arguments
+                .get(&tool_call.arguments)
+                .unwrap_or(&tool_call.arguments)
+        } else {
+            &tool_call.arguments
+        };
         let mut args = match tool_decisions.reads.get(&tool_call.id) {
             Some(ReadPlan::Delta { arguments, .. }) => arguments.clone(),
-            _ => parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments)
-                .map_err(|message| {
+            _ => parse_tool_arguments(tool.as_ref(), &tool_call.name, arguments).map_err(
+                |message| {
                     Box::new((
                         ToolOutput::Text(message),
                         crate::output::ToolExecutionStatus::Failed,
                     ))
-                })?,
+                },
+            )?,
         };
         if tool_decisions.auto_background.contains(&tool_call.id)
             && let Some(object) = args.as_object_mut()

@@ -316,6 +316,7 @@ enum TurnInput {
     Images(Vec<crate::storage::SessionImage>),
     PlanComment {
         display: String,
+        discovery: crate::tool::discovery::DiscoveryMode,
     },
     Plan {
         plan: Box<crate::plan::PlanDoc>,
@@ -1383,7 +1384,14 @@ impl Controller {
         }
         drop(plan);
         let command = self
-            .run_planner(loaded, id, request, &prompt, comment.display_text())
+            .run_planner(
+                loaded,
+                id,
+                request,
+                &prompt,
+                comment.display_text(),
+                crate::tool::discovery::DiscoveryMode::Standard,
+            )
             .await?;
         Ok(PlanCommentResult::Sent(command))
     }
@@ -1412,9 +1420,16 @@ impl Controller {
             return Ok(None);
         }
         let display = format!("/batch {goal}");
-        self.run_planner(loaded, id, request, &prompt, display)
-            .await
-            .map(Some)
+        self.run_planner(
+            loaded,
+            id,
+            request,
+            &prompt,
+            display,
+            crate::tool::discovery::DiscoveryMode::BatchDraft,
+        )
+        .await
+        .map(Some)
     }
 
     /// Switch an idle session to the planner and run `prompt`, which shows as
@@ -1426,6 +1441,7 @@ impl Controller {
         request: &str,
         prompt: &str,
         display: String,
+        discovery: crate::tool::discovery::DiscoveryMode,
     ) -> Result<crate::storage::ServerCommand> {
         self.storage
             .set_session_agent_mode(id, SessionMode::Planning.as_str())
@@ -1436,7 +1452,7 @@ impl Controller {
             loaded.sink.context_updated(core.agent.context_report());
         }
         loaded.control.lock().await.mode = SessionMode::Planning;
-        let input = TurnInput::PlanComment { display };
+        let input = TurnInput::PlanComment { display, discovery };
         self.spawn_run(loaded, id, request, prompt, input).await
     }
 
@@ -1788,7 +1804,7 @@ impl Controller {
             // Match the terminal's goal transcript and keep arbitrary task text
             // distinct from the review action prefixes checked on retry.
             TurnInput::QueuedGoal { objective } => sink.user_message(&format!("/goal {objective}")),
-            TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
+            TurnInput::PlanComment { display, .. } | TurnInput::Review { display, .. } => {
                 sink.user_message(display)
             }
             TurnInput::Images(images) | TurnInput::Resume(images) if !images.is_empty() => {

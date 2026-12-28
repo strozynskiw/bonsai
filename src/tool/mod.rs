@@ -1230,6 +1230,11 @@ pub trait Tool: Send + Sync {
     fn supports_grouped_reads(&self) -> bool {
         false
     }
+    /// Only the built-in canvas writer can offer a local review invitation.
+    /// The projected tool is for schema advertisement alone.
+    fn batch_draft_schema(&self) -> Option<Arc<plan::PlanReplaceDraftTool>> {
+        None
+    }
     /// Return a mutation tool limited to these exact workspace paths for
     /// one review reply. Tools without an enforcing implementation stay out.
     fn for_review_files(
@@ -2675,6 +2680,29 @@ mod registry_order_tests {
             .into_iter()
             .map(|tool| tool.function.name)
             .collect()
+    }
+
+    #[test]
+    fn batch_draft_review_does_not_change_a_custom_tool() {
+        use super::discovery::{DiscoveryMode, ToolDiscovery};
+
+        let mut registry = ToolRegistry::new();
+        let writer: Arc<dyn Tool> = Arc::new(StubTool("plan_replace_draft"));
+        registry.register(writer.clone());
+        registry.register(Arc::new(StubTool("peers")));
+        let mut discovery = ToolDiscovery::new(DiscoveryMode::BatchDraft);
+        let (dispatch, advertised) = discovery.project(Arc::new(registry)).unwrap();
+        for tools in [dispatch, advertised] {
+            assert!(Arc::ptr_eq(&writer, &tools.get(writer.name()).unwrap()));
+        }
+        let original = r#"{"request_review":true}"#;
+        let mut call = crate::provider::ToolCall {
+            name: writer.name().into(),
+            id: "call".into(),
+            arguments: original.into(),
+        };
+        assert!(discovery.take_draft_review(&mut call).is_none());
+        assert_eq!(call.arguments, original);
     }
 
     #[test]

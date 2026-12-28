@@ -239,6 +239,12 @@ parallel** in the plan. On a phone, open **⋯** for **Run in parallel**,
 **Board** or **Graph**. The comment icon beside a heading lets you ask
 for a revision before you start work.
 
+For an initial split with clear, separate files, the planner can hand the
+draft directly to Bonsai for review. Bonsai then shows the invitation to
+review the tasks without another model request. Unresolved questions,
+overlapping paths or a failed planning step keep the planner involved.
+In either case, check the scope and dependencies before starting work.
+
 The planner and built-in writers can use `read_files` to inspect two to
 four named text files in one turn. It requests up to the first 100 lines
 of each, subject to normal read limits. Bonsai checks permissions and

@@ -1,5 +1,8 @@
 use super::deferred_output::DeferredAssistantSink;
+use super::model_call::RequestAttempt;
 use super::*;
+use crate::tool::discovery::DiscoveryMode;
+use crate::tool::plan::DraftReview;
 
 pub(super) async fn run(
     agent: &mut Agent,
@@ -57,8 +60,18 @@ enum GoalReply {
     Missing,
 }
 
+/// Only an uninterrupted initial batch draft can end with a local invitation.
+/// Every fallback is permanent for the remainder of this run.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum DraftReviewPolicy {
+    #[default]
+    Planner,
+    Eligible,
+}
+
 #[derive(Default)]
 struct TurnPolicies {
+    draft_review: DraftReviewPolicy,
     goal_reply: GoalReply,
     session_title: SessionTitleGuard,
     planning_research: PlanningResearchGuard,
@@ -82,6 +95,7 @@ impl TurnPolicies {
     }
 
     fn reset_for_user_steering(&mut self) {
+        self.draft_review = DraftReviewPolicy::Planner;
         self.session_title
             .reset(SessionTitleRunPolicy::ContinuationOrAutomatic);
         self.planning_research.reset();
@@ -98,6 +112,20 @@ impl TurnPolicies {
     }
 
     fn observe_tool_execution(&mut self, execution: &ToolExecutionOutcome) {
+        if self.draft_review == DraftReviewPolicy::Eligible
+            && (execution.reset_loop_guards
+                || execution.reused_missing_path
+                || !execution.completed_plan_tasks.is_empty()
+                || execution.batch_warning.is_some()
+                || execution.tool_observations.iter().any(|observation| {
+                    observation.status != crate::output::ToolExecutionStatus::Succeeded
+                        || observation.leaves_pending_work
+                        || observation.mutates_plan
+                        || observation.tool_name == "question"
+                }))
+        {
+            self.draft_review = DraftReviewPolicy::Planner;
+        }
         self.session_title.observe(&execution.tool_observations);
         self.recovery.observe(&execution.tool_observations);
         self.repeated_failure
@@ -165,7 +193,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             .map_or(SessionTitleRunPolicy::ContinuationOrAutomatic, |prompt| {
                 prompt.policy
             });
-        let state = TurnState {
+        let mut state = TurnState {
             reply_only: std::mem::take(&mut agent.completion.reply_only_retry),
             policies: TurnPolicies::new(session_title_policy),
             ..TurnState::default()
@@ -187,9 +215,17 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             &mut goal_registry_cache,
         )?;
         let tool_registry = state.policies.session_title.project_registry(base);
-        let mut tool_discovery = crate::tool::discovery::ToolDiscovery::new(
-            opening.map(|prompt| prompt.discovery).unwrap_or_default(),
-        );
+        let discovery = opening.map(|prompt| prompt.discovery).unwrap_or_default();
+        if discovery == DiscoveryMode::BatchDraft
+            && agent.mode == AgentMode::Planning
+            && agent.execution_lane.kind == ExecutionLaneKind::Parent
+            && !state.reply_only
+            && agent.goal_run_lease.is_none()
+            && agent.hooks.hook_names().is_empty()
+        {
+            state.policies.draft_review = DraftReviewPolicy::Eligible;
+        }
+        let mut tool_discovery = crate::tool::discovery::ToolDiscovery::new(discovery);
         let (tool_registry, advertised) = tool_discovery.project(tool_registry)?;
         let tool_schema = agent.tool_schema_for_registry(&advertised);
         agent.set_run_tool_schema(Some(tool_schema.clone()));
@@ -251,7 +287,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         Ok(())
     }
 
-    async fn accept_queued_steering(&mut self) -> Result<()> {
+    async fn accept_queued_steering(&mut self) -> Result<bool> {
         if self
             .agent
             .drain_queued_messages(
@@ -265,8 +301,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.state.policies.reset_for_user_steering();
             self.agent.set_planning_advisory(None);
             self.refresh_tool_registry()?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn run(mut self, mut opening: Option<OpeningPrompt>) -> Result<AgentRunResult> {
@@ -322,7 +359,13 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if self.agent.execution_lane.kind == ExecutionLaneKind::Parent
             && let Some(interaction) = self.agent.interaction.clone()
         {
+            if self.state.policies.draft_review == DraftReviewPolicy::Eligible
+                && (interaction.has_question_work().await || interaction.pending_count().await > 0)
+            {
+                self.state.policies.draft_review = DraftReviewPolicy::Planner;
+            }
             for result in interaction.take_question_results().await {
+                self.state.policies.draft_review = DraftReviewPolicy::Planner;
                 self.agent.push_harness_note(&result);
             }
         }
@@ -355,7 +398,23 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         // A call that produced no response delivers none of its answer text;
         // a live surface must withdraw whatever it already showed.
         let (response, response_id) = match outcome {
-            Ok(ModelCallOutcome::Response(response, id)) => (response, id),
+            Ok(ModelCallOutcome::Response(response, id, attempt)) => {
+                if self.state.policies.draft_review == DraftReviewPolicy::Eligible
+                    && (attempt == RequestAttempt::Retried
+                        || response.tool_calls.is_empty()
+                        || !self.agent.hooks.hook_names().is_empty()
+                        || !matches!(
+                            response.terminal,
+                            crate::provider::StreamTerminal::Completed(
+                                crate::provider::FinishReason::ToolCalls
+                                    | crate::provider::FinishReason::Stop
+                            )
+                        ))
+                {
+                    self.state.policies.draft_review = DraftReviewPolicy::Planner;
+                }
+                (response, id)
+            }
             Ok(ModelCallOutcome::Interrupted) => {
                 deferred_sink.discard();
                 return Ok(TurnOutcome::interrupted());
@@ -863,12 +922,13 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if has_other_tool && let Some(lease) = &self.agent.goal_run_lease {
             lease.invalidate_completion_claim();
         }
-        let tool_decisions = self.evaluate_tool_guards(&response, has_other_tool).await?;
+        let mut tool_decisions = self.evaluate_tool_guards(&response, has_other_tool).await?;
 
         self.agent
             .push_model_response_message(build_assistant_message(&response)?, response_id);
         self.agent.emit_context_updated(&self.sink);
         self.agent.log_response(&response, false);
+        let review = self.prepare_draft_review(&response, &mut tool_decisions);
 
         let tool_execution = self
             .agent
@@ -892,7 +952,22 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
         let implementation_stall = self.observe_tool_execution(&response, &tool_execution)?;
 
+        let review = review.filter(|_| {
+            !tool_execution.reset_loop_guards
+                && tool_execution.completed_plan_tasks.is_empty()
+                && tool_execution.batch_warning.is_none()
+                && matches!(tool_execution.tool_observations.as_slice(), [observation]
+                    if observation.tool_name == "plan_replace_draft"
+                        && observation.mutates_plan
+                        && !observation.leaves_pending_work
+                        && observation.status == crate::output::ToolExecutionStatus::Succeeded)
+        });
         let outcome = self.finish_tool_turn(tool_execution, implementation_stall)?;
+        if let Some(review) = review
+            && matches!(outcome, TurnOutcome::Continue)
+        {
+            return self.offer_draft_review(review).await;
+        }
         if self.state.policies.goal_reply != GoalReply::Missing
             || !matches!(outcome, TurnOutcome::Continue)
         {
@@ -917,6 +992,107 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             output: failure.detail.clone(),
             failure,
         }))
+    }
+
+    /// Consume metadata on execution copies even for a declined or mixed
+    /// request. Only the first standalone draft can ask to finish this run.
+    fn prepare_draft_review(
+        &mut self,
+        response: &StreamedResponse,
+        decisions: &mut ToolDecisions,
+    ) -> Option<DraftReview> {
+        let mut requested = None;
+        for call in &response.tool_calls {
+            if call.name != "plan_replace_draft" {
+                continue;
+            }
+            let mut execution = call.clone();
+            let review = self.tool_discovery.take_draft_review(&mut execution);
+            if execution.arguments != call.arguments {
+                decisions
+                    .draft_arguments
+                    .insert(call.arguments.clone(), execution.arguments);
+            }
+            if std::mem::take(&mut self.state.policies.draft_review) == DraftReviewPolicy::Eligible
+                && response.tool_calls.len() == 1
+                && response.content.trim().is_empty()
+                && !call.id.trim().is_empty()
+                && self.agent.hooks.hook_names().is_empty()
+            {
+                requested = review;
+            }
+        }
+        requested
+    }
+
+    async fn offer_draft_review(&mut self, review: DraftReview) -> Result<TurnOutcome> {
+        if self.cancellation_token.is_cancelled() {
+            return Ok(TurnOutcome::interrupted());
+        }
+        let Some(tasks) = review.ready_tasks() else {
+            return Ok(TurnOutcome::Continue);
+        };
+        if let Some(outcome) = self.draft_review_blocked(&review, tasks).await? {
+            return Ok(outcome);
+        }
+        let text = format!(
+            "Review the {tasks} tasks and their files, or ask for changes. To start, type go in the terminal or choose Run in parallel in the browser."
+        );
+        if let Some(outcome) = self.advance_finalization(&text).await {
+            return Ok(outcome);
+        }
+        let verdict = tokio::select! {
+            biased;
+            _ = self.cancellation_token.cancelled() => return Ok(TurnOutcome::interrupted()),
+            verdict = self.agent.completion_guard_verdict(&text) => verdict,
+        };
+        // Finalization and evidence collection can both await shared state.
+        // Leave any blocked or stale candidate with the planner.
+        if let Some(outcome) = self.draft_review_blocked(&review, tasks).await? {
+            return Ok(outcome);
+        }
+        if !matches!(verdict, CompletionGuardVerdict::Accept) {
+            return Ok(TurnOutcome::Continue);
+        }
+
+        // This is a local invitation. Only the preceding provider response
+        // owns a native response binding and a usage row.
+        self.agent.set_planning_advisory(None);
+        self.agent.push_message(assistant_text_message(&text));
+        self.sink.assistant_delta(&text);
+        self.sink.assistant_done();
+        self.agent.emit_context_updated(&self.sink);
+        Ok(TurnOutcome::Finished(AgentRunResult::Completed(text)))
+    }
+
+    async fn draft_review_blocked(
+        &mut self,
+        review: &DraftReview,
+        tasks: usize,
+    ) -> Result<Option<TurnOutcome>> {
+        let changed = self.agent.refresh_background_context(&self.sink).await;
+        let pending = match &self.agent.interaction {
+            Some(interaction) => {
+                interaction.pending_count().await > 0 || interaction.has_question_work().await
+            }
+            None => false,
+        };
+        let steered = self.accept_queued_steering().await?;
+        if self.cancellation_token.is_cancelled() {
+            return Ok(Some(TurnOutcome::interrupted()));
+        }
+        if changed
+            || pending
+            || steered
+            || self.agent.completion_has_permission_denial()
+            || self.agent.verification_is_active()
+            || self.agent.self_review.workspace_mutated()
+            || !self.agent.hooks.hook_names().is_empty()
+            || review.ready_tasks() != Some(tasks)
+        {
+            return Ok(Some(TurnOutcome::Continue));
+        }
+        Ok(None)
     }
 
     fn finish_tool_turn(
