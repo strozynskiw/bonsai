@@ -26,6 +26,13 @@ cannot rule out that they start another program.
 
 `sqlite3 -readonly -header "${BONSAI_HOME:-$HOME/.bonsai}/bonsai.db" < eval/approval_waits.sql`
 
+The first row counts closed permission prompts and sums their individual
+durations across lanes. The second reports [all waits](../../docs/timing.md)
+as a share of total wall time across completed runs with usable timing.
+It excludes missing or zero-length clocks and unresolved intervals.
+Overlapping waits count once per run. These totals cannot isolate elapsed
+permission time from other kinds of waiting.
+
 One person's history holds 31 prompts in 7 runs. An answer took 25.3 seconds on
 average. In the slowest run the average was 87.8 seconds. Nearly all of these
 prompts came at `auto-accept`, and only one recorded answer came at `balanced`,

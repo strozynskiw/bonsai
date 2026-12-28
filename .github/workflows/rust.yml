@@ -36,8 +36,8 @@ jobs:
       run: bash scripts/test_retry_missing_runners.sh
     - name: Test the model audit offline
       run: python3 -B .agents/skills/refresh-models/test_audit.py
-    - name: Test the context usage report on a synthetic ledger
-      run: python3 -B -m unittest eval.test_context_usage
+    - name: Test context usage and approval waits on synthetic ledgers
+      run: python3 -B -m unittest eval.test_context_usage eval.test_approval_waits
     - name: Check
       run: cargo check --locked --all-targets
     - name: Run tests

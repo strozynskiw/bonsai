@@ -22,9 +22,17 @@ owner, and — for waits — a reason.
 | `child active` | `child_active` | work | a subagent is running |
 | `child wait` | `child_wait` | wait | the parent is parked on a child that has not reported yet |
 
-**Active compute** is the union of model, tool-active, and child-active time.
-**Waiting** is the union of queue, permission, user, and child-wait time.
-Critical-path wall time is the union of everything — what the run actually took.
+**Waiting** is the union of queue, permission, user and child-wait time.
+**Active compute** counts model, active tool and child activity outside
+that union. A wait pauses this clock even if another worker keeps running.
+Critical-path time counts any interval once, including overlaps. The wall
+clock also includes gaps between recorded intervals.
+
+For example, two permission prompts open for five seconds each with three
+seconds in common contribute ten prompt-seconds and seven seconds of waiting.
+If a worker was active throughout, those seven seconds still count as waiting
+for the budget. The clock alone cannot tell you how much faster the run
+would have been with immediate answers.
 
 ## Critical path versus summed resource time
 
@@ -43,7 +51,7 @@ for a run that did things concurrently; it is not a bug and not a wall time.
 
 | Clock | Consumes | Selected by |
 | --- | --- | --- |
-| active compute (default) | model + active tool + child-active | nothing — it is the default |
+| active compute (default) | model, tool and child activity outside waits | nothing — it is the default |
 | wall clock | the whole run elapsed time, waits included | `BONSAI_TIMING_POLICY=wall_clock` |
 
 The policy is read once per run, persisted with that run's timing, and reported
