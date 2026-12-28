@@ -217,3 +217,19 @@ for (const source of [
     assert.equal(normalized.slice(offset, offset + node.length), node.textContent);
   });
 }
+
+// The snapshot can replace a previously streamed reply, including a fence
+// with live clipboard status. Quote the current source, even mid-stream.
+{
+  const { quotedReply } = await import(`${dir}/markdown.js`);
+  globalThis.getSelection = () => null;
+  assert.equal(quotedReply(chat), '~~~<script>\nfoo\n~~~');
+  assert.equal(quotedReply(stream), (start + '42;\r\n~~~~\r\nNext').replaceAll('\r\n', '\n'));
+  const replaced = new Node('div');
+  patchMarkdown(replaced, 'old');
+  patchMarkdown(replaced, 'new\n\n```py\n  print(');
+  assert.equal(quotedReply(replaced), 'new\n\n```py\n  print(');
+  patchMarkdown(replaced, '');
+  assert.equal(quotedReply(replaced), '');
+  delete globalThis.getSelection;
+}

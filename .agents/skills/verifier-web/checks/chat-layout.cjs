@@ -71,6 +71,27 @@ async function check() {
       assert.ok(await fits());
       await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     }
+    // Reply quotes use the actual Markdown, even while the code toolbar
+    // displays clipboard feedback. Keep a draft and ignore outside selection.
+    const quote = page.locator('.assistant .quote-reply').first();
+    const draft = 'Explain this part.';
+    await page.locator('.assistant .reply-actions').first().getByRole('button', {name:'Copy', exact:true}).press('Enter');
+    const reply = await page.evaluate(() => window.copied);
+    assert.ok(reply.includes('```python') && reply.includes('| Platform |'));
+    await page.fill('#message', draft);
+    await page.locator('.user .body').first().evaluate(n => getSelection().selectAllChildren(n));
+    await quote.press('Enter');
+    assert.equal(await page.inputValue('#message'), reply.split('\n').map(line => '> ' + line).join('\n') + '\n\n' + draft);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'message');
+    await page.fill('#message', '');
+    await code.evaluate(pre => {
+      const node = pre.querySelector('code').firstChild;
+      const start = node.textContent.indexOf('    return');
+      const selection = getSelection();
+      selection.setBaseAndExtent(node, start, node, start + 10);
+    });
+    await quote.click();
+    assert.equal(await page.inputValue('#message'), '>     return\n\n');
     await page.fill('#message', 'write example.txt');
     await page.press('#message', 'Enter');
     await page.locator('#pending').getByRole('button', {name:'Allow once', exact:true}).press('Enter');

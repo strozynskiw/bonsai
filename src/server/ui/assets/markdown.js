@@ -73,6 +73,16 @@ export function renderMarkdown(source, mapText = null) {
 // Only the last block can change on append. A snapshot or retry can also
 // replace earlier text, in which case no part of the tail is safe to reuse.
 const tails = new WeakMap();
+// Prefer the selected text. Otherwise quote the original Markdown,
+// never the rendered toolbar or its temporary clipboard status.
+export function quotedReply(body) {
+  const selection = getSelection();
+  const own = selection?.rangeCount && body.contains(selection.anchorNode) && body.contains(selection.focusNode);
+  const text = own && selection.toString() || tails.get(body)?.source || '';
+  selection?.removeAllRanges();
+  return text;
+}
+
 export function patchMarkdown(container, source) {
   source = normalize(source);
   let tail = tails.get(container);

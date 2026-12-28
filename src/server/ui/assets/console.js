@@ -7,6 +7,7 @@ import { ContextView } from './context.js';
 import { button, wireOptions } from './dom.js';
 import { chatFind } from './find.js';
 import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
+import { quotedReply } from './markdown.js';
 import { holdReason, modelLabel, sendKey } from './mission.js';
 import { effortLabel, sessionSelection } from './models.js';
 import { strayCommand } from './palette.js';
@@ -1179,11 +1180,7 @@ export function createConsole({
       if (target.closest('.retry-run')) return retryFailedRun();
       if (target.closest('.quote-reply')) {
         const body = target.closest('.assistant').querySelector('.body');
-        const selection = getSelection();
-        const own = selection?.rangeCount && body.contains(selection.anchorNode) && body.contains(selection.focusNode);
-        const text = own && selection.toString().trim() || body.innerText.trim();
-        dom.message.value = text.split('\n').map(line => '> ' + line).join('\n') + '\n\n' + dom.message.value;
-        selection?.removeAllRanges();
+        dom.message.value = quotedReply(body).split('\n').map(line => '> ' + line).join('\n') + '\n\n' + dom.message.value;
         dom.message.dispatchEvent(new Event('input'));
         dom.message.focus();
         dom.message.setSelectionRange(dom.message.value.length, dom.message.value.length);
