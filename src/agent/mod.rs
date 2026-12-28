@@ -2242,7 +2242,7 @@ pub(crate) use types::{
 };
 use types::{context_message_seq, format_context_message_id};
 use usage_ledger::*;
-pub(crate) use usage_ledger::{SideCallUsage, combined_usage};
+pub(crate) use usage_ledger::{SideCallUsage, UsageBaseline, combined_usage};
 pub(crate) use usage_wait::UsageLimitWait;
 use verification::command_changes::{CommandBaseline, CommandChanges};
 use verification::workspace::{

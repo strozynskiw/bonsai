@@ -148,7 +148,7 @@ impl std::fmt::Debug for CommandTaskDeps {
 
 #[derive(Debug, Clone, Copy)]
 struct CompletionEvidenceBaseline {
-    usage_turns: usize,
+    usage: crate::agent::UsageBaseline,
     verification_runs: usize,
     self_review_runs: usize,
     authorization_decision_id: Option<i64>,
@@ -1414,10 +1414,10 @@ async fn capture_completion_baseline(
     runtime: Option<&SessionRuntimeBudget>,
     session_id: Option<SessionId>,
 ) -> CompletionEvidenceBaseline {
-    let (usage_turns, verification_runs, self_review_runs) = {
+    let (usage, verification_runs, self_review_runs) = {
         let agent = context.agent.lock().await;
         (
-            agent.usage_turns().len(),
+            crate::agent::UsageBaseline::capture(&agent),
             agent.verification_runs().len(),
             agent.self_review_runs().len(),
         )
@@ -1443,7 +1443,7 @@ async fn capture_completion_baseline(
         _ => None,
     };
     CompletionEvidenceBaseline {
-        usage_turns,
+        usage,
         verification_runs,
         self_review_runs,
         authorization_decision_id,
@@ -1948,7 +1948,15 @@ mod tests {
                         } else {
                             UsageTurnStatus::Reported
                         };
-                        turns.push(usage_turn(index + 1, status, ContextRewriteKind::None));
+                        let mut turn = usage_turn(index + 1, status, ContextRewriteKind::None);
+                        if index == 0 {
+                            // This provider first reports cache usage in the next task.
+                            turn.cache_measured_input_tokens = None;
+                            turn.cache_read_input_tokens = None;
+                            turn.cache_creation_input_tokens = None;
+                            turn.actual_cache_read_percent = None;
+                        }
+                        turns.push(turn);
                         let total = index as u64 + 1;
                         agent.restore_usage_totals(total * 1000, total * 200, None, None, None);
                         agent.restore_usage_turns(turns);
@@ -1989,8 +1997,15 @@ mod tests {
             assert_eq!(saved.usage_turns.len(), count);
             assert_eq!(saved.summary.prompt_token_count, count as i64 * 1000);
             assert_eq!(saved.summary.completion_token_count, count as i64 * 200);
-            if count == 2 {
+            let first = &saved.usage_turns[0];
+            if count == 1 {
+                assert_eq!(first.cache_measured_input_tokens, None);
+            } else {
                 assert_eq!(saved.usage_turns[1].status, UsageTurnStatus::Interrupted);
+                assert_eq!(first.cache_measured_input_tokens, Some(1000));
+                assert_eq!(first.cache_read_input_tokens, Some(0));
+                assert_eq!(first.actual_cache_read_percent, Some(0));
+                assert_eq!(saved.usage_turns[1].cache_read_input_tokens, Some(400));
             }
         }
         let mut tx = storage.begin_write().await.unwrap();

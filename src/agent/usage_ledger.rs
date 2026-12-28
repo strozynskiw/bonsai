@@ -7,6 +7,34 @@
 
 use super::*;
 
+/// Beginning of a group of new responses. Prior responses can also
+/// gain cache attribution when their lane starts reporting cache hits.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UsageBaseline {
+    turns: usize,
+    cache_revision: u64,
+}
+
+impl UsageBaseline {
+    pub(crate) fn capture(agent: &Agent) -> Self {
+        Self {
+            turns: agent.usage_turns().len(),
+            cache_revision: agent.usage.cache_backfill_revision,
+        }
+    }
+
+    /// Keep the append path unless earlier rows may have changed.
+    pub(crate) fn start(self, agent: &Agent) -> usize {
+        if self.cache_revision == agent.usage.cache_backfill_revision
+            && self.turns <= agent.usage_turns().len()
+        {
+            self.turns
+        } else {
+            0
+        }
+    }
+}
+
 /// Add up what several children spent.
 pub(crate) fn combined_usage(parts: impl IntoIterator<Item = UsageTotals>) -> UsageTotals {
     let mut usage = SessionUsage::default();
@@ -21,7 +49,7 @@ impl UsageTurn {
     /// fully-uncached input so `cache_measured_input_tokens` stays aligned with
     /// `prompt_tokens` — the invariant the session cache-hit-rate denominator
     /// depends on. No-op otherwise (already measured, or no usage reported).
-    fn mark_fully_uncached_if_unmeasured(&mut self) {
+    fn mark_fully_uncached_if_unmeasured(&mut self) -> bool {
         if self.prompt_tokens.is_some() && self.cache_measured_input_tokens.is_none() {
             self.cache_read_input_tokens = Some(0);
             self.cache_creation_input_tokens = Some(0);
@@ -31,7 +59,9 @@ impl UsageTurn {
             // rather than `read n/a` in /ctx. Mirrors the live path, which sets
             // `actual_cache_read_percent = Some(0)` for an inferred-uncached turn.
             self.actual_cache_read_percent = Some(0);
+            return true;
         }
+        false
     }
 }
 
@@ -138,6 +168,8 @@ pub(super) struct SessionUsage {
     /// Lanes whose provider has reported cache counters. A missing cache field
     /// becomes a 0% miss only after the same lane established support.
     pub(super) cache_reporting_lanes: HashSet<(ExecutionLaneKind, String)>,
+    /// Incremented only when cache evidence changes an existing turn.
+    pub(super) cache_backfill_revision: u64,
     /// Real provider-priced cost for the most recent response, when known.
     pub(super) last_turn_cost_micros: Option<u64>,
     /// Cumulative provider-priced cost across turns whose pricing is known.
@@ -169,6 +201,7 @@ impl Default for SessionUsage {
             cache_measured_input_tokens: 0,
             saw_input_cache: false,
             cache_reporting_lanes: HashSet::new(),
+            cache_backfill_revision: 0,
             last_turn_cost_micros: None,
             cost_micros: 0,
             last_turn_no_cache_cost_micros: None,
@@ -577,12 +610,16 @@ impl SessionUsage {
         lane_kind: ExecutionLaneKind,
         lane_id: &str,
     ) {
+        let mut changed = false;
         for turn in self
             .turns_mut()
             .iter_mut()
             .filter(|turn| turn.lane_kind == lane_kind && turn.lane_id == lane_id)
         {
-            turn.mark_fully_uncached_if_unmeasured();
+            changed |= turn.mark_fully_uncached_if_unmeasured();
+        }
+        if changed {
+            self.cache_backfill_revision = self.cache_backfill_revision.saturating_add(1);
         }
     }
 

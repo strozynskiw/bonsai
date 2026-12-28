@@ -10,7 +10,7 @@ use crate::tui::event::UiError;
 impl AdmittedRun {
     // A task can outlive its terminal. Commit the new usage before publishing
     // an outcome, even when the last response was interrupted. The next frame
-    // may never arrive. Earlier turns already have their own checkpoint.
+    // may never arrive.
     async fn finish_accounting(&mut self) -> anyhow::Result<u64> {
         let active_ms = finish_session_timing(self.lease.as_mut()).await?;
         if let (Some(runtime), Some(context), Some(timing), Some(baseline)) = (
@@ -19,11 +19,15 @@ impl AdmittedRun {
             self.timing,
             self.baseline,
         ) {
-            let (totals, turns) = {
+            let (totals, turns, start) = {
                 let agent = context.agent.lock().await;
-                (agent.usage_totals(), agent.shared_usage_turns())
+                (
+                    agent.usage_totals(),
+                    agent.shared_usage_turns(),
+                    baseline.usage.start(&agent),
+                )
             };
-            let current = turns.get(baseline.usage_turns..).unwrap_or(&turns);
+            let current = &turns[start..];
             if !current.is_empty() {
                 let ticket =
                     crate::persistence::SnapshotTicket::new(&runtime.storage, timing.session_id);
