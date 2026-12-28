@@ -675,19 +675,32 @@ impl BackgroundTaskRegistry {
             return self.list().await;
         }
 
-        let _ = tokio::time::timeout(max_wait, async {
-            loop {
-                match receiver.recv().await {
-                    Ok(BackgroundTaskEvent::Output { .. })
-                    | Ok(BackgroundTaskEvent::Finished { .. })
-                    | Ok(BackgroundTaskEvent::Removed { .. }) => break,
-                    Ok(BackgroundTaskEvent::Started { .. }) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => break,
-                    Err(broadcast::error::RecvError::Closed) => break,
+        // A final write can reach the pipe just before the exit event. Let
+        // Finished release this waiter directly instead of sending a running
+        // tail and then the same tail again in a separate completion turn.
+        // Live output subscribers and exact waits still see every event.
+        const OUTPUT_GRACE: Duration = Duration::from_millis(20);
+        let mut deadline = std::pin::pin!(tokio::time::sleep(max_wait));
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = &mut deadline => break,
+                event = receiver.recv() => event,
+            };
+            match event {
+                Ok(BackgroundTaskEvent::Output { .. }) => {
+                    // Neither a stream of progress nor another task's output
+                    // may postpone the first output deadline or the caller's.
+                    let grace = tokio::time::Instant::now() + OUTPUT_GRACE;
+                    if grace < deadline.deadline() {
+                        deadline.as_mut().reset(grace);
+                    }
                 }
+                Ok(BackgroundTaskEvent::Started { .. }) => {}
+                Ok(BackgroundTaskEvent::Finished { .. } | BackgroundTaskEvent::Removed { .. })
+                | Err(_) => break,
             }
-        })
-        .await;
+        }
         self.list().await
     }
 
@@ -843,31 +856,28 @@ async fn run_task(
     mut child: Child,
     mut group: ProcessGroupGuard,
     timeout_secs: u64,
-    mut stop_receiver: oneshot::Receiver<()>,
+    stop_receiver: oneshot::Receiver<()>,
     output_readers: JoinSet<()>,
 ) {
     let pid = child.id();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
-    let (status, exit_code, timed_out) = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break final_status_from_exit(status, false, false),
-            Ok(None) => {}
-            Err(_) => {
-                force_kill_child(&mut child).await;
-                break (BackgroundTaskStatus::Failed, None, false);
-            }
+    // Observe exit directly. Polling every 50 ms left a running snapshot
+    // after a command's final output. Keep stop and timeout authoritative.
+    let (status, exit_code, timed_out) = tokio::select! {
+        biased;
+        _ = stop_receiver => {
+            terminate_child(&mut child, pid, TerminationReason::Stopped).await;
+            wait_after_termination(&mut child, false, true).await
         }
-
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => {
-                terminate_child(&mut child, pid, TerminationReason::Timeout).await;
-                break wait_after_termination(&mut child, true, false).await;
+        () = tokio::time::sleep_until(deadline) => {
+            terminate_child(&mut child, pid, TerminationReason::Timeout).await;
+            wait_after_termination(&mut child, true, false).await
+        }
+        result = child.wait() => {
+            if result.is_err() {
+                force_kill_child(&mut child).await;
             }
-            _ = &mut stop_receiver => {
-                terminate_child(&mut child, pid, TerminationReason::Stopped).await;
-                break wait_after_termination(&mut child, false, true).await;
-            }
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            final_status_from_wait(result, false, false)
         }
     };
 
@@ -1057,6 +1067,121 @@ mod tests {
     /// interactive shell, whose syntax these POSIX commands do not follow.
     fn shell() -> String {
         crate::util::shell::user_shell()
+    }
+
+    async fn register_running(registry: &BackgroundTaskRegistry, id: &str) {
+        let (stop, _) = oneshot::channel();
+        registry
+            .register_task(id, "check", Path::new("."), 60, stop)
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_wait_coalesces_final_output_without_consuming_the_completion() {
+        use crate::tool::{Tool, ToolOutput, tasks::TasksTool};
+
+        for (status, exit) in [
+            (BackgroundTaskStatus::Succeeded, Some(0)),
+            (BackgroundTaskStatus::Failed, Some(9)),
+            (BackgroundTaskStatus::Stopped, None),
+            (BackgroundTaskStatus::TimedOut, None),
+        ] {
+            let registry = Arc::new(BackgroundTaskRegistry::new());
+            register_running(&registry, "bg-1").await;
+            let tool = TasksTool::new(registry.clone());
+            let mut wait = tool.execute(serde_json::json!({"action":"wait","wait_seconds":12}));
+            assert!(futures::poll!(wait.as_mut()).is_pending());
+            registry.append_output("bg-1", "last marker").await;
+            assert!(
+                registry
+                    .running_status_report()
+                    .await
+                    .unwrap()
+                    .contains("last marker")
+            );
+            assert!(
+                futures::poll!(wait.as_mut()).is_pending(),
+                "output alone would send a running tail to the model immediately before its exit"
+            );
+
+            registry
+                .finish(
+                    "bg-1",
+                    status,
+                    exit,
+                    status == BackgroundTaskStatus::TimedOut,
+                )
+                .await;
+            let now = tokio::time::Instant::now();
+            let ToolOutput::Text(list) = wait.await.unwrap() else {
+                panic!("expected task list")
+            };
+            assert_eq!(
+                tokio::time::Instant::now(),
+                now,
+                "exit releases the wait immediately"
+            );
+            assert!(list.contains(status.label()));
+            assert!(registry.running_status_report().await.is_none());
+            let completed = registry.drain_completed_for_agent().await;
+            assert_eq!(completed.len(), 1);
+            assert_eq!(completed[0].status, status);
+            assert_eq!(completed[0].exit_code, exit);
+            assert_eq!(completed[0].tail, "last marker");
+            assert!(registry.drain_completed_for_agent().await.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_wait_bounds_progress_from_first_output_and_respects_short_deadlines() {
+        let registry = BackgroundTaskRegistry::new();
+        register_running(&registry, "bg-1").await;
+        for (timeout_ms, second_chunk_ms, upper_bound_ms) in [(12_000, 12, 25), (8, 5, 11)] {
+            let mut wait = std::pin::pin!(registry.wait_for_any(Duration::from_millis(timeout_ms)));
+            assert!(futures::poll!(wait.as_mut()).is_pending());
+            let start = tokio::time::Instant::now();
+            registry.append_output("bg-1", "starting ").await;
+            assert!(futures::poll!(wait.as_mut()).is_pending());
+            tokio::time::advance(Duration::from_millis(second_chunk_ms)).await;
+            registry.append_output("bg-1", "progress\n").await;
+            assert!(futures::poll!(wait.as_mut()).is_pending());
+            let tasks = wait.await;
+            assert!(start.elapsed() <= Duration::from_millis(upper_bound_ms));
+            assert_eq!(tasks[0].status, BackgroundTaskStatus::Running);
+            assert!(tasks[0].tail.ends_with("starting progress\n"));
+            assert!(registry.drain_completed_for_agent().await.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_wait_does_not_delay_other_exits_or_consume_events_on_cancellation() {
+        let registry = BackgroundTaskRegistry::new();
+        register_running(&registry, "bg-1").await;
+        register_running(&registry, "bg-2").await;
+        let mut wait = std::pin::pin!(registry.wait_for_any(Duration::from_secs(12)));
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+        registry.append_output("bg-1", "working").await;
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+        registry
+            .finish("bg-2", BackgroundTaskStatus::Failed, Some(7), false)
+            .await;
+        let now = tokio::time::Instant::now();
+        assert_eq!(wait.await[1].exit_code, Some(7));
+        assert_eq!(tokio::time::Instant::now(), now);
+        {
+            let mut cancelled = std::pin::pin!(registry.wait_for_any(Duration::from_secs(12)));
+            assert!(futures::poll!(cancelled.as_mut()).is_pending());
+            registry.append_output("bg-1", " more").await;
+            assert!(futures::poll!(cancelled.as_mut()).is_pending());
+        }
+        assert_eq!(registry.events.receiver_count(), 0);
+        registry
+            .finish("bg-1", BackgroundTaskStatus::Succeeded, Some(0), false)
+            .await;
+        let completed = registry.drain_completed_for_agent().await;
+        assert_eq!(completed.len(), 2);
+        assert_eq!(completed[0].tail, "working more");
+        assert_eq!(completed[1].exit_code, Some(7));
     }
 
     #[tokio::test]
