@@ -1853,9 +1853,9 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .approval .prompt:has(.target) { gap: 5px; }
   .approval { container-type: scroll-state; }
   @container scroll-state(scrollable: bottom) {
-    .prompt:has(pre.target) .detail::after { content: " · Scroll for more ↓"; font-weight: 600; }
+    .prompt:has(pre.target) .head::after { content: "Scroll ↓"; font-size: var(--type-meta); font-weight: 600; }
   }
-  .approval .prompt .target { max-height: none; }
+  .approval .prompt .target { max-height: none; padding-block: 4px; line-height: 1.4; }
   .approval .prompt div.target { padding-block: 2px; line-height: 1.25; }
   .approval .target ~ .actions {
     background: var(--surface);

@@ -169,6 +169,13 @@ for (const [kind, scope, access, recommended, expected] of [
     decisions: ['allow_once', 'deny'] }, assert.fail);
   assert.equal(reasoned.querySelector('.target').textContent, "python3 - <<'PY'\nprint(1)\nPY");
   assert.equal(reasoned.querySelector('.question').textContent, 'Always ask · segment 1 · interpreter');
+  assert.ok(!reasoned.querySelector('.head').querySelector('.detail'));
+  assert.deepEqual(labels(reasoned.all('button')), ['Allow once', 'Deny']);
+  const worker = renderPrompt({ ...request, scope: 'once', origin: 'tests',
+    command: 'python3 -B -m unittest\nAlways ask · interpreter', decisions: ['allow_once', 'deny'] }, assert.fail);
+  assert.equal(worker.querySelector('.head').querySelector('.detail').textContent, 'from tests');
+  assert.equal(worker.querySelector('.target').textContent, 'python3 -B -m unittest');
+  assert.equal(worker.querySelector('.question').textContent, 'Always ask · interpreter');
 }
 
 // An unrelated prompt changing must not reset the question under review.

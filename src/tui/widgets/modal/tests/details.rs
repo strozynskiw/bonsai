@@ -1901,6 +1901,25 @@ fn plan_finding_detail_lines_render_header_and_sections() {
 }
 
 #[test]
+fn one_time_reason_keeps_command_and_origin_without_a_second_explanation() {
+    use crate::interaction::ApprovalScope;
+    let command =
+        "python3 -B -m unittest && git diff --check\nAlways ask · segment 1 · interpreter";
+    let p = permission_prompt(command, Some("tests"), ApprovalScope::Once);
+    assert_eq!(rendered_lines_text(&p.subtitle), "from tests");
+    assert_eq!(rendered_lines_text(&p.body), command);
+    let footer = rendered_lines_text(&approval_footer(&p.scopes));
+    assert!(footer.contains("once") && footer.contains("deny"));
+    assert!(!footer.contains("session") && !footer.contains("project"));
+
+    for command in ["python3 test.py", "echo 'x\nAlways ask · mock\n'"] {
+        let prompt = permission_prompt(command, None, ApprovalScope::Once);
+        assert!(rendered_lines_text(&prompt.subtitle).contains("every run"));
+        assert_eq!(rendered_lines_text(&prompt.body), command);
+    }
+}
+
+#[test]
 fn confirm_prompt_specs_render_expected_content() {
     // Permission: offers the project scope; the command is the body.
     let p = permission_prompt(

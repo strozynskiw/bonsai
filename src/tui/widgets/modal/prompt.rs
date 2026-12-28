@@ -267,7 +267,16 @@ pub(super) fn permission_prompt(
             "S/P/N apply to this exact command in this directory.",
         ),
     };
-    let mut subtitle = approval_subtitle(origin, explanation);
+    // The policy reason already says "Always ask" below the command.
+    let mut subtitle = if scope == ApprovalScope::Once
+        && command
+            .rsplit_once("\nAlways ask · ")
+            .is_some_and(|(_, reason)| !reason.is_empty() && !reason.contains('\n'))
+    {
+        origin_subtitle(origin)
+    } else {
+        approval_subtitle(origin, explanation)
+    };
     if let Some(detail) = scope.family() {
         let shortcut = if scope.recommends_reuse() {
             "Enter"

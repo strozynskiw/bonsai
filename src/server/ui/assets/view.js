@@ -1656,7 +1656,10 @@ function promptDetail(request) {
       if (request.scope === 'https_read') { parts.push('Session covers this resource only'); break; }
       if (request.scope === 'files') { parts.push('Only the listed targets and effects'); break; }
       if (request.scope === 'file_read') { parts.push('Only this file'); break; }
-      if (request.scope === 'once') { parts.push('Asks every time'); break; }
+      if (request.scope === 'once') {
+        if (!/\nAlways ask · .+$/.test(request.command)) parts.push('Asks every time');
+        break;
+      }
       const action = toolAction(request.command);
       if (action) parts.push(action.tool, action.scope?.replace('-', ' '));
       else parts.push('shell command');
