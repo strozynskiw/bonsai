@@ -74,7 +74,7 @@ pub(in crate::tui) async fn apply_session_rewind(
     mode: crate::recovery::rewind::RewindMode,
 ) -> anyhow::Result<crate::recovery::rewind::RewoundSession> {
     let ticket = SnapshotTicket::new(storage, session_id);
-    let _guard = ticket.lock_replacement().await;
+    let _guard = ticket.lock_required().await;
     crate::recovery::rewind::rewind_session(
         storage, session_id, checkpoint, root, transcript, trust, mode,
     )

@@ -72,22 +72,17 @@ impl SnapshotTicket {
     /// Acquire the write lock, then check the per-session generation.
     /// A superseded intent returns without opening a snapshot transaction.
     pub(crate) async fn lock(&self) -> Option<SnapshotWriteGuard<'_>> {
-        let guard = WRITE_LOCK.lock().await;
-        if !self.stamp.is_current() {
-            return None;
-        }
-        Some(SnapshotWriteGuard {
-            storage: &self.storage,
-            session_id: self.session_id(),
-            _guard: guard,
-        })
+        let guard = self.lock_required().await;
+        self.stamp.is_current().then_some(guard)
     }
 
-    /// Serialize an explicit rewind after invalidating earlier snapshot intents.
-    /// Replacement commands retain their existing unconditional completion policy.
-    #[cfg(unix)]
-    pub(crate) async fn lock_replacement(&self) -> SnapshotReplacementGuard {
-        SnapshotReplacementGuard {
+    /// Rewinds and terminal usage writes must finish even when a newer
+    /// periodic frame has been queued. Their owners exclude another run
+    /// for the session until the mandatory write returns.
+    pub(crate) async fn lock_required(&self) -> SnapshotWriteGuard<'_> {
+        SnapshotWriteGuard {
+            storage: &self.storage,
+            session_id: self.session_id(),
             _guard: WRITE_LOCK.lock().await,
         }
     }
@@ -115,14 +110,14 @@ pub(crate) struct SnapshotWriteGuard<'a> {
 }
 
 impl SnapshotWriteGuard<'_> {
-    /// Append usage to an already balanced foreground delegation checkpoint.
-    pub(crate) async fn persist_child_usage(
+    /// Persist usage without rewriting the transcript or agent context.
+    pub(crate) async fn persist_usage_checkpoint(
         &self,
         totals: crate::agent::UsageTotals,
         turns: &[crate::agent::UsageTurn],
     ) -> anyhow::Result<()> {
         self.storage
-            .with_session_snapshot_tx("delegated usage", async |tx, now| {
+            .with_session_snapshot_tx("usage checkpoint", async |tx, now| {
                 self.storage
                     .update_session_usage_in_tx(tx, self.session_id, &totals, now)
                     .await?;
@@ -177,13 +172,6 @@ impl SnapshotWriteGuard<'_> {
             .persist(snapshot, previous)
             .await
     }
-}
-
-/// Retains snapshot serialization while a validated rewind applies its own transaction.
-#[cfg(unix)]
-#[derive(Debug)]
-pub(crate) struct SnapshotReplacementGuard {
-    _guard: MutexGuard<'static, ()>,
 }
 
 #[cfg(test)]

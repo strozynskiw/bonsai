@@ -148,6 +148,7 @@ impl std::fmt::Debug for CommandTaskDeps {
 
 #[derive(Debug, Clone, Copy)]
 struct CompletionEvidenceBaseline {
+    usage_turns: usize,
     verification_runs: usize,
     self_review_runs: usize,
     authorization_decision_id: Option<i64>,
@@ -1413,9 +1414,10 @@ async fn capture_completion_baseline(
     runtime: Option<&SessionRuntimeBudget>,
     session_id: Option<SessionId>,
 ) -> CompletionEvidenceBaseline {
-    let (verification_runs, self_review_runs) = {
+    let (usage_turns, verification_runs, self_review_runs) = {
         let agent = context.agent.lock().await;
         (
+            agent.usage_turns().len(),
             agent.verification_runs().len(),
             agent.self_review_runs().len(),
         )
@@ -1441,6 +1443,7 @@ async fn capture_completion_baseline(
         _ => None,
     };
     CompletionEvidenceBaseline {
+        usage_turns,
         verification_runs,
         self_review_runs,
         authorization_decision_id,
@@ -1883,6 +1886,120 @@ mod tests {
         assert!(detail.contains("provider HTTP error (401)"));
         assert!(detail.contains("Action:"));
         assert!(detail.contains("/authorize"));
+    }
+
+    #[tokio::test]
+    async fn terminal_usage_is_durable_when_the_task_outcome_becomes_visible() {
+        use crate::agent::{ContextRewriteKind, UsageTurnStatus};
+        use crate::storage::test_utils::{TestStorage, usage_turn};
+        let fixture = TestStorage::new().await;
+        let storage = &fixture.storage;
+        let session = fixture.start_session().await;
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut tasks = TaskController::new(sender);
+        tasks.configure_session_runtime_budget(
+            storage.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(session))),
+            None,
+            Arc::new(SubagentRegistry::new()),
+        );
+        let (completion, _) = completion_context();
+        // Observe the database at the outcome write, without racing a UI
+        // heartbeat or forcing a clean exit to flush the agent.
+        let mut tx = storage.begin_write().await.unwrap();
+        sqlx::query("CREATE TABLE observed_usage(count_at_finish INTEGER)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER observe_usage AFTER UPDATE OF outcome ON task_runs
+           WHEN OLD.outcome IS NULL AND NEW.outcome IS NOT NULL BEGIN
+           INSERT INTO observed_usage SELECT COUNT(*) FROM usage_turns WHERE session_id = NEW.session_id;
+           END").execute(&mut *tx).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_third BEFORE INSERT ON usage_turns
+           WHEN NEW.seq = 3 BEGIN SELECT RAISE(ABORT, 'usage unavailable'); END",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        for (index, expected) in [
+            TaskOutcome::Succeeded,
+            TaskOutcome::Cancelled,
+            TaskOutcome::Failed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let agent = completion.agent.clone();
+            tasks
+                .spawn_agent_task(
+                    crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                    None,
+                    Vec::new(),
+                    TaskRunIntent::Start(format!("Check {index}")),
+                    Some(completion.clone()),
+                    move |_token, _queue, _goal| async move {
+                        let mut agent = agent.lock().await;
+                        let mut turns = agent.usage_turns().to_vec();
+                        let status = if index == 1 {
+                            UsageTurnStatus::Interrupted
+                        } else {
+                            UsageTurnStatus::Reported
+                        };
+                        turns.push(usage_turn(index + 1, status, ContextRewriteKind::None));
+                        let total = index as u64 + 1;
+                        agent.restore_usage_totals(total * 1000, total * 200, None, None, None);
+                        agent.restore_usage_turns(turns);
+                        if index == 1 {
+                            Ok(AgentRunResult::Interrupted(String::new()))
+                        } else {
+                            Ok(AgentRunResult::Completed("done".into()))
+                        }
+                    },
+                )
+                .unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let RuntimeEvent::Run(RunEvent::Finished(result)) =
+                        receiver.recv().await.unwrap()
+                    {
+                        break result;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_err(), index == 2);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while tasks.poll_finished().await.is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let saved = storage
+                .load_session_snapshot(session)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.summary.latest_task.unwrap().outcome, Some(expected));
+            let count = (index + 1).min(2);
+            assert_eq!(saved.usage_turns.len(), count);
+            assert_eq!(saved.summary.prompt_token_count, count as i64 * 1000);
+            assert_eq!(saved.summary.completion_token_count, count as i64 * 200);
+            if count == 2 {
+                assert_eq!(saved.usage_turns[1].status, UsageTurnStatus::Interrupted);
+            }
+        }
+        let mut tx = storage.begin_write().await.unwrap();
+        let observed: Vec<i64> =
+            sqlx::query_scalar("SELECT count_at_finish FROM observed_usage ORDER BY rowid")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(observed, [1, 2, 2]);
     }
 
     #[tokio::test]

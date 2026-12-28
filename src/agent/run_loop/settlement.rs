@@ -350,7 +350,9 @@ impl Agent {
             if ledger.checkpointed && !result_changed {
                 // The parent context has not changed since the preceding
                 // checkpoint. Avoid rewriting the conversation on every read.
-                return writer.persist_child_usage(totals, self.usage_turns()).await;
+                return writer
+                    .persist_usage_checkpoint(totals, self.usage_turns())
+                    .await;
             }
             let mut state = crate::persistence::AgentStateSnapshot::capture(self);
             state.set_usage_totals(totals);
