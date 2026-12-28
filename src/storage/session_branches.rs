@@ -102,7 +102,7 @@ impl Storage {
     ///
     /// # Errors
     ///
-    /// Fails when storage cannot be written.
+    /// Fails on a storage error or when the session now records a different commit.
     pub(crate) async fn record_session_pull_request(
         &self,
         session_id: SessionId,
@@ -110,16 +110,31 @@ impl Storage {
         commit: &str,
         url: &str,
     ) -> Result<()> {
-        self.record_session_commit(session_id, branch, commit)
-            .await?;
-        sqlx::query("UPDATE session_branches SET pull_request_url = ? WHERE session_id = ?")
-            .bind(url)
-            .bind(session_id.as_i64())
-            .execute(&self.pool)
-            .await
-            .with_context(|| {
-                format!("Failed to record the pull request of session {session_id}")
-            })?;
+        // A push can outlive a session's next commit. Link the receipt
+        // only to the exact work we sent. Keep the commit time used by recheck.
+        let linked = sqlx::query(
+            r#"
+            INSERT INTO session_branches
+                (session_id, branch, commit_id, pull_request_url, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                pull_request_url = excluded.pull_request_url
+            WHERE session_branches.branch = excluded.branch
+              AND session_branches.commit_id = excluded.commit_id
+            "#,
+        )
+        .bind(session_id.as_i64())
+        .bind(branch)
+        .bind(commit)
+        .bind(url)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("Failed to record the pull request of session {session_id}"))?;
+        anyhow::ensure!(
+            linked.rows_affected() == 1,
+            "The session commit changed before the pull request could be linked."
+        );
         Ok(())
     }
 
@@ -190,6 +205,104 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_pull_request_receipts_do_not_change_the_default_recheck_session() {
+        let fixture = TestStorage::new().await;
+        let storage = &fixture.storage;
+        let first = fixture.start_session().await;
+        let second = fixture.start_session().await;
+        storage
+            .record_session_commit(first, "one", "c1")
+            .await
+            .unwrap();
+        storage
+            .record_session_commit(second, "two", "c2")
+            .await
+            .unwrap();
+
+        // Establish commit order without relying on the clock's resolution.
+        sqlx::query("UPDATE session_branches SET updated_at_ms = CASE WHEN session_id = ? THEN 1 ELSE 2 END")
+            .bind(first.as_i64())
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        let project_id = sqlx::query_scalar("SELECT project_id FROM sessions WHERE id = ?")
+            .bind(first.as_i64())
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.last_finished_session(project_id).await.unwrap(),
+            Some(second)
+        );
+        storage
+            .record_session_pull_request(
+                first,
+                "one",
+                "c1",
+                "https://github.com/ada/project/pull/7",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.last_finished_session(project_id).await.unwrap(),
+            Some(second)
+        );
+    }
+
+    #[tokio::test]
+    async fn late_pull_request_receipts_never_move_or_relabel_newer_work() {
+        let fixture = TestStorage::new().await;
+        let storage = &fixture.storage;
+        let id = fixture.start_session().await;
+        let other = fixture.start_session().await;
+        let url = "https://github.com/ada/project/pull/7";
+        let stale = "https://github.com/ada/project/pull/1";
+
+        storage
+            .record_session_commit(id, "feat/x", "c1")
+            .await
+            .unwrap();
+        storage
+            .record_session_commit(id, "feat/x", "c2")
+            .await
+            .unwrap();
+        storage
+            .record_session_pull_request(id, "feat/x", "c2", url)
+            .await
+            .unwrap();
+        let same_branch = storage
+            .record_session_pull_request(id, "feat/x", "c1", stale)
+            .await;
+        let saved = storage.session_branch(id).await.unwrap().unwrap();
+        assert_eq!(saved.commit, "c2");
+        assert_eq!(saved.pull_request_url.as_deref(), Some(url));
+        assert!(same_branch.is_err());
+
+        storage
+            .record_session_commit(id, "feat/y", "c3")
+            .await
+            .unwrap();
+        let different_branch = storage
+            .record_session_pull_request(id, "feat/x", "c2", url)
+            .await;
+        let saved = storage.session_branch(id).await.unwrap().unwrap();
+        assert_eq!(
+            (saved.branch.as_str(), saved.commit.as_str()),
+            ("feat/y", "c3")
+        );
+        assert!(saved.pull_request_url.is_none());
+        assert!(different_branch.is_err());
+
+        storage
+            .record_session_pull_request(other, "feat/x", "c1", stale)
+            .await
+            .unwrap();
+        assert_eq!(storage.session_branch(id).await.unwrap(), Some(saved));
+        let linked = storage.session_branch(other).await.unwrap().unwrap();
+        assert_eq!(linked.pull_request_url.as_deref(), Some(stale));
     }
 
     #[tokio::test]
