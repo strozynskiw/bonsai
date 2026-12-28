@@ -1260,9 +1260,11 @@ async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_l
     Mock::given(method("POST")).and(path("/mcp")).respond_with(|request: &Request| {
         let message: Value = serde_json::from_slice(&request.body).unwrap();
         let (result, delay) = match message["method"].as_str().unwrap() {
-            "initialize" => (json!({"protocolVersion": message["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"slow-mcp","version":"1"}}), Duration::ZERO),
+            "initialize" => (json!({"protocolVersion": message["params"]["protocolVersion"], "capabilities":{"tools":{},"prompts":{}}, "serverInfo":{"name":"slow-mcp","version":"1"}}), Duration::ZERO),
             "notifications/initialized" => return ResponseTemplate::new(202),
             "tools/list" => (json!({"tools":[{"name":"echo","description":"Echo input","inputSchema":{"type":"object"}}]}), Duration::from_secs(3)),
+            // Tool caching finishes before the rest of the catalog is ready.
+            "prompts/list" => (json!({"prompts":[{"name":"ready","description":"Discovery marker"}]}), Duration::from_millis(500)),
             other => panic!("unexpected MCP method {other}"),
         };
         ResponseTemplate::new(200).set_delay(delay).set_body_json(json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
@@ -1321,12 +1323,12 @@ async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_l
         while !std::fs::read_dir(&cache).is_ok_and(|mut entries| entries.next().is_some()) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        // The same catalog publishes its tools before it announces the
+        // new prompt to this ACP session. The cache alone is too early.
+        wait_for_menu(&mut acp, "mcp:slow:ready").await
     })
     .await
-    .context("MCP background discovery completes")?;
-    // Cache persistence precedes publication; allow the task to finish before
-    // starting another model turn, without starting a second ACP session.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    .context("MCP catalog was not published within six seconds")??;
     acp.prompt(&session, "Find the slow echo capability and reply.")
         .await?;
     let requests = model
