@@ -94,6 +94,105 @@ fn provider_manager_scrolls_only_at_window_edges() {
 }
 
 #[test]
+fn compact_model_rows_show_each_warning_once_and_keep_assumptions_visible() {
+    let mut entry = model_picker_entry("local", "Local", "base");
+    entry.context_window = None;
+    entry.unverified = true;
+    for width in [40, 49, 64, 75, 80] {
+        let buffer = render_model_picker_pane_to_buffer(
+            Rect::new(0, 0, width, 16),
+            std::slice::from_ref(&entry),
+            0,
+            ModelPickerPane::Model,
+        );
+        let text = buffer_text(&buffer);
+        assert!(text.contains("> base"), "{text}");
+        assert_eq!(text.matches("unverified").count(), 1, "{text}");
+        assert_eq!(text.matches("~120k ctx (assumed)").count(), 1, "{text}");
+        assert!(text.contains("unpriced"), "{text}");
+    }
+}
+
+#[test]
+fn compact_model_rows_align_context_for_different_name_lengths() {
+    let entries = [
+        model_picker_entry("local", "Local", "base"),
+        model_picker_entry("local", "Local", "longer-model"),
+    ];
+    for width in [49, 64, 75, 80, 160] {
+        let buffer = render_model_picker_pane_to_buffer(
+            Rect::new(0, 0, width, 18),
+            &entries,
+            0,
+            ModelPickerPane::Model,
+        );
+        let text = buffer_text(&buffer);
+        let offsets: Vec<_> = text
+            .lines()
+            .filter(|s| s.contains("> base") || s.contains("  longer-model"))
+            .filter_map(|s| s.find(" ctx"))
+            .collect();
+        assert_eq!(offsets.len(), 2, "{text}");
+        assert_eq!(offsets[0], offsets[1], "{text}");
+    }
+}
+
+#[test]
+fn compact_model_rows_keep_uncertainty_and_price_for_a_long_revision() {
+    let mut entry = model_picker_entry(
+        "local",
+        "Local",
+        "project-planner-extended-context-latest-2026-12-17",
+    );
+    entry.context_window = None;
+    entry.unverified = true;
+    entry.pricing = Some(
+        crate::provider::ModelPricing::new(3_000_000, 15_000_000)
+            .with_cache_rates(Some(300_000), None),
+    );
+    for width in [40, 49, 64, 80] {
+        let buffer = render_model_picker_pane_to_buffer(
+            Rect::new(0, 0, width, 12),
+            std::slice::from_ref(&entry),
+            0,
+            ModelPickerPane::Model,
+        );
+        let text = buffer_text(&buffer);
+        for part in ["12-17", "unverified", "~120k ctx (assumed)", "Enter", "Esc"] {
+            assert!(text.contains(part), "missing {part}\n{text}");
+        }
+        assert!(
+            text.contains("3$/0.3$/15$") || text.contains("out $15/M"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn compact_model_rows_keep_the_unknown_maximum_visible() {
+    let entry = model_picker_entry("local", "Local", "mock-model");
+    for width in [40, 49] {
+        let buffer = render_model_picker_pane_to_buffer(
+            Rect::new(0, 0, width, 12),
+            std::slice::from_ref(&entry),
+            0,
+            ModelPickerPane::Size,
+        );
+        let text = buffer_text(&buffer);
+        for part in [
+            "Automatic",
+            "120k",
+            "unknown",
+            "Type a size",
+            "Enter",
+            "Esc",
+        ] {
+            assert!(text.contains(part), "missing {part}\n{text}");
+        }
+    }
+}
+
+#[test]
 fn long_model_ids_keep_the_last_selected_revision_visible() {
     let entries = (1..=90)
         .map(|id| {

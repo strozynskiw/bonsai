@@ -67,13 +67,14 @@ fn render_compact_picker(
         .unwrap_or_default();
     let steps = picker.target.panes().len();
     let pane = layout.panes[0];
+    let mut shown = ModelDetails::NameOnly;
     let (step, trail) = match picker.active_pane {
         ModelPickerPane::Provider => {
             render_provider_pane(f, pane, picker, view);
             (1, format!("Provider / {model} / {effort}{size}"))
         }
         ModelPickerPane::Model => {
-            render_model_pane(f, pane, picker, view);
+            shown = render_model_pane(f, pane, picker, view);
             (2, format!("{provider} / Model / {effort}{size}"))
         }
         ModelPickerPane::Reasoning => {
@@ -86,35 +87,37 @@ fn render_compact_picker(
         }
     };
     let width = usize::from(layout.filter.width);
-    let mut head = vec![modal_heading(compact_identifier(
-        &format!("{step}/{steps}   {trail}"),
-        width,
-    ))];
+    let mut trail = format!("{step}/{steps}   {trail}");
+    if unicode_width::UnicodeWidthStr::width(trail.as_str()) > width {
+        // Keep the related selection intact rather than cutting a breadcrumb
+        // in the middle of a model or effort name. The pane names the step.
+        let other = if picker.active_pane == ModelPickerPane::Model {
+            provider
+        } else {
+            model
+        };
+        trail = format!("{step}/{steps}   {other}");
+    }
+    let mut head = vec![modal_heading(compact_identifier(&trail, width))];
     if layout.filter.height > 1 {
         head.push(model_picker_filter_line(&picker.filter, width));
     } else if !picker.filter.is_empty() {
         head[0] = model_picker_filter_line(&picker.filter, width);
     }
     f.render_widget(Paragraph::new(head).style(theme::panel()), layout.filter);
+    let mut extra_price = None;
     let info = if view.reset_selected {
         "Clear this model override".into()
     } else if let Some(entry) = selected.filter(|_| picker.active_pane == ModelPickerPane::Size) {
         size_note(picker, entry)
     } else if let Some(entry) = selected {
-        let mut fields = Vec::new();
-        if entry.unverified {
-            fields.push("⚠ unverified".to_string());
-        }
-        if !entry.catalog_drift.is_empty() {
-            fields.push("⚠ catalog drift".to_string());
-        }
-        fields.push(entry.pricing_label());
-        fields.push(entry.context_window_label());
-        fields.join(" · ")
+        let (info, price) = compact_model_info(entry, shown, width);
+        extra_price = price;
+        info
     } else if picker.filter.is_empty() {
         "No model · /authorize".into()
     } else {
-        "No matches · Backspace to edit".into()
+        "Backspace to edit the filter".into()
     };
     let tip = if picker.active_pane == ModelPickerPane::Size {
         "Type a size, like 200k"
@@ -127,7 +130,14 @@ fn render_compact_picker(
     } else {
         "Type to filter"
     };
-    let navigation = if width >= 49 {
+    let navigation = if extra_price.is_some() && (34..49).contains(&width) {
+        footer_hint_line(&[
+            ("Tab", "pane"),
+            ("↑↓", "move"),
+            ("Enter", "pick"),
+            ("Esc", ""),
+        ])
+    } else if width >= 49 {
         footer_hint_line(&[
             ("←→/Tab", "pane"),
             ("↑↓", "move"),
@@ -142,7 +152,9 @@ fn render_compact_picker(
         lines.push(modal_subtitle(truncate_ascii(&info, width)));
     }
     if layout.footer.height >= 2 {
-        lines.push(if width < 49 {
+        lines.push(if let Some(price) = extra_price {
+            footer_hint_line(&[(&price, ""), (tip, "")])
+        } else if width < 49 {
             footer_hint_line(&[(tip, ""), ("Enter", "select")])
         } else {
             footer_hint_line(&[(tip, "")])
@@ -150,6 +162,49 @@ fn render_compact_picker(
     }
     lines.push(navigation);
     f.render_widget(Paragraph::new(lines).style(theme::panel()), layout.footer);
+}
+
+/// Keep the limits and warnings intact even when a long revision needs a
+/// whole row. Put compact prices beside the hint only when they cannot fit.
+fn compact_model_info(
+    entry: &ModelOption,
+    shown: ModelDetails,
+    width: usize,
+) -> (String, Option<String>) {
+    use unicode_width::UnicodeWidthStr;
+
+    let mut fields = Vec::new();
+    if entry.unverified && shown != ModelDetails::ContextWithWarning {
+        fields.push("⚠ unverified".to_string());
+    }
+    if !entry.catalog_drift.is_empty() {
+        fields.push("⚠ catalog drift".to_string());
+    }
+    if shown == ModelDetails::NameOnly {
+        fields.push(entry.context_window_label());
+    }
+    let price = entry.pricing_label();
+    let mut info = fields.join(" · ");
+    if info.is_empty() && price.width() <= width {
+        return (price, None);
+    }
+    if info.width() + 3 + price.width() <= width {
+        return (format!("{info} · {price}"), None);
+    }
+    let compact = if price.width() <= 18 {
+        price
+    } else {
+        entry.pricing_compact()
+    };
+    if info.is_empty() {
+        return (compact, None);
+    }
+    if info.width() + 3 + compact.width() <= width {
+        info.push_str(" · ");
+        info.push_str(&compact);
+        return (info, None);
+    }
+    (info, Some(compact))
 }
 
 fn render_provider_pane(
@@ -195,7 +250,10 @@ fn render_model_pane(
     area: Rect,
     picker: &ModelPickerState,
     view: &ModelPickerView<'_>,
-) {
+) -> ModelDetails {
+    use unicode_width::UnicodeWidthStr;
+
+    let mut shown = ModelDetails::NameOnly;
     let model_capacity = pane_line_budget(area);
     let model_rows = &view.filtered_models;
     let model_row_count = model_rows.len() + usize::from(view.reset_label.is_some());
@@ -222,31 +280,46 @@ fn render_model_pane(
         lines
     } else {
         let inner_width = usize::from(pane_body(area).width);
-        picker_viewport_rows(
+        let visible = picker_viewport_rows(
             model_row_count,
             model_cursor,
             picker.model_offset,
             model_capacity,
-        )
-        .map(|idx| {
-            if let Some(reset_label) = view.reset_label
-                && idx == 0
-            {
-                return row_line(
-                    idx == model_cursor,
-                    reset_label.to_string(),
-                    Some("clear this composer slot".to_string()),
-                    true,
-                );
-            }
-            let entry_index = idx.saturating_sub(usize::from(view.reset_label.is_some()));
-            model_row_line(
-                picker.active_pane == ModelPickerPane::Model && idx == model_cursor,
-                model_rows[entry_index],
-                inner_width,
-            )
-        })
-        .collect()
+        );
+        // Pick a common column from visible names that leave space for
+        // their context. A single long revision must not displace the rest.
+        let reset = usize::from(view.reset_label.is_some());
+        let column = visible
+            .clone()
+            .filter_map(|i| i.checked_sub(reset))
+            .filter_map(|i| {
+                let model = model_rows[i];
+                let name = model.picker_model_label().width();
+                (name + 4 + model.context_window_label().width() <= inner_width).then_some(name)
+            })
+            .max()
+            .unwrap_or_default();
+        visible
+            .map(|idx| {
+                if let Some(reset_label) = view.reset_label
+                    && idx == 0
+                {
+                    return row_line(
+                        idx == model_cursor,
+                        reset_label.to_string(),
+                        Some("clear this composer slot".to_string()),
+                        true,
+                    );
+                }
+                let selected = picker.active_pane == ModelPickerPane::Model && idx == model_cursor;
+                let (line, details) =
+                    model_row_line(selected, model_rows[idx - reset], inner_width, column);
+                if selected {
+                    shown = details;
+                }
+                line
+            })
+            .collect()
     };
     render_picker_column(
         f,
@@ -255,6 +328,7 @@ fn render_model_pane(
         picker.active_pane == ModelPickerPane::Model,
         model_lines,
     );
+    shown
 }
 
 fn render_reasoning_pane(
@@ -660,99 +734,62 @@ fn compact_identifier(label: &str, width: usize) -> String {
     format!("{}…{}", &label[..head], &label[tail..])
 }
 
-/// One compact row per model: name first, then context + capability icons.
-fn model_row_line(selected: bool, entry: &ModelOption, width: usize) -> Line<'static> {
+/// Details shown in full on this row. The compact footer supplies the rest.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ModelDetails {
+    #[default]
+    NameOnly,
+    Context,
+    ContextWithWarning,
+}
+
+fn model_row_line(
+    selected: bool,
+    entry: &ModelOption,
+    width: usize,
+    column: usize,
+) -> (Line<'static>, ModelDetails) {
     use unicode_width::UnicodeWidthStr;
 
     let marker = if selected { "> " } else { "  " };
-    let label_style = theme::body(theme::palette().text);
-    let shortcut_badges = shortcut_badges_for_model(entry)
-        .filter(|badges| UnicodeWidthStr::width(badges.as_str()) + 6 <= width);
-    let shortcut_width = shortcut_badges
-        .as_ref()
-        .map(|value| UnicodeWidthStr::width(value.as_str()))
-        .unwrap_or(0);
-    let shortcut_prefix_width = if shortcut_width == 0 { 0 } else { 2 };
-    // Width budget: the model name comes first; metadata (context window +
-    // capability icons) is shown only when the row is wide enough, keeping the
-    // name at least MODEL_NAME_RESERVED_WIDTH cells and dropping metadata that
-    // would shrink below a legible minimum.
-    const MODEL_ROW_MIN_WIDTH_FOR_METADATA: usize = 24;
-    const MODEL_NAME_RESERVED_WIDTH: usize = 16;
-    const MODEL_METADATA_MIN_WIDTH: usize = 4;
+    let badges = shortcut_badges_for_model(entry).filter(|s| s.width() + 6 <= width);
+    let reserved = badges.as_ref().map_or(0, |s| s.width() + 2);
+    let available = width.saturating_sub(marker.width() + reserved);
     let label = entry.picker_model_label();
-    // The footer spells the selected model out, so details leave the row
-    // before the name is cut.
-    let room = width.saturating_sub(
-        UnicodeWidthStr::width(marker)
-            + UnicodeWidthStr::width(label)
-            + 2
-            + shortcut_prefix_width
-            + shortcut_width,
-    );
-    let metadata = model_picker_metadata(entry, room);
-    let metadata_full_width = UnicodeWidthStr::width(metadata.as_str());
-    let marker_width = UnicodeWidthStr::width(marker);
-    let available_width = width.saturating_sub(marker_width);
-    let metadata_budget =
-        if metadata.is_empty() || available_width < MODEL_ROW_MIN_WIDTH_FOR_METADATA {
-            0
-        } else {
-            metadata_full_width.min(
-                available_width
-                    .saturating_sub(shortcut_prefix_width + shortcut_width)
-                    .saturating_sub(MODEL_NAME_RESERVED_WIDTH),
-            )
-        };
-    let metadata = if metadata_budget >= MODEL_METADATA_MIN_WIDTH {
-        // Model metadata (metadata): context window and capability icons are a
-        // summary; the footer summary spells the selected model out in full.
-        truncate_ascii(&metadata, metadata_budget)
-    } else {
-        String::new()
-    };
-    let metadata_width = UnicodeWidthStr::width(metadata.as_str());
-    let metadata_prefix_width = if metadata_width == 0 { 0 } else { 2 };
-    let suffix_width =
-        metadata_prefix_width + metadata_width + shortcut_prefix_width + shortcut_width;
-    let name_width = available_width.saturating_sub(suffix_width);
-
     let mut spans = vec![
         Span::styled(marker, theme::muted()),
-        Span::styled(compact_identifier(label, name_width), label_style),
+        Span::styled(
+            compact_identifier(label, available),
+            theme::body(theme::palette().text),
+        ),
     ];
-    if !metadata.is_empty() {
-        spans.push(Span::styled("  ", theme::dim()));
-        spans.push(Span::styled(metadata, theme::dim()));
+    let mut shown = ModelDetails::NameOnly;
+    let context = entry.context_window_label();
+    // A long revision gets the whole row. Never present an estimate with its
+    // uncertainty clipped, or split a capability icon across the pane edge.
+    if label.width() <= column && column + 2 + context.width() <= available {
+        let mut room = available - column - 2 - context.width();
+        spans.push(Span::raw(" ".repeat(column - label.width() + 2)));
+        spans.push(Span::styled(context, theme::dim()));
+        shown = ModelDetails::Context;
+        let icons = entry.feature_icons();
+        if !icons.is_empty() && icons.width() + 2 <= room {
+            room -= icons.width() + 2;
+            spans.push(Span::styled(format!("  {icons}"), theme::dim()));
+        }
+        let warning = "  unverified";
+        if entry.unverified && warning.width() <= room {
+            spans.push(Span::styled(warning, theme::dim()));
+            shown = ModelDetails::ContextWithWarning;
+        }
     }
-    if let Some(shortcut_badges) = shortcut_badges {
-        spans.push(Span::styled("  ", theme::dim()));
+    if let Some(badges) = badges {
         spans.push(Span::styled(
-            shortcut_badges,
+            format!("  {badges}"),
             theme::label(theme::palette().tool),
         ));
     }
-
-    Line::from(spans)
-}
-
-/// Context window, icons and the unverified mark, dropping from the end what
-/// does not fit `room`. The context window always stays.
-fn model_picker_metadata(entry: &ModelOption, room: usize) -> String {
-    use unicode_width::UnicodeWidthStr;
-
-    let mut parts = vec![entry.context_window_label()];
-    let icons = entry.feature_icons();
-    if !icons.is_empty() {
-        parts.push(icons);
-    }
-    if entry.unverified {
-        parts.push("unverified".to_string());
-    }
-    while parts.len() > 1 && UnicodeWidthStr::width(parts.join("  ").as_str()) > room {
-        parts.pop();
-    }
-    parts.join("  ")
+    (Line::from(spans), shown)
 }
 
 fn selected_model_summary(

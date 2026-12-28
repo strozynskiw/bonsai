@@ -164,10 +164,9 @@ impl ContextSizes {
             ("compacts this chat first".to_string(), true)
         } else {
             match (tokens, rise) {
-                (None, None) if self.maximum.is_none() => (
-                    format!("{}; this model's maximum is unknown", size_label(size)),
-                    false,
-                ),
+                (None, None) if self.maximum.is_none() => {
+                    (format!("{}, maximum unknown", size_label(size)), false)
+                }
                 (None, _) => (format!("the model's maximum, {}", size_label(size)), false),
                 (Some(_), Some(rise)) => (rise.note(), true),
                 (Some(_), None) if self.price_rise.is_some_and(|rise| rise.above == size) => {
