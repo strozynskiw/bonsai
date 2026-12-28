@@ -41,5 +41,5 @@ PY
 then _pass "duplicate evidence did not produce completion or unlimited retries"
 else _fail "goal stagnation evidence"; fi
 cp "$requests" "$E2E_EVIDENCE/provider-requests.jsonl"
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

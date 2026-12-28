@@ -27,5 +27,6 @@ expect "detail contains latest reasoning" "REASONING_LINE_08"
 tui_keys Escape
 touch "$release"
 expect "response completes" "REASONING_FINISHED"
-tui_keys "/quit" Enter
+expect_meta "streaming turn returns to idle" "● Coding · mock-model"
+tui_quit
 e2e_done

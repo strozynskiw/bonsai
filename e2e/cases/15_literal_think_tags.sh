@@ -63,5 +63,5 @@ else
 fi
 cp "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
 
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

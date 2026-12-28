@@ -40,5 +40,6 @@ else
   _fail "unapproved command wrote outside the project"
 fi
 cp "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
-tui_keys "/quit" Enter
+expect_meta "permission turn returns to idle" "● Coding · mock-model"
+tui_quit
 e2e_done

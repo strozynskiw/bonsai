@@ -120,6 +120,6 @@ then
 else
   _fail "provider request ignored the pinned model"
 fi
-tui_keys "/quit" Enter
+tui_quit
 
 e2e_done

@@ -33,5 +33,5 @@ PY
 then _pass "recovered goal received the queued follow-up"
 else _fail "goal outage recovery evidence"; fi
 cp "$requests" "$E2E_EVIDENCE/provider-requests.jsonl"
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

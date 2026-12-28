@@ -6,7 +6,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 mkdir -p "$work"/{bin,scripts,e2e/{tests,cases}}
-cp e2e/{run,lock,verifier}.sh "$work/e2e/"
+mkdir "$work/e2e/probe"
+cp e2e/cases/22_compound_permissions.sh "$work/e2e/probe/"
+cp e2e/{run,lock,verifier,lib}.sh "$work/e2e/"
 cp scripts/quick-test.sh "$work/scripts/"
 cd "$work"
 export work PATH="$work/bin:$PATH"
@@ -96,4 +98,46 @@ test ! -s events
 ./e2e/run.sh 'cases/third case.sh' > output
 grep -qF 'e2e summary: 2 passed, 0 failed' output
 test "$(cat cargo.log)" = build
+
+# Run a real case against a terminal that has settled but is still shutting
+# down. Only a second liveness check lets the simulated verifier release its
+# locks. Screen captures and elapsed time cannot advance the handshake.
+cat >> e2e/lib.sh <<'DRIVER'
+source "$E2E_LIB_DIR/lock.sh"
+python3() { echo 'http://127.0.0.1:9/v1' > "$2"; : > "$3"; }
+tui_start() {
+  E2E_LAUNCH_SEQUENCE=1
+  shard_lock="$E2E_RUN_EVIDENCE_ROOT.verifier-retention-lock"
+  launch_lock="$E2E_EVIDENCE/launches/0001.verifier-lock"
+  mkdir -p "$E2E_EVIDENCE/launches"
+  claim_lock "$shard_lock" && claim_lock "$launch_lock" || exit 1
+  printf '%s\n' "$launch_lock" > "$work/launch-lock"
+  phase=running
+}
+tui_text() {
+  echo "● Coding · mock-model $phase"
+  echo 'Allow this command to run  echo COMPOUND_ALLOW_APPROVED'
+  echo 'COMPOUND_BLOCKED_MARKER COMPOUND_ALLOW_DENIED'
+}
+tx() {
+  case "$1:$phase" in
+    send-keys:running) [[ "$4" != /quit ]] || phase=quitting ;;
+    has-session:quitting) phase=finalizing ;;
+    has-session:finalizing)
+      release_lock "$launch_lock"
+      release_lock "$shard_lock"
+      phase=exited
+      return 1 ;;
+    has-session:exited) return 1 ;;
+    kill-server:exited) ;;
+    kill-server:*) touch "$work/killed-early" ;;
+  esac
+}
+DRIVER
+E2E_SETTLE_TRIES=3 E2E_RUN_EVIDENCE_ROOT="$work/shard" \
+  bash e2e/probe/22_compound_permissions.sh >quit.log || { cat quit.log; exit 1; }
+if [[ -f killed-early || -e shard.verifier-retention-lock || -e "$(cat launch-lock)" ]]; then
+  echo "case cleaned up before verifier shutdown released its locks" >&2
+  exit 1
+fi
 echo "PASS: suite runner"

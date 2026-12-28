@@ -53,8 +53,7 @@ forbid "provider setup is below the fold" "/authorize"
 tui_quit || e2e_done
 
 echo "short terminal (120x8): authorized model"
-E2E_OPENCODE_API_KEY="enabled"
-tui_start 120 8 "✦ bonsai" || e2e_done
+E2E_OPENCODE_API_KEY="enabled" tui_start 120 8 "✦ bonsai" || e2e_done
 expect "compact ready pill" "● ready"
 forbid "no authorization warning for the authorized model" "⚠ not authorized"
 quit_compact_view || e2e_done
@@ -63,15 +62,30 @@ echo "offline launch with interrupted catalog download"
 mkdir -p "$E2E_BONSAI_HOME/cache"
 printf '{"unfinished":' > "$E2E_BONSAI_HOME/cache/models-dev.json"
 tui_start 140 40 || e2e_done
+expect_meta "damaged catalog keeps the local model active" "Coding · mock-model"
+(( E2E_FAIL == 0 )) || e2e_done
 tui_keys "/model" Enter
 expect "picker opens despite damaged metadata" "Filter models:"
 tui_keys Left End Right
 tui_keys "mock-model"
 expect "configured provider remains available" "OpenAI Compatible · mock-model"
 tui_keys Escape
+expect_gone "model picker closes" "Filter models:"
+(( E2E_FAIL == 0 )) || e2e_done
+# The picker works before the local tokenizer is warm. Wait for the first
+# usage reading before opening the live context preview.
+if ! wait_for 'ctx [0-9]+%' "$E2E_STARTUP_WAIT"; then
+  _fail "initial context usage did not appear"
+  e2e_done
+fi
 tui_keys "/ctx" Enter
 expect "initial context report shows available space" "Free space"
+# Do not queue /quit into a delayed modal. Its q key closes the report
+# and can leave the rest of the command in the composer.
+(( E2E_FAIL == 0 )) || e2e_done
 tui_keys Escape
+expect_gone "context report closes before quit" "Free space"
+(( E2E_FAIL == 0 )) || e2e_done
 tui_quit
 
 e2e_done

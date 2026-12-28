@@ -60,5 +60,5 @@ PY
 then _pass "one goal, one run, follow-ups, and durable elapsed time"
 else _fail "goal conversation evidence"; fi
 cp "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

@@ -44,5 +44,9 @@ tui_keys Escape
 tui_keys d
 expect "session approval can be revoked through the manager" "No editable rules"
 tui_keys Escape
-tui_keys "/quit" Enter
+if [[ "$(tui_text)" == *"╭Permissions"* ]]; then
+  tui_keys Escape
+fi
+expect_gone "permission manager closes before quitting" "╭Permissions"
+tui_quit
 e2e_done

@@ -39,5 +39,5 @@ PY
 then _pass "recovery inspected the remaining files in the same run"
 else _fail "goal recovery evidence"; fi
 cp "$requests" "$E2E_EVIDENCE/provider-requests.jsonl"
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

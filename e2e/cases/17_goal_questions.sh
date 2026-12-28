@@ -48,5 +48,5 @@ with sqlite3.connect(sys.argv[2]) as db:
 PY
 then _pass "manual and timed answers reach the model, and completion is bounded"
 else _fail "question delivery or goal completion evidence"; fi
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

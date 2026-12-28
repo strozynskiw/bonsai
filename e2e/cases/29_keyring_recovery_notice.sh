@@ -33,11 +33,7 @@ if tui_text | tr '\n' ' ' | grep -aE 'saved credential references were[ │┃]+
 else
   _fail "missing confirmation that saved credential references were retained"
 fi
-tui_keys "/quit" Enter
-for _ in {1..30}; do
-  tui_alive || break
-  sleep 0.2
-done
+tui_quit || e2e_done
 if python3 - "$E2E_BONSAI_HOME/bonsai.db" <<'PY'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:

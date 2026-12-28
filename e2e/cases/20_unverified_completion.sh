@@ -40,11 +40,7 @@ else
   _fail "unexpected provider request count"
 fi
 
-tui_keys "/quit" Enter || true
-for _ in {1..40}; do
-  tui_alive || break
-  sleep 0.1
-done
+tui_quit || e2e_done
 actual="$(sqlite3 "$E2E_BONSAI_HOME/bonsai.db" "SELECT group_concat(status) FROM sessions WHERE kind = 'task';")"
 if [ "$actual" == "unverified,unverified" ]; then
   _pass "unverified lifecycle survives clean exit"

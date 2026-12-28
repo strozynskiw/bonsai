@@ -87,5 +87,5 @@ else
   _fail "provider request did not carry the expanded prompt"
 fi
 
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

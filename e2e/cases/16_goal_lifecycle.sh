@@ -60,7 +60,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     print(db.execute("SELECT session_id FROM session_goals WHERE is_current = 1").fetchone()[0])
 PY
 )"
-tui_keys "/quit" Enter
+tui_quit || e2e_done
 E2E_BONSAI_ARGS=(-c "$session_id")
 tui_start 150 45 || e2e_done
 tui_keys "/goal status" Enter
@@ -89,5 +89,5 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
 then _pass "goal history and task evidence preserve both objective identities"
 else _fail "goal persistence or task identity"; fi
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

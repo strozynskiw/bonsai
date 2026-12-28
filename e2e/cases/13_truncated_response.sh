@@ -57,5 +57,5 @@ else
   _fail "recovery request was incorrect"
 fi
 
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

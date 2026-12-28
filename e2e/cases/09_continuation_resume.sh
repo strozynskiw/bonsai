@@ -111,5 +111,5 @@ else
   _fail "retry request or persisted task identity was incorrect"
 fi
 
-tui_keys "/quit" Enter
+tui_quit
 e2e_done
