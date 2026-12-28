@@ -49,6 +49,17 @@ impl Tool for WriteTool {
         "Create or overwrite a file with the given content. Creates parent directories automatically. Requires reading the file first before overwriting existing files. To modify an existing file, prefer the edit tool with targeted replacements; use write only for new files or a deliberate full rewrite — rewriting an unchanged file wastes output tokens and invalidates the prompt cache."
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        Some(match parameter {
+            None => {
+                "Create files and parent directories or deliberately rewrite a previously read file. Prefer edit. Unchanged rewrites waste tokens and invalidate cache."
+            }
+            Some("path") => "Project-relative or absolute within project",
+            Some("content") => "Full file contents",
+            _ => return None,
+        })
+    }
+
     fn parameters_schema(&self) -> serde_json::Value {
         crate::tool::schema::with_change_note(object(
             [

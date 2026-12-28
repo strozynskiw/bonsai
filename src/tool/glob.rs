@@ -94,6 +94,17 @@ impl Tool for GlobTool {
         "Fast file pattern matching tool that finds files by name and pattern. Supports ** for recursive matching. Results sorted by modification time (newest first)."
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        Some(match parameter {
+            None => "Find files by glob, most recently modified first. ** recurses.",
+            Some("pattern") => "Example **/*.rs",
+            Some("path") => "Directory (default project root)",
+            Some("limit") => "Max results (default 100)",
+            Some("recheck") => "Retry paths cached as missing",
+            _ => return None,
+        })
+    }
+
     fn parameters_schema(&self) -> serde_json::Value {
         closed_object(
             [

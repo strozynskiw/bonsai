@@ -294,6 +294,25 @@ impl Tool for GrepTool {
         "Search file contents with regex. Supports files_with_matches, content, count, glob scoping, and optional multiline matching."
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        Some(match parameter {
+            None => "Regex search in files. Limit counts files.",
+            Some("pattern") => "Regex",
+            Some("path") => "Space-separated files or directories (default project root)",
+            Some("glob") => "Per-root glob. ! excludes, !! escapes leading !",
+            Some("type") => "File type",
+            Some("mode") => {
+                "files_with_matches lists paths (default). content shows file, line number and matching text. count totals matches per file."
+            }
+            Some("multiline") => "Match across lines",
+            Some("limit") => "Max matching files",
+            Some("context_lines") => "Surrounding lines in content mode",
+            Some("max_chars") => "Output cap (default 30000)",
+            Some("recheck") => "Retry paths cached as missing",
+            _ => return None,
+        })
+    }
+
     fn parameters_schema(&self) -> serde_json::Value {
         closed_object(
             [

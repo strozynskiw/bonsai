@@ -212,7 +212,8 @@ pub(crate) fn split_goal_prompt(goal: &str) -> String {
 before that.
 
 - For a small change, inspect a few files yourself in one turn. Delegate only broad research.
-- Split by package (`project_info`) or independent files. Balance by work and group tiny edits \
+- Split by package or independent files. Use `project_info` only for missing facts that affect \
+the split, such as package boundaries. Balance by work and group tiny edits \
 with shared setup. For small jobs prefer two balanced tasks unless asked otherwise. Add workers \
 for substantial independent work (maximum {MAX_PARALLEL_TASKS}). If the goal cannot split, \
 explain why and draft an ordinary plan.
@@ -457,6 +458,20 @@ mod tests {
         assert!(prompt.contains("combined result"));
         assert!(prompt.contains("temporary implementations"));
         assert!(!prompt.contains("Every task leaves the project building and its tests passing"));
+    }
+
+    #[test]
+    fn batch_setup_reserves_orientation_for_missing_information() {
+        let goal = "Change the parser and the API without running commands.";
+        let prompt = split_goal_prompt(goal);
+        let (_, instructions) = prompt.rsplit_once(AFTER_GOAL).unwrap();
+        assert_eq!(goal_to_split(&prompt), Some(goal));
+        assert!(instructions.contains("Split by package or independent files"));
+        assert!(
+            instructions
+                .contains("Use `project_info` only for missing facts that affect the split")
+        );
+        assert!(instructions.contains("package boundaries"));
     }
 
     #[test]

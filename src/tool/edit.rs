@@ -461,6 +461,20 @@ impl Tool for EditTool {
 or edits for atomic multiple changes; empty new_string deletes. Use write for new files."
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        Some(match parameter {
+            None => {
+                "Replace exact text after reading. Supply old_string and new_string or atomic ordered edits. Use write for new files."
+            }
+            Some("path") => "Project-relative or absolute within project",
+            Some("old_string") => "Exact match",
+            Some("new_string") => "Replacement, empty deletes",
+            Some("replace_all") => "All matches (default false)",
+            Some("edits") => "Ordered replacements",
+            _ => return None,
+        })
+    }
+
     fn parameters_schema(&self) -> serde_json::Value {
         crate::tool::schema::with_change_note(object(
             [

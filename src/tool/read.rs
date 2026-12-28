@@ -266,6 +266,23 @@ impl Tool for ReadTool {
         "Read a project file, directory, image, or PDF. Text is line-numbered; pass offset and limit for a range of a large file. For a PDF they count pages."
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        Some(match parameter {
+            None => {
+                "Read numbered text, directories, images or PDF. PDF offset and limit count pages."
+            }
+            Some("path") => "Project-relative or absolute within project",
+            Some("offset") => "First line (default 1)",
+            Some("limit") => "Max lines (default 1000)",
+            Some("depth") => "Directory tree depth",
+            Some("reason") => {
+                "Why a broad reread after full delegated coverage is essential. Omit otherwise."
+            }
+            Some("recheck") => "Retry paths cached as missing",
+            _ => return None,
+        })
+    }
+
     fn parameters_schema(&self) -> serde_json::Value {
         closed_object(
             [

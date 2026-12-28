@@ -1219,6 +1219,12 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
+    /// Optional shorter wording for a parallel writer's advertised schema.
+    /// Pass `None` for the tool summary. Fields keep their ordinary help
+    /// unless this implementation provides a replacement.
+    fn batch_writer_description(&self, _parameter: Option<&str>) -> Option<&'static str> {
+        None
+    }
     /// Whether this implementation can service individual regions in a
     /// batch `read_files` call. A name match alone never grants the shortcut.
     fn supports_grouped_reads(&self) -> bool {
@@ -1460,6 +1466,7 @@ pub struct ToolRegistry {
     /// turn and every `/ctx` is wasted work. Lazily built on first access;
     /// `register` invalidates it.
     openai_tools: OnceLock<Vec<ChatCompletionTool>>,
+    batch_writer_help: bool,
     id: u64,
     version: u64,
     authorization_ledger: AuthorizationLedger,
@@ -1488,6 +1495,7 @@ impl ToolRegistry {
             resolved: std::sync::Mutex::new(None),
             order: Vec::new(),
             openai_tools: OnceLock::new(),
+            batch_writer_help: false,
             id: NEXT_TOOL_REGISTRY_ID.fetch_add(1, Ordering::Relaxed),
             version: 0,
             authorization_ledger: AuthorizationLedger::disabled(),
@@ -1707,13 +1715,23 @@ impl ToolRegistry {
     fn build_openai_tools(&self) -> Vec<ChatCompletionTool> {
         self.names()
             .filter_map(|name| self.get(&name))
-            .map(|tool| ChatCompletionTool {
-                function: FunctionObjectArgs::default()
+            .map(|tool| {
+                let mut parameters = tool.parameters_schema();
+                let description = if self.batch_writer_help
+                    && let Some(summary) = tool.batch_writer_description(None)
+                {
+                    discovery::apply_writer_help(tool.as_ref(), &mut parameters);
+                    summary
+                } else {
+                    tool.description()
+                };
+                let function = FunctionObjectArgs::default()
                     .name(tool.name())
-                    .description(tool.description())
-                    .parameters(tool.parameters_schema())
+                    .description(description)
+                    .parameters(parameters)
                     .build()
-                    .expect("FunctionObjectArgs::build only fails when the required `name` field is unset; name and description are always set here and parameters is already a built JSON Value (build does not validate it)"),
+                    .expect("FunctionObjectArgs::build only fails when the required `name` field is unset; name and description are always set here and parameters is already a built JSON Value (build does not validate it)");
+                ChatCompletionTool { function }
             })
             .collect()
     }

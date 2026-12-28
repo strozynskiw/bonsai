@@ -182,10 +182,12 @@ impl ToolDiscovery {
             enabled: self.enabled.clone(),
         }))?;
         let selection = enabled.clone();
-        let advertised =
-            Arc::new(dispatch.filtered(move |name| {
-                visible(name) && (!hidden(name) || selection.contains(name))
-            }));
+        let mut advertised = dispatch
+            .filtered(move |name| visible(name) && (!hidden(name) || selection.contains(name)));
+        // Only this new advertised projection owns the shorter descriptions.
+        // Dispatch, shared tool handles and the source registry stay unchanged.
+        advertised.batch_writer_help = mode == DiscoveryMode::BatchWriter && !planning;
+        let advertised = Arc::new(advertised);
         self.projection = Some(DiscoveryProjection {
             base: key,
             docs_attached,
@@ -195,6 +197,26 @@ impl ToolDiscovery {
             advertised: advertised.clone(),
         });
         Ok((dispatch, advertised))
+    }
+}
+
+/// Only replace existing descriptions, including fields of `edit.edits[]`.
+pub(super) fn apply_writer_help(tool: &dyn Tool, schema: &mut serde_json::Value) {
+    let Some(fields) = schema
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    for (name, field) in fields {
+        if let Some(help) = tool.batch_writer_description(Some(name))
+            && let Some(description) = field.get_mut("description")
+        {
+            *description = help.into();
+        }
+        if let Some(items) = field.get_mut("items") {
+            apply_writer_help(tool, items);
+        }
     }
 }
 

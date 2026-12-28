@@ -53,6 +53,114 @@ async fn batch_setup_sends_smaller_schemas_with_the_same_grants() {
     }
 }
 
+#[tokio::test]
+async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
+    use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
+    use crate::tool::registry_assembly::{build_tool_registries, tests::fixture};
+
+    fn regular_help(dispatch: &ToolRegistry, advertised: &ToolRegistry) -> Vec<ChatCompletionTool> {
+        let names = advertised.names().collect::<Vec<_>>();
+        dispatch
+            .to_openai_tools()
+            .into_iter()
+            .filter(|tool| names.contains(&tool.function.name))
+            .collect()
+    }
+
+    fn remove_help(schema: &mut serde_json::Value) {
+        if let Some(object) = schema.as_object_mut() {
+            object.remove("description");
+            for child in object.values_mut() {
+                remove_help(child);
+            }
+        }
+    }
+
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let mut deps = fixture(&db);
+    deps.subagent_provider_factory = Some(factory());
+    let (_, planner, _, runner) = build_tool_registries(deps);
+    let writer = writing_registry(runner.unwrap().full_registry());
+    let original = writer.to_openai_tools();
+    let mut discovery = ToolDiscovery::new(DiscoveryMode::BatchWriter);
+    let (dispatch, initial) = discovery.project(writer.clone()).unwrap();
+    let before = regular_help(&dispatch, &initial);
+    let after = initial.to_openai_tools();
+    let estimator = PromptEstimator::for_tests(
+        "codex/gpt-6.1-terra",
+        crate::provider::TokenCounterKind::Tiktoken,
+        None,
+    );
+    let size = |tools: &[ChatCompletionTool]| {
+        let bytes = serde_json::to_vec(tools).unwrap();
+        (
+            bytes.len(),
+            estimator.estimate_tool_schema_tokens_for_report_from_bytes(&bytes),
+        )
+    };
+    let (full, compact) = (size(&before), size(&after));
+    eprintln!("writer schema (bytes, local tokens) {full:?} -> {compact:?}");
+    assert!(
+        compact.1 + 200 <= full.1,
+        "full {full:?}, compact {compact:?}"
+    );
+    assert_eq!(before.len(), after.len());
+    let files = ["read", "glob", "grep", "write", "edit"];
+    for name in files {
+        assert!(
+            initial.get(name).is_some(),
+            "{name} must remain immediately available"
+        );
+        assert!(Arc::ptr_eq(
+            &dispatch.get(name).unwrap(),
+            &writer.get(name).unwrap()
+        ));
+    }
+    for (old, new) in before.iter().zip(&after) {
+        assert_eq!(old.function.name, new.function.name);
+        if files.contains(&old.function.name.as_str()) {
+            assert_ne!(old.function.description, new.function.description);
+            let mut a = serde_json::to_value(old).unwrap();
+            let mut b = serde_json::to_value(new).unwrap();
+            remove_help(&mut a);
+            remove_help(&mut b);
+            assert_eq!(a, b);
+        } else {
+            assert_eq!(old, new);
+        }
+    }
+    // Discovery refreshes the projection, preserving writer help and dispatch.
+    dispatch
+        .get("discover_tools")
+        .unwrap()
+        .execute(serde_json::json!({"query":"git"}))
+        .await
+        .unwrap();
+    let (_, updated) = discovery.project(writer.clone()).unwrap();
+    let expanded = updated.to_openai_tools();
+    for tool in &after {
+        if files.contains(&tool.function.name.as_str()) {
+            assert!(expanded.contains(tool));
+        }
+    }
+    assert!(updated.get("git").is_some());
+    assert_eq!(initial.to_openai_tools(), after);
+    assert_eq!(writer.to_openai_tools(), original);
+    // Neither name matches nor shared builtin handles opt another role in.
+    let custom = sub_registry_with(&["read", "glob", "grep", "write", "edit", "git"]);
+    for (mode, registry) in [
+        (DiscoveryMode::BatchWriter, custom),
+        (DiscoveryMode::Standard, writer),
+        (DiscoveryMode::BatchDraft, planner),
+    ] {
+        let (dispatch, advertised) = ToolDiscovery::new(mode).project(registry).unwrap();
+        assert_eq!(
+            advertised.to_openai_tools(),
+            regular_help(&dispatch, &advertised)
+        );
+    }
+}
+
 #[test]
 fn delegated_capabilities_default_to_serializing_external_and_internal_effects() {
     let read_only = sub_registry_with(&["read"]);
