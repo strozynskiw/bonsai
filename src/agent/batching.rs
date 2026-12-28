@@ -267,6 +267,13 @@ fn path_scoped_accesses(
             }
             paths
         }
+        "read_files" => match crate::tool::read_files::paths(args.clone()) {
+            Ok(paths) => paths
+                .iter()
+                .map(|path| ToolAccess::ReadPath(normalize_tool_path(path, project_root)))
+                .collect(),
+            Err(_) => vec![ToolAccess::GlobalWrite],
+        },
         "read" | "read_region" | "read_symbol" | "glob" | "symbol_search" | "read_docs" => {
             vec![ToolAccess::ReadPath(normalize_tool_path(
                 path_arg(args).unwrap_or("."),

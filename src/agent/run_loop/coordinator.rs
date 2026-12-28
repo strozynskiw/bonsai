@@ -834,10 +834,14 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
 
     async fn execute_tool_turn(
         &mut self,
-        response: StreamedResponse,
+        mut response: StreamedResponse,
         response_id: crate::provider::ResponseId,
     ) -> Result<TurnOutcome> {
         super::settlement::checkpoint_child_progress(self.agent).await;
+        if let Some(reads) = self.tool_discovery.expand_read_files(&response.tool_calls) {
+            self.agent.tool_call_identities.record_read_group(&reads);
+            response.tool_calls = reads;
+        }
         let has_other_tool = response
             .tool_calls
             .iter()

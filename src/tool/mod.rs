@@ -29,6 +29,7 @@ pub(crate) mod question;
 mod read;
 pub(crate) mod read_docs;
 pub(crate) mod read_evidence;
+pub(crate) mod read_files;
 mod read_folders;
 mod read_region;
 mod read_tracker;
@@ -1218,6 +1219,11 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
+    /// Whether this implementation can service individual regions in a
+    /// planning read_files call. A name match alone never grants the shortcut.
+    fn supports_grouped_reads(&self) -> bool {
+        false
+    }
     /// Return a mutation tool limited to these exact workspace paths for
     /// one review reply. Tools without an enforcing implementation stay out.
     fn for_review_files(

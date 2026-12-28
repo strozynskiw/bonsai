@@ -11,6 +11,7 @@ use super::*;
 mod apply;
 mod outgoing;
 pub(in crate::agent) mod projection;
+mod read_files;
 mod report;
 mod smol;
 mod state;

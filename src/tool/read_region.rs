@@ -89,6 +89,10 @@ impl ReadRegionTool {
 
 #[async_trait]
 impl Tool for ReadRegionTool {
+    fn supports_grouped_reads(&self) -> bool {
+        true
+    }
+
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
         crate::tool::ToolEffectPolicy::ReadOnly
     }

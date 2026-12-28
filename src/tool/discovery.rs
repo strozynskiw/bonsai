@@ -62,6 +62,7 @@ pub(crate) struct ToolDiscovery {
 }
 
 struct DiscoveryProjection {
+    grouped_reads: bool,
     base: ToolRegistryCacheKey,
     enabled: BTreeSet<String>,
     dispatch: Arc<ToolRegistry>,
@@ -104,6 +105,17 @@ fn discovery_description(available: &[String], enabled: &BTreeSet<String>) -> St
 }
 
 impl ToolDiscovery {
+    pub(crate) fn expand_read_files(
+        &self,
+        calls: &[crate::provider::ToolCall],
+    ) -> Option<Vec<crate::provider::ToolCall>> {
+        let [call] = calls else { return None };
+        if call.name != "read_files" || !self.projection.as_ref()?.grouped_reads {
+            return None;
+        }
+        super::read_files::ReadFiles::expand(call)
+    }
+
     pub(crate) fn new(mode: DiscoveryMode) -> Self {
         Self {
             mode,
@@ -134,8 +146,21 @@ impl ToolDiscovery {
         let hidden = move |name: &str| mode.defer(name, planning);
         let available: Vec<_> = base.names().filter(|name| hidden(name)).collect();
         if available.is_empty() || base.get(DISCOVERY_NAME).is_some() {
+            self.projection = None;
             return Ok((base.clone(), base));
         }
+        let grouped_reads = mode == DiscoveryMode::Batch
+            && planning
+            && base.get("read").is_some()
+            && base.get("read_files").is_none()
+            && base
+                .get("read_region")
+                .is_some_and(|reader| reader.supports_grouped_reads());
+        let base = if grouped_reads {
+            base.with_extra(Arc::new(super::read_files::ReadFiles))?
+        } else {
+            base
+        };
         let dispatch = base.with_extra(Arc::new(DiscoverTools {
             description: discovery_description(&available, &enabled),
             available,
@@ -146,6 +171,7 @@ impl ToolDiscovery {
             Arc::new(dispatch.filtered(move |name| !hidden(name) || selection.contains(name)));
         self.projection = Some(DiscoveryProjection {
             base: key,
+            grouped_reads,
             enabled,
             dispatch: dispatch.clone(),
             advertised: advertised.clone(),

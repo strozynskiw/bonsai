@@ -908,7 +908,7 @@ async fn partially_covered_read_executes_only_the_uncovered_delta() {
     assert!(event.avoided_chars > 0);
 }
 
-async fn rewrite_hook(
+pub(super) async fn rewrite_hook(
     fixture: &TestFixture,
     tool: &str,
     command: &str,

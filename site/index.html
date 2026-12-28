@@ -1594,7 +1594,7 @@ Updated the greeting in main.rs and listed the files.
             <div class="bullet"><span>02</span><span><strong>Peers expose changed files.</strong> See which files a peer changed before your assumptions go stale.</span></div>
             <div class="bullet"><span>03</span><span><strong>Claims reduce duplicate work.</strong> Advertise the full test suite or another expensive shared task.</span></div>
             <div class="bullet"><span>04</span><span><strong>Wake when ready.</strong> Park a turn until a working peer finishes, then resume automatically.</span></div>
-            <div class="bullet"><span>05</span><span><strong>Writers stay apart.</strong> <code>/batch</code> splits a goal into tasks, runs them in separate worktrees after you approve, and checks the combined change. Cargo tasks can use separate package checkouts with targeted tests. Across repositories you review each change separately. Experimental.</span></div>
+            <div class="bullet"><span>05</span><span><strong>Writers stay apart.</strong> The <code>/batch</code> planner can inspect several files in one turn. After approval, writers work in separate worktrees and Bonsai checks the combined change. Cargo tasks can use separate package checkouts with targeted tests. Across repositories you review each change separately. Experimental.</span></div>
           </div>
         </div>
       </div>

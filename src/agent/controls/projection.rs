@@ -190,7 +190,8 @@ impl Agent {
         let mut rows = self.project_control_rows(messages, message_ids, controls);
 
         let mut estimate = self.estimate_control_rows(&mut rows, tool_schema, messages.len());
-        let (wire_messages, wire_source_indices) = if self.smol_applies_to_active_persona() {
+        let (mut wire_messages, mut wire_source_indices) = if self.smol_applies_to_active_persona()
+        {
             self.smol_outgoing_messages_with_sources(rows.control_messages.clone())
         } else {
             (
@@ -198,6 +199,16 @@ impl Agent {
                 (0..rows.control_messages.len()).map(Some).collect(),
             )
         };
+        // Record reductions before reassembling protocol calls. Combining
+        // the results of a planner read leaves their contents intact.
+        if self.smol_applies_to_active_persona() {
+            mark_smol_transforms(&mut rows.items, &rows.control_messages, &wire_messages);
+        }
+        super::read_files::project(
+            &self.tool_call_identities,
+            &mut wire_messages,
+            &mut wire_source_indices,
+        );
         let wire_request_context = crate::provider::ProviderRequestContext {
             assistant_response_ids: Some(self.wire_assistant_response_ids(
                 &wire_messages,
@@ -234,14 +245,11 @@ impl Agent {
             }));
         }
         let ProjectionRows {
-            mut items,
+            items,
             control_messages,
             source_message_tokens,
             ..
         } = rows;
-        if self.smol_applies_to_active_persona() {
-            mark_smol_transforms(&mut items, &control_messages, &wire_messages);
-        }
 
         ContextProjection {
             control_messages,

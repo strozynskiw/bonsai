@@ -17,6 +17,9 @@ pub struct ToolCallIdentity {
     /// Dependencies of a Bonsai-generated reuse pointer, never arbitrary output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reuse_source_call_ids: Vec<String>,
+    /// Canonical IDs represented by a single read_files protocol call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) read_group: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -129,9 +132,38 @@ impl ToolCallIdentityStore {
                     canonical_id,
                     provider_scope: scope.to_string(),
                     reuse_source_call_ids: Vec::new(),
+                    read_group: Vec::new(),
                 },
             );
         }
+    }
+
+    /// The first child retains the original request's canonical and wire IDs.
+    /// The other IDs are local evidence references, never protocol calls.
+    pub(crate) fn record_read_group(&self, calls: &[ToolCall]) {
+        let Some(first) = calls.first() else { return };
+        let mut identities = self.lock();
+        for call in calls {
+            identities
+                .entry(call.id.clone())
+                .or_insert_with(|| ToolCallIdentity {
+                    canonical_id: call.id.clone(),
+                    wire_id: call.id.clone(),
+                    provider_scope: String::new(),
+                    reuse_source_call_ids: Vec::new(),
+                    read_group: Vec::new(),
+                });
+        }
+        if let Some(record) = identities.get_mut(&first.id) {
+            record.read_group = calls.iter().map(|call| call.id.clone()).collect();
+        }
+    }
+
+    pub(crate) fn read_group(&self, id: &str) -> Option<Vec<String>> {
+        self.lock()
+            .get(id)
+            .filter(|record| !record.read_group.is_empty())
+            .map(|record| record.read_group.clone())
     }
 
     pub(crate) fn snapshot(&self) -> Vec<ToolCallIdentity> {
@@ -231,29 +263,63 @@ impl ToolCallIdentityStore {
     pub(crate) fn project_reuse_references(&self, body: &mut Value, ids: &RequestToolCallIds) {
         let wire_ids = RequestToolCallIds::capture(body);
         let labels = wire_ids.wire_labels();
-        let projected = ids
+        let mut projected = ids
             .calls
             .iter()
             .zip(&labels)
             .map(|(id, wire)| (id.as_str(), wire.as_ref()))
             .collect::<HashMap<_, _>>();
         let identities = self.lock();
+        // Later reuse pointers can cite any of the individual reads.
+        for id in &ids.calls {
+            if let Some(record) = identities.get(id)
+                && let Some(&label) = projected.get(id.as_str())
+            {
+                for child in &record.read_group {
+                    projected.entry(child.as_str()).or_insert(label);
+                }
+            }
+        }
         let mut results = ids.results.iter();
         let mut rewrite = |value: Option<&mut Value>| {
             let Some(id) = results.next() else {
                 return;
             };
-            let Some(identity) = identities
-                .get(id)
-                .filter(|identity| !identity.reuse_source_call_ids.is_empty())
-            else {
+            let Some(identity) = identities.get(id) else {
                 return;
             };
-            let Some(value) = value else {
+            let Some(value) = value else { return };
+            let parts = identity
+                .read_group
+                .iter()
+                .map(|child| {
+                    identities
+                        .get(child)
+                        .map_or(&[][..], |v| v.reuse_source_call_ids.as_slice())
+                })
+                .collect::<Vec<_>>();
+            if identity.reuse_source_call_ids.is_empty() && parts.iter().all(|ids| ids.is_empty()) {
                 return;
-            };
+            }
             let rewrite_text = |text: &mut Value| {
-                if let Some(content) = text.as_str() {
+                let Some(content) = text.as_str() else { return };
+                // Each result owns its pointer metadata. A file can itself
+                // contain a pointer-like header, so never scan adjacent data.
+                if !parts.is_empty()
+                    && let Ok(Value::Array(mut rows)) = serde_json::from_str(content)
+                    && rows.len() == parts.len()
+                {
+                    for (row, sources) in rows.iter_mut().zip(&parts) {
+                        if !sources.is_empty()
+                            && let Some(part) = row.get("output").and_then(Value::as_str)
+                        {
+                            row["output"] = Value::String(project_pointer_references(
+                                part, sources, &projected,
+                            ));
+                        }
+                    }
+                    *text = Value::String(Value::Array(rows).to_string());
+                } else if !identity.reuse_source_call_ids.is_empty() {
                     *text = Value::String(project_pointer_references(
                         content,
                         &identity.reuse_source_call_ids,
@@ -415,6 +481,50 @@ mod tests {
         assert!(actual.contains("tool(s) second, native;"));
         assert!(actual.contains("source_calls: second, native\n"));
         assert!(actual.ends_with("file data: first, second"));
+    }
+
+    #[test]
+    fn read_files_projects_only_typed_reuse_headers_inside_the_group() {
+        let store = ToolCallIdentityStore::default();
+        let mut calls = ["source", "bundle", "later"].map(|id| ToolCall {
+            id: id.into(),
+            name: "read_region".into(),
+            arguments: "{}".into(),
+        });
+        store.assign_calls("scope", &mut calls);
+        let source = &calls[0].id;
+        let child = ToolCall {
+            id: "local_id".into(),
+            name: "read_region".into(),
+            arguments: "{}".into(),
+        };
+        store.record_read_group(&[calls[1].clone(), child.clone()]);
+        store.set_reuse_sources(&child.id, vec![source.clone()]);
+        store.set_reuse_sources(&calls[2].id, vec![child.id.clone()]);
+        let pointer = |id: &str| format!("[reused previous read] b.rs\nsource_calls: {id}\n");
+        let text = pointer(source);
+        let result = json!([
+            {"path":"a.rs","output":text},
+            {"path":"b.rs","output":text}
+        ]);
+        let mut body = json!({"messages":[
+            {"role":"assistant","tool_calls":[{"id":calls[0].id}]},
+            {"role":"tool","tool_call_id":calls[0].id,"content":"retained body"},
+            {"role":"assistant","tool_calls":[{"id":calls[1].id}]},
+            {"role":"tool","tool_call_id":calls[1].id,"content":result.to_string()},
+            {"role":"assistant","tool_calls":[{"id":calls[2].id}]},
+            {"role":"tool","tool_call_id":calls[2].id,"content":pointer(&child.id)}
+        ]});
+        let ids = store.project_request("scope", &mut body);
+        store.project_reuse_references(&mut body, &ids);
+        let group: Value =
+            serde_json::from_str(body["messages"][3]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            group[0]["output"], text,
+            "similar file content stays byte-identical"
+        );
+        assert_eq!(group[1]["output"], pointer("source"));
+        assert_eq!(body["messages"][5]["content"], pointer("bundle"));
     }
 
     #[test]

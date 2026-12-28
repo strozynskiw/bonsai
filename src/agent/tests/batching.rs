@@ -958,3 +958,37 @@ async fn cancelling_mid_batch_interrupts_and_balances_tool_result() {
         "the interrupted tool call must still receive a tool result"
     );
 }
+
+#[test]
+fn read_files_conflicts_with_writes_to_every_requested_path() {
+    let registry = registry_with_policies(&[
+        ("read_files", crate::tool::ParallelPolicy::PathScoped),
+        ("write", crate::tool::ParallelPolicy::PathScoped),
+    ]);
+    for target in ["left.rs", "src/right.rs", "src"] {
+        let calls = vec![
+            test_tool_call(
+                "inspect",
+                "read_files",
+                r#"{"paths":["left.rs","src/right.rs"]}"#,
+            ),
+            test_tool_call(
+                "edit",
+                "write",
+                &serde_json::json!({"path":target}).to_string(),
+            ),
+            test_tool_call("other", "write", r#"{"path":"other.rs"}"#),
+        ];
+        let batches = super::tool_call_batches(&calls, &registry, batch_root());
+        assert_eq!(
+            batch_ids(&batches),
+            vec![vec!["inspect", "other"], vec!["edit"]]
+        );
+    }
+    let calls = vec![
+        test_tool_call("bad", "read_files", r#"{"paths":["left.rs",true]}"#),
+        test_tool_call("other", "write", r#"{"path":"other.rs"}"#),
+    ];
+    let batches = super::tool_call_batches(&calls, &registry, batch_root());
+    assert_eq!(batch_ids(&batches), vec![vec!["bad"], vec!["other"]]);
+}

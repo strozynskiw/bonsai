@@ -206,6 +206,7 @@ mod persona_tools;
 mod prompt_budget;
 mod prompt_review;
 mod read_dedup;
+mod read_files;
 mod run_loop;
 mod stall_guard;
 mod tool_execution;

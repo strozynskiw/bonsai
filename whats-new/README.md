@@ -197,6 +197,12 @@ until `/finish`. Stop one run halfway
 with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
 use **Split for agents** in a plan.
 
+A planner can inspect two to four text files together. For example, try
+`/batch compare src/list.rs and src/export.rs before planning JSON output`.
+When it chooses `read_files`, check the individual reads before starting.
+Each file keeps its own permission checks. Each excerpt ends at or before
+line 100. Try a missing file and check that its failure is reported.
+
 To try the scheduler, set **parallel agents** to two in a session without
 shared token or cost limits. Put two independent docs tasks before a chain of
 three code changes. The first code change should start alongside the first
