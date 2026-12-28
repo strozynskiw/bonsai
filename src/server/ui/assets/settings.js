@@ -1,5 +1,5 @@
 // The settings pages. Server policy stays read-only.
-import { button, el, glyph, segments, selectField } from './dom.js';
+import { button, el, glyph, segments, selectField, liveRegion } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -71,10 +71,8 @@ export class SettingsView {
     this.refresh = button('Refresh', hooks.refresh);
 
     const back = button('← Back', hooks.home, 'link-button settings-back');
-    this.status = el('p', 'meta settings-status');
-    this.status.setAttribute('role', 'status');
-    this.error = el('p', 'error');
-    this.error.setAttribute('role', 'alert');
+    this.status = liveRegion('status', 'p', 'meta settings-status');
+    this.error = liveRegion('alert', 'p', 'error');
     const workspace = section('Workspace', 'Connected project and trust');
     const providers = section('Providers', 'Available connections');
     providers.body.append(button('+ Connect provider', () => hooks.authorize(), 'button primary'), el('p', 'meta', 'Use an API key, your Codex CLI login or a custom endpoint.'));
@@ -112,8 +110,7 @@ export class SettingsView {
     this.about = about.body;
     const master = checkbox('Desktop alerts', desktop ? 'Click an alert to open its chat' : 'Allow this browser to notify you');
     this.master = master.input;
-    this.notice = el('p', 'meta');
-    this.notice.setAttribute('role', 'status');
+    this.notice = liveRegion('status', 'p', 'meta');
     const kinds = el('fieldset', 'settings-kinds');
     kinds.append(el('legend', 'visually-hidden', 'Notification events'));
     this.kindInputs = new Map();
@@ -131,10 +128,8 @@ export class SettingsView {
       hooks.changed();
     };
     this.master.addEventListener('change', toggleAlerts);
-    this.alertError = el('p', 'error');
-    this.alertError.setAttribute('role', 'alert');
-    this.testError = el('p', 'error');
-    this.testError.setAttribute('role', 'alert');
+    this.alertError = liveRegion('alert', 'p', 'error');
+    this.testError = liveRegion('alert', 'p', 'error');
     this.test = button('Send test alert', async () => {
       if (this.testing) return;
       this.testing = this.test.disabled = true;
@@ -186,8 +181,7 @@ export class SettingsView {
       el('p', '', 'Fixed session restore. All 12 tests passed.'));
     appearance.body.append(motion.row, el('p', 'meta', 'Chat preview'), preview);
 
-    this.preferenceError = el('p', 'error');
-    this.preferenceError.setAttribute('role', 'alert');
+    this.preferenceError = liveRegion('alert', 'p', 'error');
     this.providerList = el('div');
     providers.body.append(this.providerList);
     const defaults = section('New chats', 'What a new chat starts with');

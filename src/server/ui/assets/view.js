@@ -1,6 +1,6 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
-import { button as actionButton, el } from './dom.js';
+import { button as actionButton, el, liveRegion } from './dom.js';
 import { patchMarkdown } from './markdown.js';
 import { entryKey } from './responses.js';
 
@@ -544,8 +544,7 @@ function renderError(item) {
   retry.hidden = true;
   retry.title = 'Retry in this chat and keep completed work';
   head.append(el('strong', '', 'Run failed'), el('span', 'run-error-code', item.code ?? 'execution_failed'), retry);
-  const note = el('p', 'retry-note');
-  note.setAttribute('role', 'status');
+  const note = liveRegion('status', 'p', 'retry-note');
   note.hidden = true;
   node.append(head, el('p', 'run-error-message', item.text), note);
   return node;
@@ -750,8 +749,7 @@ function renderActivity(item, activity, inspect) {
     return details;
   }
   const controls = el('div', 'inspection-controls');
-  const note = el('span', 'meta');
-  note.setAttribute('role', 'status');
+  const note = liveRegion('status', 'span', 'meta');
   const refresh = actionButton('Refresh details', () => { dirty = true; load(); }, 'link-button');
   controls.append(note, refresh);
   const sections = el('div');
@@ -1430,11 +1428,9 @@ export function renderPrompt(request, onAnswer, response = {}) {
   const card = el('div', 'prompt');
   card.tabIndex = -1;
   card.setAttribute('role', 'group');
-  const error = el('div', 'error');
-  error.setAttribute('role', 'alert');
+  const error = liveRegion('alert', 'div', 'error');
   const actions = el('div', 'actions');
-  const status = el('span', 'response-status');
-  status.setAttribute('role', 'status');
+  const status = liveRegion('status', 'span', 'response-status');
   /** @type {(HTMLButtonElement|HTMLInputElement)[]} */
   const buttons = [];
   let submit, field;

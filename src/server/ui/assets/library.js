@@ -1,6 +1,6 @@
 // Settings pages for what a project can use: agents, skills and MCP servers.
 // The server owns the files; every change answers with the refreshed list.
-import { button, el, leaveGuard, segments } from './dom.js';
+import { button, el, leaveGuard, segments, liveRegion } from './dom.js';
 import { modelLabel } from './mission.js';
 import { effortLabel } from './models.js';
 
@@ -98,8 +98,7 @@ class LibraryPage {
     this.add = button(add, () => this.create(), 'button primary');
     this.head.append(el('h2', '', title), this.add);
     this.note = el('p', 'meta lib-note', note);
-    this.error = el('p', 'error');
-    this.error.setAttribute('role', 'alert');
+    this.error = liveRegion('alert', 'p', 'error');
     this.list = el('div');
     this.node.append(this.head, this.note, this.error, this.list);
     this.open = null;
@@ -212,8 +211,7 @@ class LibraryPage {
     const close = button('Close', () => node.close(), 'button quiet');
     head.append(heading, close);
     const body = el('div', 'in');
-    const error = el('p', 'error');
-    error.setAttribute('role', 'alert');
+    const error = liveRegion('alert', 'p', 'error');
     const foot = el('footer');
     const form = el('form');
     form.append(head, body, error, foot);
@@ -310,8 +308,7 @@ export class AgentsPage extends LibraryPage {
 
     const save = el('button', 'button primary', agent ? 'Save' : 'Create agent');
     save.type = 'submit';
-    const status = el('span', 'meta');
-    status.setAttribute('role', 'status');
+    const status = liveRegion('status', 'span', 'meta');
     const touched = () => {
       this.dirty = true;
       this.guard(1);

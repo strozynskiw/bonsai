@@ -1,6 +1,6 @@
 // Settles what conflicts between an agent's worktree and the project, one
 // choice at a time. Nothing changes until the choices are sent.
-import { button, el } from './dom.js';
+import { button, el, liveRegion } from './dom.js';
 import { plural } from './view.js';
 
 /** @typedef {'project'|'agent'|'both'|{text: string}} Choice */
@@ -63,8 +63,7 @@ export function openConflicts(set, actions) {
   const head = el('div', 'rewind-head');
   head.append(el('h2', '', 'Resolve conflicts'), button('Cancel', () => dialog.close(), 'link-button'));
   const body = el('div', 'rewind-body');
-  const status = el('div', 'meta');
-  status.setAttribute('role', 'status');
+  const status = liveRegion('status', 'div', 'meta');
   const ask = button('', () => send());
   ask.hidden = !set.agent;
   const apply = button('Apply to worktree', () => send(), 'button primary');

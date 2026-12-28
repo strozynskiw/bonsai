@@ -1,5 +1,5 @@
 // What the next message sends: the header meter and the Context tab.
-import { button, el, segments } from './dom.js';
+import { button, el, segments, liveRegion } from './dom.js';
 import { isCompacting, isRunning } from './store.js';
 import { relative } from './view.js';
 
@@ -347,8 +347,7 @@ export class ContextView {
     details.append(summary, ...view.details.map(text => el('p', '', text)));
 
     const foot = el('div', 'ctx-foot');
-    const note = el('span');
-    note.setAttribute('role', 'status');
+    const note = liveRegion('status', 'span');
     const actions = el('div', 'ctx-actions');
     foot.append(note, actions);
     const chosen = this.items.filter(item => this.ticked.has(item.id));

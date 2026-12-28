@@ -1,3 +1,4 @@
+import { liveRegion } from './dom.js';
 // Approvals inbox (SPEC §5.1): every prompt waiting across agents, oldest
 // first, answerable from Mission control. Each answer is bound to the run
 // that asked and goes through the same endpoint as the console's cards;
@@ -182,8 +183,7 @@ export class InboxView {
     head.append(el('span', '', 'Needs you'), this.count);
     this.list = el('div', 'inbox-list');
     this.list.setAttribute('aria-live', 'polite');
-    this.status = el('div', 'inbox-status');
-    this.status.setAttribute('role', 'status');
+    this.status = liveRegion('status', 'div', 'inbox-status');
     this.statusText = el('span', 'meta');
     this.retry = el('button', 'button', 'Retry');
     this.retry.setAttribute('aria-label', 'Retry loading waiting prompts');

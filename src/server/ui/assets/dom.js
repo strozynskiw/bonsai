@@ -23,6 +23,15 @@ export function el(tag, className, text) {
   return node;
 }
 
+/** Preserve the caller's layout and announce later updates to this element.
+ * @param {'status'|'alert'} role @param {string} tag
+ * @param {string} className @param {string} [text] */
+export function liveRegion(role, tag, className, text) {
+  const node = el(tag, className, text);
+  node.setAttribute('role', role);
+  return node;
+}
+
 export function button(text, onClick, className = 'button') {
   const node = el('button', className, text);
   node.addEventListener('click', onClick);

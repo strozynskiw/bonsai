@@ -1,6 +1,6 @@
 // Saved plan library: inspect frozen snapshots and open one in a fresh,
 // idle planning session. Execution remains an explicit Start coding action.
-import { button, el } from './dom.js';
+import { button, el, liveRegion } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { findingWhere, orderFindings } from './plan.js';
 import { planTasks, progressNode, taskState, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
@@ -64,8 +64,7 @@ export class PlanLibraryView {
     this.preview = el('article', 'library-preview');
     this.preview.setAttribute('aria-label', 'Saved plan preview');
     this.backToList = button('← All saved plans', () => this.clearSelection(), 'link-button library-back');
-    this.error = el('p', 'error library-error');
-    this.error.setAttribute('role', 'alert');
+    this.error = liveRegion('alert', 'p', 'error library-error');
     root.replaceChildren(header, this.error, rail, this.preview);
   }
 

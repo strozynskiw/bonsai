@@ -237,3 +237,20 @@ for (const [label, selected, title] of [
   view.applyDefaults(defaults, models);
   assert.equal(menu.title, initial);
 }
+
+// Both polite progress and urgent errors must keep their role, class and
+// literal text even when the message contains provider-supplied markup.
+{
+  const { liveRegion } = await import(`${dir}/dom.js`);
+  for (const role of ['status', 'alert']) {
+    const message = '<b>provider</b>';
+    const node = liveRegion(role, 'span', 'meta', message);
+    assert.equal(node.role, role);
+    assert.equal(node.className, 'meta');
+    assert.equal(node.textContent, message);
+    assert.deepEqual(node.children, []);
+    const empty = liveRegion(role, 'p', 'error');
+    assert.equal(empty.role, role);
+    assert.equal(empty.textContent, undefined);
+  }
+}

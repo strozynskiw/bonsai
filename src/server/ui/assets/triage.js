@@ -1,6 +1,6 @@
 // The desktop publishes summaries only. Resolve a request inside its owning
 // project, with that project's token and a freshly checked request identity.
-import { el, button } from './dom.js';
+import { el, button, liveRegion } from './dom.js';
 import { InboxView, inboxEntries, ageLabel } from './inbox.js';
 import { resultFacts, resultDetails } from './outcomes.js';
 import { sessionTitle, promptFocus, activityText, runClock } from './view.js';
@@ -52,8 +52,7 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
   scope.onchange = resetList;
   head.append(title, scope, button('Close', () => dialog.close(), 'link-button'));
   const list = el('div');
-  const coverage = el('div', 'meta');
-  coverage.setAttribute('role', 'status');
+  const coverage = liveRegion('status', 'div', 'meta');
   const empty = el('p', 'meta');
   const more = button('Show more', () => { limit += 20; draw(); });
   const reviewed = item => (item.group === 1 || item.group === 2) && (preferences().reviewed ?? []).includes(item.reviewId);

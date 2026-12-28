@@ -4,7 +4,7 @@
 //
 // Every view projects the same plan and its stable dependency IDs (G9).
 // Comments use revision-bound source ranges checked by the server (G10).
-import { button, el, glyph, wireOptions } from './dom.js';
+import { button, el, glyph, wireOptions, liveRegion } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
@@ -384,8 +384,7 @@ export class PlanView {
     const save = button(saving ? 'Saving…' : 'Save', () => this.save(plan.revision), '');
     save.disabled = !canSave.ok || saving;
     save.title = canSave.why;
-    const savedStatus = el('span', 'meta plan-save-status', saveStatus(plan, this.savedRevision));
-    savedStatus.setAttribute('role', 'status');
+    const savedStatus = liveRegion('status', 'span', 'meta plan-save-status', saveStatus(plan, this.savedRevision));
     const library = button('Saved plans', () => this.actions.library(), '');
     const starting = this.pending('start');
     const start = button(starting ? 'Starting…' : 'Start', () => this.start(null), 'button primary');
@@ -415,8 +414,7 @@ export class PlanView {
     actions.append(this.options, this.menu, start);
     this.head.replaceChildren(back, tabs, picker, actions);
     if (this.error) {
-      const notice = el('div', 'plan-error', this.error);
-      notice.setAttribute('role', 'alert');
+      const notice = liveRegion('alert', 'div', 'plan-error', this.error);
       this.head.append(notice);
     }
   }

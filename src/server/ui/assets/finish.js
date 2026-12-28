@@ -1,7 +1,7 @@
 // Finish: turn a session's work into one commit, from Review: chosen files in
 // the checkout, or a worktree's whole change.
 // bonsai runs Git itself; nothing here sends a message to the model.
-import { button as actionButton, el } from './dom.js';
+import { button as actionButton, el, liveRegion } from './dom.js';
 
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
 /** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, blocked: string|null}} FinishPreview */
@@ -275,13 +275,11 @@ export class FinishPanel {
     const { push } = entry;
     const box = el('div', 'finish-push');
     if (push.error) {
-      const why = el('p', 'review-error', push.error);
-      why.setAttribute('role', 'alert');
+      const why = liveRegion('alert', 'p', 'review-error', push.error);
       box.append(why);
     }
     if (push.done || !push.to) {
-      const status = el('p', 'land-status' + (push.done ? ' ok' : ''), push.done || push.busy);
-      status.setAttribute('role', 'status');
+      const status = liveRegion('status', 'p', 'land-status' + (push.done ? ' ok' : ''), push.done || push.busy);
       box.append(status);
       return box;
     }
@@ -389,13 +387,11 @@ export class FinishPanel {
     const section = el('section', 'review-landing review-finish');
     section.append(el('h2', 'label', 'Finish'));
     if (receipt) {
-      const done = el('p', 'land-status ok', receiptText(receipt));
-      done.setAttribute('role', 'status');
+      const done = liveRegion('status', 'p', 'land-status ok', receiptText(receipt));
       section.append(done);
     }
     if (error) {
-      const why = el('p', 'review-error', error);
-      why.setAttribute('role', 'alert');
+      const why = liveRegion('alert', 'p', 'review-error', error);
       section.append(why);
     }
     section.append(...this.#pullRequest(id, entry, idle));

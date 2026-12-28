@@ -3,7 +3,7 @@
 // browser until sent; sending turns them into one follow-up message.
 import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
-import { button as actionButton, leaveGuard } from './dom.js';
+import { button as actionButton, leaveGuard, liveRegion } from './dom.js';
 import { FinishPanel } from './finish.js';
 import { openConflicts } from './conflicts.js';
 
@@ -880,8 +880,7 @@ export class ReviewView {
     if (requests.length) head.append(this.#navigation(requests));
     const unsaved = this.#unsaved.has(this.current);
     if (this.current.error || unsaved) {
-      const error = el('span', 'review-error', this.current.error);
-      error.setAttribute('role', 'alert');
+      const error = liveRegion('alert', 'span', 'review-error', this.current.error);
       if (unsaved) error.append(' ' + UNSAVED + ' ', textButton('Retry save', () => {
         this.#persist();
         this.actions.rerender();
@@ -918,8 +917,7 @@ export class ReviewView {
     handoff.type = 'checkbox';
     const target = el('label', 'batch-target');
     target.append(handoff, 'Send to a new coding agent');
-    const hint = el('div', 'meta');
-    hint.setAttribute('role', 'status');
+    const hint = liveRegion('status', 'div', 'meta');
     const footer = el('div', 'rewind-actions');
     const send = actionButton('', () => {
       const comments = selected();
@@ -1050,8 +1048,7 @@ export class ReviewView {
       search.setAttribute('aria-label', 'Filter changed files by path');
       search.dataset.reviewFocus = 'filter';
       search.value = this.filter;
-      const empty = el('p', 'meta', 'No matching files.');
-      empty.setAttribute('role', 'status');
+      const empty = liveRegion('status', 'p', 'meta', 'No matching files.');
       // One filtered order for arrows, Enter, J/K and Next unviewed.
       // Omitted files are searchable but have no diff to open.
       let buttons;
@@ -1388,8 +1385,7 @@ export class ReviewView {
     if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
     box.append(head, el('div', 'thread-body', comment.text));
     if (this.#conflict(comment.path) || this.worktree?.error) {
-      const warning = el('div', 'review-error', this.worktree.error ? 'Could not check the merge' : MERGE_STATUS.conflicts[0]);
-      warning.setAttribute('role', 'status');
+      const warning = liveRegion('status', 'div', 'review-error', this.worktree.error ? 'Could not check the merge' : MERGE_STATUS.conflicts[0]);
       box.append(warning, this.#recheck(comment));
     }
     const actions = el('div', 'thread-actions');
@@ -1634,8 +1630,7 @@ export class ReviewView {
   #landingPanel(state) {
     const section = el('section', 'review-landing');
     section.append(el('h2', 'label', 'Worktree'));
-    const status = el('p', `land-status ${state.status.tone}`, state.status.text);
-    status.setAttribute('role', 'status');
+    const status = liveRegion('status', 'p', `land-status ${state.status.tone}`, state.status.text);
     const refresh = this.#recheck();
     refresh.className = 'link-button merge-refresh';
     status.append(refresh);

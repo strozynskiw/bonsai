@@ -1,5 +1,5 @@
 import './provider-fields.js';
-import { button, el } from './dom.js';
+import { button, el, liveRegion } from './dom.js';
 
 export function providerError(error) {
   if (error.code === 'scope_denied') return 'Manage providers in the app or bonsai web with an operator token.';
@@ -18,10 +18,8 @@ export async function authorizeProvider(api, refresh, { id, choose, apply } = {}
   const form = el('form');
   const title = el('h2', '', 'Connect a provider');
   title.id = 'provider-title';
-  const hint = el('p', 'meta');
-  hint.setAttribute('role', 'status');
-  const error = el('p', 'error');
-  error.setAttribute('role', 'alert');
+  const hint = liveRegion('status', 'p', 'meta');
+  const error = liveRegion('alert', 'p', 'error');
   const picker = el('div');
   const fields = el('fieldset');
   const back = button('‹ All providers', showList, 'link-button');

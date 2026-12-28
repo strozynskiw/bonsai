@@ -7,7 +7,7 @@
 // Closing this page does not cancel a start.
 
 import { axis, track } from './run-timeline.js';
-import { button, leaveGuard, selectField } from './dom.js';
+import { button, leaveGuard, selectField, liveRegion } from './dom.js';
 import { strayCommand } from './palette.js';
 import { resizeMessageInput } from './chat.js';
 import { effortLabel, isOffered } from './models.js';
@@ -356,8 +356,7 @@ export class MissionView {
     autonomy.disabled = true;
     autonomy.title = 'Approval level for this agent only';
     const note = el('span', 'meta spawn-note');
-    const error = el('span', 'spawn-error');
-    error.setAttribute('role', 'alert');
+    const error = liveRegion('alert', 'span', 'spawn-error');
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
     const warn = leaveGuard();
@@ -678,8 +677,7 @@ export class MissionView {
       return;
     }
     if (noMatches) {
-      const message = el('p', 'meta', 'No matching agents.');
-      message.setAttribute('role', 'status');
+      const message = liveRegion('status', 'p', 'meta', 'No matching agents.');
       this.board.replaceChildren(message, this.clear);
       return;
     }
