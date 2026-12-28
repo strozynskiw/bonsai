@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::UsageTotals;
+use crate::agent::{CompletionGap, UsageTotals};
 use crate::diff::{DiffStatus, FileDiff};
 use crate::output::ToolExecutionStatus;
 use crate::run_budget::RunBudgetExhaustion;
@@ -246,6 +246,21 @@ fn completion_verification_evidence(
 }
 
 impl CompletionReport {
+    /// Earlier reports could say both that a command never ran and that
+    /// it passed on unknown files. Preserve the recorded guard and check data.
+    pub(crate) fn from_saved_json(json: &str) -> serde_json::Result<Self> {
+        let mut report: Self = serde_json::from_str(json)?;
+        if report.status == CompletionStatus::Blocked
+            && report.final_files_unconfirmed()
+            && report.caveats.iter().any(|text| text == FILES_UNCONFIRMED)
+        {
+            report
+                .caveats
+                .retain(|text| text != CompletionGap::NOT_RUN_MESSAGE);
+        }
+        Ok(report)
+    }
+
     /// Build a report from canonical evidence captured by the current session.
     pub(crate) fn from_evidence(
         status: CompletionStatus,
@@ -343,7 +358,14 @@ impl CompletionReport {
                 caveats.push("No verification run observed after file changes.".to_string());
             }
             Some(run) if run.final_files_unconfirmed() => {
-                caveats.push(FILES_UNCONFIRMED.to_string())
+                // Keep one precise explanation, including on an older guard.
+                caveats.retain(|text| {
+                    !matches!(
+                        text.as_str(),
+                        CompletionGap::NOT_RUN_MESSAGE | CompletionGap::UNCONFIRMED_MESSAGE
+                    )
+                });
+                caveats.push(FILES_UNCONFIRMED.to_string());
             }
             Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
                 "Latest {} verification is {}.",

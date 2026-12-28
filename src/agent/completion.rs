@@ -362,6 +362,11 @@ pub enum CompletionGap {
 }
 
 impl CompletionGap {
+    /// Also used to recognize the redundant warning in older saved reports.
+    pub(crate) const NOT_RUN_MESSAGE: &str = "Bonsai could not run the required checks.";
+    /// The command succeeded but its input files could not be verified.
+    pub(crate) const UNCONFIRMED_MESSAGE: &str = "Commands passed, but Bonsai couldn’t confirm which files were tested. Check the inputs and rerun /test.";
+
     /// Only attribute a stop to tasks when they are the entire final gap.
     pub(crate) fn open_task_count(gaps: &[Self]) -> Option<usize> {
         let count = gaps.iter().try_fold(0_usize, |sum, gap| match gap {
@@ -389,7 +394,10 @@ impl CompletionGap {
             Self::VerificationBlocked(reason) if reason == "unstable" => {
                 Some("A required check was unstable.")
             }
-            Self::VerificationBlocked(_) => Some("Bonsai could not run the required checks."),
+            Self::VerificationBlocked(reason) if reason == "final_files_unconfirmed" => {
+                Some(Self::UNCONFIRMED_MESSAGE)
+            }
+            Self::VerificationBlocked(_) => Some(Self::NOT_RUN_MESSAGE),
             Self::ReviewBlocked(_) => Some("Bonsai could not finish the required review."),
             Self::InteractionPending(_) => Some("Bonsai is waiting for your input."),
             Self::SubagentPending(_) => Some("A subagent is still working."),
@@ -1678,6 +1686,9 @@ impl Agent {
                     |reason| reason.label().to_string(),
                 ))
             }
+            VerificationRunStatus::Blocked if run.final_files_unconfirmed() => {
+                CompletionCheckEvidence::Blocked("final_files_unconfirmed".to_string())
+            }
             VerificationRunStatus::Failed | VerificationRunStatus::Blocked => {
                 CompletionCheckEvidence::Blocked(run.terminal_reason_kind.map_or_else(
                     || run.status.label().to_string(),
@@ -2651,6 +2662,102 @@ mod tests {
                 .mutation_unnecessary;
 
         assert!(completion_gaps(&evidence, true).is_empty());
+    }
+
+    #[test]
+    fn blocked_verification_keeps_command_results_after_restore() {
+        use crate::verification::{
+            VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+            VerificationRunStatus, VerificationTerminalReason,
+        };
+        let mut run = VerificationRunRecord::running(
+            VerificationKind::Test,
+            &[VerificationCheck {
+                name: "test".into(),
+                command: "python3 -B -m unittest".into(),
+            }],
+        );
+        run.status = VerificationRunStatus::Blocked;
+        run.terminal_reason_kind = Some(VerificationTerminalReason::EnvironmentBlocked);
+        let message = "Commands passed, but Bonsai couldn’t confirm which files were tested. Check the inputs and rerun /test.";
+        assert_eq!(
+            Agent::verification_run_evidence(&run),
+            CompletionCheckEvidence::Blocked("environment_blocked".into())
+        );
+        run.checks[0].status = VerificationCheckStatus::Passed;
+        run.checks[0].exit_code = Some(0);
+        let mut observed = evidence(TaskCompletionContract::verification_action());
+        observed.action_observed = true;
+        observed.verification = Agent::verification_run_evidence(&run);
+        let gaps = completion_gaps(&observed, true);
+        assert_eq!(CompletionGap::blocker_message(&gaps), Some(message));
+        let restored: Vec<CompletionGap> =
+            serde_json::from_str(&serde_json::to_string(&gaps).unwrap()).unwrap();
+        assert_eq!(CompletionGap::blocker_message(&restored), Some(message));
+        let contract = TaskCompletionContract::verification_action();
+        let trace = CompletionGuardTrace {
+            contract,
+            superseded_goals: 0,
+            attempts: vec![CompletionGuardAttempt {
+                ordinal: 1,
+                evidence: observed,
+                response_signals: CompletionResponseSignals::default(),
+                gaps: vec![
+                    CompletionGap::PendingTodos(1),
+                    CompletionGap::VerificationBlocked("environment_blocked".into()),
+                ],
+            }],
+            disposition: CompletionGuardDisposition::Blocked,
+        };
+        let report = crate::completion_report::CompletionReport::from_evidence(
+            crate::completion_report::CompletionStatus::Blocked,
+            Default::default(),
+            crate::completion_report::CompletionSessionEvidence {
+                completion_guard: Some(trace),
+                verification: Some(run.clone()),
+                review: None,
+                authorization_decisions: &[],
+                usage: Default::default(),
+                session_budget: Default::default(),
+                budget_exhaustion: None,
+            },
+        );
+        let mut legacy = report.clone();
+        legacy
+            .caveats
+            .insert(0, CompletionGap::NOT_RUN_MESSAGE.into());
+        let restored = crate::completion_report::CompletionReport::from_saved_json(
+            &serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restored.completion_guard, report.completion_guard);
+        assert_eq!(
+            restored.status,
+            crate::completion_report::CompletionStatus::Blocked
+        );
+        assert_eq!(restored.verification, Some(run.clone()));
+        assert_eq!(
+            restored.caveats,
+            ["Bonsai could not confirm which files the checks covered."]
+        );
+        assert_eq!(restored, report);
+        assert!(
+            restored
+                .render_compact()
+                .contains("1/1 passed · final files unverified")
+        );
+        for code in [None, Some(1)] {
+            run.checks[0].exit_code = code;
+            assert_eq!(
+                Agent::verification_run_evidence(&run),
+                CompletionCheckEvidence::Blocked("environment_blocked".into())
+            );
+        }
+        let denied = CompletionGap::PermissionDenied("private".into());
+        assert_eq!(
+            CompletionGap::blocker_message(&[denied, gaps[0].clone()]),
+            Some("An action was denied. Check whether the task is complete.")
+        );
     }
 
     #[test]

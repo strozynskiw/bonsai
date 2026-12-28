@@ -1,4 +1,5 @@
 use super::*;
+use crate::completion_report::CompletionReport;
 
 /// Durable history and the domain data displayed beside a saved page.
 pub(crate) struct SavedPage {
@@ -135,7 +136,7 @@ impl Storage {
     pub(crate) async fn latest_completion_report(
         &self,
         session_id: SessionId,
-    ) -> Result<Option<crate::completion_report::CompletionReport>> {
+    ) -> Result<Option<CompletionReport>> {
         let row = sqlx::query(
             r#"
             SELECT metadata_json
@@ -151,7 +152,7 @@ impl Storage {
         .with_context(|| format!("Failed to load completion report for session {session_id}"))?;
         Ok(row
             .and_then(|row| row.try_get::<String, _>("metadata_json").ok())
-            .and_then(|metadata_json| serde_json::from_str(&metadata_json).ok()))
+            .and_then(|metadata_json| CompletionReport::from_saved_json(&metadata_json).ok()))
     }
 
     /// Session header plus its durable transcript, for transcript export.
@@ -254,7 +255,7 @@ impl Storage {
                 kind: CommandOutputKind::Error,
                 text: body,
             },
-            "completion_report" => serde_json::from_str(&metadata_json)
+            "completion_report" => CompletionReport::from_saved_json(&metadata_json)
                 .map(|report| TranscriptItem::CompletionReport(Box::new(report)))
                 .unwrap_or_else(|_| TranscriptItem::CommandOutput {
                     kind: CommandOutputKind::Status,
