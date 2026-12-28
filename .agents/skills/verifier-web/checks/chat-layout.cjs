@@ -39,11 +39,19 @@ async function check() {
       assert.ok(await fits());
       assert.equal(await size(), width <= 600 ? 16 : 15);
       if (width <= 600) {
-        const heading = await page.locator('.assistant .who').first().boundingBox();
-        for (const action of await page.locator('.assistant .reply-actions button').all()) {
-          const box = await action.boundingBox();
-          assert.ok(box && box.width >= 44 && box.height >= 44);
-          assert.ok(box.x >= heading.x + heading.width && box.y <= heading.y + heading.height);
+        // Resizing restores the scroll anchor asynchronously. Sample a
+        // whole row in one frame, never two positions from different frames.
+        const rows = await page.locator('.assistant').evaluateAll(items => items.map(item => ({
+          heading: item.querySelector('.who').getBoundingClientRect().toJSON(),
+          buttons: [...item.querySelectorAll('.reply-actions button')].map(b => b.getBoundingClientRect().toJSON()),
+        })));
+        assert.ok(rows.length);
+        for (const {heading, buttons} of rows) {
+          assert.equal(buttons.length, 2);
+          for (const box of buttons) {
+            assert.ok(box.width >= 44 && box.height >= 44);
+            assert.ok(box.left >= heading.right && box.top <= heading.bottom && box.bottom >= heading.top);
+          }
         }
         assert.ok(await code.evaluate(n => parseFloat(getComputedStyle(n).fontSize) >= 13));
       }
@@ -72,7 +80,12 @@ async function check() {
     await checks.waitFor();
     for (const width of [390,320]) {
       await page.setViewportSize({width,height:568});
-      const a = await review.boundingBox(), b = await checks.boundingBox();
+      // Locator unions follow DOM order. Keep the identity of each
+      // button so swapping the actions cannot pass the position check.
+      const actions = await review.or(checks).evaluateAll(buttons => buttons.map(button =>
+        [button.textContent.trim(), button.getBoundingClientRect().toJSON()]));
+      assert.deepEqual(actions.map(([label]) => label), ['Review changes', 'Run checks']);
+      const [[, a], [, b]] = actions;
       assert.ok(a && b && a.height >= 44 && b.height >= 44 && Math.abs(a.y - b.y) < 1);
       assert.ok(a.x + a.width < b.x && b.x + b.width <= width);
       assert.ok(await card.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
