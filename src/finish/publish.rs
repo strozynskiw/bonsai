@@ -185,13 +185,28 @@ pub(crate) struct Publisher {
     gh: Gh,
 }
 
+/// Only the mutable inputs to approval. Recheck these after pushing without
+/// reading the commit descriptions or preparing another preview.
+#[derive(Debug)]
+struct Destination {
+    revision: String,
+    commit: String,
+    remote: String,
+    url: String,
+    target: Target,
+    base: String,
+    pull_request: Option<PullRequest>,
+}
+
 /// Where the pull request goes, from what `gh` knows about the remote.
 #[derive(Debug)]
 struct Target {
     /// `--repo` value; an address, so other GitHub hosts work too.
     url: String,
     name: String,
-    base: String,
+    default_branch: String,
+    /// GitHub's address for the repository pushed to, even for a renamed fork.
+    head_url: String,
     /// Owner of the repository pushed to.
     head_owner: String,
     /// The remote is a fork, and the pull request goes to its parent.
@@ -236,6 +251,15 @@ struct PullRequestView {
     is_draft: bool,
     #[serde(default)]
     status_check_rollup: Option<Vec<CheckView>>,
+}
+
+/// Approving a push needs the PR's actual base. Reading its status does not.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedPullRequest {
+    #[serde(flatten)]
+    view: PullRequestView,
+    base_ref_name: String,
     head_repository_owner: Option<OwnerView>,
 }
 
@@ -291,6 +315,44 @@ impl Publisher {
     /// [`FinishError::Invalid`] without a usable branch or remote, and
     /// [`FinishError::Git`] with what Git or `gh` said.
     pub(crate) async fn preview(&self, branch: &str) -> Result<PublishPreview, FinishError> {
+        let Destination {
+            revision,
+            commit,
+            remote,
+            url,
+            target,
+            base,
+            pull_request,
+        } = self.destination(branch).await?;
+        let commits = self.commits(&remote, &base, &commit).await?;
+        let blocked = if !target.fork && target.default_branch == branch {
+            Some(format!(
+                "{branch} is the default branch. Commit to a new branch to open a pull request."
+            ))
+        } else if commits.is_empty() {
+            Some(format!("{branch} has no commits beyond {base}."))
+        } else {
+            None
+        };
+        let (title, body) = self.describe(&commit, &commits).await?;
+        Ok(PublishPreview {
+            revision,
+            branch: branch.to_string(),
+            commit,
+            remote,
+            url,
+            repository: target.name,
+            base,
+            commit_count: commits.len(),
+            commits: commits.into_iter().take(MAX_LISTED_COMMITS).collect(),
+            pull_request,
+            title,
+            body,
+            blocked,
+        })
+    }
+
+    async fn destination(&self, branch: &str) -> Result<Destination, FinishError> {
         let commit = self
             .git_optional(&["rev-parse", "--verify", &format!("refs/heads/{branch}")])
             .await?
@@ -309,45 +371,37 @@ impl Publisher {
         };
         let url = without_credentials(address);
         let target = self.target(&url).await?;
-        let pull_request = self.open_pull_request(&target, branch).await?;
-        let commits = self.commits(&remote, &target.base, &commit).await?;
-        let blocked = if !target.fork && target.base == branch {
-            Some(format!(
-                "{branch} is the default branch. Commit to a new branch to open a pull request."
-            ))
-        } else if commits.is_empty() {
-            Some(format!("{branch} has no commits beyond {}.", target.base))
-        } else {
-            None
+        let (base, pull_request) = match self.open_pull_request(&target, branch).await? {
+            Some(open) => (open.base_ref_name, Some(PullRequest::from(open.view))),
+            None => (target.default_branch.clone(), None),
         };
-        let (title, body) = self.describe(&commit, &commits).await?;
-        Ok(PublishPreview {
-            revision: revision_of([
-                Some(branch),
-                Some(&commit),
-                Some(&remote),
-                Some(address),
-                Some(&target.url),
-                Some(&target.base),
-                // Updating a specific PR and opening a new draft are different
-                // approvals, even if the Git branch and head have not moved.
-                pull_request
-                    .as_ref()
-                    .map(|pr| pr.number.to_string())
-                    .as_deref(),
-            ]),
-            branch: branch.to_string(),
+        // Include both ends of a fork. The target alone does not identify
+        // the repository or owner that `gh pr create --head` will use.
+        let revision = revision_of([
+            Some(branch),
+            Some(&commit),
+            Some(&remote),
+            Some(address),
+            Some(&target.head_url),
+            target.fork.then_some(target.head_owner.as_str()),
+            Some(&target.url),
+            Some(&target.name),
+            Some(&base),
+            // An update and a new draft are different approvals.
+            pull_request
+                .as_ref()
+                .map(|pr| pr.number.to_string())
+                .as_deref(),
+            pull_request.as_ref().map(|pr| pr.url.as_str()),
+        ]);
+        Ok(Destination {
+            revision,
             commit,
             remote,
             url,
-            repository: target.name,
-            base: target.base,
-            commit_count: commits.len(),
-            commits: commits.into_iter().take(MAX_LISTED_COMMITS).collect(),
+            target,
+            base,
             pull_request,
-            title,
-            body,
-            blocked,
         })
     }
 
@@ -437,6 +491,14 @@ impl Publisher {
         if let Err(error) = self.git_optional(&["branch", &upstream, &now.branch]).await {
             tracing::warn!(error = %format!("{error:#}"), "pushed branch has no upstream");
         }
+        // The push can take minutes. A different destination is never a
+        // successful update and must not be used to create a draft.
+        let target = self.confirm_destination(&now).await.with_context(|| {
+            format!(
+                "{} was pushed to {}, but the pull request destination could not be confirmed. Run /pr to review it again.",
+                now.branch, now.remote
+            )
+        })?;
         if let Some(open) = now.pull_request {
             return Ok(PublishReceipt {
                 branch: now.branch,
@@ -446,7 +508,7 @@ impl Publisher {
             });
         }
         let url = self
-            .create_pull_request(&now.branch, &now.url, title, &request.body)
+            .create_pull_request(&now, &target, title, &request.body)
             .await
             .with_context(|| {
                 format!(
@@ -475,18 +537,26 @@ impl Publisher {
         Ok(view.into())
     }
 
+    async fn confirm_destination(&self, approved: &PublishPreview) -> anyhow::Result<Target> {
+        let current = self.destination(&approved.branch).await?;
+        anyhow::ensure!(
+            current.revision == approved.revision,
+            "The branch, repository or pull request changed during the push."
+        );
+        Ok(current.target)
+    }
+
     async fn create_pull_request(
         &self,
-        branch: &str,
-        url: &str,
+        approved: &PublishPreview,
+        target: &Target,
         title: &str,
         body: &str,
     ) -> anyhow::Result<String> {
-        let target = self.target(url).await?;
         let head = if target.fork {
-            format!("{}:{branch}", target.head_owner)
+            format!("{}:{}", target.head_owner, approved.branch)
         } else {
-            branch.to_string()
+            approved.branch.clone()
         };
         let output = self
             .gh
@@ -498,7 +568,7 @@ impl Publisher {
                     "--repo",
                     &target.url,
                     "--base",
-                    &target.base,
+                    &approved.base,
                     "--head",
                     &head,
                     "--title",
@@ -556,6 +626,7 @@ impl Publisher {
             .gh
             .json(&["repo", "view", url, "--json", FIELDS])
             .await?;
+        let head_url = pushed.url.clone();
         let head_owner = pushed
             .name_with_owner
             .split('/')
@@ -579,13 +650,14 @@ impl Publisher {
             _ => (pushed, false),
         };
         Ok(Target {
-            base: view
+            default_branch: view
                 .default_branch_ref
                 .map(|branch| branch.name)
                 .filter(|name| !name.is_empty())
                 .context("The repository has no default branch yet")?,
             url: view.url,
             name: view.name_with_owner,
+            head_url,
             head_owner,
             fork,
         })
@@ -595,8 +667,9 @@ impl Publisher {
         &self,
         target: &Target,
         branch: &str,
-    ) -> anyhow::Result<Option<PullRequest>> {
-        let found: Vec<PullRequestView> = self
+    ) -> anyhow::Result<Option<ListedPullRequest>> {
+        let fields = format!("{PULL_REQUEST_FIELDS},baseRefName");
+        let found: Vec<ListedPullRequest> = self
             .gh
             .json(&[
                 "pr",
@@ -608,18 +681,28 @@ impl Publisher {
                 "--state",
                 "open",
                 "--json",
-                PULL_REQUEST_FIELDS,
+                &fields,
             ])
             .await?;
         // `--head` matches the name in every fork, so check whose it is.
-        Ok(found
-            .into_iter()
-            .find(|view| {
-                view.head_repository_owner
-                    .as_ref()
-                    .is_some_and(|owner| owner.login.eq_ignore_ascii_case(&target.head_owner))
-            })
-            .map(PullRequest::from))
+        let mut matching = found.into_iter().filter(|pr| {
+            pr.head_repository_owner
+                .as_ref()
+                .is_some_and(|owner| owner.login.eq_ignore_ascii_case(&target.head_owner))
+        });
+        let Some(open) = matching.next() else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            !open.base_ref_name.trim().is_empty(),
+            "GitHub did not report the base of pull request #{}.",
+            open.view.number
+        );
+        anyhow::ensure!(
+            matching.next().is_none(),
+            "Pushing {branch} would update several open pull requests. Review them before pushing manually."
+        );
+        Ok(Some(open))
     }
 
     /// Subjects of the commits `commit` adds to `base`, newest first.

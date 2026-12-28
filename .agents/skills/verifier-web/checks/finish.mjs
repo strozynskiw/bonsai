@@ -182,6 +182,20 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   const form = blocked.render(6, { idle: true });
   assert.equal(form.field('finish:push').disabled, true);
   assert.match(form.text(), /default branch/);
+
+  destinations.push({ ...to, base: 'release/2026.12', repository: 'upstream/project',
+    pull_request: { number: 7, title: 'Update the receipt' } });
+  blocked.sync(7, 'b');
+  await settle();
+  blocked.render(7, { idle: true }).field('finish:both').dispatchEvent(new Event('click'));
+  await settle();
+  await settle();
+  const update = blocked.render(7, { idle: true });
+  assert.match(update.text(), /upstream\/project#7 into release\/2026\.12/);
+  assert.match(update.text(), /Update the receipt/);
+  assert.equal(update.field('finish:title'), undefined);
+  assert.equal(update.field('finish:push').disabled, false);
+  assert.equal(sent.length, 2, 'reading an update does not send anything');
 }
 
 // Pull request status: what matters most first, read again only while checks run.

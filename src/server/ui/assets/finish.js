@@ -288,14 +288,17 @@ export class FinishPanel {
     const fact = (name, value) => facts.append(el('dt', 'meta', name), el('dd', 'path', value));
     fact('Push', `${to.branch} to ${to.remote}`);
     fact('Address', to.url);
-    if (to.pull_request) fact('Updates', `#${to.pull_request.number} ${to.pull_request.title}`);
-    else {
+    const pr = to.pull_request;
+    if (pr) {
+      fact('Updates', `${to.repository}#${pr.number} into ${to.base}`);
+      fact('Title', pr.title);
+    } else {
       fact('Opens', `Draft pull request in ${to.repository}, into ${to.base}`);
       if (to.body) fact('Text', to.body);
     }
     fact('Commits', `${to.commit_count}: ${to.commits.join('; ')}`);
     box.append(facts);
-    const yes = actionButton(push.busy || (to.pull_request ? 'Push' : 'Push and open draft PR'), () => this.#push(id, entry), 'button primary');
+    const yes = actionButton(push.busy || (pr ? 'Push' : 'Push and open draft PR'), () => this.#push(id, entry), 'button primary');
     yes.dataset.reviewFocus = 'finish:push';
     const update = () => {
       const why = to.blocked || (push.title.trim() ? '' : 'Write a title');
@@ -303,7 +306,7 @@ export class FinishPanel {
       hint.textContent = why || (push.busy ? '' : 'Nothing is sent until you press this.');
     };
     const hint = el('span', 'meta');
-    if (!to.pull_request) {
+    if (!pr) {
       const field = el('label', 'finish-field');
       const title = el('input');
       title.type = 'text';

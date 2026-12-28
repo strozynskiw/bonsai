@@ -65,9 +65,13 @@ health. For each of those, verify the revision and the result separately.
   confirm it. Before the push, Bonsai records approval for the branch,
   destination and commit in the session. If the record cannot be saved,
   publication stops. Approval remains visible in the authorization log
-  even if GitHub later refuses the draft. If the open pull request
-  changes or disappears while the form is open, review the new destination
-  and confirm again.
+  even if GitHub later refuses the draft. In unreleased builds, check the
+  target repository and base on the **Updates** line. An existing pull
+  request can target a different branch from the default. If the target
+  changes before confirmation, review the updated form and confirm again.
+  If it changes during the push, the commit may already be on the remote.
+  Bonsai stops before requesting a new draft. Reopen `/pr` and check the
+  destination before continuing.
 
 When the work is done, `/finish` commits it and `/pr` opens a draft pull
 request. The commit message and branch start from the issue's title. The

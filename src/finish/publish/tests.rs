@@ -244,7 +244,7 @@ async fn changing_the_pull_request_invalidates_publication_approval() {
     let opened = |number| {
         serde_json::json!([{
             "number":number,"url":format!("https://github.com/ada/project/pull/{number}"),
-            "title":"New feature","state":"OPEN","headRepositoryOwner":{"login":"ada"}
+            "title":"New feature","state":"OPEN","baseRefName":"main","headRepositoryOwner":{"login":"ada"}
         }])
         .to_string()
     };
@@ -253,6 +253,11 @@ async fn changing_the_pull_request_invalidates_publication_approval() {
     let update = publisher.preview("feat/x").await.unwrap();
     assert!(matches!(
         approved(&publisher, &draft).await,
+        Err(FinishError::Changed)
+    ));
+    fixture.answer("list", &opened(4).replace("github.com", "git.example"));
+    assert!(matches!(
+        approved(&publisher, &update).await,
         Err(FinishError::Changed)
     ));
     fixture.answer("list", &opened(5));
@@ -270,12 +275,27 @@ async fn changing_the_pull_request_invalidates_publication_approval() {
 }
 
 #[tokio::test]
+async fn a_branch_updating_several_bases_cannot_be_approved_as_one_pull_request() {
+    let fixture = Fixture::new();
+    let mut list: serde_json::Value = serde_json::from_str(&open_on("main")).unwrap();
+    let mut second: serde_json::Value = serde_json::from_str(&open_on("release")).unwrap();
+    second[0]["number"] = 5.into();
+    second[0]["url"] = "https://github.com/ada/project/pull/5".into();
+    list.as_array_mut().unwrap().push(second[0].take());
+    fixture.answer("list", &list.to_string());
+    let before = fixture.pushed();
+    let error = fixture.publisher().preview("feat/x").await.unwrap_err();
+    assert!(error.to_string().contains("several open pull requests"));
+    assert_eq!(fixture.pushed(), before);
+}
+
+#[tokio::test]
 async fn an_open_pull_request_is_updated() {
     let fixture = Fixture::new();
     fixture.answer(
         "list",
-        r#"[{"number":3,"url":"https://github.com/ada/project/pull/3","title":"Someone else's","state":"OPEN","isDraft":false,"statusCheckRollup":[],"headRepositoryOwner":{"login":"stranger"}},
-            {"number":4,"url":"https://github.com/ada/project/pull/4","title":"Mine","state":"OPEN","isDraft":true,"statusCheckRollup":[],"headRepositoryOwner":{"login":"Ada"}}]"#,
+        r#"[{"number":3,"url":"https://github.com/ada/project/pull/3","title":"Someone else's","state":"OPEN","isDraft":false,"statusCheckRollup":[],"baseRefName":"main","headRepositoryOwner":{"login":"stranger"}},
+            {"number":4,"url":"https://github.com/ada/project/pull/4","title":"Mine","state":"OPEN","isDraft":true,"statusCheckRollup":[],"baseRefName":"main","headRepositoryOwner":{"login":"Ada"}}]"#,
     );
     let publisher = fixture.publisher();
     let preview = publisher.preview("feat/x").await.unwrap();
@@ -338,6 +358,43 @@ async fn unpublishable_branches_say_why_and_send_nothing() {
 }
 
 #[tokio::test]
+async fn a_new_base_during_the_push_needs_a_new_approval_for_the_draft() {
+    let fixture = Fixture::new();
+    let publisher = fixture.publisher();
+    let preview = publisher.preview("feat/x").await.unwrap();
+    assert_eq!(preview.base, "main");
+
+    // Change the answer only after the final pre-push preview has succeeded.
+    fixture.answer(
+        "retargeted",
+        r#"{"nameWithOwner":"ada/project","url":"https://github.com/ada/project","isFork":false,"parent":null,"defaultBranchRef":{"name":"release"}}"#,
+    );
+    let hook = fixture.path("repo/.git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    crate::util::git::write_test_script(
+        &hook,
+        &format!(
+            "#!/bin/sh\ncd '{}' && cp retargeted repo\n",
+            fixture.path("answers").display()
+        ),
+    );
+
+    let result = approved(&publisher, &preview).await;
+    assert!(
+        fixture
+            .pushed()
+            .contains(&format!("feat/x {}", preview.commit))
+    );
+    let calls = fixture.calls();
+    assert!(!calls.contains("pr create"), "{calls}");
+    let error = format!("{:#}", anyhow::Error::from(result.unwrap_err()));
+    assert!(error.contains("was pushed to origin"), "{error}");
+    let next = publisher.preview("feat/x").await.unwrap();
+    assert_eq!(next.base, "release");
+    assert_ne!(next.revision, preview.revision);
+}
+
+#[tokio::test]
 async fn a_refused_push_or_pull_request_says_how_far_it_got() {
     let fixture = Fixture::new();
     let hook = fixture.path("repo/.git/hooks/pre-push");
@@ -396,6 +453,144 @@ async fn status_counts_check_runs_and_commit_statuses() {
             failures: vec!["lint".into(), "coverage".into()],
         }
     );
+}
+
+fn open_on(base: &str) -> String {
+    serde_json::json!([{
+        "number": 4,
+        "url": "https://github.com/ada/project/pull/4",
+        "title": "New feature",
+        "state": "OPEN",
+        "baseRefName": base,
+        "headRefName": "feat/x",
+        "headRepositoryOwner": {"login": "ada"},
+        "headRepository": {"name": "project"}
+    }])
+    .to_string()
+}
+
+#[tokio::test]
+async fn an_existing_pull_request_uses_its_own_base_and_needs_approval_after_retargeting() {
+    let fixture = Fixture::new();
+    fixture.git(&["branch", "release"]);
+    fixture.commit("later.txt", "fix the release");
+    fixture.answer("list", &open_on("release"));
+    let publisher = fixture.publisher();
+    let before = fixture.pushed();
+    let update = publisher.preview("feat/x").await.unwrap();
+    assert_eq!(update.base, "release");
+    assert_eq!(update.commits, ["fix the release"]);
+    assert!(
+        fixture
+            .calls()
+            .lines()
+            .any(|line| line.starts_with("pr list ") && line.contains("baseRefName"))
+    );
+
+    // The branch, PR number and repository default all stay the same.
+    fixture.answer("list", &open_on("main"));
+    assert!(matches!(
+        approved(&publisher, &update).await,
+        Err(FinishError::Changed)
+    ));
+    assert_eq!(fixture.pushed(), before);
+    let next = publisher.preview("feat/x").await.unwrap();
+    assert_eq!(next.base, "main");
+    assert_eq!(next.commit_count, 2);
+    let receipt = approved(&publisher, &next).await.unwrap();
+    assert!(!receipt.created);
+    assert_eq!(receipt.url, "https://github.com/ada/project/pull/4");
+    assert!(!fixture.calls().contains("pr create"));
+}
+
+#[tokio::test]
+async fn an_open_pull_request_without_a_base_cannot_be_approved() {
+    let fixture = Fixture::new();
+    let publisher = fixture.publisher();
+    let before = fixture.pushed();
+    let mut list: serde_json::Value = serde_json::from_str(&open_on("")).unwrap();
+    fixture.answer("list", &list.to_string());
+    assert!(publisher.preview("feat/x").await.is_err());
+    list[0].as_object_mut().unwrap().remove("baseRefName");
+    fixture.answer("list", &list.to_string());
+    assert!(publisher.preview("feat/x").await.is_err());
+    assert_eq!(fixture.pushed(), before);
+}
+
+#[tokio::test]
+async fn retargeting_an_open_pull_request_during_push_cannot_report_a_confirmed_update() {
+    let fixture = Fixture::new();
+    fixture.answer("list", &open_on("main"));
+    let publisher = fixture.publisher();
+    let preview = publisher.preview("feat/x").await.unwrap();
+    fixture.answer("retargeted", &open_on("release"));
+    let hook = fixture.path("repo/.git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    crate::util::git::write_test_script(
+        &hook,
+        &format!(
+            "#!/bin/sh\ncd '{}' && cp retargeted list\n",
+            fixture.path("answers").display()
+        ),
+    );
+
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    let error = publisher
+        .publish(&request(&preview), &db.storage, id)
+        .await
+        .unwrap_err();
+    let error = format!("{:#}", anyhow::Error::from(error));
+    assert!(
+        error.contains("was pushed to origin") && error.contains("/pr"),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .pushed()
+            .contains(&format!("feat/x {}", preview.commit))
+    );
+    assert!(!fixture.calls().contains("pr create"));
+    let approvals = db
+        .storage
+        .recent_authorization_decisions(id, 10)
+        .await
+        .unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert!(approvals[0].subject.contains("ada/project:main"));
+    assert!(approvals[0].subject.contains("Update PR #4"));
+}
+
+#[tokio::test]
+async fn changing_the_fork_head_requires_new_approval_even_with_the_same_parent() {
+    let fixture = Fixture::new();
+    let fork = |name: &str| {
+        serde_json::json!({
+            "nameWithOwner": name,
+            "url": format!("https://github.com/{name}"),
+            "isFork": true,
+            "parent": {"name":"project", "owner":{"login":"upstream"}},
+            "defaultBranchRef": {"name":"main"}
+        })
+        .to_string()
+    };
+    fixture.answer("repo", &fork("ada/project"));
+    fixture.answer(
+        "parent",
+        r#"{"nameWithOwner":"upstream/project","url":"https://github.com/upstream/project","isFork":false,"parent":null,"defaultBranchRef":{"name":"main"}}"#,
+    );
+    let publisher = fixture.publisher();
+    let preview = publisher.preview("feat/x").await.unwrap();
+    let before = fixture.pushed();
+    for changed in ["bob/project", "ada/other"] {
+        fixture.answer("repo", &fork(changed));
+        assert!(matches!(
+            approved(&publisher, &preview).await,
+            Err(FinishError::Changed)
+        ));
+    }
+    assert_eq!(fixture.pushed(), before);
+    assert!(!fixture.calls().contains("pr create"));
 }
 
 #[tokio::test]

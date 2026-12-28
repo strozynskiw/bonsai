@@ -461,8 +461,12 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
         Some(open) => {
             lines.push(field_line(
                 "Updates",
-                format!("#{} {}", open.number, open.title),
+                format!(
+                    "{}#{} into {}",
+                    preview.repository, open.number, preview.base
+                ),
             ));
+            lines.push(field_line("Title", open.title.clone()));
             lines.push(field_line("Checks", checks_text(&open.checks)));
         }
         None => {
@@ -481,10 +485,7 @@ fn publish_body(draft: &PublishDraft, width: usize) -> Vec<Line<'static>> {
         }
     }
     lines.push(Line::from(""));
-    lines.push(field_line(
-        "Commits",
-        format!("{} on top of {}", preview.commit_count, preview.base),
-    ));
+    lines.push(field_line("Commits", preview.commit_count.to_string()));
     lines.extend(
         preview
             .commits
@@ -564,6 +565,33 @@ mod tests {
     use super::{checks_text, description_lines, finish_layout};
     use crate::finish::Checks;
     use crate::tui::finish::{FinishInput, Side, tests::conflicted_form};
+
+    #[test]
+    fn an_update_identifies_the_target_repository_and_actual_base() {
+        let mut to = crate::tui::finish::tests::destination();
+        to.repository = "upstream/project".into();
+        to.base = "release/2026.12".into();
+        to.pull_request = Some(crate::finish::PullRequest {
+            number: 7,
+            url: "https://github.com/upstream/project/pull/7".into(),
+            title: "Update the receipt".into(),
+            state: "open".into(),
+            draft: true,
+            checks: Checks::default(),
+        });
+        let lines = super::publish_body(&super::PublishDraft::new(to), 72);
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("upstream/project#7 into release/2026.12"),
+            "{text}"
+        );
+        assert!(text.contains("Update the receipt"));
+        assert_eq!(text.matches("release/2026.12").count(), 1);
+    }
 
     #[test]
     fn a_description_is_shown_before_it_is_sent() {

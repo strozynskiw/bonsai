@@ -148,6 +148,10 @@ the files.
 Finish with `/finish`, then `/pr`. The form shows the text before
 anything is sent. Check that the description includes `Closes #30` and
 the latest check results. Bonsai records approval before pushing.
+In unreleased builds, open `/pr` on a branch with an existing pull
+request into `release`. Check that **Updates** shows the repository,
+pull request number and `release`, even when the default is `main`.
+Press Escape to leave the preview without pushing.
 [Details](../docs/sessions.md)
 
 ### More work on the same branch, and failed checks
