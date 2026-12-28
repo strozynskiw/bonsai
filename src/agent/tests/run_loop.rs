@@ -1889,6 +1889,62 @@ mod issue_work {
     }
 
     #[tokio::test]
+    async fn a_configured_check_before_diff_replaces_a_failure_only_on_the_fixed_files() {
+        let fixture = TestFixture::new();
+        let actions = vec![
+            check(),
+            write_file_response("fix", "markdown.js", FIXED),
+            tool(
+                "review",
+                "bash",
+                r#"{"command":"sh check_renderer.sh && git diff --check && git diff"}"#,
+            ),
+        ];
+        let answer = "The renderer check passed. Native validation is still pending.";
+        let (agent, result) = run(&fixture, OLD, actions, answer).await;
+        assert_eq!(result, AgentRunResult::Completed(answer.into()));
+
+        let storage = crate::storage::test_utils::TestStorage::new().await;
+        let id = storage.start_session().await;
+        crate::persistence::persist_agent_state(
+            &storage.storage,
+            id,
+            &crate::persistence::AgentStateSnapshot::capture(&agent),
+            &mut Default::default(),
+        )
+        .await;
+        let snapshot = storage
+            .storage
+            .load_session_snapshot(id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut resumed = Agent::builder(
+            MockProvider::empty(),
+            empty_registry(),
+            empty_registry(),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .config(agent.config.clone())
+        .build()
+        .unwrap();
+        crate::persistence::restore_agent_state(&mut resumed, &snapshot).await;
+        let [failed, passed] = resumed.verification_runs() else {
+            panic!("expected both results: {:?}", resumed.verification_runs());
+        };
+        assert_eq!(failed.status, VerificationRunStatus::Failed);
+        assert_eq!(passed.status, VerificationRunStatus::Passed);
+        assert_eq!(passed.observed_final_workspace, Some(true));
+        let check = &passed.checks[0];
+        assert_eq!(check.command, "sh check_renderer.sh");
+        assert_eq!(check.exit_code, Some(0));
+        assert_eq!(check.tool_call_id.as_deref(), Some("review"));
+        assert_ne!(check.binding, failed.checks[0].binding);
+        assert!(check.delivered_identity().is_some());
+    }
+
+    #[tokio::test]
     async fn reading_or_writing_an_unchecked_note_cannot_finish_the_issue() {
         for note in [false, true] {
             let fixture = TestFixture::new();

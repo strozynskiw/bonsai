@@ -22,6 +22,12 @@ use checks::{direct_shell_check, observed_check_output};
 
 const MAX_VERIFICATION_REPAIR_ATTEMPTS: u32 = 2;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckSource {
+    Command,
+    BeforeDiff,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum VerificationRecoveryEvent {
     Repair {
@@ -304,6 +310,20 @@ impl Agent {
                 })
     }
 
+    /// Identify evidence only. Authorization and execution always see the
+    /// entire original tool call, including any review commands.
+    fn verification_observation(&self, arguments: &str) -> Option<(String, CheckSource)> {
+        let args = serde_json::from_str::<serde_json::Value>(arguments).ok()?;
+        let command = args.get("command")?.as_str()?;
+        if self.verification.active_verification.is_none()
+            && let Some(check) =
+                checks::configured_check_before_diff(command, self.verification_config())
+        {
+            return Some((check.to_owned(), CheckSource::BeforeDiff));
+        }
+        Some((command.trim().to_owned(), CheckSource::Command))
+    }
+
     pub(super) async fn capture_pending_verification_bindings(
         &mut self,
         calls: &[ToolCall],
@@ -313,7 +333,7 @@ impl Agent {
             if call.name != "bash" {
                 continue;
             }
-            let Some(command) = bash_command(&call.arguments) else {
+            let Some((command, _)) = self.verification_observation(&call.arguments) else {
                 continue;
             };
             if self
@@ -1162,7 +1182,7 @@ impl Agent {
         if tool_call.name != "bash" {
             return;
         }
-        let Some(command) = bash_command(&tool_call.arguments) else {
+        let Some((command, source)) = self.verification_observation(&tool_call.arguments) else {
             return;
         };
         if self
@@ -1184,6 +1204,49 @@ impl Agent {
             .verification
             .pending_verification_bindings
             .remove(&tool_call.id);
+        let not_executed = matches!(
+            status,
+            ToolExecutionStatus::Skipped | ToolExecutionStatus::Interrupted
+        );
+        let pending_binding = if source == CheckSource::BeforeDiff && !not_executed {
+            let Some(binding @ VerificationBinding::Bound { .. }) = pending_binding else {
+                return;
+            };
+            if !self.ran_in_project_folder(&binding) {
+                return;
+            }
+            let cwd = self.bash_execution_cwd(tool_call).await;
+            if binding != self.verification_workspace_binding(&cwd, &command).await {
+                return;
+            }
+            if !status.is_success()
+                || !matches!(
+                    result,
+                    ToolOutput::Command {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        ..
+                    }
+                )
+            {
+                // A failed chain may have stopped at the check or at Git.
+                // Neither a previous pass nor the shell's combined exit code
+                // establishes the latest result for this check.
+                if matches!(result, ToolOutput::Command { .. }) {
+                    self.record_observed_verification(
+                        &command,
+                        tool_call,
+                        result,
+                        (VerificationCheckStatus::Pending, None),
+                        binding,
+                    );
+                }
+                return;
+            }
+            Some(binding)
+        } else {
+            pending_binding
+        };
         if status == ToolExecutionStatus::Started {
             self.record_started_verification(
                 &command,
@@ -1195,10 +1258,6 @@ impl Agent {
             .await;
             return;
         }
-        let not_executed = matches!(
-            status,
-            ToolExecutionStatus::Skipped | ToolExecutionStatus::Interrupted
-        );
         let binding = match pending_binding {
             Some(binding) => binding,
             None if not_executed => VerificationBinding::Blocked {

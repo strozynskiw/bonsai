@@ -43,6 +43,14 @@ there are no tests. If neither is configured or detected, it needs a
 recognized check run in the project folder. Use
 `[verification].test` in `.bonsai/config.toml` for custom commands.
 
+Run each check separately from the project root for the clearest result.
+If the configured test is `node check.mjs`, Bonsai also recognizes
+`node check.mjs && git diff --check && git diff` when the whole command
+succeeds on the same files. The permission prompt still shows the full
+command. If it fails, run the test alone to distinguish a test failure
+from a problem in the diff. Checks that need test counts or other
+output from the runner still need their own command.
+
 A file read alone cannot finish an issue. Bonsai looks for a change that
 survived in the worktree, or an explanation after inspection that the fix
 is already present. Both need fresh check results. If the agent answers

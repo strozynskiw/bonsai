@@ -145,6 +145,12 @@ reports what still needs verification. Try denying the check in **Ask**
 mode. A denial must leave the task unresolved. Use `/changes` to review
 the files.
 
+To test a configured script, set `test = ["node check.mjs"]` under
+`[verification]` in `.bonsai/config.toml`. After fixing a failing test,
+ask Bonsai to run `node check.mjs && git diff --check && git diff`.
+If the command succeeds, reopen the session and check that the latest
+result names `node check.mjs` and shows it passed.
+
 Finish with `/finish`, then `/pr`. The form shows the text before
 anything is sent. Check that the description includes `Closes #30` and
 the latest check results. Bonsai records approval before pushing.

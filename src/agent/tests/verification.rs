@@ -52,6 +52,165 @@ fn command_failure(diagnostic: &str) -> ToolOutput {
     }
 }
 
+const RENDERER: &str = "node .agents/skills/verifier-web/checks/markdown.mjs";
+
+fn renderer_agent(fixture: &TestFixture, check: &str) -> Agent {
+    let mut agent = verification_agent(fixture);
+    let mut config = crate::config::Config::empty();
+    config.verification.test = Some(vec![check.into()]);
+    agent.config = Arc::new(config);
+    agent
+}
+
+#[tokio::test]
+async fn a_configured_check_before_diff_needs_a_success_and_the_original_files_and_folder() {
+    use crate::agent::completion::CompletionCheckEvidence;
+    use crate::output::ToolExecutionStatus::{Failed, Skipped, Succeeded};
+
+    let fixture = TestFixture::new();
+    fixture.create_file("other/markdown.js", "old");
+    for (tail, cwd, exit, status, edit, expected) in [
+        (
+            "git diff --check && git diff",
+            ".",
+            0,
+            Succeeded,
+            false,
+            true,
+        ),
+        ("git diff --check", ".", 0, Succeeded, false, true),
+        ("git diff", ".", 0, Succeeded, false, true),
+        ("git diff", ".", 1, Failed, false, false),
+        ("git diff", ".", 1, Succeeded, false, false),
+        ("git diff", ".", 0, Skipped, false, false),
+        ("git diff", "other", 0, Succeeded, false, false),
+        ("git diff", ".", 0, Succeeded, true, false),
+    ] {
+        let mut agent = renderer_agent(&fixture, RENDERER);
+        let args = serde_json::json!({"command": format!("{RENDERER} && {tail}"), "workdir": cwd});
+        let call = test_tool_call("review", "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        if edit {
+            fixture.create_file("markdown.js", "changed");
+        }
+        agent
+            .record_verification_tool_result(&call, &command_result(exit), status)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        assert_eq!(
+            agent.issue_verification_evidence() == CompletionCheckEvidence::Satisfied,
+            expected,
+            "{args} exit {exit} status {status:?} edit {edit}: {:?}",
+            agent.verification_runs()
+        );
+        if expected {
+            let check = &agent.verification_runs()[0].checks[0];
+            assert_eq!(check.command, RENDERER);
+            assert_eq!(check.name, "Configured test 1");
+            assert_eq!(check.binding, check.delivered_binding);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_configured_check_before_diff_with_an_ambiguous_exit_needs_a_fresh_pass() {
+    use crate::agent::completion::CompletionCheckEvidence;
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+
+    let fixture = TestFixture::new();
+    let mut agent = renderer_agent(&fixture, RENDERER);
+    let combined = format!("{RENDERER} && git diff --check");
+    for (id, command, status, exit, expected) in [
+        (
+            "direct",
+            RENDERER,
+            Succeeded,
+            0,
+            VerificationRunStatus::Passed,
+        ),
+        (
+            "ambiguous",
+            combined.as_str(),
+            Failed,
+            1,
+            VerificationRunStatus::Incomplete,
+        ),
+        (
+            "rerun",
+            RENDERER,
+            Succeeded,
+            0,
+            VerificationRunStatus::Passed,
+        ),
+    ] {
+        let args = serde_json::json!({"command": command});
+        let call = test_tool_call(id, "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(exit), status)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        let latest = agent.verification_runs().last().unwrap();
+        assert_eq!(latest.status, expected, "{id}");
+        assert_eq!(latest.checks[0].tool_call_id.as_deref(), Some(id));
+        if id == "ambiguous" {
+            // Neither the check nor Git can be blamed for the combined exit.
+            assert_eq!(latest.checks[0].exit_code, None);
+            assert_eq!(latest.checks[0].status, VerificationCheckStatus::Pending);
+        }
+        assert_eq!(
+            agent.issue_verification_evidence() == CompletionCheckEvidence::Satisfied,
+            expected == VerificationRunStatus::Passed,
+            "{id}",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_configured_check_before_diff_never_credits_a_different_or_skippable_command() {
+    use crate::output::ToolExecutionStatus::Succeeded;
+
+    let fixture = TestFixture::new();
+    for (check, command) in [
+        (RENDERER, format!("{RENDERER} --help && git diff")),
+        (RENDERER, "node other.mjs && git diff".into()),
+        (RENDERER, format!("true || {RENDERER} && git diff")),
+        (RENDERER, format!("cd other && {RENDERER} && git diff")),
+        (RENDERER, format!("{RENDERER} ; git diff")),
+        (RENDERER, format!("{RENDERER} | git diff")),
+        (RENDERER, format!("{RENDERER} || git diff")),
+        (RENDERER, format!("{RENDERER} # && git diff")),
+        (RENDERER, format!("{RENDERER} && git diff --output=file")),
+        (RENDERER, format!("{RENDERER} && git diff --ext-diff")),
+        (RENDERER, format!("{RENDERER} && git diff > file")),
+        (RENDERER, format!("{RENDERER} && git diff && touch file")),
+        (RENDERER, format!("{RENDERER} && git diff\ntrue")),
+        (RENDERER, format!("{RENDERER} && time git diff")),
+        ("! node x.mjs", "! node x.mjs && git diff".into()),
+        ("coproc node x.mjs", "coproc node x.mjs && git diff".into()),
+        ("node x.mjs #", "node x.mjs # && git diff".into()),
+        (
+            "node x.mjs && git diff --check",
+            "node x.mjs && git diff".into(),
+        ),
+    ] {
+        let mut agent = renderer_agent(&fixture, check);
+        let args = serde_json::json!({ "command": command });
+        let call = test_tool_call("review", "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(0), Succeeded)
+            .await;
+        assert!(agent.verification_runs().is_empty(), "{command}");
+    }
+}
+
 #[tokio::test]
 async fn restricted_verification_binding_never_runs_repository_filters() {
     let fixture = TestFixture::new();

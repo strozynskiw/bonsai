@@ -1292,7 +1292,7 @@ impl Agent {
             self.completion.disposition = Some(CompletionGuardDisposition::Continued);
             return CompletionGuardVerdict::Continue {
                 note: format!(
-                    "The issue is still open locally ({missing}). Check the acceptance criteria against the files. Fix what is missing or show why the existing implementation already satisfies them. Run the project tests directly on the final files, or its build if there are no tests. Address failures within scope. If blocked, explain the precise blocker. Keep permissions unchanged and do not publish."
+                    "The issue is still open locally ({missing}). Check the acceptance criteria against the files. Fix what is missing or show why the existing implementation already satisfies them. Run the project tests on the final files, or the build if there are no tests. Run each configured check exactly as written in its own Bash call from the project root. Do not append review commands or filters. Address failures within scope. If blocked, explain the precise blocker. Keep permissions unchanged and do not publish."
                 ),
             };
         }

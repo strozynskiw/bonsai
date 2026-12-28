@@ -326,6 +326,53 @@ fn drop_leading_inspection(segments: &mut Vec<crate::tool::VerificationShellSegm
     joined
 }
 
+/// An exact configured check followed only by a diff review. The shell's
+/// zero exit status proves the check passed. Never infer that from the diff
+/// text, which could itself contain a copy of a test summary.
+pub(super) fn configured_check_before_diff<'a>(
+    command: &'a str,
+    config: &crate::config::VerificationConfig,
+) -> Option<&'a str> {
+    let (check, review) = command.split_once("&&")?;
+    let check = check.trim_matches([' ', '\t']);
+    if !matches!(
+        review.trim_matches([' ', '\t']),
+        "git diff" | "git diff --check" | "git diff --check && git diff"
+    ) || !check
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" \t_./-".contains(&b))
+    {
+        return None;
+    }
+    let configured = || config.test.iter().chain(&config.build).flatten();
+    if !configured().any(|entry| entry == check) {
+        return None;
+    }
+    // A configured compound command is a separate check in its own right.
+    let full = normalize_verification_command(command);
+    if configured().any(|entry| normalize_verification_command(entry) == full) {
+        return None;
+    }
+    // Inspect the actual program before any wrapper or assignment stripping.
+    // In particular, a shell keyword like coproc can report success early.
+    let script = crate::tool::shell_script(check)?;
+    let [only] = script.commands.as_slice() else {
+        return None;
+    };
+    let words = &only.words;
+    let [program, path, ..] = words.as_slice() else {
+        return None;
+    };
+    let direct_script = words.len() == 2
+        && matches!(
+            program.as_str(),
+            "node" | "sh" | "bash" | "python" | "python3"
+        )
+        && !path.starts_with('-');
+    (direct_script || verification_check_format(words) == Some(VerificationOutput::ExitStatus))
+        .then_some(check)
+}
+
 /// A check that ends a command which may have edited files first, such as a
 /// rewriting script followed by the tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
