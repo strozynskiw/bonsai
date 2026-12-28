@@ -146,6 +146,55 @@ impl PoolFixture {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn pull_request_checks_are_discarded_when_the_session_head_moves_during_lookup() {
+    let f = PoolFixture::new(1).await;
+    let id = f.session().await;
+    let url = "https://github.com/ada/project/pull/4";
+    git(&f.repo, &["switch", "--quiet", "-c", "feat/x"]);
+    let commit = git(&f.repo, &["rev-parse", "HEAD"]);
+    let commit = commit.trim();
+    f.storage
+        .record_session_pull_request(id, "feat/x", commit, url)
+        .await
+        .unwrap();
+
+    let script = f.repo.join("gh");
+    crate::util::git::write_test_script(
+        &script,
+        "#!/bin/sh\n: > asked\nwhile ! test -f answer; do sleep 0.02; done\ncat answer\n",
+    );
+    let publisher = crate::finish::Publisher::with_gh(&f.repo, &script);
+    let lookup = f.pool.pull_request_from(id, &publisher);
+    let change = async {
+        while !f.repo.join("asked").is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        git(
+            &f.repo,
+            &["commit", "--quiet", "--allow-empty", "-m", "repair"],
+        );
+        let next = git(&f.repo, &["rev-parse", "HEAD"]);
+        f.storage
+            .record_session_commit(id, "feat/x", next.trim())
+            .await
+            .unwrap();
+        let view = serde_json::json!({
+            "number":4, "url":url, "title":"Feature", "state":"OPEN", "headRefOid":commit,
+            "statusCheckRollup":[{"name":"Rust","conclusion":"SUCCESS"}]
+        });
+        std::fs::write(f.repo.join("ready"), view.to_string()).unwrap();
+        std::fs::rename(f.repo.join("ready"), f.repo.join("answer")).unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(STATE_WAIT, async { tokio::join!(lookup, change) })
+        .await
+        .unwrap();
+    let pr = result.unwrap().unwrap();
+    assert_eq!(pr.url, url);
+    assert_eq!(pr.checks, crate::finish::Checks::default());
+}
+
 #[tokio::test]
 async fn durable_queue_fills_a_freed_parallel_slot_without_a_client() {
     let f = PoolFixture::new(2).await;

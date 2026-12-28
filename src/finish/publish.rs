@@ -264,6 +264,7 @@ struct PullRequestView {
     state: String,
     #[serde(default)]
     is_draft: bool,
+    head_ref_oid: Option<String>,
     #[serde(default)]
     status_check_rollup: Option<Vec<CheckView>>,
 }
@@ -279,12 +280,19 @@ struct ListedPullRequest {
 }
 
 const PULL_REQUEST_FIELDS: &str =
-    "number,url,title,state,isDraft,statusCheckRollup,headRepositoryOwner";
+    "number,url,title,state,isDraft,headRefOid,statusCheckRollup,headRepositoryOwner";
 
-impl From<PullRequestView> for PullRequest {
-    fn from(view: PullRequestView) -> Self {
+impl PullRequest {
+    fn for_commit(view: PullRequestView, commit: &str) -> Self {
+        // GitHub may still show the previous head after a push. Keep the PR
+        // destination but report no checks until it names this exact commit.
+        let rollup = view.status_check_rollup.filter(|_| {
+            matches!(commit.len(), 40 | 64)
+                && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && view.head_ref_oid.as_deref() == Some(commit)
+        });
         let mut checks = Checks::default();
-        for check in view.status_check_rollup.unwrap_or_default() {
+        for check in rollup.unwrap_or_default() {
             match check.result() {
                 CheckResult::Passed => checks.passed += 1,
                 CheckResult::Pending => checks.pending += 1,
@@ -383,7 +391,7 @@ impl Publisher {
     }
 
     #[cfg(all(test, unix))]
-    fn with_gh(repository: &Path, gh: &Path) -> Self {
+    pub(crate) fn with_gh(repository: &Path, gh: &Path) -> Self {
         Self {
             repository: repository.to_path_buf(),
             gh: Gh::with_program(repository, gh),
@@ -455,7 +463,10 @@ impl Publisher {
         let url = without_credentials(address);
         let target = self.target(&url).await?;
         let (base, pull_request) = match self.open_pull_request(&target, branch).await? {
-            Some(open) => (open.base_ref_name, Some(PullRequest::from(open.view))),
+            Some(open) => (
+                open.base_ref_name,
+                Some(PullRequest::for_commit(open.view, &commit)),
+            ),
             None => (target.default_branch.clone(), None),
         };
         // Include both ends of a fork. The target alone does not identify
@@ -619,17 +630,17 @@ impl Publisher {
         })
     }
 
-    /// The state and checks of the pull request at `url`.
+    /// The pull request at `url`, with checks only for `commit`.
     ///
     /// # Errors
     ///
     /// Fails when `gh` cannot read it.
-    pub(crate) async fn status(&self, url: &str) -> anyhow::Result<PullRequest> {
+    pub(crate) async fn status(&self, url: &str, commit: &str) -> anyhow::Result<PullRequest> {
         let view: PullRequestView = self
             .gh
             .json(&["pr", "view", url, "--json", PULL_REQUEST_FIELDS])
             .await?;
-        Ok(view.into())
+        Ok(PullRequest::for_commit(view, commit))
     }
 
     async fn confirm_destination(&self, approved: &PublishPreview) -> anyhow::Result<Target> {

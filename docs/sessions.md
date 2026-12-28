@@ -106,6 +106,13 @@ A worktree needs a trusted project. If the project is new to Bonsai, start
 `bonsai` there once and answer the trust question first. Without a connected
 provider the request waits in the message box.
 
+In unreleased builds, the terminal preview and the browser show GitHub
+checks only for the exact commit under review. An open draft can have no
+results yet, even if an earlier commit passed. While you view the chat,
+Bonsai checks again once a minute, up to three more times if no results
+appear. It keeps checking while a job is pending. Choose **Refresh** in
+**Comments & finish** to check again yourself.
+
 ## Repair a failed check
 
 Open `/pr` in the session that owns the branch. Press `f` to repair a

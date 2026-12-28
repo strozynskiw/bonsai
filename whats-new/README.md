@@ -168,6 +168,12 @@ commit and open the destination preview. Choose **Not now**. The second
 file should remain uncommitted and the same preview should still be
 available. Move the branch in Git and reload. The preview should now be
 unavailable for that commit.
+
+To check the status after a push, try a draft that already has a
+passing check. In the browser, watch the new commit. The previous pass
+should disappear until GitHub reports checks for this commit. Try
+**Refresh** in **Comments & finish** after a job finishes or while
+offline. Only a confirmed result should say **checks passed**.
 [Details](../docs/sessions.md)
 
 ### More work on the same branch, and failed checks

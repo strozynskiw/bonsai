@@ -452,22 +452,122 @@ async fn a_refused_push_or_pull_request_says_how_far_it_got() {
 }
 
 #[tokio::test]
+async fn preview_checks_belong_to_the_local_branch_head() {
+    use serde_json::json;
+    let fixture = Fixture::new();
+    let publisher = fixture.publisher();
+    let mut list: serde_json::Value = serde_json::from_str(&open_on("main")).unwrap();
+    let previous = fixture.git(&["rev-parse", "main"]);
+    let local = fixture.git(&["rev-parse", "feat/x"]);
+    list[0]["statusCheckRollup"] = json!([{"name":"Rust","conclusion":"FAILURE"}]);
+    let mut revision = None;
+    for head in [
+        None,
+        Some(previous.as_str()),
+        Some(&local[..8]),
+        Some(local.as_str()),
+    ] {
+        if let Some(head) = head {
+            list[0]["headRefOid"] = json!(head);
+        }
+        fixture.answer("list", &list.to_string());
+        let preview = publisher.preview("feat/x").await.unwrap();
+        let pr = preview.pull_request.unwrap();
+        assert_eq!(pr.number, 4);
+        assert_eq!(preview.commit, local);
+        if head == Some(local.as_str()) {
+            assert_eq!(pr.checks.failures, ["Rust"]);
+            assert_eq!(pr.checks.failed, 1);
+        } else {
+            assert_eq!(pr.checks, Checks::default(), "{head:?}");
+        }
+        // Check results changing cannot retarget or invalidate an approval.
+        if let Some(previous) = revision.replace(preview.revision.clone()) {
+            assert_eq!(preview.revision, previous);
+        }
+    }
+    assert!(
+        fixture
+            .calls()
+            .lines()
+            .filter(|line| line.starts_with("pr list "))
+            .all(|line| line.contains("headRefOid"))
+    );
+}
+
+#[tokio::test]
+async fn post_push_checks_wait_for_the_pushed_head() {
+    use serde_json::json;
+    let fixture = Fixture::new();
+    fixture.git(&["push", "--quiet", "origin", "main:feat/x"]);
+    let publisher = fixture.publisher();
+    let mut list: serde_json::Value = serde_json::from_str(&open_on("main")).unwrap();
+    list[0]["headRefOid"] = json!(fixture.git(&["rev-parse", "main"]));
+    list[0]["statusCheckRollup"] = json!([{"name":"Rust","conclusion":"SUCCESS"}]);
+    fixture.answer("list", &list.to_string());
+    let preview = publisher.preview("feat/x").await.unwrap();
+    let receipt = approved(&publisher, &preview).await.unwrap();
+    assert!(!receipt.created);
+    assert!(
+        fixture
+            .pushed()
+            .contains(&format!("feat/x {}", receipt.commit))
+    );
+
+    // The branch has moved while GitHub still reports its previous green run.
+    let mut view = list[0].take();
+    let previous = view["headRefOid"].take();
+    let green = view["statusCheckRollup"].take();
+    for (head, checks, passed) in [
+        (previous, green.clone(), 0),
+        (json!(null), green.clone(), 0),
+        (json!(receipt.commit), json!([]), 0),
+        (json!(receipt.commit), green, 1),
+    ] {
+        view["headRefOid"] = head;
+        view["statusCheckRollup"] = checks;
+        fixture.answer("view", &view.to_string());
+        let pr = publisher
+            .status(&receipt.url, &receipt.commit)
+            .await
+            .unwrap();
+        assert_eq!(pr.url, receipt.url);
+        assert_eq!(
+            pr.checks,
+            Checks {
+                passed,
+                ..Checks::default()
+            },
+            "{view}"
+        );
+    }
+    assert!(
+        fixture
+            .calls()
+            .lines()
+            .filter(|line| line.starts_with("pr view "))
+            .all(|line| line.contains("headRefOid"))
+    );
+}
+
+#[tokio::test]
 async fn status_counts_check_runs_and_commit_statuses() {
     let fixture = Fixture::new();
+    let commit = fixture.git(&["rev-parse", "feat/x"]);
     fixture.answer(
         "view",
-        r#"{"number":7,"url":"https://github.com/ada/project/pull/7","title":"feat: add x","state":"OPEN","isDraft":true,"headRepositoryOwner":{"login":"ada"},"statusCheckRollup":[
+        &serde_json::json!({"headRefOid":commit,"number":7,"url":"https://github.com/ada/project/pull/7","title":"feat: add x","state":"OPEN","isDraft":true,"headRepositoryOwner":{"login":"ada"},"statusCheckRollup":[
             {"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},
             {"name":"docs","status":"COMPLETED","conclusion":"SKIPPED"},
             {"name":"lint","status":"COMPLETED","conclusion":"FAILURE"},
             {"name":"bench","status":"COMPLETED","conclusion":"CANCELLED"},
             {"name":"test","status":"IN_PROGRESS","conclusion":""},
             {"context":"deploy","state":"PENDING"},
-            {"context":"coverage","state":"ERROR"}]}"#,
+            {"context":"coverage","state":"ERROR"}]}).to_string(),
     );
     let status = fixture
         .publisher()
-        .status("https://github.com/ada/project/pull/7")
+        .status("https://github.com/ada/project/pull/7", &commit)
         .await
         .unwrap();
     assert_eq!((status.number, status.draft), (7, true));

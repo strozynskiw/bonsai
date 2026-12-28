@@ -774,24 +774,45 @@ impl AgentPool {
     ///
     /// # Errors
     ///
-    /// [`PoolError::Failed`] when GitHub cannot be read.
+    /// [`PoolError::Failed`] when GitHub cannot be read, or [`PoolError::Finish`]
+    /// if the session moved to a different pull request during the lookup.
     pub(crate) async fn pull_request(
         &self,
         id: SessionId,
     ) -> Result<Option<crate::finish::PullRequest>, PoolError> {
-        let url = self
+        self.pull_request_from(id, &crate::finish::Publisher::new(&self.root))
+            .await
+    }
+
+    pub(super) async fn pull_request_from(
+        &self,
+        id: SessionId,
+        publisher: &crate::finish::Publisher,
+    ) -> Result<Option<crate::finish::PullRequest>, PoolError> {
+        let Some(saved) = self.storage.session_branch(id).await? else {
+            return Ok(None);
+        };
+        let Some(url) = &saved.pull_request_url else {
+            return Ok(None);
+        };
+        let mut pr = publisher.status(url, &saved.commit).await?;
+        // A commit on the same branch keeps its link. A late reply must
+        // never turn that new commit green or offer an old failure to fix.
+        let Some(current) = self
             .storage
             .session_branch(id)
             .await?
-            .and_then(|saved| saved.pull_request_url);
-        match url {
-            Some(url) => Ok(Some(
-                crate::finish::Publisher::new(&self.root)
-                    .status(&url)
-                    .await?,
-            )),
-            None => Ok(None),
+            .filter(|current| current.pull_request_url.is_some())
+        else {
+            return Ok(None);
+        };
+        if current.branch != saved.branch || current.pull_request_url != saved.pull_request_url {
+            return Err(crate::finish::FinishError::Changed.into());
         }
+        if current.commit != saved.commit {
+            pr.checks = crate::finish::Checks::default();
+        }
+        Ok(Some(pr))
     }
 
     async fn waiting(&self, id: SessionId) -> anyhow::Result<Option<Waiting>> {

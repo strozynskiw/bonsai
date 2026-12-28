@@ -342,7 +342,8 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   assert.equal(pullRequestText(pr({ passed: 3, cancelled: 1 })), 'PR #7 · 1 check cancelled');
   assert.equal(pullRequestText(pr({ pending: 1, cancelled: 2 })), 'PR #7 · checks running');
   assert.equal(pullRequestText(pr({ failed: 1, cancelled: 2 })), 'PR #7 · 1 check failed');
-  assert.equal(pullRequestText(pr({})), 'PR #7 · draft');
+  assert.equal(pullRequestText(pr({})), 'PR #7 · draft · no checks yet');
+  assert.equal(pullRequestText(pr({}, {draft:false})), 'PR #7 · open · no checks yet');
   assert.equal(pullRequestText(pr({ failed: 1 }, { state: 'merged' })), 'PR #7 · merged');
 
   const settle = () => new Promise(resolve => setTimeout(resolve));
@@ -361,7 +362,63 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   assert.equal(waits.length, 0, 'finished checks are not polled');
   status.sync(1, 'b');
   await settle();
-  assert.equal(status.get(1).checks.passed, 1, 'a failed read keeps what was known');
+  assert.equal(status.get(1), null, 'offline cannot carry green checks to a new revision');
+
+  // A push may precede the matching PR head and the first check registration.
+  reads.push(pr({}), pr({}), pr({pending: 1}), pr({failed: 1}));
+  await status.refresh(1);
+  assert(!pullRequestText(status.get(1)).includes('passed'));
+  for (const [pending, failed] of [[0, 0], [1, 0], [0, 1]]) {
+    assert.equal(waits.length, 1);
+    waits.shift()();
+    await settle();
+    const checks = status.get(1).checks;
+    assert.equal(checks.pending || 0, pending);
+    assert.equal(checks.failed || 0, failed);
+  }
+  assert.equal(waits.length, 0, 'failures need no further polling');
+  reads.push(pr({ passed: 1 }));
+  await status.refresh(1);
+  assert.equal(status.get(1).checks.passed, 1);
+  await status.refresh(1);
+  assert.equal(pullRequestText(status.get(1)), 'PR #7 · unavailable');
+  assert.equal(status.get(1).checks.failures.length, 0);
+  assert(!status.get(1).checks.passed);
+  assert.equal(waits.length, 0, 'offline status does not poll itself');
+
+
+  // A branch with no CI should not be queried forever.
+  const due = [];
+  let visible = true;
+  let loads = 0;
+  let resolveFirst;
+  const empty = new PullRequests({
+    load: async () => ++loads === 1 ? new Promise(resolve => { resolveFirst = resolve; }) : { pull_request: pr({}) },
+    rerender() {}, watching: () => visible, wait: run => due.push(run),
+  });
+  const slow = empty.refresh(2);
+  await empty.refresh(2);
+  resolveFirst({pull_request: pr({passed: 1})});
+  await slow;
+  assert(!empty.get(2).checks.passed, 'late green result discarded');
+  assert.equal(due.length, 1);
+  visible = false;
+  due.shift()();
+  await settle();
+  assert.equal(loads, 2, 'left the session');
+  visible = true;
+  empty.sync(2, 'new');
+  await settle();
+  assert.equal(due.length, 1);
+  for (let i=0; due.length && i<6; i++) {
+    due.shift()();
+    await settle();
+  }
+  assert.equal(due.length, 0, 'stop when checks do not appear');
+  const before = loads;
+  await empty.refresh(2);
+  assert.equal(loads, before + 1, 'manual refresh after waiting');
+
 }
 
 // A refused commit is a new request next time; a lost answer is the same one.

@@ -80,7 +80,7 @@ export function pullRequestText({ number, state, draft, checks: { passed, failed
     : failed ? `${failed} check${failed === 1 ? '' : 's'} failed`
     : pending ? 'checks running'
     : cancelled ? `${cancelled} check${cancelled === 1 ? '' : 's'} cancelled`
-    : passed ? 'checks passed' : draft ? 'draft' : 'open';
+    : passed ? 'checks passed' : (draft ? 'draft' : 'open') + ' · no checks yet';
   return `PR #${number} · ${status}`;
 }
 
@@ -108,20 +108,29 @@ export class PullRequests {
     if (this.#known.get(id)?.sig !== sig) this.refresh(id, sig);
   }
 
-  async refresh(id, sig = this.#known.get(id)?.sig) {
-    const entry = { sig, pr: this.get(id) };
+  async refresh(id, sig = this.#known.get(id)?.sig, retries = 3) {
+    const previous = this.#known.get(id);
+    const entry = { sig, pr: null };
     this.#known.set(id, entry);
-    // Offline, untrusted or without gh: keep what was known.
+    // An old success cannot verify the new commit when the forge is offline.
     try {
       entry.pr = (await this.actions.load(id)).pull_request;
-    } catch { /* The push form gives the reason. */ }
+    } catch {
+      // Keep the manual refresh on the same session revision, without old checks.
+      if (previous?.pr && previous.sig === sig) {
+        entry.pr = { ...previous.pr, state: 'unavailable', checks: { failures: [] } };
+      }
+    }
     if (this.#known.get(id) !== entry) return;
     this.actions.rerender();
-    if (entry.pr?.state === 'open' && entry.pr.checks.pending) {
+    if (entry.pr?.state === 'open') {
+      // Allow time for the forge to catch up with the push and start CI.
+      const {pending, failed, passed, cancelled} = entry.pr.checks;
+      if (!pending && (failed || passed || cancelled || !retries)) return;
       (this.actions.wait ?? (run => setTimeout(run, 60_000)))(() => {
         if (this.#known.get(id) !== entry) return;
         // Look again when the chat is next opened, not in the background.
-        if (this.actions.watching(id)) this.refresh(id);
+        if (this.actions.watching(id)) this.refresh(id, sig, pending ? retries : retries - 1);
         else entry.sig = null;
       });
     }
@@ -245,6 +254,7 @@ export class FinishPanel {
     this.actions.rerender();
     try {
       entry.receipt = await this.actions.commit(id, commitRequest(entry.preview, entry.draft));
+      this.actions.pullRequests?.refresh(id, null);
       entry.draft = newDraft();
       entry.push = null;
     } catch (e) {
