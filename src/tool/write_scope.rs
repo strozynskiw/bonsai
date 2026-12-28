@@ -110,25 +110,32 @@ impl WriteScope {
     ) -> Result<Self, WriteScopeError> {
         let mut entries = Vec::with_capacity(patterns.len());
         for raw in patterns {
-            let normalized = normalize_pattern(raw);
-            let escapes = Path::new(&normalized)
+            // Patterns use either separator, even when a plan moves between
+            // hosts. Normalize before trimming the relative prefix or suffix.
+            let slashes = raw.trim().replace('\\', "/");
+            let path = slashes.trim_start_matches("./");
+            // A drive root would otherwise become a literal "C:" on Unix.
+            let drive_rooted =
+                matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic());
+            let normalized = path.trim_end_matches('/');
+            let escapes = Path::new(normalized)
                 .components()
                 .any(|component| !matches!(component, Component::Normal(_)));
-            if normalized.is_empty() || escapes {
+            if normalized.is_empty() || drive_rooted || escapes {
                 return Err(WriteScopeError::NotRelative {
                     owner,
                     pattern: raw.clone(),
                 });
             }
             let pattern =
-                Pattern::new(&normalized).map_err(|source| WriteScopeError::InvalidGlob {
+                Pattern::new(normalized).map_err(|source| WriteScopeError::InvalidGlob {
                     owner,
                     pattern: raw.clone(),
                     source,
                 })?;
             let literal = !normalized.contains(['*', '?', '[']);
             entries.push(ScopeEntry {
-                raw: normalized,
+                raw: normalized.to_owned(),
                 pattern,
                 literal,
             });
@@ -201,11 +208,6 @@ pub(crate) fn active_violation(path: &Path) -> Option<String> {
     ACTIVE_SCOPE.get()?.violation(path)
 }
 
-fn normalize_pattern(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches("./");
-    trimmed.trim_end_matches('/').replace('\\', "/")
-}
-
 fn slash_path(path: &Path) -> String {
     path.components()
         .filter_map(|component| match component {
@@ -270,6 +272,50 @@ mod tests {
             .expect("out of scope");
         assert!(inside.contains("'README.md'"), "{inside}");
         assert!(scope.violation(Path::new("/elsewhere/x.rs")).is_some());
+    }
+
+    #[test]
+    fn windows_directory_scopes_match_only_the_requested_tree() {
+        for owner in [ScopeOwner::Run, ScopeOwner::Task] {
+            for raw in [r".\src\import\", r"src\import\", r"./.\src/import\"] {
+                let allowed = WriteScope::owned_by(owner, Path::new("."), &[raw.to_owned()])
+                    .expect("project-relative directory");
+                assert_eq!(allowed.patterns().collect::<Vec<_>>(), ["src/import"]);
+                assert!(allowed.allows_relative("src/import/deep/mod.rs"));
+                assert!(!allowed.allows_relative("src/importer/lib.rs"));
+                assert!(!allowed.allows_relative("src/mod.rs"));
+                #[cfg(unix)]
+                assert!(
+                    allowed
+                        .violation(Path::new(r"src\import\literal"))
+                        .is_some()
+                );
+            }
+        }
+        let glob = scope(&[r".\src\import\*.rs"]);
+        assert!(glob.allows_relative("src/import/mod.rs"));
+        assert!(!glob.allows_relative("src/import/deep/mod.rs"));
+    }
+
+    #[test]
+    fn windows_scopes_reject_escaping_and_rooted_paths() {
+        for owner in [ScopeOwner::Run, ScopeOwner::Task] {
+            for raw in [
+                r".\",
+                r"..\other",
+                r"src\..\other",
+                r"\rooted",
+                r"\\server\share",
+                r"C:\",
+                r".\c:\src\file",
+            ] {
+                let result = WriteScope::owned_by(owner, Path::new("."), &[raw.to_owned()]);
+                assert!(
+                    matches!(result, Err(WriteScopeError::NotRelative { .. })),
+                    "{raw}"
+                );
+            }
+        }
     }
 
     #[test]
