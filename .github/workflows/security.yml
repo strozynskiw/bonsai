@@ -6,11 +6,19 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "desktop/Cargo.toml"
+      - "desktop/Cargo.lock"
+      - ".cargo/audit.toml"
+      - ".github/workflows/security.yml"
   pull_request:
     branches: [ "master" ]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "desktop/Cargo.toml"
+      - "desktop/Cargo.lock"
+      - ".cargo/audit.toml"
+      - ".github/workflows/security.yml"
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
@@ -20,7 +28,11 @@ permissions:
 
 jobs:
   rustsec:
-    name: RustSec advisory audit
+    name: RustSec advisory audit (${{ matrix.manifest }})
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest: [".", "desktop"]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -28,10 +40,11 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Audit Cargo.lock
+      - name: Audit ${{ matrix.manifest }}/Cargo.lock
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: ${{ matrix.manifest }}
 
   dependency-review:
     name: Dependency and license review
