@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { panelState } = await import(`${dir}/panels.js`);
+const { panelState, createPanels } = await import(`${dir}/panels.js`);
 const consoleView = { surface: 'console', sessionId: 7 };
 const phone = { sessions: true, context: true };
 const desktop = { sessions: false, context: false };
@@ -52,5 +52,32 @@ for (const surface of ['home', 'connect', 'settings', 'plans', 'review', 'plan']
   const hidden = panelState(inDrawer, { ...focusView, surface }, desktop);
   assert.deepEqual([hidden.canFocus, hidden.focused, hidden.sessions, hidden.chat, hidden.active],
     [false, false, false, false, null], 'the wide sidebar stays inline on every page');
+}
+
+// A resize updates MediaQueryList.matches synchronously. Its change event
+// can arrive after the user has already opened a panel in the new layout.
+const wide = Object.assign(new EventTarget(), { matches: false });
+globalThis.window = {matchMedia: query => query.includes('1160') ? wide : new EventTarget()};
+globalThis.document = Object.assign(new EventTarget(), { createComment: () => ({ replaceWith() {} }) });
+const button = () => Object.assign(new EventTarget(), {
+  setAttribute() {}, getClientRects: () => [1], focus() {},
+});
+const dialog = Object.assign(new EventTarget(), {
+  dataset: {}, show() { this.mode = 'side'; }, showModal() { this.mode = 'modal'; }, close() { this.mode = null; },
+});
+const panels = createPanels({
+  dialog, title: button(), host: {append() {}}, close: button(), layout: button(),
+  panels: {context: {before() {}}}, buttons: {sessions: button(), context: button()},
+  shell: {classList: {toggle() {}, add() {}, remove() {}}},
+});
+panels.sync(consoleView);
+for (const docked of [true, false]) {
+  wide.matches = docked;
+  panels.open('context');
+  wide.dispatchEvent(new Event('change'));
+  assert.equal(dialog.mode, docked ? 'side' : 'modal', 'a delayed resize closed a new panel');
+  wide.matches = !docked;
+  wide.dispatchEvent(new Event('change'));
+  assert.equal(dialog.mode, null, 'a context panel from the old layout must close');
 }
 console.log('responsive panel checks passed');

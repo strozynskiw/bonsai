@@ -44,7 +44,7 @@ export function createPanels({ dialog, title, host, close: dismiss, panels, butt
   const narrow = window.matchMedia('(max-width: 760px)');
   const wide = window.matchMedia('(min-width: 1160px)');
   wide.addEventListener('change', () => {
-    if (active?.name === 'context' && state.chat) close();
+    if (active?.name === 'context' && state.chat && active.docked !== wide.matches) close();
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && active?.docked && !event.defaultPrevented &&
