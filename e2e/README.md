@@ -55,6 +55,7 @@ Each case runs against a throwaway, no-dependency environment (`e2e_begin` in
 | `e2e/verifier.sh` | allocates or validates the state root and launches through `env -i` |
 | isolated `HOME`, `BONSAI_HOME`, `CODEX_HOME`, and XDG roots | prevents all user config/session discovery |
 | `BONSAI_DISABLE_MODELS_FETCH=1` | no models.dev network fetch; built-in catalog only |
+| `OPENCODE_BASE_URL` + `OPENCODE_ZEN_BASE_URL` | keep both OpenCode connections on the same loopback endpoint when a case enables the synthetic key |
 | `OPENAI_COMPATIBLE_BASE_URL` + `_MODEL` | seeds an *authorized* provider; normally a dead address, overridden by turn tests with the loopback mock |
 
 `verifier.sh` also disables native OS credential-store access (including Codex

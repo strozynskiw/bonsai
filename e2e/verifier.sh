@@ -19,7 +19,7 @@ Options:
   --evidence-dir PATH        Write the evidence manifest under PATH
   --allow-reusable-roots     Opt into caller-owned roots (trusted harness only)
   --binary PATH              Bonsai binary to launch
-  --provider-base-url URL    Loopback/dead OpenAI-compatible test endpoint
+  --provider-base-url URL    Loopback endpoint for all synthetic providers
   --no-provider              Start without any connected provider
   --enable-opencode-test-key Seed a fixed synthetic OpenCode key
   --allow-shared-state       Explicitly permit a parent-state path (destructive)
@@ -97,10 +97,9 @@ release_root_locks() {
 }
 
 require_loopback_provider() {
-  case "$1" in
-    http://127.0.0.1:*|https://127.0.0.1:*|http://localhost:*|https://localhost:*) ;;
-    *) die "--provider-base-url must use a loopback test endpoint" ;;
-  esac
+  # Validate the whole authority. A prefix match also accepts userinfo.
+  local loopback='^https?://(127[.]0[.]0[.]1|localhost):[0-9]+(/[^[:space:]]*)?$'
+  [[ "$1" =~ $loopback ]] || die "--provider-base-url must use a loopback test endpoint"
 }
 
 # Prefer the native checksum tool on Linux and macOS. Read from stdin so
@@ -391,6 +390,8 @@ isolated_env=(
   BONSAI_DISABLE_MODELS_FETCH=1
   BONSAI_MEMORY_EMBEDDINGS=off
   OPENCODE_API_KEY="$opencode_api_key"
+  OPENCODE_BASE_URL="$provider_base_url"
+  OPENCODE_ZEN_BASE_URL="$provider_base_url"
 )
 if [[ "$connect_provider" == true ]]; then
   isolated_env+=(

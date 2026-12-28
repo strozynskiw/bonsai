@@ -30,6 +30,8 @@ output="$1"
   printf 'BONSAI_DISABLE_KEYRING=%s\n' "$BONSAI_DISABLE_KEYRING"
   printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY:-unset}"
   printf 'DEEPSEEK_API_KEY=%s\n' "${DEEPSEEK_API_KEY:-unset}"
+  printf 'OPENCODE_BASE_URL=%s\n' "${OPENCODE_BASE_URL:-unset}"
+  printf 'OPENCODE_ZEN_BASE_URL=%s\n' "${OPENCODE_ZEN_BASE_URL:-unset}"
   printf 'OPENAI_COMPATIBLE_API_KEY=%s\n' "$OPENAI_COMPATIBLE_API_KEY"
 } > "$output"
 printf 'isolated database sentinel\n' > "$BONSAI_HOME/bonsai.db"
@@ -82,6 +84,25 @@ grep -qF 'BONSAI_DISABLE_KEYRING=1' "$probe_output"
 grep -qF 'OPENAI_API_KEY=unset' "$probe_output"
 grep -qF 'DEEPSEEK_API_KEY=unset' "$probe_output"
 grep -qF 'OPENAI_COMPATIBLE_API_KEY=e2e-test' "$probe_output"
+grep -qxF 'OPENCODE_BASE_URL=http://127.0.0.1:9/v1' "$probe_output"
+grep -qxF 'OPENCODE_ZEN_BASE_URL=http://127.0.0.1:9/v1' "$probe_output"
+
+# Both OpenCode connections share the synthetic key. Neither may fall
+# back to a public endpoint, even if a test accidentally submits input.
+mock_url=http://localhost:12345/v1
+BONSAI_VERIFIER_RUNS_ROOT="$FIXTURE_ROOT/providers" \
+  "$VERIFIER" --binary "$probe" --enable-opencode-test-key \
+    --provider-base-url "$mock_url" -- "$probe_output"
+for var in OPENCODE_BASE_URL OPENCODE_ZEN_BASE_URL; do
+  grep -qxF "$var=$mock_url" "$probe_output"
+done
+if BONSAI_VERIFIER_RUNS_ROOT="$FIXTURE_ROOT/rejected" \
+  "$VERIFIER" --binary "$probe" --provider-base-url 'http://localhost:80@other.invalid/v1' \
+    -- "$probe_output" 2>/dev/null; then
+  echo "verifier accepted a non-loopback provider authority" >&2
+  exit 1
+fi
+[[ ! -e "$FIXTURE_ROOT/rejected" ]]
 cmp -s "$FIXTURE_ROOT/parent-before.db" "$parent_home/bonsai.db"
 grep -qF 'isolated database sentinel' "$canonical_state_root/bonsai/bonsai.db"
 grep -qF 'exit_code=0' "$evidence_dir/manifest.txt"
