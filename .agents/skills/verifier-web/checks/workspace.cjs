@@ -597,8 +597,14 @@ async function check() {
       const resume = page.waitForRequest(r => r.url().endsWith('/messages') && r.postDataJSON().retry);
       await click('#resume-turn button');
       assert.ok((await resume).postDataJSON().retry.after_run_id);
+      // Resume sends a continuation, not another copy of the interrupted prompt.
+      await page.locator('.assistant').filter({hasText:'Mock reply: Continue my last request after the interrupted run'}).waitFor();
       await page.waitForFunction(() => document.querySelector('#resume-turn').hidden && document.querySelector('#stop').hidden);
       // Send now joins the running turn: one run, no stop, no second copy.
+      // A slow fixture takes 11 seconds including the finish and usage events.
+      // Wait for this response's final chunk, not one from an earlier turn.
+      const streams = page.locator('.assistant').filter({hasText:'Slow reply 20/20.'});
+      const currentStream = streams.nth(await streams.count());
       await reply('slow');
       await visible('#stop');
       await reply('join this turn');
@@ -607,6 +613,8 @@ async function check() {
       const joined = await joining;
       assert.equal(joined.status(), 202);
       assert.equal((await joined.json()).run_id, joined.request().postDataJSON().into_run);
+      // The correction joins the next model call after the stream finishes.
+      await currentStream.waitFor({timeout:20000});
       await page.locator('.assistant').filter({hasText:'Mock reply: join this turn'}).last().waitFor();
       await page.waitForFunction(() => !document.querySelector('#replies').childElementCount && document.querySelector('#stop').hidden);
       assert.equal(sent.filter(text => text === 'join this turn').length, 1);
