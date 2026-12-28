@@ -367,7 +367,10 @@ impl RuntimeBuilder {
             project_id,
         ));
         let skills_snapshot = crate::resource::skill::snapshot(&skills);
-        let context_snapshot = if workspace_trusted {
+        let in_worktree = project_root != session_project_root;
+        let context_snapshot = if workspace_trusted && in_worktree {
+            crate::context::project_context_in_worktree(&project_root, &session_project_root)
+        } else if workspace_trusted {
             crate::context::project_context_snapshot(&project_root)
         } else {
             crate::context::restricted_project_context_snapshot(&project_root)
@@ -380,7 +383,7 @@ impl RuntimeBuilder {
                 &builtin_subagent_settings.snapshot(),
             ))
             .with_memory_index(memory.index_section());
-        if project_root != session_project_root {
+        if in_worktree {
             project_context = project_context.with_isolated_worktree(&session_project_root);
         }
         if capabilities.repo_map == RepoMapMode::Eager {
@@ -396,7 +399,9 @@ impl RuntimeBuilder {
                 &registry,
                 &session_store,
             ));
-            Arc::new(if workspace_trusted {
+            Arc::new(if workspace_trusted && in_worktree {
+                ProjectInfoRuntime::new(provider).in_worktree(&session_project_root, None)
+            } else if workspace_trusted {
                 ProjectInfoRuntime::new(provider)
             } else {
                 ProjectInfoRuntime::restricted(provider)

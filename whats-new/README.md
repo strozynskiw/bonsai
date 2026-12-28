@@ -212,6 +212,10 @@ not receive the shared sections.
 ### Subagents that write at the same time
 
 Ask for independent changes in one message. Each agent gets its own worktree.
+Workers keep the project's instructions even when their worktrees live
+elsewhere. To check this in a scratch project, give the parent directory
+an `AGENTS.md` rule to use British spelling and ask for two documentation
+edits with `/batch`. Review both drafts for that spelling before applying.
 
 ```
 Use two agents at once: one adds tests for the parser, one documents the config.

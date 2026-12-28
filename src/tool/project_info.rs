@@ -50,10 +50,11 @@ pub(crate) struct ProjectInfoRuntime {
     context_scope: ProjectInfoContextScope,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 enum ProjectInfoContextScope {
     #[default]
     Inherited,
+    Worktree(PathBuf),
     Isolated,
     Restricted,
 }
@@ -95,8 +96,38 @@ impl ProjectInfoRuntime {
     /// Give a delegated run its own tool/provider state with the same boundary.
     pub(crate) fn fork(&self, provider: Option<ProjectInfoProviderState>) -> Self {
         Self {
-            context_scope: self.context_scope,
+            context_scope: self.context_scope.clone(),
             ..Self::new(provider)
+        }
+    }
+
+    /// Rebase inherited rules onto a managed checkout. A nested delegation
+    /// keeps the original source unless it explicitly targets another project.
+    pub(crate) fn in_worktree(mut self, source: &Path, other: Option<&Path>) -> Self {
+        match &self.context_scope {
+            ProjectInfoContextScope::Inherited => {
+                self.context_scope =
+                    ProjectInfoContextScope::Worktree(other.unwrap_or(source).to_owned());
+            }
+            ProjectInfoContextScope::Worktree(_) => {
+                if let Some(folder) = other {
+                    self.context_scope = ProjectInfoContextScope::Worktree(folder.to_owned());
+                }
+            }
+            ProjectInfoContextScope::Isolated | ProjectInfoContextScope::Restricted => {}
+        }
+        self
+    }
+
+    /// Keep initial delegated instructions and later orientation in sync.
+    pub(crate) fn steering_files(&self, root: &Path) -> Vec<SteeringFileContext> {
+        match &self.context_scope {
+            ProjectInfoContextScope::Inherited => collect_steering_files(root, root),
+            ProjectInfoContextScope::Worktree(source) => collect_steering_files(root, source),
+            ProjectInfoContextScope::Isolated => {
+                collect_steering_file_in_dir(root).into_iter().collect()
+            }
+            ProjectInfoContextScope::Restricted => Vec::new(),
         }
     }
 
@@ -257,13 +288,7 @@ impl ProjectInfoTool {
         context: Option<&ToolExecutionContext>,
     ) -> Result<ToolOutput> {
         let args: ProjectInfoArgs = parse_args("project_info", args)?;
-        let steering = match self.runtime.context_scope {
-            ProjectInfoContextScope::Inherited => collect_steering_files(&self.project_root),
-            ProjectInfoContextScope::Isolated => collect_steering_file_in_dir(&self.project_root)
-                .into_iter()
-                .collect(),
-            ProjectInfoContextScope::Restricted => Vec::new(),
-        };
+        let steering = self.runtime.steering_files(&self.project_root);
         let runtime = self.runtime.snapshot();
         let ecosystems = detect_project_ecosystems(&self.project_root)
             .into_iter()
@@ -579,6 +604,41 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), "x");
             std::fs::remove_file(&marker).unwrap();
         }
+    }
+
+    #[test]
+    fn checkout_steering_survives_nested_runs_and_changes_with_the_selected_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let project = base.join("source/app");
+        let other = base.join("another/api");
+        let checkout = base.join("storage/worker");
+        let child = base.join("storage/child");
+        for (root, parent, local) in [
+            (&project, "app rules", "old project copy"),
+            (&other, "api rules", "old API copy"),
+            (&checkout, "unrelated", "worker copy"),
+            (&child, "unrelated", "child copy"),
+        ] {
+            std::fs::create_dir_all(root).unwrap();
+            std::fs::write(root.parent().unwrap().join("AGENTS.md"), parent).unwrap();
+            std::fs::write(root.join("AGENTS.md"), local).unwrap();
+        }
+        let inherited = ProjectInfoRuntime::new(None).in_worktree(&project, None);
+        let nested = inherited.fork(None).in_worktree(&checkout, None);
+        let alternate = inherited.fork(None).in_worktree(&checkout, Some(&other));
+        for (runtime, expected) in [(nested, "app rules"), (alternate, "api rules")] {
+            let files = runtime.steering_files(&child);
+            assert_eq!(files[0].body, "child copy");
+            assert_eq!(files[1].body, expected);
+            assert!(files.iter().all(|f| f.body != "unrelated"));
+        }
+        let restricted = ProjectInfoRuntime::restricted(None).in_worktree(&project, Some(&other));
+        assert!(restricted.fork(None).steering_files(&child).is_empty());
+        let isolated = ProjectInfoRuntime::isolated(None).in_worktree(&project, None);
+        let files = isolated.fork(None).steering_files(&child);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].body, "child copy");
     }
 
     #[tokio::test]

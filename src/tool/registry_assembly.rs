@@ -880,6 +880,7 @@ impl SubagentToolRunDeps {
             )
             .await;
         let context = FolderContext {
+            root: root.clone(),
             skills: crate::resource::skill::shared_registry(
                 crate::resource::skill::SkillRegistry::load(&root),
             ),

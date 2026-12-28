@@ -424,6 +424,7 @@ impl SubagentRunner {
     pub(super) fn in_checkout(
         &self,
         root: PathBuf,
+        other_project: Option<&std::path::Path>,
         registry_factory: SubagentToolRegistryFactory,
         config: Arc<crate::config::Config>,
         checks: ChildChecks,
@@ -431,6 +432,11 @@ impl SubagentRunner {
     ) -> Self {
         Self {
             project_root: root,
+            project_info_runtime: Arc::new(
+                self.project_info_runtime
+                    .fork(self.project_info_runtime.provider_state())
+                    .in_worktree(&self.project_root, other_project),
+            ),
             registry_factory,
             workplace: Workplace::Checkout {
                 config,
@@ -910,7 +916,7 @@ impl SubagentRunner {
         })
         .project_context_snapshot(crate::context::subagent_project_context_snapshot(
             &self.project_root,
-            trust,
+            &project_info_runtime,
             skills_index,
         ))
         .system_prompt_suffix(std::mem::take(&mut spec.instructions))

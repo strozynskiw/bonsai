@@ -23,7 +23,7 @@ use crate::verification::FinalResult;
 mod packages;
 
 const WRITER: &str = "---\nname: writer\ndescription: Write\n\
-    tools: [read, write, edit, grep, glob, git, bash]\n---\nWrite.";
+    tools: [read, write, edit, grep, glob, git, bash, project_info]\n---\nWrite.";
 const CHECKER: &str = "---\nname: checker\ndescription: Check\ntools: [read, bash]\n---\nCheck.";
 const OUTSIDER: &str =
     "---\nname: outsider\ndescription: Ask outside\ntools: [read, write, bash]\n---\nAsk.";
@@ -1074,6 +1074,68 @@ async fn a_task_can_change_another_repository_that_the_user_opened_and_trusts() 
         .unwrap();
     assert_eq!(project.file("page.txt"), "3\n");
     assert!(!api.join("page.txt").exists());
+}
+
+#[tokio::test]
+async fn checkout_steering_comes_from_the_project_and_not_the_storage_directory() {
+    let project = Project::new("").await;
+    std::fs::write(
+        project.db.storage.home_dir().join("CLAUDE.md"),
+        "storage-only-marker",
+    )
+    .unwrap();
+    std::fs::write(
+        project.root.parent().unwrap().join("AGENTS.md"),
+        "source-parent-marker",
+    )
+    .unwrap();
+    std::fs::write(project.root.join("AGENTS.md"), "source-root-marker").unwrap();
+    std::fs::create_dir(project.root.join("nested")).unwrap();
+    std::fs::write(project.root.join("nested/AGENTS.md"), "nested-marker").unwrap();
+    std::fs::write(project.root.join("nested/file.txt"), "hello").unwrap();
+    let report = project
+        .run(vec![
+            task(
+                "work",
+                "writer",
+                &[],
+                vec![
+                    step("project_info", json!({"include_git":false})),
+                    read("nested/file.txt"),
+                    write("worked.txt", "done"),
+                ],
+            ),
+            task("peer", "writer", &[], vec![write("peer.txt", "done")]),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    let request = &project.script.requests.lock().unwrap()["work"];
+    assert!(request.contains("source-root-marker"));
+    assert!(request.contains("nested-marker"));
+
+    assert!(request.contains("source-parent-marker"));
+    let results = project.script.results("work");
+    let orientation: Value = serde_json::from_str(&results[0]).unwrap();
+    let paths = orientation["steering_files"].as_array().unwrap();
+    assert_eq!(paths[0]["name"], "AGENTS.md");
+    assert!(!request.contains("storage-only-marker"));
+    let parent = project
+        .root
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .join("AGENTS.md");
+    assert!(
+        paths
+            .iter()
+            .any(|file| file["path"] == parent.display().to_string())
+    );
 }
 
 #[tokio::test]

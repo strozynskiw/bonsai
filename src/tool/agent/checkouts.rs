@@ -86,6 +86,7 @@ pub(crate) struct Elsewhere {
 /// What a subagent knows in another folder.
 #[derive(Clone)]
 pub(crate) struct FolderContext {
+    pub(crate) root: PathBuf,
     pub(crate) skills: SharedSkillRegistry,
     pub(crate) read_folders: ReadFolders,
 }
@@ -555,6 +556,7 @@ impl Workspace {
     pub(super) fn runner(&self, project: &super::SubagentRunner) -> super::SubagentRunner {
         let runner = project.in_checkout(
             self.root.clone(),
+            self.context.as_ref().map(|folder| folder.root.as_path()),
             self.registry_factory.clone(),
             self.config.clone(),
             self.checks.clone(),

@@ -709,13 +709,18 @@ fn normalized_scope_label(scope: &Path) -> String {
 
 /// Collect structured project-context contributors for `root`.
 pub fn project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
+    project_context_in_worktree(root, root)
+}
+
+/// Collect the checkout's project state with the source workspace's ancestry.
+pub(crate) fn project_context_in_worktree(root: &Path, source: &Path) -> ProjectContextSnapshot {
     let env = project_environment_lines(root);
     let volatile = git_summary(root, None);
 
     ProjectContextSnapshot {
         environment: format!("## Environment\n{}", env.join("\n")),
         volatile_state: volatile_state_section(volatile),
-        steering_files: collect_steering_files(root),
+        steering_files: collect_steering_files(root, source),
         repo_map: String::new(),
         skills_index: String::new(),
         smol_skills_index: String::new(),
@@ -753,16 +758,16 @@ fn minimal_project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
 /// Build a delegated run's context without running Git or generating a repo map.
 pub(crate) fn subagent_project_context_snapshot(
     root: &Path,
-    trust: crate::workspace_trust::WorkspaceTrust,
+    runtime: &crate::tool::ProjectInfoRuntime,
     skills_index: String,
 ) -> ProjectContextSnapshot {
-    match trust {
+    match runtime.workspace_trust() {
         crate::workspace_trust::WorkspaceTrust::Restricted => {
             restricted_project_context_snapshot(root)
         }
         crate::workspace_trust::WorkspaceTrust::Trusted => {
             let mut context = minimal_project_context_snapshot(root);
-            context.steering_files = collect_steering_files(root);
+            context.steering_files = runtime.steering_files(root);
             context
         }
     }
@@ -978,25 +983,19 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-pub(crate) fn collect_steering_files(root: &Path) -> Vec<SteeringFileContext> {
+/// Read root rules from the working copy. For a managed checkout only the
+/// source project's ancestors apply, never the parents of the storage path.
+pub(crate) fn collect_steering_files(root: &Path, source: &Path) -> Vec<SteeringFileContext> {
     let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
     let mut files = Vec::new();
-    let mut dir = Some(root);
-    let mut depth = 0;
-
-    while let Some(current) = dir {
-        if depth > MAX_PARENT_DEPTH {
-            break;
-        }
+    for (depth, dir) in source.ancestors().take(MAX_PARENT_DEPTH + 1).enumerate() {
+        let current = if depth == 0 { root } else { dir };
         if let Some(file) = collect_steering_file_in_dir(current) {
             files.push(file);
         }
-        // Stop after scanning the home directory; don't crawl above it.
-        if home.as_deref() == Some(current) {
+        if home.as_deref() == Some(dir) {
             break;
         }
-        dir = current.parent();
-        depth += 1;
     }
     files
 }

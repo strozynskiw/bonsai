@@ -147,6 +147,10 @@ stays as it is.
   do: permissions, sandbox, hooks and budgets are the session's. With the
   sandbox on, its commands can write to that worktree but not to your project.
   MCP tools cannot be tied to a worktree, so a task that writes can't have any.
+- **Project instructions.** Each worker reads the rules in its working copy
+  and inherits any parent rules from the source project. Moving a worktree
+  under a different storage directory does not add that directory's rules.
+  Tasks in another trusted project use that project's rules.
 - **`paths`** narrows a task to some files, as globs such as `src/import/**`.
   File tools refuse anything else. A task whose commands changed another of
   the project's files counts as failed, and its files are kept. New files that
