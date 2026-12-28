@@ -408,6 +408,39 @@ async function check() {
     assert.equal(await page.getAttribute('#divider', 'aria-valuenow'), '280');
     await page.dblclick('#divider');
     assert.equal(await page.getAttribute('#divider', 'aria-valuenow'), '264');
+    // Keep an unsent draft and its selection readable when the viewport
+    // changes without another input event.
+    const draftBox = page.locator('#spawn-text');
+    const beforeResize = 'Preserve this draft while choosing execution settings';
+    await draftBox.fill(beforeResize);
+    await draftBox.press('Shift+ArrowLeft');
+    const selection = await draftBox.evaluate(node => [node.selectionStart, node.selectionEnd]);
+    const oldViewport = page.viewportSize();
+    for (const viewport of [{ width: 320, height: 568 }, oldViewport]) {
+      await page.setViewportSize(viewport);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      const state = await draftBox.evaluate(node => ({
+        visible: node.scrollHeight <= node.clientHeight + 1,
+        value: node.value, selection: [node.selectionStart, node.selectionEnd],
+        focused: document.activeElement === node,
+      }));
+      assert.deepEqual(state, { visible: true, value: beforeResize, selection, focused: true });
+    }
+    await draftBox.fill('More details\n'.repeat(20));
+    await page.setViewportSize({width:320,height:320});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await draftBox.evaluate(node => {
+      node.scrollTop = node.scrollHeight;
+      return node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+    }), 'Long drafts scroll inside the editor');
+    for (const selector of ['.spawn .primary','.spawn-actions']) {
+      const row = await page.locator(selector).boundingBox();
+      assert.ok(row.y >= 0 && row.y + row.height <= 320, 'Keep new chat actions in view');
+    }
+    await page.setViewportSize(oldViewport);
     await page.fill('#spawn-text', 'First task');
     await click('#settings-open');
     await visible('#settings-title');

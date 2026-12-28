@@ -626,6 +626,9 @@ export class MissionView {
    * @param {number} [now]
    */
   render(sessions, queue, now = Date.now()) {
+    // Resizing the window or returning from Appearance can rewrap the
+    // draft without an input event. Unchanged measurements are cached.
+    resizeMessageInput(this.text);
     // A new agent queues while every slot works or others wait ahead of it.
     const busy = agentsBusy(sessions, this.limit);
     const waiting = queue.length > 0;

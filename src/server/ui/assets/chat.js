@@ -183,6 +183,7 @@ export class ChatDrafts {
 export function resizeMessageInput(input) {
   if (!input.clientWidth) return;
   const style = getComputedStyle(input);
+  if (style.fieldSizing === 'content') return;
   const minimum = Number.parseFloat(style.minHeight) || 44;
   const maximum = Number.parseFloat(style.maxHeight) || 180;
   const previous = inputSizes.get(input);
