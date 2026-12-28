@@ -609,7 +609,12 @@ function toolCard(style, title, description, state, duration) {
 export function waitsFor(item, request) {
   if (item.status !== 'running' || !['permission', 'sandbox'].includes(request.kind)) return false;
   const args = toolArgs(item);
-  if (item.name === 'bash') return !!args.command && request.command === args.command;
+  if (item.name === 'bash') {
+    // Match the entire script before the policy and reviewer explanations.
+    const cmd = args.command;
+    return !!cmd && (request.command === cmd || request.kind === 'permission' &&
+      request.command?.startsWith(cmd) && /^(?:\n(?:Always ask|Needs approval) · .+)+$/.test(request.command.slice(cmd.length)));
+  }
   const action = toolAction(request.command?.split('\n')[0]);
   if (action?.tool !== item.name) return false;
   // Parallel edits wait one at a time; the request names the file.
@@ -627,7 +632,7 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
   const {details, summary} = toolCard(
     item.status + (waiting ? ' waiting' : '') + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
     command ? 'Terminal' : tasks ? 'Tasks' : TOOL_TITLES[item.name] ?? item.name,
-    taskNotice(item) || summarizeArgs(item), waiting ? 'Waiting for you' : TOOL_STATUS[item.status] ?? item.status,
+    taskNotice(item) || summarizeArgs(item), waiting ? 'Awaiting approval' : TOOL_STATUS[item.status] ?? item.status,
     commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
   const live = item.status === 'running';
@@ -1450,7 +1455,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
   head.append(el('span', 'title', title));
   const detail = promptDetail(request);
   if (detail) head.append(el('span', 'detail', detail));
-  if (request.kind !== 'question') head.append(el('span', 'attention-label', 'Waiting for you'));
+  head.append(el('span', 'attention-label'));
   card.append(head);
   card.setAttribute('aria-label', title);
 

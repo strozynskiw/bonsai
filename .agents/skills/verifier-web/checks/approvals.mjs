@@ -82,6 +82,8 @@ show([a]);
 assert.equal(box.hidden, false);
 assert.equal(front().length, 1);
 assert.equal(list.hidden, true, 'one request needs no list');
+const attention = () => front()[0].querySelector('.attention-label')?.textContent || '';
+assert.equal(attention(), '', 'do not repeat the tool status inside one request');
 
 // A click aimed at whatever stood there before is dropped.
 await press('Allow once');
@@ -92,6 +94,7 @@ settle();
 const open = front()[0];
 box.scrollTop = 73;
 show([a, b, c]);
+assert.equal(attention(), '3 waiting');
 assert.equal(box.scrollTop, 73, 'keep reading the same request as others arrive');
 assert.equal(front()[0], open, 'a new request never replaces the open one');
 assert.equal(list.hidden, false);

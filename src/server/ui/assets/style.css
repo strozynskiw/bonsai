@@ -1452,7 +1452,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .card-brief { overflow-wrap: anywhere; margin: 0; color: var(--muted); font-size: var(--type-small); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 .card-activity { margin: 0; font-size: var(--type-meta); color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.inbox-card .attention-label { display: none; }
+.attention-label:empty { display: none; }
 .card-model { color: var(--text-2); font-size: var(--type-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-cancel { all: unset; display: block; padding: 10px 12px; color: var(--meta); font-size: var(--type-meta); cursor: pointer; }
 .card-cancel[data-card-action=review] { color: var(--link); }
@@ -1719,7 +1719,6 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .wait-bar { flex: none; flex-wrap: wrap; margin: 0 18px 10px; }
   .approval { margin-inline: 8px; }
   .approval:not([hidden]) + .status-line,
-  .approval:has(.queue[hidden]) .attention-label,
   .shell:has(#approval:not([hidden])) #run-summary { display: none; }
   .composer { margin: 4px 10px max(10px, env(safe-area-inset-bottom)); }
   .spawn { padding: 10px; }

@@ -44,6 +44,19 @@ const labels = nodes => nodes.map(n => n.textContent);
   const bash = { name: 'bash', status: 'running', args: '{"command":"npm test"}' };
   assert.equal(waitsFor(bash, { kind: 'permission', command: 'npm test' }), true);
   assert.equal(waitsFor(bash, { kind: 'question', command: 'npm test' }), false);
+  const command = "python3 - <<'PY'\nprint(1)\nPY";
+  const script = { ...bash, args: JSON.stringify({ command }) };
+  const ask = '\nAlways ask · segment 1 · interpreter';
+  const review = '\nNeeds approval · approval reviewer · unsure';
+  for (const reason of [ask, review, ask + review]) {
+    const prompt = { kind: 'permission', command: command + reason };
+    assert.equal(waitsFor(script, prompt), true);
+    assert.equal(waitsFor({ ...script, status: 'failed' }, prompt), false);
+    assert.equal(waitsFor(script, { ...prompt, kind: 'sandbox' }), false);
+  }
+  for (const suffix of [' && echo extra', '\necho extra' + ask, ask + '\necho extra']) {
+    assert.equal(waitsFor(script, { kind: 'permission', command: command + suffix }), false);
+  }
 }
 {
   // A long MCP task shows the server's latest step until it ends.

@@ -244,7 +244,9 @@ export function createConsole({
     const running = isRunning(s);
     const compacting = isCompacting(s);
     const busy = running || compacting;
-    const task = compacting ? 'Compacting the conversation' : !running ? '' : pending.length ? 'Paused until you answer' : activityText(summary, s);
+    // The open card conveys the question. Observers have no card to read.
+    const task = compacting ? 'Compacting the conversation' : !running ? ''
+      : !pending.length ? activityText(summary, s) : state.readOnly ? 'Waiting for a response' : '';
     const start = running && summary?.working && summary.run_started_at_ms;
     const activityKey = JSON.stringify([start, task]);
     if (state.activityKey !== activityKey) {

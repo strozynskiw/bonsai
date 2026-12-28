@@ -72,7 +72,7 @@ export class ApprovalDeck {
     for (const card of this.cards.children) {
       card.hidden = card.dataset.prompt !== this.current;
       const label = card.querySelector('.attention-label');
-      if (label) label.textContent = open.length > 1 ? open.length + ' waiting' : 'Waiting for you';
+      if (label) label.textContent = open.length > 1 ? open.length + ' waiting' : '';
     }
     const changed = this.displayed !== this.current;
     if (changed || this.rowCount !== this.rows.length) {

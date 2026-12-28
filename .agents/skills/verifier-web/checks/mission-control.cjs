@@ -32,6 +32,10 @@ async function check() {
     await page.click('#new-session');
     await send('write example.txt');
     await page.waitForSelector('.pending .button.primary');
+    const waiting = page.locator('#conversation .tool.running .tool-state').last();
+    await waiting.waitFor();
+    assert.equal(await waiting.innerText(), 'Awaiting approval');
+    assert.doesNotMatch(await page.locator('.chat-dock').innerText(), /Waiting for you|Paused until you answer/);
     // A phone keyboard can leave just 320 px for the entire app. Visibility
     // alone misses an action whose lower half is clipped by the scroll panel.
     for (const [width, height] of [[390,320], [320,320], [600,350], [844,390]]) {
