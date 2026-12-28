@@ -1834,6 +1834,17 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 /* A landscape phone or an open keyboard leaves little room for a second
    scroll area. Scroll the whole request and keep its answers together. */
 @media (max-height: 450px) {
+  /* Make room for the request. Only the reply being edited can be
+     changed, and delivery controls are unavailable during a decision. */
+  .chat-dock:has(.approval:not([hidden])) ~ .composer #replies {
+    max-height: 68px;
+    & .composer-actions { gap: 4px; }
+    & .link-button:disabled { display: none; }
+    &:has(textarea:not([hidden])) {
+      & .meta, & :has(> textarea[hidden]) { display: none; }
+      & textarea { width: auto; min-width: 0; height: 60px; flex: 1; }
+    }
+  }
   .approval:has(.target) { max-height: none; padding-block: 4px 0; margin-block: 4px; scroll-padding-bottom: 56px; }
   .approval:has(.target) + .status-line, .approval:has(.target) .attention-label { display: none; }
   .approval .prompt:has(.target) { gap: 5px; }

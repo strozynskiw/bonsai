@@ -62,6 +62,41 @@ async function check() {
         assert.ok(stop && stop.y >= bounds.y + bounds.height && stop.y + stop.height <= height);
       }
     }
+    // When the keyboard is up, two follow-ups must leave enough room
+    // above Allow and Deny to read the diff, even at the largest text size.
+    await page.setViewportSize({width:320,height:320});
+    const queue = page.locator('#replies');
+    for (const text of ['First', 'Second']) {
+      await page.fill('#message', text);
+      await page.press('#message', 'Enter');
+      await page.waitForFunction(() => !document.querySelector('#message').value);
+    }
+    await page.fill('#message', 'Keep drafting');
+    await queue.getByRole('button', {name:'Edit · reply 2'}).waitFor();
+    const reachable = await page.locator('#approval').evaluate(panel => {
+      // Read one frame after both replies render, even during polling.
+      panel.scrollTop = panel.scrollHeight;
+      const line = panel.querySelector('.target .added').getBoundingClientRect();
+      const buttons = panel.querySelector('.target ~ .actions').getBoundingClientRect();
+      return line.y >= panel.getBoundingClientRect().y && line.bottom <= buttons.y;
+    });
+    assert.ok(reachable, 'The changed line must be reachable with two replies queued');
+    const move = queue.getByRole('button', {name:'Move up · reply 2'});
+    await move.press('Enter');
+    await queue.getByRole('button', {name:'Edit · reply 2'}).press('Enter');
+    assert.equal(await queue.locator('textarea:visible').inputValue(), 'First');
+    const save = await queue.getByRole('button', {name:'Save', exact:true}).boundingBox();
+    const area = await queue.boundingBox();
+    assert.ok(save && save.y >= area.y && save.y + save.height <= area.y + area.height);
+    await page.keyboard.press('Escape');
+    for (const i of [2,1]) {
+      await queue.getByRole('button', {name:'Remove · reply ' + i}).press('Enter');
+    }
+    assert.equal(await page.inputValue('#message'), 'Keep drafting');
+    await page.fill('#message', '');
+    await page.locator('#replies > div').first().waitFor({state:'detached'});
+    await page.locator('#stop').waitFor();
+    await page.locator('#approval').evaluate(node => { node.scrollTop = 0; });
     await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     for (const [width, height] of [[355,700], [390,430], [320,410], [320,568], [390,844]]) {
       await page.setViewportSize({width, height});
