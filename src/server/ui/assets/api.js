@@ -51,9 +51,22 @@ export class Api {
     this.#token = token;
   }
 
-  /** @returns {Record<string, string>} */
-  #headers(extra = {}) {
-    return { Authorization: `Bearer ${this.#token}`, ...extra };
+  /** @param {{method?:string, headers?:Record<string,string>, body?:string, signal?:AbortSignal}} options */
+  async #request(path, options = {}, failure = '') {
+    const response = await fetch(PREFIX + path, {
+      ...options,
+      headers: { Authorization: `Bearer ${this.#token}`, ...options.headers },
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    const status = response.status;
+    if (response.headers.get('bonsai-api-version') !== VERSION) throw new ApiError(status, 'api_version_mismatch');
+    if (!response.ok) {
+      if (failure) throw new ApiError(status, failure);
+      const data = await response.json().catch(() => null);
+      throw new ApiError(status, data?.error?.code ?? `http_${status}`, data?.error?.message);
+    }
+    return response;
   }
 
   /**
@@ -62,22 +75,19 @@ export class Api {
    * @param {object} [body]
    */
   async #call(method, path, body, signal) {
-    const response = await fetch(PREFIX + path, {
-      method,
-      headers: this.#headers(body ? { 'Content-Type': 'application/json' } : {}),
+    const response = await this.#request(path, {
+      method, signal,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store',
-      redirect: 'error',
-      signal,
     });
-    if (response.headers.get('bonsai-api-version') !== VERSION) {
-      throw new ApiError(response.status, 'api_version_mismatch');
+    // Success headers can arrive before the connection breaks. Only a
+    // complete JSON response confirms admission and releases the retry ID.
+    try {
+      return await response.json();
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new ApiError(response.status, 'incomplete_response');
     }
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`, data?.error?.message);
-    }
-    return data;
   }
 
   listSessions(after = 0) {
@@ -122,7 +132,7 @@ export class Api {
       forget();
       return result;
     } catch (e) {
-      if (e.status && e.status < 500 && (refusable || e.status !== 409)) forget();
+      if (e.status >= 400 && e.status < 500 && (refusable || e.status !== 409)) forget();
       throw e;
     }
   }
@@ -340,15 +350,7 @@ export class Api {
    * @returns {Promise<{blob: Blob, name: string}>}
    */
   async exportSession(id, format) {
-    const response = await fetch(`${PREFIX}/sessions/${id}/export?format=${format}`, {
-      headers: this.#headers(),
-      cache: 'no-store',
-      redirect: 'error',
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`, data?.error?.message);
-    }
+    const response = await this.#request(`/sessions/${id}/export?format=${format}`);
     const name = downloadName(response.headers.get('content-disposition'), `bonsai-session-${id}.${format === 'json' ? 'json' : 'md'}`);
     return { blob: await response.blob(), name };
   }
@@ -380,7 +382,7 @@ export class Api {
       if (this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
       return result;
     } catch (error) {
-      if (error.status && error.status < 500 && error.status !== 409 && this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
+      if (error.status >= 400 && error.status < 500 && error.status !== 409 && this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
       throw error;
     }
   }
@@ -388,11 +390,7 @@ export class Api {
   /** Fetch image bytes without putting a bearer token in an image URL. */
   async image(session, id, original = false, signal) {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new ApiError(400, 'invalid_image_id');
-    const response = await fetch(PREFIX + `/sessions/${session}/images/${id}${original ? '?original=true' : ''}`, {
-      headers: this.#headers(), cache: 'no-store', redirect: 'error', signal,
-    });
-    if (response.headers.get('bonsai-api-version') !== VERSION) throw new ApiError(response.status, 'api_version_mismatch');
-    if (!response.ok) throw new ApiError(response.status, 'image_unavailable');
+    const response = await this.#request(`/sessions/${session}/images/${id}${original ? '?original=true' : ''}`, {signal}, 'image_unavailable');
     const type = response.headers.get('content-type');
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) throw new ApiError(415, 'invalid_image_type');
     return response.blob();
@@ -457,18 +455,10 @@ export class Api {
    * @param {{lastEventId?: string|null, signal?: AbortSignal}} options
    */
   async events(id, { lastEventId = null, signal } = {}) {
-    const headers = this.#headers({ Accept: 'text/event-stream' });
+    const headers = { Accept: 'text/event-stream' };
     if (lastEventId) headers['Last-Event-ID'] = lastEventId;
-    const response = await fetch(`${PREFIX}/sessions/${id}/events`, {
-      headers,
-      signal,
-      cache: 'no-store',
-      redirect: 'error',
-    });
-    if (!response.ok || !response.body) {
-      const data = await response.json().catch(() => null);
-      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`, data?.error?.message);
-    }
+    const response = await this.#request(`/sessions/${id}/events`, {headers, signal});
+    if (!response.body) throw new ApiError(response.status, 'incomplete_response');
     return response.body;
   }
 }

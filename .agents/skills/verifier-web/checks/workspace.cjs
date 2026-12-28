@@ -322,10 +322,17 @@ async function checkSupervision(page) {
 // context preference is saved on creation, before this failure occurs.
 async function checkLostStart(page) {
   const sessions = [], admissions = [];
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().endsWith('/sessions')) {
-      sessions.push(request.postDataJSON().context_size);
-    }
+  // Lose the JSON body after creation, then the whole response after
+  // queue admission. Both retries must target the original submission.
+  await page.route('**/sessions', async route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.continue();
+    const { request_id, context_size } = request.postDataJSON();
+    sessions.push([request_id, context_size]);
+    if (sessions.length !== 1) return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 201);
+    await route.fulfill({response, body:'{"session_id":'});
   });
   await page.route('**/sessions/*/queue', async route => {
     const request = route.request();
@@ -342,13 +349,24 @@ async function checkLostStart(page) {
   await page.getByLabel('Another size, in thousands of tokens').fill('64');
   await page.press('#palette-input', 'Enter');
   await page.locator('#spawn-text:focus').waitFor();
+  const warning = page.locator('.spawn-error').filter({hasText:'Start unconfirmed'});
   await draft.press('Enter');
-  await page.locator('.spawn-error').filter({hasText:'Start unconfirmed'}).waitFor();
+  await warning.waitFor();
+  assert.equal(await draft.inputValue(), 'Describe the fixture');
+  assert.equal(admissions.length, 0);
+  await Promise.all([
+    page.waitForEvent('requestfailed', req => req.url().endsWith('/queue') && req.method() === 'POST'),
+    draft.press('Enter'),
+  ]);
+  await warning.waitFor();
   assert.equal(await draft.inputValue(), 'Describe the fixture');
   await draft.press('Enter');
   await page.locator('.assistant').first().waitFor();
   await page.locator('#sessions .session').first().waitFor();
-  assert.deepEqual(sessions, [64000]);
+  assert.equal(sessions.length, 2);
+  assert.ok(sessions[0][0]);
+  assert.equal(sessions[0][1], 64000);
+  assert.deepEqual(sessions[1], sessions[0]);
   assert.equal(admissions.length, 2);
   assert.ok(admissions[0][1]);
   assert.deepEqual(admissions[1], admissions[0]);

@@ -66,5 +66,60 @@ try {
     await retry;
     assert.equal(calls[3].id,calls[2].id,'an older response must not clear the new retry ID');
   }
+
+  // Fetch resolves when the headers arrive. A truncated 2xx body or a
+  // different protocol version cannot confirm admission of the request.
+  for (const send of [
+    () => api.createSession(null, 'ask'),
+    () => api.queueStart(7, spec),
+    () => api.message(7, 'Inspect the changes'),
+  ]) {
+    for (const [status, body, version, code] of [
+      [201, '{"session_id":', 'experimental-v0', 'incomplete_response'],
+      [202, 'not JSON', 'experimental-v0', 'incomplete_response'],
+      [202, '{}', 'unsupported', 'api_version_mismatch'],
+      [400, '{"error":{"code":"bad_session"}}', 'experimental-v0', 'bad_session'],
+      [400, '{', 'experimental-v0', 'http_400'],
+    ]) {
+      const ids = [];
+      globalThis.fetch = async (_, options) => {
+        ids.push(JSON.parse(options.body).request_id);
+        return ids.length === 1
+          ? new Response(body, {status, headers: {'Bonsai-API-Version': version}})
+          : new Response('{}', {headers: {'Bonsai-API-Version': 'experimental-v0'}});
+      };
+      await assert.rejects(send(), {status, code});
+      await send();
+      await send();
+      assert.ok(ids[0]);
+      assert.equal(ids[0] === ids[1], status < 400, code);
+      assert.notEqual(ids[1], ids[2], 'a confirmed request must release its ID');
+    }
+  }
+
+  // Streams and downloads have non-JSON success bodies but use the same
+  // version header, transport restrictions and structured errors.
+  for (const get of [
+    () => api.events(7, {lastEventId:'cursor'}),
+    () => api.exportSession(7, 'json'),
+  ]) {
+    globalThis.fetch = async () => new Response('body');
+    await assert.rejects(get(), {code:'api_version_mismatch'});
+    globalThis.fetch = async () => new Response('{"error":{"code":"scope_denied"}}',
+      {status:403,headers:{'Bonsai-API-Version':'experimental-v0'}});
+    await assert.rejects(get(), {status:403,code:'scope_denied'});
+  }
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-token');
+    if (url.endsWith('/events')) {
+      assert.equal(options.headers.Accept, 'text/event-stream');
+      assert.equal(options.headers['Last-Event-ID'], 'cursor');
+    }
+    return new Response('payload', {headers:{'Bonsai-API-Version':'experimental-v0'}});
+  };
+  assert.equal(await new Response(await api.events(7, {lastEventId:'cursor'})).text(), 'payload');
+  assert.equal(await (await api.exportSession(7, 'json')).blob.text(), 'payload');
 } finally {globalThis.fetch=original;}
 console.log('server queue client checks passed');
