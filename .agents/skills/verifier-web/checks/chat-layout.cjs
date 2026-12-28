@@ -118,6 +118,18 @@ async function check() {
       return lines;
     });
     assert.equal(fragments, 1, 'Keep a short word together in a wrapped review line');
+    // A long session label belongs in the top bar. The return action
+    // and three tabs should leave room for the diff in a short window.
+    await page.setViewportSize({width:320, height:320});
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+    const header = page.locator('.review-head');
+    const back = header.getByRole('button', {name:'← Back', exact:true});
+    await back.waitFor();
+    assert.ok(await back.evaluate(n => n.scrollWidth <= n.clientWidth && n.clientHeight >= 44));
+    assert.equal(await header.locator('[data-pane-name]').count(), 3);
+    assert.ok(await header.evaluate(n => n.scrollWidth <= n.clientWidth && n.scrollHeight <= 52));
+    await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
+
     await page.keyboard.press('Escape');
     await page.locator('#conversation').waitFor();
     assert.equal(await page.inputValue('#message'), 'Keep this draft');

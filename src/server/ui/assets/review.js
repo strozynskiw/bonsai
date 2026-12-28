@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 import { FinishPanel } from './finish.js';
@@ -313,7 +313,7 @@ export function landingState(worktree, { idle, busy }) {
   let status;
   if (merge) {
     const [text, tone] = MERGE_STATUS[merge.status] ?? [`Merge status: ${merge.status}`, 'warn'];
-    status = { text: conflicts.length ? `${text} in ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}` : text, tone };
+    status = { text: conflicts.length ? `${text} in ${plural(conflicts.length, 'file')}` : text, tone };
   } else if (worktree?.error) {
     status = { text: `Could not check the merge: ${worktree.error}`, tone: 'warn' };
   } else {
@@ -833,14 +833,15 @@ export class ReviewView {
 
   #header(title, inWorktree) {
     const head = el('header', 'review-head');
-    const back = textButton(`← ${title}`, () => this.actions.close());
+    const back = textButton('← Back', () => this.actions.close());
+    back.title = title;
     const comments = this.entries();
     const counts = {};
     for (const comment of comments) {
       const state = comment.accepted && comment.resolved ? 'accepted' : this.#commentState(comment);
       counts[state] = (counts[state] ?? 0) + 1;
     }
-    const summary = [`${comments.length} comment${comments.length === 1 ? '' : 's'}`];
+    const summary = comments.length ? [plural(comments.length, 'comment')] : [];
     const labels = {
       working: 'in progress', empty: 'without a reply',
       replied: counts.replied === 1 ? 'with a reply' : 'with replies',
@@ -1031,7 +1032,7 @@ export class ReviewView {
       if (open) button.append(el('span', 'count', '● ' + open));
       const seen = viewed(path);
       if (seen) button.append(el('span', 'plus', '✓'));
-      button.setAttribute('aria-description', [path, conflict, open && `${open} open comment${open === 1 ? '' : 's'}`,
+      button.setAttribute('aria-description', [path, conflict, open && plural(open, 'open comment'),
         seen && 'viewed'].filter(Boolean).join(', '));
       append(file, button);
     }

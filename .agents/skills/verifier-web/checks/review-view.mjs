@@ -120,6 +120,9 @@ const line = code => {
   return document.activeElement;
 };
 open(1);
+assert.equal(root.all().find(n => n.dataset.reviewFocus === 'back').textContent, '← Back');
+assert.ok(find('Review'));
+assert.ok(!find('0 comments'));
 line('one').input('Why?');
 assert.ok(find('1 comment · 1 unsaved'));
 assert.ok(root.all().some(n => n['aria-description'] === 'a, 1 open comment'));
