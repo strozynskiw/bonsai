@@ -145,6 +145,11 @@ reports what still needs verification. Try denying the check in **Ask**
 mode. A denial must leave the task unresolved. Use `/changes` to review
 the files.
 
+Interrupt an issue with `Ctrl+C` after the first read, then quit. From the
+original project, run `bonsai --continue 3` with your own session number.
+Type `continue`. Even after a restart, a claim that the fix is ready
+without a check on the final files should leave the task unresolved.
+
 To test a configured script, set `test = ["node check.mjs"]` under
 `[verification]` in `.bonsai/config.toml`. After fixing a failing test,
 ask Bonsai to run `node check.mjs && git diff --check && git diff`.

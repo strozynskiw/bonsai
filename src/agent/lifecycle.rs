@@ -160,6 +160,7 @@ impl Agent {
 
     pub(crate) fn native_replay_snapshot(&self) -> NativeReplaySnapshot {
         NativeReplaySnapshot {
+            pending_issue: self.pending_issue(),
             records: self.native_replay.snapshot(),
             live_bindings: self.native_response_bindings.clone(),
             source_bindings: self.native_source_response_bindings.clone(),

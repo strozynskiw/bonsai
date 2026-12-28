@@ -59,6 +59,10 @@ pub(crate) async fn restore_agent_state(agent: &mut Agent, snapshot: &SessionSna
         agent.revalidate_verification_for_delivery(index).await;
     }
     agent.restore_self_review_runs(snapshot.self_review_runs.clone());
+    // Start the restored request beyond all historical checks and reviews.
+    if let Some(issue) = &snapshot.native_replay.pending_issue {
+        agent.restore_pending_issue(issue);
+    }
     // After context messages/ids and controls/sources, so active-span
     // validation can run against the restored stable ids.
     agent.restore_episodes(snapshot.episodes.clone());

@@ -203,6 +203,10 @@ impl std::ops::Deref for PreparedModelRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct NativeReplaySnapshot {
+    /// Trusted provenance of the open user turn, kept with the context replay
+    /// sidecar so it cannot be inferred from, or injected by, provider text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_issue: Option<super::verification::workspace::PendingIssue>,
     pub(crate) records: Vec<crate::provider::NativeReplayRecord>,
     pub(crate) live_bindings: std::collections::BTreeMap<String, crate::provider::ResponseId>,
     pub(crate) source_bindings:

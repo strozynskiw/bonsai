@@ -2804,6 +2804,7 @@ async fn concurrent_resume_reads_keep_context_and_native_provenance_in_one_snaps
             let sources = HashMap::from([(source_key.clone(), context.messages.clone())]);
             let aliases = HashMap::from([(source_key.clone(), vec![row_id.clone()])]);
             let native = crate::agent::NativeReplaySnapshot {
+                pending_issue: None,
                 records: vec![crate::provider::NativeReplayRecord {
                     response_id: response_id.clone(),
                     provider_scope: "native-scope".into(),

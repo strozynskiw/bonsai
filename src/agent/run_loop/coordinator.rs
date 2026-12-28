@@ -272,6 +272,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     async fn run(mut self, mut opening: Option<OpeningPrompt>) -> Result<AgentRunResult> {
         if !self.cancellation_token.is_cancelled() {
             self.accept_queued_steering().await?;
+            self.agent.prepare_pending_issue().await;
         }
         let _subagent_cancel_watcher = SubagentCancelWatcher::spawn(
             self.agent.subagent_runner.clone(),

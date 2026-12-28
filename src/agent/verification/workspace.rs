@@ -43,7 +43,72 @@ pub(in crate::agent) struct WorktreeSnapshot {
     files: BTreeMap<String, String>,
 }
 
+/// Only the original fingerprints of paths this task changed. Neither the
+/// issue text nor a previous verification verdict belongs in this sidecar.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PendingIssue {
+    before: BTreeMap<String, Option<String>>,
+}
+
+fn issue_path_key(root: &Path, source: WorkspaceCapture, path: &str, written: &str) -> String {
+    let mut key = blake3::Hasher::new();
+    key.update(root.as_os_str().as_encoded_bytes());
+    key.update(match source {
+        WorkspaceCapture::Git => b"\0git\0",
+        WorkspaceCapture::FilesOnly => b"\0files\0",
+    });
+    key.update(path.as_bytes());
+    key.update(b"\0");
+    key.update(written.as_bytes());
+    key.finalize().to_hex().to_string()
+}
+
 impl WorktreeSnapshot {
+    pub(in crate::agent) fn pending_issue(
+        &self,
+        root: &Path,
+        written: &BTreeMap<String, String>,
+    ) -> PendingIssue {
+        let before = written
+            .iter()
+            .map(|(path, fingerprint)| {
+                (
+                    issue_path_key(root, self.source, path, fingerprint),
+                    self.files.get(path).cloned(),
+                )
+            })
+            .collect();
+        PendingIssue { before }
+    }
+
+    /// Credit only matching written bytes still visible in a fresh capture
+    /// of the same workspace under the same trust rules. Never open a path
+    /// supplied by a saved session. A reverted clean Git file stays absent.
+    pub(in crate::agent) fn restore_issue_edits(
+        &mut self,
+        root: &Path,
+        pending: &PendingIssue,
+    ) -> BTreeMap<String, String> {
+        let mut written = BTreeMap::new();
+        if pending.before.is_empty() {
+            return written;
+        }
+        self.files.retain(|path, current| {
+            let key = issue_path_key(root, self.source, path, current);
+            let Some(original) = pending.before.get(&key) else {
+                return true;
+            };
+            written.insert(path.clone(), current.clone());
+            let Some(original) = original else {
+                // A previously clean Git file or a newly created file.
+                return false;
+            };
+            current.clone_from(original);
+            true
+        });
+        written
+    }
+
     pub(super) fn source(&self) -> WorkspaceCapture {
         self.source
     }

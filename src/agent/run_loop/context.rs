@@ -234,10 +234,10 @@ impl Agent {
             self.rebaseline_read_evidence_for_mutation(&targets.paths)
                 .await;
         }
-        self.record_workspace_effect(completed);
+        self.record_workspace_effect(completed).await;
     }
 
-    fn record_workspace_effect(&mut self, completed: &ToolCallResult) {
+    async fn record_workspace_effect(&mut self, completed: &ToolCallResult) {
         let ToolCallResult {
             call: tool_call,
             output: result,
@@ -267,6 +267,9 @@ impl Agent {
                     self.note_completion_changes_await_merge();
                 }
                 crate::tool::ToolWorkspaceEffect::ScopedMutation(paths) => {
+                    if success && is_mutation_tool(&tool_call.name) {
+                        self.remember_issue_writes(&paths).await;
+                    }
                     self.note_typed_verification_worthy_mutation(paths);
                 }
                 crate::tool::ToolWorkspaceEffect::WindowMutation(paths) => {

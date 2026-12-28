@@ -58,6 +58,15 @@ early, Bonsai can return it to the missing work twice. An unresolved
 request stays incomplete or unverified. Editing the draft into a question
 lets you discuss the issue without starting this workflow.
 
+If you interrupt the task, reopen it from the original project with
+`bonsai --continue <session-id>` and type `continue`. Bonsai keeps the
+open issue's requirement for fresh checks. A prior file edit can count
+when its contents still match what Bonsai wrote in the same workspace.
+If that evidence is missing, inspect the changes before deciding whether
+any work remains. Starting a different task ends the issue workflow.
+Older sessions created without this record cannot recover it from the
+issue title or message text.
+
 Before publishing, inspect `/changes` and compare the result against the
 issue. A passing local check cannot confirm CI, a deployment or production
 health. For each of those, verify the revision and the result separately.

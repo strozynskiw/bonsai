@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::verification::workspace::PendingIssue;
 use super::*;
 use crate::task_intent::{TaskPromptKind, action_directive, normalized_words};
 
@@ -719,6 +720,8 @@ pub(super) struct CompletionGuardState {
     workspace_mutated: bool,
     /// Only issue tasks pay for a baseline and surviving path comparison.
     issue: Option<IssueEvidence>,
+    /// A restored obligation needs no filesystem access until work resumes.
+    pending_issue: Option<PendingIssue>,
     /// Subagents finished changes the user has yet to apply.
     changes_await_merge: bool,
     pub(super) plan_mutated: bool,
@@ -740,6 +743,7 @@ pub(super) struct CompletionGuardState {
 struct IssueEvidence {
     before: Option<super::verification::workspace::WorktreeSnapshot>,
     changed: std::collections::BTreeSet<String>,
+    written: std::collections::BTreeMap<String, String>,
     inspected: bool,
 }
 
@@ -949,7 +953,11 @@ impl Agent {
         self.completion.workspace_mutated = false;
         if let Some(issue) = &mut self.completion.issue {
             issue.changed.clear();
+            issue.written.clear();
             issue.inspected = false;
+        }
+        if let Some(pending) = &mut self.completion.pending_issue {
+            *pending = PendingIssue::default();
         }
         self.completion.verification_relevant_mutation = false;
     }
@@ -970,18 +978,84 @@ impl Agent {
         })
     }
 
-    pub(super) async fn begin_workflow_task(&mut self, contract: TaskCompletionContract) {
+    pub(super) fn begin_workflow_task(&mut self, contract: TaskCompletionContract) {
         self.begin_completion_task(contract);
-        if contract.in_mode(self.mode).is_issue() {
-            self.completion.issue = Some(IssueEvidence {
-                before: super::verification::workspace::capture_worktree_snapshot(
-                    &self.project_root,
-                    self.workspace_capture(),
-                )
-                .await,
-                changed: Default::default(),
-                inspected: false,
-            });
+        if contract.is_issue() {
+            self.completion.pending_issue = Some(PendingIssue::default());
+        }
+    }
+
+    /// Only a still-open structured issue request carries over. Session
+    /// links, quoted instructions and edited drafts cannot opt a turn in.
+    pub(super) fn pending_issue(&self) -> Option<PendingIssue> {
+        if self.completion.progress != RequestProgress::Open || !self.completion.contract.is_issue()
+        {
+            return None;
+        }
+        if let Some(pending) = &self.completion.pending_issue {
+            return Some(pending.clone());
+        }
+        let issue = self.completion.issue.as_ref()?;
+        Some(
+            issue
+                .before
+                .as_ref()
+                .map_or_else(Default::default, |before| {
+                    before.pending_issue(&self.project_root, &issue.written)
+                }),
+        )
+    }
+
+    pub(crate) fn restore_pending_issue(&mut self, pending: &PendingIssue) {
+        self.begin_completion_task(TaskCompletionContract::issue_work());
+        self.completion.pending_issue = Some(pending.clone());
+    }
+
+    /// Open the same observation window as a new issue task. Restoring a
+    /// session, replacing the request or staying in plan mode needs no scan.
+    pub(super) async fn prepare_pending_issue(&mut self) {
+        if !self.completion.contract.in_mode(self.mode).is_issue() {
+            return;
+        }
+        let Some(pending) = &self.completion.pending_issue else {
+            return;
+        };
+        let mut before = super::verification::workspace::capture_worktree_snapshot(
+            &self.project_root,
+            self.workspace_capture(),
+        )
+        .await;
+        let written = before.as_mut().map_or_else(Default::default, |snapshot| {
+            snapshot.restore_issue_edits(&self.project_root, pending)
+        });
+        self.completion.pending_issue = None;
+        self.completion.workspace_mutated = !written.is_empty();
+        self.completion.action_observed = self.completion.workspace_mutated;
+        self.completion.issue = Some(IssueEvidence {
+            before,
+            changed: written.keys().cloned().collect(),
+            written,
+            inspected: false,
+        });
+    }
+
+    /// The successful mutation tool already recorded the exact bytes it
+    /// wrote. A later read or a shell change cannot supply that provenance.
+    pub(super) async fn remember_issue_writes(&mut self, paths: &[String]) {
+        let Some(issue) = &mut self.completion.issue else {
+            return;
+        };
+        for path in paths {
+            if let Some(state) = self
+                .read_tracker
+                .last_read_state(&self.project_root.join(path))
+                .await
+                && let Some(digest) = state.file_digest
+            {
+                issue
+                    .written
+                    .insert(path.clone(), format!("file:{}:{digest}", state.len));
+            }
         }
     }
 
