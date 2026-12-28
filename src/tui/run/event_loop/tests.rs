@@ -12070,6 +12070,98 @@ async fn a_message_typed_on_the_trust_screen_is_kept_and_trusts_nothing() {
 }
 
 #[tokio::test]
+async fn delivery_previews_require_trust_in_the_active_launch() {
+    use crate::tui::event::{ModalEvent, PickerModal};
+    use crate::tui::finish::FinishUpdate;
+    use crate::workspace_trust::WorkspaceTrust;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut first = FirstTask::new().await;
+    init_review_repo(first.fixture.project_path());
+    let (sender, mut events) = mpsc::unbounded_channel();
+    Arc::make_mut(&mut first.deps).runtime_sender = sender;
+    first.app.composer.set_text("Keep this draft".into());
+
+    for trust in [WorkspaceTrust::Restricted, WorkspaceTrust::Trusted] {
+        let agent = Agent::builder(
+            Box::new(CompleteProvider),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ToolRegistry::new()),
+            crate::tool::ReadTracker::new(),
+            first.deps.project_root.clone(),
+        )
+        .system_context(String::new())
+        .workspace_trust(trust)
+        .build()
+        .unwrap();
+        first.app.refresh_agent_mirrors(&agent);
+        Arc::make_mut(&mut first.deps).agent = Arc::new(Mutex::new(agent));
+        if trust == WorkspaceTrust::Restricted {
+            // Setup grants trust for the next launch only.
+            crate::tui::runtime_actions::open_first_run_step(
+                &mut first.app,
+                crate::onboarding::FirstRunStep::Safety,
+            );
+            first.press_enter_on(0).await;
+            assert!(first.app.notices.project_reload_pending);
+        }
+
+        for input in ["/finish", "/commit", "/pr"] {
+            handle_idle_slash_command(
+                idle_slash_command(input).unwrap(),
+                input,
+                &mut first.app,
+                &mut first.tasks,
+                first.deps.clone(),
+                &mut PersistenceCommandState {
+                    current_session_id: &mut first.session_id,
+                    signatures: &mut Default::default(),
+                },
+            )
+            .await;
+            let Some(ModalKind::Picker(PickerModal::Finish(form))) = &first.app.modal else {
+                panic!("{input} did not open a dismissible form");
+            };
+            if trust == WorkspaceTrust::Restricted {
+                let reason = form.error.as_deref().unwrap_or_default();
+                assert!(
+                    reason.contains("Trust this project") && reason.contains("restart"),
+                    "{input}: {reason}"
+                );
+                assert!(events.is_empty());
+            } else {
+                assert!(form.error.is_none());
+                let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let RuntimeEvent::Modal(ModalEvent::Finish { request_id, update }) = event else {
+                    panic!("expected a preview");
+                };
+                assert_eq!(request_id, form.request_id);
+                match (input, update) {
+                    // This local repository has no remote.
+                    ("/pr", FinishUpdate::Destination(result)) => assert!(result.is_err()),
+                    ("/finish" | "/commit", FinishUpdate::Files(result)) => {
+                        assert!(result.is_ok(), "{result:?}")
+                    }
+                    _ => panic!("unexpected update for {input}"),
+                }
+            }
+            let KeyIntent::Action(close) =
+                map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &first.app)
+            else {
+                panic!("cannot leave {input}");
+            };
+            first.app.reduce(close);
+            assert!(first.app.modal.is_none());
+            assert_eq!(first.app.input(), "Keep this draft");
+            assert!(!first.tasks.is_busy());
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_first_task_waits_in_the_composer_until_a_provider_is_connected() {
     let mut first = FirstTask::new().await;
     assert!(

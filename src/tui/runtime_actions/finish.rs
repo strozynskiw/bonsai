@@ -285,12 +285,36 @@ fn work(app: &AppState, deps: &RuntimeActionDeps, session: SessionId, request_id
     }
 }
 
-fn open(app: &mut AppState, what: &'static str) -> u64 {
+/// Even a preview can run Git filters or contact the forge. A trust
+/// decision saved during setup only takes effect on the next launch.
+fn open(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    session: SessionId,
+    what: &'static str,
+) -> Option<Work> {
     let request_id = app.next_local_model_wizard_request_id();
+    let mut form = FinishForm::loading(request_id, what);
+    let preview = match deps.agent.try_lock() {
+        Ok(agent) if agent.workspace_trust() == crate::workspace_trust::WorkspaceTrust::Trusted => {
+            Some(work(app, deps, session, request_id))
+        }
+        Ok(_) => {
+            refuse(
+                &mut form,
+                "Trust this project and restart Bonsai to open this preview.",
+            );
+            None
+        }
+        Err(_) => {
+            refuse(&mut form, "Wait for the agent to finish.");
+            None
+        }
+    };
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-        PickerModal::Finish(Box::new(FinishForm::loading(request_id, what))),
+        PickerModal::Finish(Box::new(form)),
     ))));
-    request_id
+    preview
 }
 
 /// Paths this session changed that may not be saved yet.
@@ -317,9 +341,10 @@ pub(in crate::tui) fn open_finish(
     deps: &RuntimeActionDeps,
     session: SessionId,
 ) {
+    let Some(work) = open(app, deps, session, "Checking for uncommitted files…") else {
+        return;
+    };
     let owned = unsaved_paths(app);
-    let request_id = open(app, "Checking for uncommitted files…");
-    let work = work(app, deps, session, request_id);
     spawn_panicked(async move {
         let result = work.files(owned).await;
         work.send(FinishUpdate::Files(Box::new(
@@ -334,8 +359,9 @@ pub(in crate::tui) fn open_publish(
     deps: &RuntimeActionDeps,
     session: SessionId,
 ) {
-    let request_id = open(app, "Checking where to push…");
-    let work = work(app, deps, session, request_id);
+    let Some(work) = open(app, deps, session, "Checking where to push…") else {
+        return;
+    };
     spawn_panicked(async move { work.destination().await });
 }
 
