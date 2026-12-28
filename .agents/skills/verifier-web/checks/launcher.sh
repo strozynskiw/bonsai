@@ -46,7 +46,9 @@ fi
 # shellcheck disable=SC2016
 OUTSIDE_TEST=sentinel "$driver" shell sh -ec '
   test -z "$OUTSIDE_TEST"
-  test "$HOME" = "$(dirname "$PWD")/home"
+  test "$HOME" = "$(dirname "$BONSAI_HOME")/home"
+  # A sibling HOME cannot stop instruction discovery above a trusted repo.
+  test "$(pwd -P)" = "$HOME/project"
   test -f calc.py
 '
 "$driver" restart >/dev/null

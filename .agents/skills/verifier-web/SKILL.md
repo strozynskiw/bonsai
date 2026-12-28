@@ -130,6 +130,10 @@ answers "Done." once a tool has run in the current turn.
 
 ## Trust and isolation
 
+- `project/` links to `home/project/`. The scratch home bounds the search
+  for parent instructions, including in workers. Put test instructions
+  in the project or its scratch home so the enclosing checkout stays out
+  of the mock requests.
 - `start` trusts **only the scratch project, only in the run's own
   database** (one `permission_rules` row), then restarts. Worktree
   isolation, project skills and steering need a trusted Git workspace.

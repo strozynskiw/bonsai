@@ -119,8 +119,11 @@ PYTHON
 }
 
 seed_project() {
-  local dir="$1"
-  mkdir -p "$dir"
+  local dir="$1" home="${1%/*}/home"
+  # The source project's ancestor rules apply up to HOME, including
+  # for isolated workers. Stop there, before the enclosing checkout.
+  mkdir -p "$home/project"
+  ln -s home/project "$dir"
   cat > "$dir/README.md" <<'EOF'
 # Scratch project
 
@@ -132,7 +135,7 @@ EOF
 def add(a, b):
     return a + b
 EOF
-  local git_cmd=(env -i PATH="$PATH" HOME="$dir/../home" GIT_CONFIG_NOSYSTEM=1 git -C "$dir")
+  local git_cmd=(env -i PATH="$PATH" HOME="$home" GIT_CONFIG_NOSYSTEM=1 git -C "$dir")
   "${git_cmd[@]}" init -q -b main
   "${git_cmd[@]}" add -A
   "${git_cmd[@]}" -c user.name=verifier -c user.email=verifier@localhost commit -qm init
