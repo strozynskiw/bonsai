@@ -3275,3 +3275,58 @@ async fn the_plan_agent_cannot_run_checks() {
     assert!(refused.is_err());
     assert!(agent.verification_runs().is_empty());
 }
+
+#[tokio::test]
+async fn unittest_without_bytecode_records_full_command_until_the_next_edit() {
+    use crate::agent::completion::CompletionGuardVerdict;
+
+    let fixture = TestFixture::new();
+    init_repo(&fixture.project_root);
+    commit_file(&fixture.project_root, "store.py", "before\n", "baseline");
+    let mut agent = verification_agent(&fixture);
+    agent.begin_inferred_completion_task("Run the tests");
+    let command = "python3 -B -m unittest && git diff --check && git diff --stat && git diff -- store.py test_orders.py";
+    let call = test_tool_call(
+        "unit",
+        "bash",
+        &serde_json::json!({"command": command}).to_string(),
+    );
+    agent
+        .capture_pending_verification_bindings(std::slice::from_ref(&call))
+        .await;
+    let mut output = command_result(0);
+    if let ToolOutput::Command { stderr, .. } = &mut output {
+        *stderr = "Ran 2 tests in 0.004s\n\nOK\n".into();
+    }
+    agent
+        .record_verification_tool_result(
+            &call,
+            &output,
+            crate::output::ToolExecutionStatus::Succeeded,
+        )
+        .await;
+    let check = &agent
+        .verification_runs()
+        .last()
+        .expect("observed test")
+        .checks[0];
+    assert_eq!(check.command, command);
+    assert_eq!(
+        check.status,
+        crate::verification::VerificationCheckStatus::Passed
+    );
+    // The coordinator records the successful bash action separately from its check result.
+    agent.note_completion_action();
+    let verdict = agent.completion_guard_verdict("All tests passed.").await;
+    assert!(
+        matches!(verdict, CompletionGuardVerdict::Accept),
+        "unexpected verdict {verdict:?}, evidence {:?}",
+        agent.completion_verification_evidence()
+    );
+    std::fs::write(fixture.project_root.join("store.py"), "after\n").unwrap();
+    agent.revalidate_verification_for_delivery(0).await;
+    assert!(matches!(
+        agent.completion_guard_verdict("All tests passed.").await,
+        CompletionGuardVerdict::Reject(_)
+    ));
+}

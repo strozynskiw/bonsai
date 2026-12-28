@@ -789,7 +789,9 @@ fn classify_verification_check(
     }
     Some(match (program, args.as_slice()) {
         ("cargo", ["test", ..]) => (Test, CargoTest),
-        ("python" | "python3", ["-m", "unittest", ..]) => (Test, Unittest),
+        ("python" | "python3", ["-m", "unittest", ..] | ["-B", "-m", "unittest", ..]) => {
+            (Test, Unittest)
+        }
         ("pytest" | "py.test", _) | ("python" | "python3", ["-m", "pytest", ..]) => (Test, Pytest),
         ("cargo", ["nextest", "run", ..] | ["bench", ..])
         | ("go" | "deno" | "pnpm" | "yarn" | "bun", ["test", ..])
@@ -938,7 +940,11 @@ pub(super) fn observed_check_output(
         if summary == Some(Failed) {
             return Failed;
         }
-        if segment.status_masked && primary_index == Some(index) {
+        // unittest can exit successfully without running any tests.
+        // Require its own positive count and result even without a pipe.
+        if (segment.status_masked || format == VerificationOutput::Unittest)
+            && primary_index == Some(index)
+        {
             // A shared summary cannot identify which of two invocations of
             // the same runner emitted it.
             let same_format = shell
@@ -996,7 +1002,10 @@ fn verification_output_summary(
                     })
                     .and_then(|(count, _)| count.parse::<u64>().ok())
                 {
-                    unittest_count = count > 0;
+                    if count == 0 {
+                        return None;
+                    }
+                    unittest_count = true;
                 }
                 match line {
                     "OK" if unittest_count => Some(Passed),

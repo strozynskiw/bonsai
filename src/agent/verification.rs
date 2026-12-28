@@ -2562,6 +2562,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unittest_without_bytecode_requires_positive_test_evidence() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+        let combined = "python3 -B -m unittest && git diff --check && git diff --stat && git diff -- app/api.py app/store.py tests/test_orders.py";
+        let passed = "Ran 2 tests in 0.004s\n\nOK\n";
+        for command in [
+            combined,
+            "/usr/bin/python -B -m unittest discover -v",
+            "python3 -m unittest",
+        ] {
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test),
+                "{command}"
+            );
+            assert_eq!(
+                observed_check_output(command, " store.py | 2 +-\n", passed),
+                Passed
+            );
+            for missing in [
+                "",
+                "OK",
+                "Ran 0 tests in 0.000s\n\nOK",
+                "Ran 2 tests in 0.005s\n",
+            ] {
+                assert_eq!(
+                    observed_check_output(command, "", missing),
+                    Pending,
+                    "{command}: {missing}"
+                );
+            }
+            assert_eq!(
+                observed_check_output(command, "", "Ran 2 tests in 0.012s\nFAILED (failures=1)"),
+                Failed
+            );
+        }
+        // A diff can include an old test report. That report must not
+        // override a zero count on the actual runner's stderr.
+        assert_eq!(
+            observed_check_output(combined, passed, "Ran 0 tests in 0.000s\nOK"),
+            Pending
+        );
+        let masked = "python3 -B -m unittest 2>&1 | tail -6";
+        assert_eq!(observed_check_output(masked, "", ""), Pending);
+        assert_eq!(observed_check_output(masked, passed, ""), Passed);
+        for command in [
+            "python3 -B -m unittest --help",
+            "python -B -m unittest --list",
+            "python3 -B -m unittest --version",
+            "python3 -B -m unittest || true",
+            "true || python3 -B -m unittest",
+            "python3 -B -m unittest; git diff --stat",
+            "python3 -B -m unittest && git diff || true",
+            "python3 -B -m unittest | tail -3 && git diff",
+            "python3 -B smoke.py && python3 -B - <<'PY'\nassert True\nPY",
+            "python3 -B script.py -m unittest",
+            "python -c 'print(1)' -B -m unittest",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+    }
+
     /// Models look at their work right after testing it, in one command.
     #[test]
     fn checks_count_when_other_commands_follow_their_success() {
@@ -2664,7 +2726,16 @@ mod tests {
         };
         let failed = "Ran 1 test in 0.001s\n\nFAILED (failures=1)\n";
         let sequence = "sed -i s/a/b/ a.py; python3 -m unittest";
-        assert_eq!(outcome(sequence, 0, ""), VerificationCheckStatus::Passed);
+        let passed = "Ran 1 test in 0.001s\n\nOK\n";
+        assert_eq!(
+            outcome(sequence, 0, passed),
+            VerificationCheckStatus::Passed
+        );
+        assert_eq!(outcome(sequence, 0, ""), VerificationCheckStatus::Pending);
+        assert_eq!(
+            outcome(sequence, 0, "Ran 0 tests in 0.000s\n\nOK\n"),
+            VerificationCheckStatus::Pending
+        );
         assert_eq!(outcome(sequence, 1, ""), VerificationCheckStatus::Failed);
         // The edit may be what failed.
         for joined in [
