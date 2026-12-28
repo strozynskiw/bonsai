@@ -573,30 +573,29 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
 
     let mut left = persona_spans(app);
     append_model_meta(&mut left, app);
-    append_mode_meta(&mut left, app, width);
     let mut right = meta_hints(app);
-    let shortcuts = {
-        use crate::tui::keymap::bindings::KeyAction;
-        let keys = &app.resources.keys;
-        format!(
-            "{} find   {} work   ",
-            keys.label(KeyAction::Find),
-            keys.label(KeyAction::Work)
-        )
-    };
-    if app.modal.is_none()
+    let idle = app.modal.is_none()
         && !app.task_state.is_busy()
-        && app.notices.update.is_none()
-        && !app.active_provider_needs_authorization()
-        && !app.has_copyable_selection()
-        && app.composer.chips.is_empty()
-        && app.activity.rejected.is_none()
-        && spans_width(&left) + spans_width(&right) + shortcuts.width() + 6 <= width
-    {
-        right.insert(
-            0,
-            Span::styled(shortcuts, theme::body(theme::palette().path)),
-        );
+        && app.modal_ui.hidden_question.is_none()
+        && right.is_empty();
+    let policy_width = (app.modal.is_some() || (idle && app.sandbox.is_some())).then_some(width);
+    append_mode_meta(&mut left, app, policy_width);
+    if idle {
+        use crate::tui::keymap::bindings::KeyAction;
+        const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+        let used = spans_width(&left) + VERSION.width();
+        if app.sandbox.is_none() || used + 2 <= width {
+            let keys = &app.resources.keys;
+            let shortcuts = format!(
+                "{} find   {} work   ",
+                keys.label(KeyAction::Find),
+                keys.label(KeyAction::Work)
+            );
+            if used + shortcuts.width() + 6 <= width {
+                right.push(Span::styled(shortcuts, theme::body(theme::palette().path)));
+            }
+            right.push(Span::styled(VERSION, theme::composer_meta()));
+        }
     }
     let right_used = spans_width(&right);
     if right_used >= width {
@@ -752,7 +751,7 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
         ));
     }
 }
-fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState, width: usize) {
+fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState, policy_width: Option<usize>) {
     if app.modes.smol_mode {
         push_sep(left, " · ");
         left.push(view::smol_marker_span());
@@ -771,23 +770,40 @@ fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState, width: usize)
         left.push(view::select_mode_marker_span());
     }
     let mut approval = view::approval_marker_span(app);
-    let sandbox = app.sandbox.as_ref().map(view::sandbox_marker_span);
-    if app.modal.is_some() {
-        // Review owns the footer. Reserve complete policy labels before
-        // clipping a long model, run phase or pending persona switch.
-        let room = width.saturating_sub(sandbox.as_ref().map_or(0, |span| span.width() + 3));
-        if approval.width() > room {
-            // Keep the Bash fallback visible at the 40-column minimum.
-            approval.content.to_mut().retain(|ch| ch != ' ');
+    let mut sandbox = app.sandbox.as_ref().map(view::sandbox_marker_span);
+    let mut separator = " · ";
+    if let Some(width) = policy_width {
+        // Keep the effective policy ahead of the model name in an idle
+        // session or a review. A contextual action still owns the right edge.
+        if let Some(status) = &mut sandbox {
+            let mut required = approval.width() + separator.width() + status.width();
+            if required > width {
+                approval.content.to_mut().retain(|ch| ch != ' ');
+                required = approval.width() + separator.width() + status.width();
+            }
+            if required > width {
+                separator = " ";
+                // With partial confinement, the Bash fallback and network
+                // limit can fill all 40 columns even without the backend name.
+                if approval.width() + separator.width() + status.width() > width
+                    && let Some((_, limit)) = status.content.split_once(' ')
+                {
+                    status.content = limit.to_owned().into();
+                }
+            }
         }
-        truncate_spans(left, room.saturating_sub(approval.width() + 3));
+        let policy = approval.width()
+            + sandbox
+                .as_ref()
+                .map_or(0, |span| span.width() + separator.width());
+        truncate_spans(left, width.saturating_sub(policy + 3));
     }
     if !left.is_empty() {
         push_sep(left, " · ");
     }
     left.push(approval);
     if let Some(sandbox) = sandbox {
-        push_sep(left, " · ");
+        push_sep(left, separator);
         left.push(sandbox);
     }
     left.extend(composer_chip_meta_spans(app));
@@ -877,10 +893,12 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
             vec![("/authorize", "")]
         }
     } else {
-        // Trailing version tag keeps the running build visible at a glance; a
-        // self-update notice takes its place for the rest of the session.
-        const VERSION_HINT: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-        vec![("", app.notices.update.as_deref().unwrap_or(VERSION_HINT))]
+        // A self-update notice is actionable. The ordinary build tag
+        // gets only the space left after the policy labels.
+        let Some(update) = app.notices.update.as_deref() else {
+            return Vec::new();
+        };
+        vec![("", update)]
     };
     let mut right = Vec::with_capacity(hints.len() * 2);
     for (key, label) in hints {
@@ -1719,6 +1737,83 @@ mod tests {
         // Default is the quiet common case — no policy marker in the meta line.
         let line = meta_line(&app, 130);
         assert!(!line_text(&line).contains("auto-accept"));
+    }
+
+    #[test]
+    fn idle_footer_keeps_approval_and_sandbox_ahead_of_the_version() {
+        use crate::tool::ApprovalLevel;
+        let mut app = AppState::new("codex", "模型-terra".repeat(12), "workspace".into(), None);
+        let sandbox = crate::sandbox::CommandSandbox::new(
+            crate::sandbox::SandboxBackend::test_seatbelt(),
+            std::path::Path::new("."),
+        );
+        sandbox.set_enabled(true);
+        app.sandbox = Some(sandbox);
+        app.modes.approval_level = ApprovalLevel::Balanced;
+        for width in [40, 49, 64, 75, 80, 100, 120, 160] {
+            let line = meta_line(&app, width);
+            let text = line_text(&line);
+            assert_eq!(spans_width(&line.spans), width);
+            assert!(text.contains("balanced · sandbox no-net"), "{text}");
+            assert!(text.contains("Coding"), "{text}");
+            assert!(!text.contains("·  ·"), "{text}");
+        }
+        app.model = "mock-model".into();
+        let short = line_text(&meta_line(&app, 40));
+        assert!(
+            short.contains("Coding · balanced · sandbox no-net"),
+            "{short}"
+        );
+        let wide = line_text(&meta_line(&app, 120));
+        assert!(
+            wide.contains("mock-model · balanced · sandbox no-net"),
+            "{wide}"
+        );
+        assert!(
+            wide.contains(concat!("v", env!("CARGO_PKG_VERSION"))),
+            "{wide}"
+        );
+        assert!(
+            wide.contains("F7 find") && wide.contains("F9 work"),
+            "{wide}"
+        );
+        app.composer.set_text("!echo hello".to_string());
+        assert!(line_text(&meta_line(&app, 40)).contains("Enter run in shell"));
+    }
+
+    #[test]
+    fn idle_footer_keeps_the_effective_bash_policy_with_partial_confinement() {
+        use crate::tool::ApprovalLevel;
+        let mut app = AppState::new("codex", "model".repeat(15), "workspace".into(), None);
+        app.modes.approval_level = ApprovalLevel::AutoAccept;
+        app.sandbox = Some(crate::sandbox::CommandSandbox::disabled());
+        let text = line_text(&meta_line(&app, 40));
+        assert!(
+            text.contains("auto-accept·Bash→balanced · sandbox none"),
+            "{text}"
+        );
+        for (tcp, detail) in [(true, "no-tcp"), (false, "net unenforced")] {
+            let sandbox = crate::sandbox::CommandSandbox::new(
+                crate::sandbox::SandboxBackend::test_landlock(tcp),
+                std::path::Path::new("."),
+            );
+            sandbox.set_enabled(true);
+            sandbox.set_deny_network(true);
+            app.sandbox = Some(sandbox);
+            for width in 40..=60 {
+                let line = meta_line(&app, width);
+                assert_eq!(spans_width(&line.spans), width);
+                let text = line_text(&line);
+                assert!(
+                    text.replace(' ', "").contains("auto-accept·Bash→balanced"),
+                    "{text}"
+                );
+                assert!(text.contains(detail), "{text}");
+                if width >= 55 {
+                    assert!(text.contains("landlock"), "{text}");
+                }
+            }
+        }
     }
 
     #[test]
