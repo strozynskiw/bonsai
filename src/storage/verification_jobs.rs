@@ -63,11 +63,6 @@ impl VerificationJobState {
             _ => None,
         }
     }
-
-    /// Whether the attempt will never change state again.
-    pub(crate) const fn is_terminal(self) -> bool {
-        !matches!(self, Self::Queued | Self::Running)
-    }
 }
 
 /// Persisted state of one session's interest in an attempt.
@@ -415,33 +410,35 @@ impl Storage {
         Ok(updated == 1)
     }
 
-    /// Close an attempt without a reusable result. Used for producer failure,
-    /// subscriber-wide cancellation and environment blocks.
+    /// Retire a stopped producer without publishing evidence. Returns whether
+    /// the last subscriber cancelled it. Detaching clears the owner to fence
+    /// publication, but keeps the lane until the producer has actually stopped.
+    /// Check that fence in the same write that closes the attempt: a heartbeat
+    /// can see a subscriber and then lose its lease to the last detach.
     pub(crate) async fn close_verification_job(
         &self,
         job_id: i64,
-        state: VerificationJobState,
+        session_id: SessionId,
         reason: &str,
     ) -> Result<bool> {
-        anyhow::ensure!(
-            state.is_terminal(),
-            "Verification job can only be closed into a terminal state"
-        );
-        let updated = sqlx::query(
+        let cancelled = sqlx::query_scalar(
             "UPDATE verification_jobs \
-             SET state = ?, finished_at_ms = ?, terminal_reason = ?, \
-                 lease_expires_at_ms = NULL \
-             WHERE id = ? AND state IN ('queued', 'running')",
+             SET state = CASE WHEN producer_session_id IS NULL THEN 'cancelled' ELSE 'interrupted' END, \
+                 finished_at_ms = ?, lease_expires_at_ms = NULL, \
+                 terminal_reason = CASE WHEN producer_session_id IS NULL \
+                     THEN 'every subscriber detached' ELSE ? END \
+             WHERE id = ? AND state = 'running' \
+               AND COALESCE(producer_session_id, requested_by_session_id) = ? \
+             RETURNING state = 'cancelled'",
         )
-        .bind(state.label())
         .bind(now_ms())
         .bind(reason)
         .bind(job_id)
-        .execute(&self.pool)
+        .bind(session_id.as_i64())
+        .fetch_optional(&self.pool)
         .await
-        .context("Failed to close the verification job")?
-        .rows_affected();
-        Ok(updated == 1)
+        .context("Failed to close the verification job")?;
+        Ok(cancelled.unwrap_or(false))
     }
 
     /// Detach one subscriber. Returns the number of subscribers that still need
@@ -530,7 +527,8 @@ impl Storage {
         sqlx::query(
             "UPDATE verification_job_subscribers \
              SET state = ?, finished_at_ms = ?, queue_ms = ?, compute_ms = ? \
-             WHERE job_id = ? AND session_id = ? AND tool_call_id = ?",
+             WHERE job_id = ? AND session_id = ? AND tool_call_id = ? \
+               AND state IN ('following', 'running')",
         )
         .bind(VerificationSubscriberState::Completed.label())
         .bind(now_ms())

@@ -48,6 +48,7 @@ pub(crate) const SHARED_VERIFICATION_MARKER: &str = "[scheduled verification]";
 const LEASE_ACTIVE: u8 = 0;
 const LEASE_LOST: u8 = 1;
 const LEASE_UNNEEDED: u8 = 2;
+const DETACHED_REASON: &str = "every subscriber detached; the shared verification was cancelled";
 
 /// Lease and polling discipline. Tests drive a faster window through
 /// [`VerificationScheduler::with_timing`]; production uses [`Self::PRODUCTION`].
@@ -499,17 +500,14 @@ impl VerificationScheduler {
             }
             Ok(value) => self.publish_production(job_id, job, &guard, value).await,
             Err(error) => {
-                let unneeded = lease.status() == LEASE_UNNEEDED;
-                let state = if unneeded {
-                    VerificationJobState::Cancelled
-                } else {
-                    VerificationJobState::Interrupted
-                };
-                let reason = if unneeded {
-                    "every subscriber detached".to_string()
-                } else {
-                    format!("producer stopped: {error}")
-                };
+                let unneeded = self
+                    .storage
+                    .close_verification_job(
+                        job_id,
+                        request.session_id,
+                        &format!("producer stopped: {error}"),
+                    )
+                    .await?;
                 report_status(
                     sink,
                     if unneeded {
@@ -518,9 +516,6 @@ impl VerificationScheduler {
                         "verification attempt was interrupted"
                     },
                 );
-                self.storage
-                    .close_verification_job(job_id, state, &reason)
-                    .await?;
                 self.storage
                     .complete_verification_subscription(
                         job_id,
@@ -595,19 +590,14 @@ impl VerificationScheduler {
         } = job;
         // The command runner observed the cancellation and returned a
         // terminated result; it must never be published as evidence.
-        let unneeded = lease.status() == LEASE_UNNEEDED;
-        let reason = lease.cancellation_reason().to_string();
-        self.storage
-            .close_verification_job(
-                job_id,
-                if unneeded {
-                    VerificationJobState::Cancelled
-                } else {
-                    VerificationJobState::Interrupted
-                },
-                &reason,
-            )
-            .await?;
+        let mut reason = lease.cancellation_reason();
+        if self
+            .storage
+            .close_verification_job(job_id, request.session_id, reason)
+            .await?
+        {
+            reason = DETACHED_REASON;
+        }
         self.storage
             .complete_verification_subscription(
                 job_id,
@@ -620,7 +610,7 @@ impl VerificationScheduler {
         guard.disarm();
         Ok(SharedVerification::Interrupted {
             job_key: job_request.job_key.clone(),
-            reason,
+            reason: reason.to_string(),
         })
     }
 
@@ -653,11 +643,20 @@ impl VerificationScheduler {
             )
             .await?;
         if !published {
-            // The lease lapsed inside the safety margin; the attempt is
-            // not ours to complete any more.
+            // The producer can finish after the last detach but before the
+            // heartbeat observes it. Never leave the fenced attempt running.
+            let mut reason = "producer lease was lost before the result could be committed";
+            if self
+                .storage
+                .close_verification_job(job_id, request.session_id, reason)
+                .await?
+            {
+                guard.disarm();
+                reason = DETACHED_REASON;
+            }
             return Ok(SharedVerification::Interrupted {
                 job_key: job_request.job_key.clone(),
-                reason: "producer lease was lost before the result could be committed".to_string(),
+                reason: reason.to_string(),
             });
         }
         self.deliver_production(job_id, job, guard, value).await
@@ -810,9 +809,7 @@ impl ProducerLease {
 
     fn cancellation_reason(&self) -> &'static str {
         match self.status() {
-            LEASE_UNNEEDED => {
-                "every subscriber detached; the shared verification was cancelled and its process group reaped"
-            }
+            LEASE_UNNEEDED => DETACHED_REASON,
             _ => "the verification producer lease was lost; the attempt was abandoned",
         }
     }
@@ -1435,6 +1432,123 @@ mod tests {
             executions.load(Ordering::SeqCst),
             1,
             "only the producer ran; the follower declined instead of reusing"
+        );
+    }
+
+    #[tokio::test]
+    async fn last_detach_between_count_and_renewal_is_cancellation() {
+        let fixture = TestStorage::new().await;
+        let storage = &fixture.storage;
+        let root = fixture.project_path();
+        let owner = fixture.start_session().await;
+        let follower = fixture.start_session().await;
+        let scheduler = VerificationScheduler::new(storage.clone(), root.to_path_buf());
+        let request = request(root, owner, COMMAND, "owner", confined_policy(), None);
+        let (job_request, digest) = scheduler.admit(&request).await.unwrap().unwrap();
+        let VerificationJobClaim::Started(id) =
+            storage.claim_verification_job(&job_request).await.unwrap()
+        else {
+            panic!("expected a fresh attempt");
+        };
+        let other = VerificationJobRequest {
+            session_id: follower,
+            tool_call_id: "follower".into(),
+            ..job_request.clone()
+        };
+        assert_eq!(
+            storage.claim_verification_job(&other).await.unwrap(),
+            VerificationJobClaim::Following(id)
+        );
+        assert_eq!(
+            storage
+                .cancel_verification_subscription(id, owner, "owner")
+                .await
+                .unwrap(),
+            1
+        );
+        let renew = || storage.refresh_verification_job_lease(id, owner, job_request.lease_ms);
+        assert!(
+            renew().await.unwrap().is_some(),
+            "the follower still needs the producer"
+        );
+
+        // Force the last detach between the heartbeat's two database operations.
+        assert_eq!(
+            storage.active_verification_subscribers(id).await.unwrap(),
+            1
+        );
+        assert_eq!(
+            storage
+                .cancel_verification_subscription(id, follower, "follower")
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(renew().await.unwrap().is_none());
+        assert!(
+            !storage
+                .close_verification_job(id, follower, "wrong session")
+                .await
+                .unwrap(),
+            "a former subscriber cannot release the producer's lane"
+        );
+        assert_eq!(
+            storage.verification_job_state_for_tests(id).await.unwrap(),
+            Some(VerificationJobState::Running),
+            "hold the lane until the producer stops"
+        );
+
+        // The heartbeat saw a missed renewal, not a zero subscriber count.
+        let lease = ProducerLease::new();
+        lease.cancel_as(LEASE_LOST);
+        let guard = SubscriptionGuard::new(storage.clone(), id, owner, "owner".into());
+        let job = AdmittedJob {
+            job_request: &job_request,
+            identity_digest: &digest,
+            request: &request,
+        };
+        let outcome = scheduler
+            .interrupted_production::<FakeOutcome>(id, job, &guard, &lease, Instant::now())
+            .await
+            .unwrap();
+        let stored = storage.load_verification_job(id).await.unwrap().unwrap();
+        assert_eq!(stored.state, VerificationJobState::Cancelled);
+        assert!(stored.output_body.is_none());
+        assert!(
+            matches!(outcome, SharedVerification::Interrupted { reason, .. } if reason.contains("every subscriber detached"))
+        );
+    }
+
+    #[tokio::test]
+    async fn last_detach_before_publication_retires_the_job_without_evidence() {
+        let fixture = TestStorage::new().await;
+        let storage = &fixture.storage;
+        let root = fixture.project_path();
+        let session = fixture.start_session().await;
+        let scheduler = VerificationScheduler::new(storage.clone(), root.to_path_buf());
+        let request = request(root, session, COMMAND, "owner", confined_policy(), None);
+        let outcome = scheduler
+            .run(&request, None, async {
+                let id = storage.verification_job_ids_for_tests().await?[0];
+                assert_eq!(
+                    storage
+                        .cancel_verification_subscription(id, session, "owner")
+                        .await?,
+                    0
+                );
+                Ok(FakeOutcome {
+                    exit_code: Some(0),
+                    body: "discard".into(),
+                })
+            })
+            .await
+            .unwrap();
+        let id = storage.verification_job_ids_for_tests().await.unwrap()[0];
+        let stored = storage.load_verification_job(id).await.unwrap().unwrap();
+        assert_eq!(stored.state, VerificationJobState::Cancelled);
+        assert!(stored.output_body.is_none());
+        assert!(
+            matches!(outcome, SharedVerification::Interrupted { reason, .. } if reason.contains("every subscriber detached"))
         );
     }
 
