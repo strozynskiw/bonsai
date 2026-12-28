@@ -99,8 +99,16 @@ export function patchMarkdown(container, source) {
       // Edit the suffix so the selection, focus and scroll position survive.
       if (block.code && tail.src !== block.src) {
         const {code, text} = block;
-        if (code.length < text.length) text.deleteData(code.length, text.length);
-        else if (code.length > text.length) text.appendData(code.slice(text.length));
+        // Appending a non-space to a closing marker reopens the fence.
+        if (tail.closed && !block.closed) {
+          const content = block.nodes[0].lastChild.firstChild;
+          content.replaceChildren();
+          content.append(text);
+        }
+        if (!tail.closed || !block.closed) {
+          if (code.length < text.length) text.deleteData(code.length, text.length);
+          else if (code.length > text.length) text.appendData(code.slice(text.length));
+        }
         block.nodes[0].className = snippetClass(block);
       }
     } else {
@@ -109,6 +117,7 @@ export function patchMarkdown(container, source) {
       block.nodes = [...fragment.childNodes];
       container.append(fragment);
     }
+    if (block.closed && block.code && !tail?.closed) colorCode(block);
     block.source = source;
     tails.set(container, block);
     tail = null;
@@ -190,6 +199,29 @@ function renderBlock(block, mapText, chat = false) {
     out.append(p);
   }
   return out;
+}
+
+// A small set of cues for familiar code, without parsing live chunks or
+// turning model output into markup. Keep selection and large replies intact.
+function colorCode({code, info, text, nodes}) {
+  if (code.length > 16384 || !/^(?:bash|sh|shell|zsh|py|python|rust|rs|go|js|ts|jsx|tsx|javascript|typescript|json)(?:\s|$)/i.test(info.trim()) ||
+      globalThis.getSelection?.()?.containsNode(text, true)) return;
+  const tokens = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\B--?[a-zA-Z][\w-]{0,9}(?![\w-])|\b(?:as|async|await|class|const|def|else|export|fn|for|from|func|function|if|import|in|let|mut|pub|return|use|var|while)\b/g;
+  const parts = [];
+  let end = 0;
+  for (const match of code.matchAll(tokens)) {
+    if (parts.length >= 1024) return;
+    const value = match[0];
+    const role = value.startsWith('-') ? 'short' :
+      /^['"]/.test(value) ? (/^['"][\w-]{1,12}['"]$/.test(value) ? 'literal short' : 'literal') : 'keyword';
+    parts.push(code.slice(end, match.index), element('span', role, value));
+    end = match.index + value.length;
+  }
+  if (end) {
+    // Retain the original leading text node when a streamed fence closes.
+    text.deleteData(parts.shift().length, code.length);
+    nodes[0].lastChild.firstChild.append(...parts, code.slice(end));
+  }
 }
 
 function snippetClass(block) {

@@ -109,6 +109,37 @@ assert.deepEqual(tags(renderMarkdown('~~~md\n' + tableSource + '\n~~~')), ['pre'
 assert.equal(renderMarkdown('one \\| two').textContent, 'one \\| two');
 assert.equal(renderMarkdown('````md\n```\n\n~~~\n````').childNodes[0].textContent, '```\n\n~~~');
 
+// Only closed, recognized code gets syntax cues. Keep untrusted input as
+// text, including apparent tags. Long or unfamiliar snippets remain plain.
+const sample = (name, body) => {
+  const view = new Node('div');
+  patchMarkdown(view, '~~~' + name + '\n' + body + '\n~~~');
+  const code = view.firstChild.lastChild.firstChild;
+  assert.equal(code.textContent, body);
+  return code.childNodes;
+};
+const demo = 'def run():\n    return ["-m", \'<script>\', "--help"]';
+const decorated = sample('python', demo);
+assert.ok(decorated.some(node => node.className === 'keyword' && node.textContent === 'return'));
+assert.ok(decorated.some(node => node.className.startsWith('literal') && node.textContent === "'<script>'"));
+assert.ok(decorated.every(node => node.tag === '#text' || node.tag === 'span'));
+assert.deepEqual(sample('sh', 'python -m unittest -v').filter(node => node.className === 'short').map(node => node.textContent), ['-m', '-v']);
+const unusual = sample('python', '["\\t", "\t\t\t\t\t\t", "漢字漢字漢字漢字漢字", "--dry-run", "' + 'x'.repeat(90) + '"]');
+assert.deepEqual(unusual.filter(n => n.className.includes('short')).map(n => n.textContent), ['"--dry-run"']);
+const options = sample('bash', 'check --dry-run --very-long-argument -v');
+assert.deepEqual(options.filter(n => n.className === 'short').map(n => n.textContent), ['--dry-run', '-v']);
+assert.equal(sample('custom', demo).length, 1);
+assert.equal(sample('js', 'let x;'.repeat(5000)).length, 1);
+assert.equal(sample('rust', 'fn '.repeat(4000)).length, 1);
+const reading = new Node('div');
+patchMarkdown(reading, '~~~python\n' + demo);
+const sameText = reading.firstChild.lastChild.firstChild.firstChild;
+assert.equal(sameText.textContent, demo);
+globalThis.getSelection = () => ({containsNode: node => node === sameText});
+patchMarkdown(reading, '~~~python\n' + demo + '\n~~~');
+assert.equal(sameText.textContent, demo, 'closing the fence must preserve a selection');
+delete globalThis.getSelection;
+
 // A phone starts wrapped, then respects the reader's choice while streaming.
 globalThis.matchMedia = query => ({ matches: query === '(max-width: 600px)' });
 const narrow = document.createElement('div');

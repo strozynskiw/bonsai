@@ -531,6 +531,10 @@ option { background: var(--surface); color: var(--text); }
 .snippet-bar .button:hover { background: var(--surface-active); }
 .snippet-bar [aria-pressed="true"] { background: var(--user); color: var(--accent); }
 .snippet:has([aria-pressed="true"]) pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.snippet pre, .snippet pre code { font-size: .875rem; }
+.snippet .short { white-space: pre; color: var(--link); }
+.snippet .keyword { color: var(--terminal); }
+.snippet .literal { color: var(--accent); }
 .snippet pre { margin: 0; border: 0; padding: 12px 14px; line-height: 1.5; tab-size: 4; }
 .md-table { overflow-x: auto; }
 .md-table table { width: 100%; border-collapse: collapse; font-size: var(--type-small); color: var(--text-2); }

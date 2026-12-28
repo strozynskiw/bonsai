@@ -36,6 +36,11 @@ Turn **Wrap lines** off and back on. **Copy code** keeps the original line
 breaks and indentation. Increase text size in Appearance and check that
 messages grow on desktop and phone.
 
+In an unreleased build, ask “Show a Python subprocess call that runs
+unittest with -m and -v.” Check that short options stay together and that
+keywords stand out in both themes. Select an indented line, then choose
+**Quote** and check the indentation in the draft.
+
 After an edit, type a draft and open **Review changes**. Go back and
 confirm that your draft is still there. Tap the context percentage to
 open **Checks**.

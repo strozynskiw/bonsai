@@ -33,7 +33,7 @@ async function check() {
     assert.match(source, /\n    return subprocess/);
     const size = () => page.locator('.assistant .body').first().evaluate(n => parseFloat(getComputedStyle(n).fontSize));
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-    for (const width of [320,390,600,768,1440]) {
+    for (const width of [320,360,390,430,600,768,1024,1280,1440]) {
       await page.setViewportSize({width,height:750});
       assert.ok(await wrap.isVisible(), 'Keep the code wrapping control available at ' + width);
       assert.ok(await fits());
@@ -53,7 +53,7 @@ async function check() {
             assert.ok(box.left >= heading.right && box.top <= heading.bottom && box.bottom >= heading.top);
           }
         }
-        assert.ok(await code.evaluate(n => parseFloat(getComputedStyle(n).fontSize) >= 13));
+        assert.ok(await code.evaluate(n => parseFloat(getComputedStyle(n).fontSize) >= 14));
       }
       if (width < 600) {
         assert.ok(await code.evaluate(n => n.scrollWidth > n.clientWidth));
@@ -62,6 +62,14 @@ async function check() {
       }
       await wrap.press('Enter');
       assert.ok(await code.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      // A flag split at its hyphen still passes an overflow check.
+      for (const scale of ['larger', 'default']) {
+        await page.evaluate(value => { document.documentElement.dataset.textSize = value; }, scale);
+        const flags = await code.locator('.short').evaluateAll(nodes => nodes
+          .filter(n => /^'-[msv]'$/.test(n.textContent)).map(n => n.getClientRects().length));
+        assert.deepEqual(flags, [1,1,1], 'Broken Python option at ' + width + ' ' + scale);
+        assert.ok(await code.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      }
       await page.getByRole('button', {name:'Copy code'}).first().press('Enter');
       assert.equal(await page.evaluate(() => window.copied), source);
       assert.ok(await fits());
@@ -85,10 +93,10 @@ async function check() {
     assert.equal(await page.evaluate(() => document.activeElement.id), 'message');
     await page.fill('#message', '');
     await code.evaluate(pre => {
-      const node = pre.querySelector('code').firstChild;
-      const start = node.textContent.indexOf('    return');
-      const selection = getSelection();
-      selection.setBaseAndExtent(node, start, node, start + 10);
+      // The indentation and the highlighted keyword are separate nodes.
+      const keyword = [...pre.querySelectorAll('.keyword')].find(n => n.textContent === 'return');
+      const indent = keyword.previousSibling;
+      getSelection().setBaseAndExtent(indent, indent.length - 4, keyword.firstChild, 6);
     });
     await quote.click();
     assert.equal(await page.inputValue('#message'), '>     return\n\n');
