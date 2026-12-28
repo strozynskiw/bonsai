@@ -316,6 +316,40 @@ async function checkSupervision(page) {
   await inbox.waitFor({state:'hidden'});
   await page.locator('#resume-turn').waitFor();
   assert.equal(recoveries, 2, 'opening the next issue must not retry it');
+
+  // An accepted retry can have been interrupted before the user receives
+  // its receipt. A lost response must not turn into a second request.
+  await page.click('#new-session');
+  await page.fill('#spawn-text', 'slow');
+  await page.press('#spawn-text', 'Enter');
+  await page.getByText('Slow reply', {exact:false}).first().waitFor();
+  await page.click('#stop');
+  const resume = page.locator('#resume-turn');
+  await resume.waitFor();
+  await page.fill('#message', 'Preserve this draft');
+  const requests = [];
+  await page.route('**/sessions/*/messages', async route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (requests.length === 1) return route.abort();
+    await route.fulfill({status:202, headers:{'bonsai-api-version':'experimental-v0'},
+      json:{run_id:'earlier-attempt', state:'interrupted'}});
+  });
+  await resume.getByRole('button', {name:'Resume'}).click();
+  await resume.getByText(/not confirmed/).waitFor();
+  await page.click('#inbox-open');
+  const feedback = inbox.locator('.inbox-feedback');
+  for (let i = 0; i < 2; i++) {
+    await action('Resume').click();
+    await feedback.getByText(/interrupted/i).waitFor();
+    assert.equal(requests.length, 2, 'never repeat an acknowledged retry');
+  }
+  assert.ok(requests[0].retry.after_run_id);
+  assert.deepEqual(requests[1], requests[0]);
+  await key('Escape');
+  assert.match(await resume.innerText(), /interrupted/i);
+  assert.ok(await resume.getByRole('button', {name:'Resume'}).isDisabled());
+  assert.equal(await page.inputValue('#message'), 'Preserve this draft');
 }
 
 // Lose the HTTP response after the real server accepted the request. The

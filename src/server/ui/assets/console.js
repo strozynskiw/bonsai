@@ -905,6 +905,28 @@ export function createConsole({
     }
   }
 
+  // Inbox and chat can check the same request after a lost response.
+  // An interrupted receipt still acknowledges it. Never send it again.
+  function recoveryAttempt(id, target) {
+    const saved = state.retries.get(id);
+    if (saved?.token === target.token) return saved;
+    const attempt = { token: target.token, request: requestId(), accepted: false };
+    state.retries.set(id, attempt);
+    return attempt;
+  }
+
+  async function submitRecovery(id, target, attempt) {
+    if (!attempt.accepted) {
+      const text = target.interrupted ? RETRY_MESSAGE.replace('failed run', 'interrupted run') : RETRY_MESSAGE;
+      const receipt = await state.api.retry(id, text, attempt.request, target.runId);
+      attempt.accepted = true;
+      attempt.message = receipt.state === 'interrupted'
+        ? 'Retry interrupted. Review the chat before continuing.'
+        : 'Recovery requested. Completed work is kept.';
+    }
+    return attempt.message;
+  }
+
   // The inbox may be looking at a different chat. Use its own snapshot and
   // request identity, without selecting the chat or replacing its draft.
   async function recoverRow(row) {
@@ -926,18 +948,7 @@ export function createConsole({
       if (!target || target.runId !== (row.last_finished?.run_id ?? null) ||
           session.pending.length || !!target.interrupted !== (row.completion_status === 'interrupted') ||
           state.api !== api || rewind.flow.blocked(id)) return stale;
-      let attempt = state.retries.get(id);
-      if (attempt?.token !== target.token) {
-        attempt = {token:target.token, request:requestId(), accepted:false};
-        state.retries.set(id, attempt);
-      }
-      if (!attempt.accepted) {
-        const text = target.interrupted ? RETRY_MESSAGE.replace('failed run', 'interrupted run') : RETRY_MESSAGE;
-        await api.retry(id, text, attempt.request, target.runId);
-        attempt.accepted = true;
-        attempt.message = 'Recovery requested.';
-      }
-      return 'Recovery requested. Completed work is kept.';
+      return await submitRecovery(id, target, recoveryAttempt(id, target));
     } catch (e) {
       if (e.code === 'message_conflict') return stale;
       if (e.status === 409) return 'This workspace is busy. Open the chat for options.';
@@ -952,9 +963,7 @@ export function createConsole({
     const s = state.session;
     const target = retryTarget(s);
     if (!canRetryRun(retryPolicy(s, target))) return;
-    const saved = state.retries.get(s.id);
-    const attempt = saved?.token === target.token ? saved : { token: target.token, request: requestId(), accepted: false, message: '' };
-    state.retries.set(s.id, attempt);
+    const attempt = recoveryAttempt(s.id, target);
     state.sending.add(s.id);
     attempt.message = '';
     schedule();
@@ -966,10 +975,7 @@ export function createConsole({
         attempt.message = 'The session changed. Check its latest state before retrying.';
         return;
       }
-      const message = current.interrupted ? RETRY_MESSAGE.replace('failed run', 'interrupted run') : RETRY_MESSAGE;
-      const receipt = await state.api.retry(s.id, message, attempt.request, current.runId);
-      attempt.accepted = true;
-      attempt.message = receipt.state === 'interrupted' ? 'The retry was interrupted. Check the latest session state.' : current.interrupted ? 'Resuming…' : 'Retry requested. Completed work is kept.';
+      await submitRecovery(s.id, current, attempt);
       if (state.session?.id === s.id) {
         state.followTail = true;
         dom.message.focus({ preventScroll: true });
