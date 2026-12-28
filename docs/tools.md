@@ -101,7 +101,9 @@ of the read-before-write guard. Directories return listings or a tree
 Use an absolute `path` under a directory attached by the user for the current
 Plan turn. Set `operation` to `list`, `read` or `search`. Search requires
 a regex `pattern`. List and search accept a relative `glob`, and reads accept
-`offset` and `limit`. The attachment expires with the turn.
+`offset` and `limit`. The planner sees the tool only after a directory opens
+successfully. Attach the directory again for a later turn. A remembered
+path does not grant access.
 
 ### `read_region`
 Read an exact 1-based line range (`path`, `start_line`, `end_line`). Use

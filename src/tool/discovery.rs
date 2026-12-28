@@ -64,6 +64,7 @@ pub(crate) struct ToolDiscovery {
 }
 
 struct DiscoveryProjection {
+    docs_attached: bool,
     grouped_reads: bool,
     base: ToolRegistryCacheKey,
     enabled: BTreeSet<String>,
@@ -135,8 +136,10 @@ impl ToolDiscovery {
             .unwrap_or_else(|err| err.into_inner())
             .clone();
         let key = base.cache_key();
+        let docs_attached = super::read_docs::has_attachment();
         if let Some(projection) = &self.projection
             && projection.base == key
+            && projection.docs_attached == docs_attached
             && projection.enabled == enabled
         {
             return Ok((projection.dispatch.clone(), projection.advertised.clone()));
@@ -144,11 +147,19 @@ impl ToolDiscovery {
 
         // Only a planning registry carries plan_replace_draft.
         let planning = base.get("plan_replace_draft").is_some();
+        // An attachment can arrive with steering. This only changes the
+        // advertised list. A stale call must still hit the reader's checks.
+        let hide_docs = planning && !docs_attached && base.get("read_docs").is_some();
+        let visible = move |name: &str| !hide_docs || name != "read_docs";
         let mode = self.mode;
         let hidden = move |name: &str| mode.defer(name, planning);
         let available: Vec<_> = base.names().filter(|name| hidden(name)).collect();
         if available.is_empty() || base.get(DISCOVERY_NAME).is_some() {
             self.projection = None;
+            if hide_docs {
+                let advertised = Arc::new(base.filtered(visible));
+                return Ok((base, advertised));
+            }
             return Ok((base.clone(), base));
         }
         let grouped_reads = match mode {
@@ -172,9 +183,12 @@ impl ToolDiscovery {
         }))?;
         let selection = enabled.clone();
         let advertised =
-            Arc::new(dispatch.filtered(move |name| !hidden(name) || selection.contains(name)));
+            Arc::new(dispatch.filtered(move |name| {
+                visible(name) && (!hidden(name) || selection.contains(name))
+            }));
         self.projection = Some(DiscoveryProjection {
             base: key,
+            docs_attached,
             grouped_reads,
             enabled,
             dispatch: dispatch.clone(),

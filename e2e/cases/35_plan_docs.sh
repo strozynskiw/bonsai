@@ -65,5 +65,11 @@ def last_tool(request):
 
 assert "GRAPH_DOCS_FIXTURE: GET /users" in last_tool(requests[1]), last_tool(requests[1])
 assert "outside this turn's attached documentation directories" in last_tool(requests[3]), last_tool(requests[3])
+# A stale tool call still reaches the normal rejection path, even though
+# the expired schema is no longer advertised.
+for index, request in enumerate(requests):
+    names = {tool["function"]["name"] for tool in request["tools"]}
+    assert ("read_docs" in names) == (index < 2), index
+
 PY
 e2e_done

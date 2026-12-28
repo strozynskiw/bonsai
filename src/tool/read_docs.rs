@@ -58,6 +58,14 @@ pub(crate) async fn during_turn<T>(run: impl Future<Output = T>) -> T {
     ATTACHMENTS.scope(RefCell::default(), run).await
 }
 
+/// Advertise the reader only after at least one directory opened successfully.
+/// The tool still checks every path against the descriptors at dispatch.
+pub(super) fn has_attachment() -> bool {
+    ATTACHMENTS
+        .try_with(|dirs| !dirs.borrow().is_empty())
+        .unwrap_or(false)
+}
+
 /// Attach directories named by live human input and report the granted scope.
 pub(crate) async fn attach(paths: &[PathBuf]) -> Vec<String> {
     let mut notes = Vec::new();

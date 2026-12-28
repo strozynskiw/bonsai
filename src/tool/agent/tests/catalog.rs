@@ -324,3 +324,63 @@ fn agents_index_has_builtins_when_no_custom() {
     assert!(section.contains("- review —"));
     assert!(section.contains("- security-review —"));
 }
+
+#[tokio::test]
+async fn read_docs_schema_follows_live_attachments_in_both_planning_modes() {
+    use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
+    use crate::tool::read_docs::{attach, during_turn};
+    use crate::tool::registry_assembly::{build_tool_registries, tests::fixture};
+
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let (_, planner, _, _) = build_tool_registries(fixture(&db));
+    let docs = tempfile::tempdir().unwrap();
+    let reader = planner.get("read_docs").unwrap();
+    let minimal =
+        Arc::new(planner.filtered(|name| matches!(name, "read_docs" | "plan_replace_draft")));
+    let (dispatch, advertised) = ToolDiscovery::default().project(minimal).unwrap();
+    assert!(Arc::ptr_eq(&reader, &dispatch.get("read_docs").unwrap()));
+    assert!(advertised.get("read_docs").is_none());
+    assert!(advertised.get("plan_replace_draft").is_some());
+    for mode in [DiscoveryMode::Standard, DiscoveryMode::BatchDraft] {
+        let mut discovery = ToolDiscovery::new(mode);
+        let (dispatch, plain) = discovery.project(planner.clone()).unwrap();
+        assert!(Arc::ptr_eq(&reader, &dispatch.get("read_docs").unwrap()));
+        assert!(plain.get("read_docs").is_none());
+        let search = dispatch.get("discover_tools").unwrap();
+        assert!(!search.description().contains("read_docs"));
+        during_turn(async {
+            let missing = docs.path().join("missing");
+            assert!(attach(&[missing]).await[0].contains("Could not attach"));
+            let (_, failed) = discovery.project(planner.clone()).unwrap();
+            assert!(Arc::ptr_eq(&plain, &failed));
+
+            // A steering message can attach a directory after the first request.
+            assert!(attach(&[docs.path().to_owned()]).await[0].contains("Attached documentation"));
+            let (_, attached) = discovery.project(planner.clone()).unwrap();
+            assert!(Arc::ptr_eq(&reader, &attached.get("read_docs").unwrap()));
+            let without_docs = attached.filtered(|name| name != "read_docs");
+            let schema =
+                |registry: &ToolRegistry| serde_json::to_vec(&registry.to_openai_tools()).unwrap();
+            assert_eq!(schema(&without_docs), schema(&plain));
+            eprintln!(
+                "{mode:?} schema bytes with and without attached docs: {} -> {}",
+                schema(&attached).len(),
+                schema(&plain).len()
+            );
+
+            let child = planner.clone();
+            tokio::spawn(async move {
+                let (_, advertised) = ToolDiscovery::new(mode).project(child).unwrap();
+                assert!(advertised.get("read_docs").is_none());
+            })
+            .await
+            .unwrap();
+            let (_, same) = discovery.project(planner.clone()).unwrap();
+            assert!(Arc::ptr_eq(&attached, &same));
+        })
+        .await;
+        let (dispatch, expired) = discovery.project(planner.clone()).unwrap();
+        assert!(expired.get("read_docs").is_none());
+        assert!(Arc::ptr_eq(&reader, &dispatch.get("read_docs").unwrap()));
+    }
+}
