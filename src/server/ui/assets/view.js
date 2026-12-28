@@ -1311,7 +1311,10 @@ export function reportVerification(report, items = [], index) {
       const content = item?.content;
       const target = content?.type === 'command' && (content.stdout || content.stderr) &&
         command && toolArgs(item).command === command && content.exit_code === exit_code ? item.key : null;
-      const result = [status === 'pending' ? 'not run' : status?.replaceAll('_', ' ') || 'unknown',
+      const label = status === 'pending'
+        ? (exit_code == null ? 'not run' : 'unconfirmed')
+        : status?.replaceAll('_', ' ') || 'unknown';
+      const result = [label,
         exit_code != null && 'exit ' + exit_code, attempt_count > 1 && attempt_count + ' attempts',
         status !== 'passed' && check.terminal_reason_kind?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
       return { command: command || name, result, target, passed: status === 'passed' };

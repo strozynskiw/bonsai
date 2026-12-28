@@ -162,11 +162,41 @@ fn check_summary(
                 (VerificationCheckStatus::TimedOut, _) => {
                     format!("stopped after {} minutes", CHECK_TIMEOUT_SECS / 60)
                 }
-                (VerificationCheckStatus::Pending, _) => "did not run".to_string(),
+                (VerificationCheckStatus::Pending, Some(code)) => {
+                    format!("unconfirmed, exit code {code}")
+                }
+                (VerificationCheckStatus::Pending, None) => "did not run".to_string(),
             };
             format!("- `{}`: {result}", check.command)
         })
         .collect::<Vec<_>>()
         .join("\n");
     format!("{subject} {result}.\n\n{lines}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verification::{VerificationCheck, VerificationRunRecord};
+
+    #[test]
+    fn report_detail_distinguishes_unconfirmed_results_from_unrun_checks() {
+        let kind = VerificationKind::Test;
+        let mut run = VerificationRunRecord::running(
+            kind,
+            &[VerificationCheck {
+                name: "suite".into(),
+                command: "node --test".into(),
+            }],
+        );
+        assert!(check_summary(kind, &run.checks, false).contains("did not run"));
+        for code in [0, 1] {
+            run.checks[0].record_attempt("test", VerificationCheckStatus::Pending, Some(code), 1);
+            let summary = check_summary(kind, &run.checks, false);
+            assert!(
+                summary.contains(&format!("unconfirmed, exit code {code}")),
+                "{summary}"
+            );
+        }
+    }
 }

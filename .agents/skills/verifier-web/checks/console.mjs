@@ -443,6 +443,15 @@ assert.deepEqual(labels(changed.all('button')), ['1 file changed', 'Review chang
   assert.ok(spans.includes('passed · exit 0'));
   assert.ok(labels(result.all('div')).includes('Verification · environment blocked'));
 }
+for (const code of [0, 1]) {
+  const result = render({kind:'completion', report:{
+    status:'completed', verification:{status:'incomplete',checks:[
+      {command:'node --test',status:'pending',exit_code:code},
+    ]},
+  }});
+  const spans = labels(result.all('span'));
+  assert.ok(spans.includes(`unconfirmed · exit ${code}`), spans.join(', '));
+}
 const { completionLinks } = await import(`${dir}/view.js`);
 for (const button of changed.all('button')) assert.equal(completionLinks.get(button).key, 'one');
 {

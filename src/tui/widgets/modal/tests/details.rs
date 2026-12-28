@@ -1635,11 +1635,16 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
                 name: "lint".into(),
                 command: "cargo clippy".into(),
             },
+            VerificationCheck {
+                name: "suite".into(),
+                command: "node --test".into(),
+            },
         ],
     );
     run.checks[0].status = VerificationCheckStatus::Failed;
     run.checks[0].exit_code = Some(2);
     run.checks[0].attempt_count = 2;
+    run.checks[2].record_attempt("suite", VerificationCheckStatus::Pending, Some(0), 1);
     let report = CompletionReport::from_evidence(
         CompletionStatus::Completed,
         CompletionEvidenceSnapshot {
@@ -1681,6 +1686,8 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
         "echo done",
         "not run",
         "$ cargo clippy",
+        "unconfirmed · exit 0",
+        "$ node --test",
     ] {
         assert!(text.contains(row), "{row} missing in {text}");
     }

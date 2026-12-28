@@ -144,6 +144,7 @@ fn append_check(
     use crate::verification::VerificationCheckStatus as Status;
     let palette = theme::palette();
     let (label, color) = match check.status {
+        Status::Pending if check.exit_code.is_some() => ("unconfirmed", palette.progress),
         Status::Pending => ("not run", palette.muted),
         Status::Passed if check.exit_code == Some(0) => ("passed", palette.success),
         Status::Passed => ("unconfirmed", palette.progress),
