@@ -377,7 +377,20 @@ impl FinalResult {
 
 /// Each check command once, with what it says about the final files.
 pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, FinalResult)> {
-    final_results_by(runs, |check| one_line(&check.command))
+    final_results_by(runs, |check| command_key(&check.command))
+}
+
+/// Compare spacing between plain shell words only. Quoting, escapes, line
+/// breaks and other shell syntax need exact matches. Never execute this key.
+pub(crate) fn command_key(command: &str) -> String {
+    if command
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" \t_./:=,+@%-".contains(&b))
+    {
+        one_line(command)
+    } else {
+        command.to_owned()
+    }
 }
 
 /// Pick the latest result on the final files for each key. A display label
@@ -524,10 +537,23 @@ fn checks_prompt(kind: VerificationKind, checks: &[VerificationCheck]) -> String
 
 impl VerificationProfile {
     pub(crate) fn resolve(project_root: &Path, config: &VerificationConfig) -> Self {
+        Self::resolve_with(project_root, config, str::trim)
+    }
+
+    /// Keep even trailing escaped spaces when running a configured check directly.
+    pub(crate) fn for_recheck(project_root: &Path, config: &VerificationConfig) -> Self {
+        Self::resolve_with(project_root, config, |command| command)
+    }
+
+    fn resolve_with(
+        project_root: &Path,
+        config: &VerificationConfig,
+        spelling: fn(&str) -> &str,
+    ) -> Self {
         let detected = Self::detect(project_root);
         Self {
-            tests: configured_checks(config.test.as_deref(), detected.tests, "test"),
-            builds: configured_checks(config.build.as_deref(), detected.builds, "build"),
+            tests: configured_checks(config.test.as_deref(), detected.tests, "test", spelling),
+            builds: configured_checks(config.build.as_deref(), detected.builds, "build", spelling),
             after_edit: config.after_edit,
         }
     }
@@ -738,18 +764,18 @@ fn configured_checks(
     configured: Option<&[String]>,
     detected: Vec<VerificationCheck>,
     kind: &str,
+    spelling: fn(&str) -> &str,
 ) -> Vec<VerificationCheck> {
     let Some(configured) = configured else {
         return detected;
     };
     configured
         .iter()
-        .map(|command| command.trim())
-        .filter(|command| !command.is_empty())
+        .filter(|command| !command.trim().is_empty())
         .enumerate()
         .map(|(index, command)| VerificationCheck {
             name: format!("Configured {kind} {}", index + 1),
-            command: command.to_string(),
+            command: spelling(command).to_owned(),
         })
         .collect()
 }

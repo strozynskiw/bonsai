@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{FinishError, revision_of};
 use crate::forge::checks::{CheckResult, CheckView};
-use crate::recheck::{Recheck, code_span, short_commit};
+use crate::recheck::{Recheck, code_span, command_label, short_commit};
 use crate::storage::{SessionId, Storage};
 use crate::util::gh::Gh;
 use crate::util::git::{
@@ -145,10 +145,10 @@ fn recheck_text(recheck: Option<Recheck>, commit: &str) -> String {
 fn check_list(heading: &str, results: impl Iterator<Item = (String, &'static str)>) -> String {
     let lines: Vec<String> = results
         .map(|(command, result)| {
-            let shown = crate::redact::redact(&command);
+            let shown = command_label(&command);
             let shown = match shown.char_indices().nth(MAX_CHECK_CHARS) {
                 Some((end, _)) => format!("{}…", &shown[..end]),
-                None => shown.to_string(),
+                None => shown,
             };
             format!("- {}: {result}", code_span(&shown))
         })

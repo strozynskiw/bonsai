@@ -1,5 +1,6 @@
 use super::*;
 use crate::storage::test_utils::TestStorage;
+use crate::verification::one_line;
 use crate::verification::test_utils::run;
 
 const CHECKS: &str =
@@ -157,6 +158,117 @@ async fn a_change_is_checked_where_only_its_commit_exists() {
 }
 
 #[tokio::test]
+async fn recheck_runs_the_configured_shell_commands_verbatim() {
+    let fixture = Fixture::new().await;
+    // Both commands pass if their whitespace is collapsed to single spaces.
+    fixture.write(
+        ".bonsai/config.toml",
+        r#"[verification]
+test = ["test 'a  b' = 'a b'", "true\nfalse"]
+"#,
+    );
+    let delivery = fixture.delivery().await;
+    let all = RecheckCommand::parse(&["--all".into()]).unwrap();
+    let chosen = all.choose(&delivery).unwrap();
+    let commands: Vec<_> = chosen.iter().map(String::as_str).collect();
+    let copy = delivery.copy().await.unwrap();
+    let mut report = delivery.report().await.unwrap();
+    let failed = delivery
+        .rerun(&mut report, &chosen, &copy, CommandSandbox::disabled())
+        .await
+        .unwrap();
+    assert_eq!(failed, 2);
+    let results: Vec<_> = commands.iter().map(|cmd| outcome(&report, cmd)).collect();
+    assert_eq!(results, [Some(CheckOutcome::Failed); 2], "{commands:?}");
+
+    let saved = fixture.delivery().await.report().await.unwrap();
+    let markdown = saved.render(ExportFormat::Markdown);
+    assert!(markdown.contains(r"`true\nfalse`"), "{markdown}");
+    let json: serde_json::Value = serde_json::from_str(&saved.render(ExportFormat::Json)).unwrap();
+    assert_eq!(json["checks"][1]["command"], "true\nfalse");
+    assert_eq!(json["checks"][1]["clean_copy"]["outcome"], "failed");
+    for command in ["test 'a  b' = 'a b'", "true\nfalse"] {
+        assert_eq!(outcome(&saved, command), Some(CheckOutcome::Failed));
+    }
+}
+
+#[tokio::test]
+async fn recheck_distinguishes_checks_that_differ_inside_quotes() {
+    let fixture = Fixture::new().await;
+    let single = "test 'a b' = 'a b'";
+    let double = "test 'a  b' = 'a b'";
+    fixture.write(
+        ".bonsai/config.toml",
+        &format!("[verification]\ntest = [\"{single}\", \"{double}\", \"{single}\"]\n"),
+    );
+    let delivery = fixture.delivery().await;
+    let all = RecheckCommand::parse(&["--all".into()]).unwrap();
+    assert_eq!(all.choose(&delivery).unwrap(), [single, double]);
+    for selector in [double, "Configured test 2"] {
+        let one = RecheckCommand::parse(&["--check".into(), selector.into()]).unwrap();
+        assert_eq!(one.choose(&delivery).unwrap(), [double]);
+    }
+    let runs = [
+        run(single, "passed", "final", "final"),
+        run(double, "failed", "final", "final"),
+    ];
+    fixture
+        .storage
+        .storage
+        .replace_verification_runs_snapshot(fixture.id, &runs)
+        .await
+        .unwrap();
+    let mut report = delivery.report().await.unwrap();
+    let copy = delivery.copy().await.unwrap();
+    let chosen = all.choose(&delivery).unwrap();
+    let failed = delivery
+        .rerun(&mut report, &chosen, &copy, CommandSandbox::disabled())
+        .await
+        .unwrap();
+    assert_eq!(failed, 1);
+    let saved = fixture.delivery().await.report().await.unwrap();
+    assert_eq!(saved.checks.len(), 2);
+    assert_eq!(
+        saved.checks[0].when_finished,
+        Some(crate::verification::FinalResult::Passed)
+    );
+    assert_eq!(
+        saved.checks[1].when_finished,
+        Some(crate::verification::FinalResult::Failed)
+    );
+    assert_eq!(outcome(&saved, single), Some(CheckOutcome::Passed));
+    assert_eq!(outcome(&saved, double), Some(CheckOutcome::Failed));
+}
+
+#[tokio::test]
+async fn recheck_matches_plain_aliases_but_runs_the_project_spelling() {
+    let fixture = Fixture::new().await;
+    fixture.write(
+        ".bonsai/config.toml",
+        r#"[verification]
+test = ["sh  test.sh", "sh test.sh", "echo x\\ "]
+"#,
+    );
+    let delivery = fixture.delivery().await;
+    assert_eq!(delivery.find("sh   test.sh").unwrap(), "sh  test.sh");
+    assert_eq!(delivery.find("Configured test 3").unwrap(), "echo x\\ ");
+    assert!(delivery.find("echo x\\").is_err());
+    let all = RecheckCommand::parse(&["--all".into()]).unwrap();
+    assert_eq!(all.choose(&delivery).unwrap(), ["sh  test.sh", "echo x\\ "]);
+    let one = RecheckCommand::parse(&["--check".into(), "Configured test 2".into()]).unwrap();
+    let chosen = one.choose(&delivery).unwrap();
+    assert_eq!(chosen, ["sh test.sh"]);
+    let mut report = delivery.report().await.unwrap();
+    let copy = delivery.copy().await.unwrap();
+    let failed = delivery
+        .rerun(&mut report, &chosen, &copy, CommandSandbox::disabled())
+        .await
+        .unwrap();
+    assert_eq!(failed, 0);
+    assert_eq!(outcome(&report, "sh test.sh"), Some(CheckOutcome::Passed));
+}
+
+#[tokio::test]
 async fn both_results_stand_side_by_side() {
     let fixture = Fixture::new().await;
     // The build passed, and then the files changed. One command is not a
@@ -269,8 +381,10 @@ async fn a_key_in_a_command_is_not_repeated_in_an_error() {
         ".bonsai/config.toml",
         &format!("[verification]\ntest = [\"KEY={key} sh test.sh\"]\n"),
     );
-    let error = fixture.delivery().await.find("nope").unwrap_err();
+    let unknown = format!("nope\n{key}");
+    let error = fixture.delivery().await.find(&unknown).unwrap_err();
     let error = error.to_string();
+    assert_eq!(error.lines().count(), 1);
     assert!(error.contains("sh test.sh"), "{error}");
     assert!(!error.contains(key), "{error}");
 }

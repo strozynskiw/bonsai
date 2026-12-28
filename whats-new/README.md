@@ -182,7 +182,10 @@ bonsai recheck --all
 ```
 
 **Test:** let a test use a file you leave out of `/finish`. The clean copy must
-fail. [Details](../docs/sessions.md#check-a-finished-change-again)
+fail. In an unreleased build, add `test 'a  b' = 'a b'` to your configured
+checks. The two spaces on the left matter. Run `bonsai recheck --all`
+and check that the command fails on the clean copy and exits with status 1.
+[Details](../docs/sessions.md#check-a-finished-change-again)
 
 ### What else a change may affect
 

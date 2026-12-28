@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::{CheckOutcome, code_span, short_commit};
+use super::{CheckOutcome, code_span, command_label, short_commit};
 use crate::session_export::{ExportFormat, redact_value, sanitize};
 use crate::verification::{FinalResult, one_line};
 
@@ -132,7 +132,7 @@ impl Report {
         rows.extend(self.checks.iter().map(|check| {
             [
                 // A pipe would end the cell, even inside a code span.
-                code_span(&shortened(&sanitize(&check.command))).replace('|', "\\|"),
+                code_span(&shortened(&command_label(&check.command))).replace('|', "\\|"),
                 match check.when_finished {
                     Some(FinalResult::Passed) => "passed",
                     Some(FinalResult::Failed) => "failed",
@@ -183,7 +183,7 @@ impl Report {
             let fence = "`".repeat(longest.max(2) + 1);
             out.push_str(&format!(
                 "\n{} {} on the clean copy:\n\n{fence}text\n{detail}\n{fence}\n",
-                code_span(&check.command),
+                code_span(&command_label(&check.command)),
                 clean.outcome.label(),
             ));
         }

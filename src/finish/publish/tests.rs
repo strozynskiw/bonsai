@@ -491,6 +491,39 @@ async fn the_description_names_the_issue_and_the_checks_of_the_session() {
     );
 }
 
+#[test]
+fn check_descriptions_preserve_shell_spacing_and_escape_line_breaks() {
+    let commands = [
+        ("test 'a b' = 'a b'", CheckOutcome::Passed),
+        ("test 'a  b' = 'a b'", CheckOutcome::Failed),
+        ("true\nfalse", CheckOutcome::Failed),
+        ("true false", CheckOutcome::Passed),
+        (
+            "echo\nsk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+            CheckOutcome::Failed,
+        ),
+    ];
+    let runs = commands.map(|(command, result)| run(command, result.label(), "final", "final"));
+    let clean = Recheck {
+        commit: "abc".into(),
+        checks: commands
+            .into_iter()
+            .map(|(command, result)| RecheckedCommand {
+                command: command.into(),
+                result,
+            })
+            .collect(),
+    };
+    for text in [checks_text(&runs), recheck_text(Some(clean), "abc")] {
+        assert!(text.contains("`test 'a b' = 'a b'`: passed"), "{text}");
+        assert!(text.contains("`test 'a  b' = 'a b'`: failed"), "{text}");
+        assert!(text.contains(r"`true\nfalse`: failed"), "{text}");
+        assert!(text.contains("`true false`: passed"), "{text}");
+        assert!(!text.contains("sk-ant"), "{text}");
+        assert_eq!(text.lines().count(), commands.len() + 2, "{text}");
+    }
+}
+
 #[tokio::test]
 async fn results_on_a_clean_copy_count_for_their_commit_only() {
     let fixture = Fixture::new();

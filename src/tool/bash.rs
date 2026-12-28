@@ -94,6 +94,8 @@ pub(crate) enum BashCapability {
     /// The full coding-mode shell surface, guarded by the ordinary permission
     /// and autonomy policies.
     Coding,
+    /// A clean checkout must run the same command that its report names.
+    Recheck,
     /// The fail-closed inspection and collaboration surface used while planning.
     Planning,
 }
@@ -318,6 +320,13 @@ impl BashTool {
             terminals,
             execution_policy,
         ))
+    }
+
+    pub(crate) fn for_recheck(deps: BashRuntimeDeps) -> Self {
+        Self {
+            capability: BashCapability::Recheck,
+            ..Self::from_runtime(deps)
+        }
     }
 
     pub(crate) fn from_runtime(deps: BashRuntimeDeps) -> Self {
@@ -635,6 +644,7 @@ impl Tool for BashTool {
 
     fn description(&self) -> &str {
         match self.capability {
+            BashCapability::Recheck => "Run a configured verification command in a clean checkout.",
             BashCapability::Coding => {
                 "Run a shell command from the persistent project cwd. Use workdir instead of a repo `cd`; \
                  supports bounded foreground, background task, PTY, parallel, and approved sandbox-escape modes. \
@@ -937,9 +947,12 @@ impl BashTool {
         check_mode_combination(interactive, run_in_background, parallel, escape_sandbox)?;
         let timeout_secs = effective_timeout_secs(args.timeout, run_in_background || interactive);
         let cwd = self.resolve_workdir(args.workdir.as_deref()).await?;
-        let requested_command = self
-            .normalize_redundant_leading_cd(&args.command, &cwd)
-            .await;
+        let requested_command = if self.capability == BashCapability::Recheck {
+            args.command.clone()
+        } else {
+            self.normalize_redundant_leading_cd(&args.command, &cwd)
+                .await
+        };
         let planning_command = (self.capability == BashCapability::Planning)
             .then(|| {
                 classify_planning_command_in(&requested_command, Some(&self.canonical_project_root))
@@ -952,12 +965,10 @@ impl BashTool {
                 "planning Bash only supports foreground commands; background, interactive, parallel, and sandbox escape requests are unavailable"
             );
         }
-        let canonical_check = planning_command
-            .is_none()
+        let canonical_check = (self.capability == BashCapability::Coding)
             .then(|| canonical_check_command(&requested_command))
             .flatten();
-        let direct_verification = planning_command
-            .is_none()
+        let direct_verification = (self.capability == BashCapability::Coding)
             .then(|| verification_command_without_output_filter(&requested_command))
             .flatten();
         let command = planning_command
@@ -2172,6 +2183,29 @@ mod tests {
             verification_command_without_output_filter("cargo test && echo done | tail -40"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn recheck_preserves_the_configured_command_through_shell_preparation() {
+        let fixture = TestFixture::new();
+        let mut tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+        tool.capability = super::BashCapability::Recheck;
+        for command in [
+            "cargo test --locked 2>&1 | tail -40",
+            "cargo check --all-targets",
+            "cd . && echo \"$OLDPWD\"",
+        ] {
+            let args = serde_json::from_value(json!({"command":command})).unwrap();
+            let prepared = tool.prepare_command(&args).await.unwrap();
+            assert_eq!(prepared.command, command);
+            assert_eq!(prepared.requested_command, command);
+            assert!(tool.verification_command_rewrite(command).is_none());
+        }
     }
 
     #[tokio::test]

@@ -4,6 +4,7 @@
 //! Only the checks of the trusted project can run. Commands a session
 //! recorded are shown, never executed.
 
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +17,6 @@ use crate::background::BackgroundTaskRegistry;
 use crate::hooks::HookEngine;
 use crate::interaction::InteractionService;
 use crate::permissions::PermissionManager;
-use crate::redact::redact;
 use crate::sandbox::CommandSandbox;
 use crate::session_export::{ExportFormat, write_new_file};
 use crate::storage::{SessionBranch, SessionId, SessionSummary, Storage};
@@ -27,7 +27,7 @@ use crate::tool::{
     ReadTracker, Tool, ToolOutput,
 };
 use crate::util::git::{optional_git_stdout, run_git_bytes, run_git_stdout};
-use crate::verification::{VerificationCheck, VerificationProfile, final_results, one_line};
+use crate::verification::{VerificationCheck, VerificationProfile, command_key, final_results};
 use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
 use crate::yolo::YoloMode;
 
@@ -102,6 +102,17 @@ pub(crate) fn short_commit(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
 }
 
+/// Redact before shortening or escaping. Keep literal backslashes distinct
+/// from the line breaks and tabs they represent in human-readable output.
+pub(crate) fn command_label(command: &str) -> String {
+    crate::session_export::sanitize(command)
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+        .replace('\u{2028}', "\\u{2028}")
+        .replace('\u{2029}', "\\u{2029}")
+}
+
 /// `text` as Markdown code, also when it holds backticks itself.
 pub(crate) fn code_span(text: &str) -> String {
     if text.contains('`') {
@@ -136,7 +147,7 @@ impl RecheckCommand {
                     command.selection = Selection::All;
                 }
                 "--check" => {
-                    let check = one_line(value()?);
+                    let check = value()?.to_owned();
                     match &mut command.selection {
                         Selection::Named(checks) => checks.push(check),
                         Selection::Ask => command.selection = Selection::Named(vec![check]),
@@ -171,6 +182,7 @@ impl RecheckCommand {
         let delivery = Delivery::load(storage, &project, self.session).await?;
         let mut report = delivery.report().await?;
         let chosen = self.choose(&delivery)?;
+        let mut not_passed = 0;
         if !chosen.is_empty() {
             let copy = delivery.copy().await?;
             let sandbox = delivery.sandbox(copy.root());
@@ -183,10 +195,10 @@ impl RecheckCommand {
                     .open_points
                     .push("The checks ran on the clean copy without a sandbox.".to_string());
             }
-            tokio::select! {
+            not_passed = tokio::select! {
                 result = delivery.rerun(&mut report, &chosen, &copy, sandbox) => result?,
                 _ = tokio::signal::ctrl_c() => anyhow::bail!("Stopped. No results were saved."),
-            }
+            };
         }
         let format = self.format.unwrap_or_else(|| {
             self.output
@@ -201,17 +213,6 @@ impl RecheckCommand {
             }
             None => print!("{text}"),
         }
-        let not_passed = report
-            .checks
-            .iter()
-            .filter(|check| chosen.contains(&check.command))
-            .filter(|check| {
-                check
-                    .clean_copy
-                    .as_ref()
-                    .is_none_or(|clean| clean.outcome != CheckOutcome::Passed)
-            })
-            .count();
         anyhow::ensure!(
             not_passed == 0,
             "{not_passed} of {} checks did not pass on the clean copy.",
@@ -236,7 +237,7 @@ impl RecheckCommand {
             Selection::Ask if is_terminal() => {
                 eprintln!("Checks of this project:");
                 for (index, check) in checks.iter().enumerate() {
-                    eprintln!("  {}  {}", index + 1, redact(&check.command));
+                    eprintln!("  {}  {}", index + 1, command_label(&check.command));
                 }
                 let answer = ask(&format!(
                     "Run on a clean copy of {}? [numbers, all, Enter for none] ",
@@ -249,13 +250,11 @@ impl RecheckCommand {
                 Vec::new()
             }
         };
-        let mut unique: Vec<String> = Vec::new();
-        for command in chosen {
-            if !unique.contains(&command) {
-                unique.push(command);
-            }
-        }
-        Ok(unique)
+        let mut seen = BTreeSet::new();
+        Ok(chosen
+            .into_iter()
+            .filter(|command| seen.insert(command_key(command)))
+            .collect())
     }
 }
 
@@ -365,16 +364,8 @@ impl Delivery {
             crate::config::load_without_project_config(&project, storage.home_dir())
         };
         let checks = if trusted {
-            let profile = VerificationProfile::resolve(&project, &config.verification);
-            profile
-                .builds
-                .into_iter()
-                .chain(profile.tests)
-                .map(|check| VerificationCheck {
-                    command: one_line(&check.command),
-                    ..check
-                })
-                .collect()
+            let profile = VerificationProfile::for_recheck(&project, &config.verification);
+            profile.builds.into_iter().chain(profile.tests).collect()
         } else {
             Vec::new()
         };
@@ -399,9 +390,15 @@ impl Delivery {
     }
 
     fn find(&self, name: &str) -> anyhow::Result<String> {
+        let key = command_key(name);
         self.checks
             .iter()
             .find(|check| check.command == name || check.name == name)
+            .or_else(|| {
+                self.checks
+                    .iter()
+                    .find(|check| command_key(&check.command) == key)
+            })
             .map(|check| check.command.clone())
             .with_context(|| {
                 if self.checks.is_empty() {
@@ -410,8 +407,9 @@ impl Delivery {
                 let known: Vec<_> = self
                     .checks
                     .iter()
-                    .map(|check| redact(&check.command))
+                    .map(|check| command_label(&check.command))
                     .collect();
+                let name = command_label(name);
                 format!(
                     "`{name}` is not a check of this project. Its checks: {}",
                     known.join(", ")
@@ -427,30 +425,33 @@ impl Delivery {
         let runs = self.storage.load_verification_runs(id).await?;
         let mut results = final_results(&runs);
         let recheck = self.storage.session_recheck(id).await?;
-        let clean = |command: &str| {
+        let clean = |key: &str| {
             let recheck = recheck.as_ref()?;
             let check = recheck
                 .checks
                 .iter()
-                .find(|check| check.command == command)?;
+                .find(|check| command_key(&check.command) == key)?;
             Some(CleanResult {
                 outcome: check.result,
                 commit: recheck.commit.clone(),
                 detail: None,
             })
         };
+        let mut seen = BTreeSet::new();
         let mut checks: Vec<ReportedCheck> = self
             .checks
             .iter()
-            .map(|check| {
-                let known = results
-                    .iter()
-                    .position(|(command, _)| *command == check.command);
-                ReportedCheck {
-                    when_finished: known.map(|index| results.remove(index).1),
-                    clean_copy: clean(&check.command),
-                    command: check.command.clone(),
+            .filter_map(|check| {
+                let key = command_key(&check.command);
+                if !seen.insert(key.clone()) {
+                    return None;
                 }
+                let known = results.iter().position(|(command, _)| *command == key);
+                Some(ReportedCheck {
+                    when_finished: known.map(|index| results.remove(index).1),
+                    clean_copy: clean(&key),
+                    command: check.command.clone(),
+                })
             })
             .collect();
         let foreign = results.len();
@@ -589,14 +590,14 @@ impl Delivery {
         CleanCopy::create(&self.repository, &self.branch.commit, &parent).await
     }
 
-    /// Runs `chosen` on the copy, adds the results to `report` and saves them.
+    /// Save this copy's results and count the chosen commands that did not pass.
     async fn rerun(
         &self,
         report: &mut Report,
         chosen: &[String],
         copy: &CleanCopy,
         sandbox: CommandSandbox,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<usize> {
         let commit = &self.branch.commit;
         let folder = self
             .project
@@ -607,7 +608,7 @@ impl Delivery {
         let project_id = self.storage.ensure_project(&self.project).await?;
         // The user chose these commands, so nothing asks again. Deny rules
         // still win, and a command cannot leave the sandbox.
-        let tool = BashTool::from_runtime(BashRuntimeDeps::new(
+        let tool = BashTool::for_recheck(BashRuntimeDeps::new(
             copy.root().to_path_buf(),
             PermissionManager::load(self.storage.clone(), project_id).await?,
             ReadTracker::new(),
@@ -626,8 +627,15 @@ impl Delivery {
                 &self.config.worktree,
             )),
         ));
+        let mut not_passed = 0;
         for command in chosen {
-            eprintln!("Running {}…", redact(command));
+            let key = command_key(command);
+            let check = report
+                .checks
+                .iter_mut()
+                .find(|check| command_key(&check.command) == key)
+                .context("The chosen check is missing from the report")?;
+            eprintln!("Running {}…", command_label(command));
             let started = std::time::Instant::now();
             let (outcome, detail) = run_check(&tool, command, &folder).await;
             eprintln!(
@@ -635,17 +643,16 @@ impl Delivery {
                 outcome.label(),
                 started.elapsed().as_secs()
             );
-            if let Some(check) = report
-                .checks
-                .iter_mut()
-                .find(|check| check.command == *command)
-            {
-                check.clean_copy = Some(CleanResult {
-                    outcome,
-                    commit: commit.clone(),
-                    detail,
-                });
+            if outcome != CheckOutcome::Passed {
+                not_passed += 1;
             }
+            // A name can select a different spelling of the same plain command.
+            check.command.clone_from(command);
+            check.clean_copy = Some(CleanResult {
+                outcome,
+                commit: commit.clone(),
+                detail,
+            });
         }
         // Results for this commit from an earlier run stay valid.
         let checks = report
@@ -665,7 +672,8 @@ impl Delivery {
         };
         self.storage
             .record_session_recheck(self.session.id, &recheck)
-            .await
+            .await?;
+        Ok(not_passed)
     }
 }
 

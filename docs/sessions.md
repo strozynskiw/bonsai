@@ -173,6 +173,12 @@ failed checks and what is still uncertain. Use `--format json` or
   submodules, so the first build takes longer. A check may take 15 minutes. The
   copy is deleted afterwards.
 
+In unreleased builds, the clean copy runs the configured command with its
+original quoting, spaces and line breaks. Use `--check "Configured test 2"`
+to select a multiline test by name. Reports show line breaks as `\n`.
+If a previous version collapsed spaces inside a quoted argument or joined
+two lines, rerun the original checks before relying on those results.
+
 The command ends with exit code 1 if a chosen check didn't pass. Results stay
 with the session. The first `/pr` for that commit adds them to the description.
 
