@@ -72,7 +72,46 @@ impl TestStorage {
     }
 
     pub(crate) async fn new() -> Self {
-        let temp_dir = tempfile::TempDir::new().expect("test temp dir should be created");
+        use std::io::Write;
+
+        // Only immutable bytes are shared. Each test still uses a private
+        // directory, database, startup lock, WAL and connection pool.
+        static BLANK: tokio::sync::OnceCell<Vec<u8>> = tokio::sync::OnceCell::const_new();
+        let image = BLANK.get_or_init(Self::blank_image).await;
+        let temp_dir = TempDir::new().expect("create test home");
+        let mut options = std::fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            super::set_unix_mode(temp_dir.path(), 0o700).unwrap();
+            options.mode(0o600);
+        }
+        options
+            .open(temp_dir.path().join("bonsai.db"))
+            .expect("create a separate test database")
+            .write_all(image)
+            .expect("copy the initial test database");
+        Self::open(temp_dir).await
+    }
+
+    async fn blank_image() -> Vec<u8> {
+        let seed = Self::fresh().await;
+        let checkpoint: (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&seed.storage.pool)
+            .await
+            .expect("checkpoint the initial test database");
+        assert_eq!(checkpoint, (0, 0, 0), "unflushed test database");
+        seed.storage.close().await;
+        std::fs::read(seed.storage.db_path()).expect("read the initial test database")
+    }
+
+    /// Keep first-install and migration tests on a genuinely absent database.
+    pub(super) async fn fresh() -> Self {
+        Self::open(TempDir::new().expect("create test home")).await
+    }
+
+    async fn open(temp_dir: TempDir) -> Self {
         let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
             .await
             .expect("test storage should open");

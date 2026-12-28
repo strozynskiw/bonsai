@@ -214,6 +214,25 @@ impl SessionFactory for Factory {
 }
 
 #[tokio::test]
+async fn server_catalog_fixtures_do_not_share_metadata_or_refresh_failures() {
+    let a = Fixture::new().await;
+    let first = &a.factory.runtime.catalog;
+    first.replace_models_dev_metadata(Default::default());
+    first.record_models_dev_refresh_failure(
+        &crate::model_catalog::CatalogError::EmptyModelsDevResponse,
+    );
+    assert_eq!(first.models_dev_revision(), 1);
+    assert!(first.models_dev_refresh_notice().is_some());
+
+    let b = Fixture::new().await;
+    let next = &b.factory.runtime.catalog;
+    assert_eq!(next.models_dev_revision(), 0);
+    assert!(next.models_dev_refresh_notice().is_none());
+    assert!(!next.has_catalog_home_dir());
+    assert!(next.trusted_project_root().is_none());
+}
+
+#[tokio::test]
 async fn session_runtime_restores_reasoning_without_changing_shared_defaults() -> anyhow::Result<()>
 {
     use crate::provider::{ProviderRegistry, ReasoningSelection};
@@ -268,6 +287,15 @@ mod api_tests;
 mod checkpoint_tests;
 mod pool_tests;
 
+/// Parse the embedded TOML once. Every server still owns its mutable catalog.
+fn fixture_catalog() -> Arc<crate::model_catalog::ModelCatalog> {
+    use crate::model_catalog::{CatalogSpec, ModelCatalog, load_builtin_catalog};
+
+    static BUILTIN: std::sync::LazyLock<CatalogSpec> =
+        std::sync::LazyLock::new(|| load_builtin_catalog().expect("parse built-in catalog"));
+    Arc::new(ModelCatalog::from_spec(BUILTIN.clone()))
+}
+
 struct Fixture {
     db: crate::storage::test_utils::TestStorage,
     controller: Controller,
@@ -291,7 +319,7 @@ impl Fixture {
         budget: crate::run_budget::RunBudget,
     ) -> Self {
         let mock = Arc::new(Mock::default());
-        let catalog = Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap());
+        let catalog = fixture_catalog();
         let registry = Arc::new(crate::provider::ProviderRegistry::new(vec![Arc::new(
             MockFactory(mock.clone()),
         )]));

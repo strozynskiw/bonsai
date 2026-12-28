@@ -66,7 +66,7 @@ impl PoolFixture {
             runtime: SessionRuntime {
                 root: repo.clone(),
                 storage: storage.clone(),
-                catalog: Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
+                catalog: fixture_catalog(),
                 registry: Arc::new(crate::provider::ProviderRegistry::new(vec![Arc::new(
                     MockFactory(mock.clone()),
                 )])),

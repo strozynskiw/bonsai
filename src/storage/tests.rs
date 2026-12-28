@@ -2996,8 +2996,47 @@ async fn server_artifact_migration_preserves_existing_registrations() {
 }
 
 #[tokio::test]
+async fn test_databases_keep_schema_and_rows_independent_after_reopening() {
+    let (a, b) = tokio::join!(TestStorage::new(), TestStorage::new());
+    assert_ne!(a.project_path(), b.project_path());
+    assert_ne!(a.storage.db_path(), b.storage.db_path());
+    let session = a.start_session().await;
+    sqlx::query("CREATE TABLE fixture_private (id INTEGER PRIMARY KEY)")
+        .execute(&a.storage.pool)
+        .await
+        .unwrap();
+    a.storage.close().await;
+    b.storage.close().await;
+    for (fixture, expected) in [(&a, true), (&b, false)] {
+        let reopened = Storage::open_at(fixture.storage.db_path()).await.unwrap();
+        reopened.health_check().await.unwrap();
+        assert_eq!(
+            reopened.session_summary(session).await.unwrap().is_some(),
+            expected
+        );
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'fixture_private'")
+                .fetch_one(&reopened.pool)
+                .await
+                .unwrap();
+        assert_eq!(count, i64::from(expected));
+        reopened.close().await;
+    }
+    let later = TestStorage::new().await;
+    assert!(
+        later
+            .storage
+            .session_summary(session)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!later.storage.upgrade_backup_dir().exists());
+}
+
+#[tokio::test]
 async fn fresh_database_uses_one_current_schema_baseline() {
-    let fixture = TestStorage::new().await;
+    let fixture = TestStorage::fresh().await;
     let migration_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(&fixture.storage.pool)
         .await
@@ -7259,7 +7298,7 @@ async fn credential_persistence_preference_round_trips() {
 
 #[tokio::test]
 async fn release_notes_are_claimed_once_per_update_and_never_on_a_new_install() {
-    let fixture = TestStorage::new().await;
+    let fixture = TestStorage::fresh().await;
     let storage = &fixture.storage;
     let version = |text: &str| semver::Version::parse(text).unwrap();
     let running = crate::whats_new::current_version().unwrap();
