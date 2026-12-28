@@ -204,6 +204,11 @@ impl Agent {
         index: usize,
         message: &ChatCompletionRequestMessage,
     ) -> String {
+        // The current lease supplies its own objective on every request.
+        // Never turn transient instructions into durable summary text.
+        if goal::generated(message) || goal::legacy_note(message) {
+            return String::new();
+        }
         let (role, text) = describe_message_full(message);
         let text = if role == ContextRole::Tool
             && text.chars().count() > COMPACTION_TOOL_OUTPUT_STUB_MIN_CHARS
@@ -228,6 +233,7 @@ impl Agent {
                 let (role, text) = describe_message_full(&kept.message);
                 (role == ContextRole::User
                     && is_human_user_message(&kept.message)
+                    && !goal::legacy_note(&kept.message)
                     && !text.trim().is_empty())
                 .then(|| format!("- {}", one_line_preview(text.trim(), 280)))
             })

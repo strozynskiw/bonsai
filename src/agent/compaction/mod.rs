@@ -190,11 +190,14 @@ impl Agent {
     /// `self.messages` (GC reclaim, compaction), so the two can never drift out
     /// of sync with each other.
     async fn reestimate_outgoing(
-        &self,
+        &mut self,
         tool_schema: &ToolSchemaPayload,
         perf: &mut PreflightPerfCapture,
         cancellation: &CancellationToken,
     ) -> Result<(PreparedModelRequest, PromptEstimate)> {
+        // A preflight compaction or episode eviction can remove the
+        // objective after the turn guard. Restore it before counting tokens.
+        self.ensure_goal_context();
         let mut request_messages = self
             .context_projection_for_controls(
                 &self.messages,

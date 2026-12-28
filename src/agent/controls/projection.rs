@@ -316,6 +316,7 @@ impl Agent {
             control_item_indices: Vec::with_capacity(messages.len().saturating_add(1)),
             source_message_tokens: vec![0; messages.len()],
         };
+        let goal = self.goal_context(messages);
         for (index, message) in messages.iter().enumerate() {
             let message_id = message_ids
                 .get(index)
@@ -337,7 +338,7 @@ impl Agent {
                 |state| state.drop_next_turn,
             );
             let (selection, transform, selected_message) =
-                self.select_message(message, controls, dropped);
+                self.select_message(message, controls, dropped, goal.supersedes(index, message));
             rows.push(
                 ContextProjectionItem {
                     id: message_id,
@@ -381,12 +382,13 @@ impl Agent {
         message: &ChatCompletionRequestMessage,
         controls: &HashMap<String, ContextControlState>,
         dropped: bool,
+        superseded: bool,
     ) -> (
         ContextProjectionSelection,
         ContextProjectionTransform,
         Option<ChatCompletionRequestMessage>,
     ) {
-        if is_volatile_terminal_message(message) {
+        if superseded || is_volatile_terminal_message(message) {
             (
                 ContextProjectionSelection::VolatileSuperseded,
                 ContextProjectionTransform::VolatileReplaced,

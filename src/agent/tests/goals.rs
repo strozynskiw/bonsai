@@ -728,6 +728,18 @@ async fn goal_note_is_reconstructed_after_compaction_and_provider_change() {
         )
         .await
         .unwrap();
+    // Preflight can replace working context between a turn's goal check
+    // and its first request. The next payload must carry the full goal.
+    let sink: SharedSink = Arc::new(StdoutSink);
+    let schema = agent.active_tool_schema();
+    let mut perf = PreflightPerfCapture::default();
+    let prepared = agent
+        .prepare_context_for_model(&schema, &sink, CancellationToken::new(), &mut perf)
+        .await
+        .unwrap();
+    let notes = goal_instructions(&prepared);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains(objective));
     agent.set_provider(
         MockProvider::empty(),
         128_000,
@@ -1075,4 +1087,201 @@ async fn repeated_goal_claims_do_not_block_later_real_work() {
         agent.goal.snapshot().await.unwrap().state,
         GoalState::Complete
     );
+}
+
+fn goal_instructions(messages: &[ChatCompletionRequestMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .map(super::super::output::message_content_string)
+        .filter(|text| {
+            text.starts_with("Harness note: Active session goal (")
+                || text.starts_with("Harness note: The active goal is not complete (")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn goal_context_retires_both_the_objective_and_its_recovery_note() {
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        Ok(goal_answer()),
+        Ok(goal_claim("finished")),
+        Ok(goal_answer()),
+        Ok(goal_answer()),
+    ]);
+    let requests = provider.requests();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent.goal.set("Explain 2 + 2.").await.unwrap();
+    agent
+        .run(
+            "Start working on the current goal.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        agent.goal.snapshot().await.unwrap().state,
+        GoalState::Complete
+    );
+    let ids = agent.message_ids.clone();
+    agent
+        .run(
+            "Explain the color blue.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    assert!(agent.message_ids.starts_with(&ids));
+    let wire = requests.lock().await;
+    assert_eq!(wire.len(), 4);
+    assert_eq!(goal_instructions(&wire[0]).len(), 1);
+    assert_eq!(goal_instructions(&wire[1]).len(), 2);
+    assert!(goal_instructions(&wire[3]).is_empty());
+    assert!(wire[3].iter().any(|message| matches!(message, ChatCompletionRequestMessage::Tool(row) if row.tool_call_id == "finished")));
+}
+
+#[tokio::test]
+async fn goal_context_tracks_pauses_replacement_and_clear_without_editing_history() {
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(&fixture, vec![]);
+    let goal = agent.goal.set("Explain the OLD_OBJECTIVE.").await.unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    assert!(agent.refresh_goal_context().await.unwrap());
+    let prefix = agent.messages.clone();
+    agent
+        .goal
+        .transition(&goal.id, GoalState::Paused, None)
+        .await
+        .unwrap();
+    agent.goal_run_lease = None;
+    assert!(agent.refresh_goal_context().await.unwrap());
+    assert!(goal_instructions(&agent.outgoing_messages_for(&agent.messages)).is_empty());
+    agent
+        .goal
+        .transition(&goal.id, GoalState::Active, None)
+        .await
+        .unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    for _ in 0..2 {
+        assert!(agent.refresh_goal_context().await.unwrap());
+        assert_eq!(
+            goal_instructions(&agent.outgoing_messages_for(&agent.messages)).len(),
+            1
+        );
+    }
+    let next = agent.goal.set("Explain the NEXT_OBJECTIVE.").await.unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    assert!(agent.refresh_goal_context().await.unwrap());
+    let instructions = goal_instructions(&agent.outgoing_messages_for(&agent.messages));
+    assert_eq!(instructions.len(), 1);
+    assert!(instructions[0].contains(&next.objective));
+    agent.goal.clear().await.unwrap();
+    agent.goal_run_lease = None;
+    assert!(agent.refresh_goal_context().await.unwrap());
+    assert!(goal_instructions(&agent.outgoing_messages_for(&agent.messages)).is_empty());
+    assert_eq!(
+        serde_json::to_value(&agent.messages[..prefix.len()]).unwrap(),
+        serde_json::to_value(prefix).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn goal_context_preserves_the_full_objective_in_smol() {
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(&fixture, vec![]);
+    let objective = format!(
+        "Start here. {}Keep the last requirement.",
+        "The long part of the task. ".repeat(80)
+    );
+    agent.goal.set(&objective).await.unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    assert!(agent.refresh_goal_context().await.unwrap());
+    for i in 0..80 {
+        agent.push_user_message_raw(&format!("Observation {i}"));
+    }
+    assert!(agent.set_smol_mode(true));
+    let notes = goal_instructions(&agent.outgoing_messages_for(&agent.messages));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains(&objective));
+}
+
+#[tokio::test]
+async fn goal_context_recovers_a_dropped_row_only_once() {
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(&fixture, vec![]);
+    let goal = agent
+        .goal
+        .set("Explain why the project exists.")
+        .await
+        .unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    assert!(agent.refresh_goal_context().await.unwrap());
+    let saved_id = agent.message_ids.last().unwrap().clone();
+    agent.context_controls.insert(
+        saved_id.clone(),
+        crate::context_view::ContextControlState {
+            drop_next_turn: true,
+            ..Default::default()
+        },
+    );
+    assert!(agent.refresh_goal_context().await.unwrap());
+    let count = agent.messages.len();
+    agent.context_controls.remove(&saved_id);
+    assert!(agent.refresh_goal_context().await.unwrap());
+    assert_eq!(agent.messages.len(), count);
+    let notes = goal_instructions(&agent.outgoing_messages_for(&agent.messages));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains(&goal.objective));
+}
+
+#[tokio::test]
+async fn goal_context_replays_old_user_text_without_mistaking_it_for_admission() {
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(&fixture, vec![]);
+    agent.goal.set("Explain the old task.").await.unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    agent.refresh_goal_context().await.unwrap();
+    let old = goal_instructions(&agent.messages).pop().unwrap();
+    // Exactly the same bytes could be a paste or an old unnamed launch.
+    let mut restored = goal_agent(&fixture, vec![]);
+    restored
+        .restore_text_history(&[
+            ("user".into(), old.clone()),
+            ("user".into(), "Unrelated question".into()),
+        ])
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert!(restored.refresh_goal_context().await.unwrap());
+    }
+    let wire = restored.outgoing_messages_for(&restored.messages);
+    assert_eq!(goal_instructions(&wire), std::slice::from_ref(&old));
+    assert_eq!(
+        wire.iter()
+            .filter(|m| super::super::output::message_content_string(m)
+                .contains("goal is no longer active"))
+            .count(),
+        1
+    );
+    restored.goal = agent.goal.clone();
+    restored.goal_run_lease = restored.goal.active_run_lease().await;
+    restored.refresh_goal_context().await.unwrap();
+    let wire = restored.outgoing_messages_for(&restored.messages);
+    assert_eq!(goal_instructions(&wire), [old.clone(), old]);
+    assert!(
+        matches!(wire.last(),Some(ChatCompletionRequestMessage::User(user)) if user.name.as_deref()==Some("bonsai_goal"))
+    );
+    assert!(!wire.iter().any(|m| {
+        super::super::output::message_content_string(m).contains("goal is no longer active")
+    }));
 }

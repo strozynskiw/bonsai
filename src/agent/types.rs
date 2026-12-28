@@ -111,6 +111,7 @@ pub enum AgentRunResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MessageProvenance {
     Human,
+    Goal,
     Harness,
     ProjectState,
     Peer,
@@ -125,6 +126,7 @@ impl MessageProvenance {
     pub(crate) const fn wire_name(self) -> Option<&'static str> {
         match self {
             Self::Human => None,
+            Self::Goal => Some("bonsai_goal"),
             Self::Harness => Some("bonsai_harness"),
             Self::ProjectState => Some(crate::context::PROJECT_STATE_MESSAGE_NAME),
             Self::Peer => Some("bonsai_peer"),

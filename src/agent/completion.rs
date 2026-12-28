@@ -892,7 +892,7 @@ impl Agent {
             let ChatCompletionRequestMessage::User(user) = message else {
                 return None;
             };
-            if user.name.is_some() {
+            if user.name.is_some() || goal::legacy_note(message) {
                 return None;
             }
             let text = try_message_content_string(message)?;
