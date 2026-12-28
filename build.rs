@@ -117,10 +117,17 @@ fn main() -> Result<()> {
     }
 
     let mut assets = String::from("pub(crate) const ASSETS: &[Asset] = &[\n");
+    let external = sources
+        .iter()
+        .filter(|(name, _, _)| name != "style.css")
+        .map(|(_, _, body)| body.as_str())
+        .collect::<String>();
     let mut gzip_bytes = 0;
     for (name, content_type, mut body) in sources {
         if name == "app.js" {
             body = bundle(&source_dir)?;
+        } else if name == "style.css" {
+            body = pack_theme(&body, &external);
         } else if reachable.contains(name.as_str()) {
             // Keep individual optimized modules for the Node checks. Only the
             // linked entry ships, so the browser cannot mix module versions.
@@ -200,7 +207,7 @@ fn bundle(source: &Path) -> Result<String> {
 
 /// Frequently used property names in the linked page, with the constant that
 /// holds each: `node.textContent` becomes `node[$c]`, which means the same.
-const SHARED_NAMES: [(&str, &str); 31] = [
+const SHARED_NAMES: [(&str, &str); 52] = [
     ("addEventListener", "$a"),
     ("setAttribute", "$b"),
     ("textContent", "$c"),
@@ -232,6 +239,27 @@ const SHARED_NAMES: [(&str, &str); 31] = [
     ("startsWith", "$C"),
     ("replace", "$D"),
     ("scrollTop", "$E"),
+    ("session", "$F"),
+    ("hidden", "$G"),
+    ("status", "$H"),
+    ("message", "$I"),
+    ("sessionId", "$J"),
+    ("value", "$K"),
+    ("actions", "$L"),
+    ("readOnly", "$M"),
+    ("sessions", "$N"),
+    ("reviewFocus", "$O"),
+    ("title", "$P"),
+    ("current", "$Q"),
+    ("settings", "$R"),
+    ("worktree", "$S"),
+    ("request_id", "$T"),
+    ("focus", "$U"),
+    ("state", "$V"),
+    ("library", "$W"),
+    ("error", "$X"),
+    ("pending", "$Y"),
+    ("completion_status", "$Z"),
 ];
 
 #[derive(Debug, Default)]
@@ -519,6 +547,91 @@ fn group_declarations(css: &str) -> String {
     }
     output.push_str(rest);
     output
+}
+
+/// Give frequently repeated, stylesheet-only custom properties local names.
+/// Scripts and SVG can also consume theme variables, so leave their names
+/// alone. Never rewrite a string, URL, selector or an escaped identifier.
+fn pack_theme(css: &str, external: &str) -> String {
+    use cssparser::{ParseError, Parser, Token};
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Property {
+        declared: bool,
+        other_use: bool,
+        positions: Vec<usize>,
+    }
+
+    fn collect<'a>(
+        parser: &mut Parser<'_>,
+        css: &'a str,
+        properties: &mut BTreeMap<&'a str, Property>,
+    ) -> Result<(), ParseError<()>> {
+        loop {
+            let start = parser.position().byte_index();
+            let Ok(token) = parser.next_including_whitespace_and_comments() else {
+                return Ok(());
+            };
+            match token {
+                Token::Ident(name) if name.starts_with("--") => {
+                    let end = parser.position().byte_index();
+                    let property = properties.entry(&css[start..end]).or_default();
+                    if css[..start].ends_with(['{', ';']) && css[end..].starts_with(':') {
+                        property.declared = true;
+                    } else if !css[..start].ends_with("var(") {
+                        property.other_use = true;
+                    }
+                    property.positions.push(start);
+                }
+                Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::CurlyBracketBlock
+                | Token::SquareBracketBlock => {
+                    parser.parse_nested_block(|inner| collect(inner, css, properties))?;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut properties = BTreeMap::new();
+    if css.contains('\\') || collect(&mut Parser::new(css), css, &mut properties).is_err() {
+        return css.to_owned();
+    }
+    let aliases = ('A'..='Z').filter(|letter| {
+        let short = format!("--{letter}");
+        !css.contains(&short) && !external.contains(&short)
+    });
+    let mut private: Vec<_> = properties
+        .into_iter()
+        .filter(|(name, property)| {
+            property.declared
+                && !property.other_use
+                && property.positions.len() >= 4
+                && !external.contains(*name)
+        })
+        .collect();
+    // Distribute the short names to the most frequent variables. Ties
+    // retain the sorted map order, so repeated builds are deterministic.
+    private.sort_by_key(|(_, property)| std::cmp::Reverse(property.positions.len()));
+    let mut edits = Vec::new();
+    for ((name, property), short) in private.into_iter().zip(aliases) {
+        for start in property.positions {
+            edits.push((start, name.len(), short));
+        }
+    }
+    edits.sort_unstable();
+    let mut packed = String::with_capacity(css.len());
+    let mut kept = 0;
+    for (start, width, short) in edits {
+        packed.push_str(&css[kept..start]);
+        packed.push_str("--");
+        packed.push(short);
+        kept = start + width;
+    }
+    packed.push_str(&css[kept..]);
+    packed
 }
 
 fn write_changed(path: &Path, bytes: &[u8]) -> Result<()> {

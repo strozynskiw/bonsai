@@ -22,11 +22,30 @@ assert.equal(resolveTheme('invalid', false), 'light');
 assert.equal(resolveTheme('light', true), 'light', 'a manual choice overrides the system');
 assert.equal(resolveTheme('dark', false), 'dark');
 const css = await readFile(`${dir}/style.css`, 'utf8');
-// The packed stylesheet drops spaces, quotes and last semicolons.
+// Private property names can be shorter in the built CSS. The theme
+// declarations retain their order. Check every shipped value against the
+// source and require one consistent, distinct name per role in both themes.
+const source = await readFile(new URL('../../../../src/server/ui/assets/style.css', import.meta.url), 'utf8');
+const aliases = new Map();
 const readTokens = selector => {
-  const block = css.match(selector)?.[1];
-  assert.ok(block, `missing theme tokens: ${selector}`);
-  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6})(?:;|$)/g)].map(([,name,value]) => [name,value]));
+  const tokens = sheet => {
+    const block = sheet.match(selector)?.[1];
+    assert.ok(block, `missing theme tokens: ${selector}`);
+    return Array.from(block.matchAll(/--([\w-]+):\s*(#[\da-f]{6})(?:;|$)/g), ([,name,value]) => [name,value]);
+  };
+  const expected = tokens(source);
+  const shipped = tokens(css);
+  assert.equal(shipped.length, expected.length);
+  const colors = {};
+  for (const [index, [role, color]] of expected.entries()) {
+    const [alias, actual] = shipped[index];
+    assert.equal(actual, color, role);
+    if (aliases.has(role)) assert.equal(alias, aliases.get(role), role);
+    aliases.set(role, alias);
+    colors[role] = actual;
+  }
+  assert.equal(new Set(aliases.values()).size, aliases.size, 'two colors share a name');
+  return colors;
 };
 const dark = readTokens(/:root\s*{([^}]*)}/);
 const light = readTokens(/:root\[data-theme="?light"?\]\s*{([^}]*)}/);

@@ -110,6 +110,22 @@ assert build({**base, "style.css": packed})[0]["style.css"].decode() == (
     '.a [data-level=high] .b,.a [data-level="75%"]{border:0;color:rgb(1,2,3);margin:0 auto;margin-top:1px}'
     '.c:is(.d,.e) .f{transition:color .1s,margin .2s}'
 )
+# Only private design tokens may be shortened. Preserve script references,
+# literal text, similarly named tokens, fallbacks and existing short names.
+theme = '''
+:root { --A: red; --accent: green; --accent-alt: blue; --surface-active: white; }
+.a { color: var(--accent); background: var(--surface-active, var(--A)); }
+.b { color: var(--accent-alt); background: var(--surface-active); }
+.c { content: "var(--surface-active)"; background: var(--surface-active); }
+'''
+page = build({**base, "style.css": theme, "app.js": base["app.js"] + 'globalThis.name = "var(--accent)";'})[0]
+sheet = page["style.css"].decode()
+assert '--A: red' in sheet and 'var(--A)' in sheet
+assert '--accent: green' in sheet and 'var(--accent)' in sheet
+assert '--accent-alt: blue' in sheet and 'var(--accent-alt)' in sheet
+assert sheet.count('--surface-active') == 1 and '"var(--surface-active)"' in sheet
+short_name = sheet.split(': white')[0].split(';')[-1]
+assert short_name != '--A' and sheet.count('var(' + short_name) == 3, sheet
 # Long browser names are read through one constant each, also after `?.`.
 names = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": '''
 const node = { textContent: "a", setAttribute(name, value) { this[name] = `${value}`; } }, none = null;
