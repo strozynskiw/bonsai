@@ -43,82 +43,80 @@ export function buildCommands(ctx, act) {
   const commands = [];
   const mod = ctx.mac ? '⌘' : 'Ctrl+';
   const s = ctx.session;
+
+  /** @param {string} id @param {string} group @param {string} label
+   * @param {() => void} run @param {string} [detail] @param {string} [keywords] */
+  function add(id, group, label, run, detail, keywords) {
+    commands.push({ id, group, label, run, detail, keywords });
+  }
+
   if (ctx.pending != null && act.inbox) {
-    commands.push({ id: 'inbox', group: 'Go to', label: 'Open inbox', detail: ctx.pending ? `${ctx.pending} waiting` : 'Requests and results',
-      keywords: 'needs you pending requests approvals questions', run: act.inbox });
+    add('inbox', 'Go to', 'Open inbox', act.inbox, ctx.pending ? `${ctx.pending} waiting` : 'Requests and results', 'needs you pending requests approvals questions');
   }
   if (s && !s.readOnly) {
-    if (s.running && !s.stopping) commands.push({ id: 'stop', group: 'Run', label: 'Stop the run', detail: `${mod}.`, keywords: 'interrupt cancel halt', run: act.stop });
-    if (s.hasChanges || s.worktree) commands.push({ id: 'review', group: 'Run', label: 'Open review', detail: 'changed files', keywords: 'diff changes comments', run: act.review });
-    commands.push({ id: 'focus', group: 'Run', label: 'Write a message', detail: `${mod}↵ sends`, keywords: 'composer focus prompt', run: act.focusMessage });
+    if (s.running && !s.stopping) add('stop', 'Run', 'Stop the run', act.stop, `${mod}.`, 'interrupt cancel halt');
+    if (s.hasChanges || s.worktree) add('review', 'Run', 'Open review', act.review, 'changed files', 'diff changes comments');
+    add('focus', 'Run', 'Write a message', act.focusMessage, `${mod}↵ sends`, 'composer focus prompt');
     const goal = s.goalState;
-    commands.push({ id: 'goal-edit', group: 'Goal', label: goal ? 'Edit goal' : 'Set a goal', detail: goal ?? '', keywords: 'objective new', run: act.editGoal });
-    if (goal === 'active') commands.push({ id: 'goal-pause', group: 'Goal', label: 'Pause goal', run: () => act.goal('pause') });
-    if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
-    if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
+    add('goal-edit', 'Goal', goal ? 'Edit goal' : 'Set a goal', act.editGoal, goal ?? '', 'objective new');
+    if (goal === 'active') add('goal-pause', 'Goal', 'Pause goal', () => act.goal('pause'));
+    if (goal === 'paused') add('goal-resume', 'Goal', 'Resume goal', () => act.goal('resume'));
+    if (goal) add('goal-clear', 'Goal', 'Clear goal', () => act.goal('clear'), undefined, 'remove delete');
   }
   if (s && ctx.focused != null && act.toggleFocus) {
-    commands.push({ id: 'focus-mode', group: 'View', label: ctx.focused ? 'Exit focus mode' : 'Enter focus mode',
-      detail: mod + '\\', keywords: 'layout sidebar panels', run: act.toggleFocus });
+    add('focus-mode', 'View', ctx.focused ? 'Exit focus mode' : 'Enter focus mode', act.toggleFocus, mod + '\\', 'layout sidebar panels');
   }
   // Waiting for the busy checkout: move to a worktree, on the user's word only.
   if (s?.readOnly && s.canMoveToWorktree && act.continueInWorktree) {
-    commands.push({ id: 'worktree-continue', group: 'Worktree', label: 'Continue in a worktree', detail: 'stop waiting for the checkout', keywords: 'isolate move busy checkout parallel', run: act.continueInWorktree });
+    add('worktree-continue', 'Worktree', 'Continue in a worktree', act.continueInWorktree, 'stop waiting for the checkout', 'isolate move busy checkout parallel');
   }
-  if (s && act.find) commands.push({ id: 'find-chat', group: 'View', label: 'Find in chat',
-    detail: mod + 'F', keywords: 'search messages code logs', run: act.find });
-  if (s && !s.running && act.fork) commands.push({ id: 'fork', group: 'Run', label: 'Fork session…', detail: 'copy chat into a new worktree', keywords: 'branch copy history', run: act.fork });
-  if (s && act.rewind) commands.push({ id: 'rewind', group: 'Run', label: 'Rewind to a checkpoint…', detail: 'conversation, files or both', keywords: 'undo restore history recovery', run: act.rewind });
-  if (s && act.context) commands.push({ id: 'context', group: 'View', label: 'Show context', detail: 'what the next message sends', keywords: 'ctx tokens window size pin usage', run: act.context });
+  if (s && act.find) add('find-chat', 'View', 'Find in chat', act.find, mod + 'F', 'search messages code logs');
+  if (s && !s.running && act.fork) add('fork', 'Run', 'Fork session…', act.fork, 'copy chat into a new worktree', 'branch copy history');
+  if (s && act.rewind) add('rewind', 'Run', 'Rewind to a checkpoint…', act.rewind, 'conversation, files or both', 'undo restore history recovery');
+  if (s && act.context) add('context', 'View', 'Show context', act.context, 'what the next message sends', 'ctx tokens window size pin usage');
   if (s && !s.readOnly && !s.running && act.compact) {
-    commands.push({ id: 'compact', group: 'Run', label: 'Compact now', detail: 'shorten older messages', keywords: 'context ctx summarize shrink tokens', run: act.compact });
+    add('compact', 'Run', 'Compact now', act.compact, 'shorten older messages', 'context ctx summarize shrink tokens');
   }
   if (s && !s.readOnly && !s.running && s.mode !== 'planning' && act.checks) {
-    commands.push(
-      { id: 'test', group: 'Run', label: 'Run tests', detail: '/test', keywords: 'checks verify test suite', run: () => act.checks('test') },
-      { id: 'build', group: 'Run', label: 'Run build', detail: '/build', keywords: 'checks verify compile', run: () => act.checks('build') },
-    );
+    add('test', 'Run', 'Run tests', () => act.checks('test'), '/test', 'checks verify test suite');
+    add('build', 'Run', 'Run build', () => act.checks('build'), '/build', 'checks verify compile');
   }
   // The commit form in Review, never a message to the model.
   if (s && !s.running && act.finish) {
-    commands.push({ id: 'finish', group: 'Run', label: 'Commit changes…', detail: '/commit', keywords: 'finish git commit branch save ship', run: act.finish });
+    add('finish', 'Run', 'Commit changes…', act.finish, '/commit', 'finish git commit branch save ship');
   }
   // A finished worktree agent's changes: offered only once it is idle.
   if (s && !s.readOnly && !s.running && s.worktree && act.land) {
-    commands.push(
-      { id: 'worktree-merge', group: 'Worktree', label: 'Merge worktree into the checkout', detail: 'apply its changes', keywords: 'land apply worktree changes', run: () => act.land('merge') },
-      { id: 'worktree-keep', group: 'Worktree', label: 'Keep worktree as a branch', detail: 'save as Git branch', keywords: 'land branch worktree changes', run: () => act.land('keep') },
-      { id: 'worktree-discard', group: 'Worktree', label: 'Discard worktree', detail: 'delete its changes', keywords: 'land drop delete worktree changes', run: () => act.land('discard') },
-    );
+    add('worktree-merge', 'Worktree', 'Merge worktree into the checkout', () => act.land('merge'), 'apply its changes', 'land apply worktree changes');
+    add('worktree-keep', 'Worktree', 'Keep worktree as a branch', () => act.land('keep'), 'save as Git branch', 'land branch worktree changes');
+    add('worktree-discard', 'Worktree', 'Discard worktree', () => act.land('discard'), 'delete its changes', 'land drop delete worktree changes');
   }
   // The plan canvas (SPEC §5.4): open it any time; switching agents and
   // starting from the plan only while the session is idle and writable.
   if (s && act.openPlan) {
-    commands.push({ id: 'plan-open', group: 'Plan', label: 'Open plan canvas', detail: s.hasPlan ? '' : 'no plan yet', keywords: 'plan document outline', run: act.openPlan });
-    if (s.canSavePlan && act.savePlan) commands.push({ id: 'plan-save', group: 'Plan', label: 'Save plan', detail: 'freeze this revision', keywords: 'library snapshot keep', run: act.savePlan });
+    add('plan-open', 'Plan', 'Open plan canvas', act.openPlan, s.hasPlan ? '' : 'no plan yet', 'plan document outline');
+    if (s.canSavePlan && act.savePlan) add('plan-save', 'Plan', 'Save plan', act.savePlan, 'freeze this revision', 'library snapshot keep');
     if (!s.readOnly && !s.running && act.setMode) {
       if (s.mode === 'planning') {
-        commands.push({ id: 'mode-coding', group: 'Plan', label: 'Switch to the coding agent', detail: 'keeps the conversation', keywords: 'code mode persona', run: () => act.setMode('coding') });
+        add('mode-coding', 'Plan', 'Switch to the coding agent', () => act.setMode('coding'), 'keeps the conversation', 'code mode persona');
       } else {
-        commands.push({ id: 'mode-planning', group: 'Plan', label: 'Switch to the plan agent', detail: 'read-only', keywords: 'plan mode persona think', run: () => act.setMode('planning') });
+        add('mode-planning', 'Plan', 'Switch to the plan agent', () => act.setMode('planning'), 'read-only', 'plan mode persona think');
       }
       if (s.hasPlan && act.startPlan) {
-        commands.push({ id: 'plan-start', group: 'Plan', label: 'Start coding from the plan', detail: '/start', keywords: 'implement handoff build', run: () => act.startPlan(null) });
+        add('plan-start', 'Plan', 'Start coding from the plan', () => act.startPlan(null), '/start', 'implement handoff build');
       }
     }
   }
   // Export is a read: offered for any open session, read-only included.
   if (s && act.exportSession) {
-    commands.push(
-      { id: 'export-markdown', group: 'Session', label: 'Export transcript as Markdown', detail: '.md', keywords: 'download save share file md', run: () => act.exportSession('markdown') },
-      { id: 'export-json', group: 'Session', label: 'Export transcript as JSON', detail: '.json', keywords: 'download save share file', run: () => act.exportSession('json') },
-    );
+    add('export-markdown', 'Session', 'Export transcript as Markdown', () => act.exportSession('markdown'), '.md', 'download save share file md');
+    add('export-json', 'Session', 'Export transcript as JSON', () => act.exportSession('json'), '.json', 'download save share file');
   }
-  commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'chat session create start spawn', run: act.newSession });
-  if (act.authorize) commands.push({ id: 'authorize', group: 'Settings', label: 'Connect a provider…', detail: '/authorize', keywords: 'add new authorize credentials api key login models', run: act.authorize });
-  if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'shortcuts keyboard notifications appearance density trust limits versions', run: act.settings });
-  if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
-  if (s || ctx.canGoHome) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
+  add('new', 'Session', 'New agent', act.newSession, undefined, 'chat session create start spawn');
+  if (act.authorize) add('authorize', 'Settings', 'Connect a provider…', act.authorize, '/authorize', 'add new authorize credentials api key login models');
+  if (act.settings) add('settings', 'Go to', 'Settings', act.settings, 'workspace and preferences', 'shortcuts keyboard notifications appearance density trust limits versions');
+  if (act.library) add('plans', 'Go to', 'Saved plans', act.library, 'plan library', 'plans saved load snapshot');
+  if (s || ctx.canGoHome) add('home', 'Go to', 'Mission control', act.home, 'g m', 'home board agents');
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
     for (const level of ctx.autonomy.levels) {
       const current = level.id === ctx.autonomy.level;
