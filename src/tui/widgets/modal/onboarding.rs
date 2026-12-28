@@ -48,6 +48,11 @@ pub(super) fn render_onboarding(
     lines.push(Line::default());
     lines.push(super::common::footer_hint_line(onboarding_hints(step)));
 
+    // Decide how much text fits before measuring the two columns. The
+    // illustration must never force a shorter explanation on its own.
+    if !step_fits(&lines, inner.width, inner.height) {
+        lines = brief_lines(app, step, cursor, inner);
+    }
     let tree_width = inner.width.saturating_sub(64).clamp(TREE_MIN_WIDTH, 40);
     let show_tree = !app.modes.screen_reader_mode
         && inner.width >= TREE_MIN_WIDTH + CONTENT_MIN_WIDTH
@@ -81,11 +86,9 @@ pub(super) fn render_onboarding(
                 .alignment(ratatui::layout::Alignment::Center),
             tree_rows[1],
         );
-        render_step(f, centered_reading_area(columns[1]), lines, true);
+        // In a short frame keep the key hints level with the caption.
+        render_step(f, centered_reading_area(columns[1]), lines, !compact);
     } else {
-        if !step_fits(&lines, inner.width, inner.height) {
-            lines = brief_lines(app, step, cursor, inner);
-        }
         render_step(f, inner, lines, false);
     }
 }
@@ -700,6 +703,43 @@ mod tests {
                 "{connect}"
             );
         }
+    }
+
+    #[test]
+    fn compact_setup_keeps_the_tree_when_the_visible_choices_fit_beside_it() {
+        let app = AppState::new(
+            "openai-compatible",
+            "mock-model".to_string(),
+            ".".to_string(),
+            None,
+        );
+        let step = FirstRunStep::Safety;
+        for (cursor, (choice, _)) in SAFETY_CHOICES.into_iter().enumerate() {
+            let frame = rendered_for(&app, step, cursor, 80, 15);
+            assert!(frame.contains(&format!("> {choice}")), "{frame}");
+            assert!(
+                frame.contains("Trust takes effect at the next launch."),
+                "{frame}"
+            );
+            assert!(
+                frame.contains("Autonomy") && frame.contains("Esc later"),
+                "{frame}"
+            );
+            assert!(tree_cells(&frame) > 0, "{frame}");
+            let separated = frame.lines().any(|row| {
+                row.split_once("let roots take hold")
+                    .is_some_and(|(_, rest)| {
+                        rest.starts_with("  ") && rest.trim_start().starts_with("Up/Down")
+                    })
+            });
+            assert!(separated, "leave a gap before the key hints\n{frame}");
+        }
+        let shorter = rendered_for(&app, step, 2, 80, 14);
+        assert_eq!(tree_cells(&shorter), 0);
+        assert!(
+            shorter.contains("> Sandbox and autonomy") && shorter.contains("Esc later"),
+            "{shorter}"
+        );
     }
 
     #[test]
