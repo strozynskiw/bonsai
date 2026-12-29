@@ -1693,7 +1693,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .library-back { display: block; min-height: 44px; margin-bottom: 14px; }
   .library-actions { width: 100%; justify-content: flex-end; }
   .main { --inset: 16px; --type-body: .875rem; --type-code: .75rem; --type-small: .78125rem; font-size: var(--type-body); }
-  .transcript { padding: 16px var(--inset); gap: 16px; --type-body: 1rem; --type-code: .8125rem; --type-small: .8125rem; }
+  .transcript { padding: 16px 12px 8px; gap: 16px; --type-body: 1rem; --type-code: .8125rem; --type-small: .8125rem; }
   .transcript .assistant { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; }
   .transcript .item.assistant .who { margin: 0; }
   .assistant .reply-actions { grid-area: 1 / 2; justify-content: end; margin: 0; }
@@ -1701,7 +1701,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .assistant .reply-actions button { min-width: 44px; min-height: 44px; }
   .item.user { max-width: 88%; }
   .item.user .body { padding: 9px 13px; }
-  .snippet pre { padding: 10px 12px; }
+  .snippet pre { padding: 8px 10px; }
   .topbar #session-title { font-size: .875rem; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
   .topbar .glyph { width: 18px; height: 18px; }
   .topbar .brand .glyph { width: 21px; height: 21px; }
@@ -1709,13 +1709,13 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   #run-state { border: 0; padding: 1px 6px; }
   .wait-bar { flex: none; flex-wrap: wrap; margin: 0 18px 10px; }
   .approval { margin-inline: 8px; }
-  .approval:not([hidden]) + .status-line,
+  .status-line:empty, .approval:not([hidden]) + .status-line,
   .shell:has(#approval:not([hidden])) #run-summary { display: none; }
-  .composer { margin: 4px 10px max(10px, env(safe-area-inset-bottom)); }
   .spawn { padding: 6px; }
   .spawn-fields { gap: 0; }
   /* Keep the actions beside the draft and give the pickers a full row. */
   .composer {
+    margin: 4px 10px max(10px, env(safe-area-inset-bottom));
     display: grid;
     grid-template-columns: 44px minmax(0, 1fr) 44px;
     grid-template-areas: "queue queue queue" "images images images" "attach draft submit"

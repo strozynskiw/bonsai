@@ -55,6 +55,19 @@ async function check() {
       assert.ok(await fits());
       assert.equal(await size(), width <= 600 ? 16 : 15);
       if (width <= 600) {
+        // Measure the idle space reserved for the dock, independent of
+        // scroll position and any transient Jump to latest button.
+        const { gap, insets } = await page.evaluate(() => {
+          const chat = getComputedStyle(document.getElementById('transcript'));
+          const status = document.getElementById('status-line');
+          const composer = getComputedStyle(document.getElementById('composer'));
+          return {
+            gap: parseFloat(chat.paddingBottom) + status.offsetHeight + parseFloat(composer.marginTop),
+            insets: parseFloat(chat.paddingLeft) + parseFloat(chat.paddingRight),
+          };
+        });
+        assert.ok(gap >= 8 && gap <= 12, 'Idle chat gap at ' + width + ' was ' + gap);
+        assert.ok(insets <= 24, 'Make room for long lines at ' + width);
         // Resizing restores the scroll anchor asynchronously. Sample a
         // whole row in one frame, never two positions from different frames.
         const rows = await page.locator('.assistant').evaluateAll(items => items.map(item => ({
