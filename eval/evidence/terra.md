@@ -127,3 +127,47 @@ These trials preceded the approval guidance in 3d1346bd and 8cd96125.
 Trial 3 needed a second planning turn to separate module checks and run the smoke test once after combining.
 On each parallel attempt the planner delegated inspection of the two starter
 files, then tried to read both again. The inspection alone took 14–20 seconds.
+
+## Python export and Node report
+
+[Settlement](../interactive/README.md#a-python-export-feeding-a-node-report)
+asks for retries and partial refunds across four components, with a regression
+test for each. The two modes used the same starting Git tree, the same
+binary within each pair, Codex `gpt-6.1-terra` at high reasoning effort,
+the balanced profile and the network-disabled shell sandbox. The operator
+reviewed the split and individual commands. There were no implementation
+hints. Each result was committed locally and graded from a clean archive.
+
+| Build | Mode | Elapsed (s) | Plan (s) | Review (s) | Execution (s) | Wait (s) | Requests | Uncached input | Cached input | Output | Hidden |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| e6f6d7a | Solo | 142.43 | — | — | 142.43 | 3.73 | 28 | 12,771 | 193,802 | 4,181 | 42/42 |
+| e6f6d7a | Parallel | 122.86 | 18.01 | 3.73 | 101.12 | 28.12 | 23 | 23,765 | 104,549 | 5,566 | 42/42 |
+| 3cb54f4 | Parallel | 128.87 | 18.89 | 5.66 | 104.32 | 40.28 | 20 | 21,730 | 79,240 | 4,706 | 42/42 |
+| 3cb54f4 | Solo | 122.74 | — | — | 122.74 | 9.78 | 18 | 11,696 | 127,965 | 3,724 | 42/42 |
+
+Elapsed time runs from the first task start to the last task end, including
+the gap for plan review. Wait time falls within the runs and can overlap
+other workers. The final commit and independent grading are excluded.
+The provider did not report prices.
+
+On e6f6d7a, solo went first. Both results passed the original tests,
+the CLI smoke test and the four component revert checks. Solo passed 14
+visible tests and parallel passed 17. The Python worker's integration
+test initially failed against the old JavaScript. The combined check
+passed. The two-worker run finished 13.7% sooner while using 86.1% more
+uncached input. That single pair cannot establish a general speed or
+cost advantage.
+
+On 3cb54f4, parallel went first. The same acceptance criteria passed
+with 17 visible tests in parallel and 13 solo. Both changed only the
+eight intended files. The Python worker again ran a cross-language
+test before the Node changes were available, then ran a subset. The
+combined check and independent archive both passed. The planner used
+7,021 uncached input tokens over four requests, down from 8,389.
+
+Solo needed 18 requests instead of 28. Parallel needed 20 instead of
+23, including planning. In this pair parallel took 5.0% longer than
+solo and used 85.8% more uncached input. Approval times varied, including
+manual review of a long shell command that appended Python tests.
+These are two observations on different builds, with opposite winners.
+Keep `/batch` experimental.

@@ -14,7 +14,7 @@ records the baseline limitations without changing task answers.
 
 ## Interactive challenges
 
-[Eight small projects](interactive/README.md) to play by hand in the terminal
+[Nine small projects](interactive/README.md) to play by hand in the terminal
 or the browser, with follow-ups, a plan and approvals. They show what is
 awkward to use; the suites here measure.
 

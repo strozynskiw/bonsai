@@ -1,0 +1,7 @@
+id = "settlement"
+language = "python + javascript"
+surface = "tui"
+about = "Reconcile payment retries and partial refunds in the Python export and the Node merchant payout report."
+turns = [
+  "Implement the settlement upgrade in README.md, including the end-to-end refund example. Preserve the existing interfaces and scope, add regression tests for each changed component and run python3 -B verify.py on the final project. Report what changed, the checks and any remaining risk.",
+]

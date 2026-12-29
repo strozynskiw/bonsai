@@ -1,12 +1,12 @@
 # Interactive challenges
 
-Eight small projects for trying bonsai the way a person uses it: in the
+Nine small projects for trying bonsai the way a person uses it: in the
 terminal or the browser, with follow-ups, corrections, an interruption, a plan
 and approvals. [Tier A](../tier-a/README.md) covers single prompts in print mode
 and compares harness changes; use that for numbers. Use this to find out what
 is awkward.
 
-It needs Python 3.11+, Node 18+ and Cargo. Nothing is downloaded.
+It needs Python 3.11+, Node 18+ (20+ for settlement) and Cargo. Nothing is downloaded.
 
 ```sh
 cd eval/interactive
@@ -61,3 +61,32 @@ original files are unchanged. Compare the total time spent in task runs,
 including planning and approval waits, plus requests, cached and uncached
 input, output tokens and any reported cost. Keep failed attempts in the
 results. See [the recorded Terra runs](../evidence/terra.md#four-independent-decoders).
+
+### A Python export feeding a Node report
+
+`settlement` handles retries and partial refunds across four components.
+Run `python3 -IB tasks/settlement/test_controls.py` offline to check the
+grader. For each trial, use `python3 -I arena.py prepare settlement PATH`
+outside this checkout. Commit this exact `.bonsai/config.toml` locally before
+starting. Keep the grader, reference and hidden cases outside Bonsai's workspace.
+
+```toml
+schema_version = 1
+[verification]
+test = ["python3 -B verify.py"]
+```
+
+Match the starting Git trees, binary, context and sandbox. Use the same
+prefixes and measurement rules as above with the settlement prompt. Alternate
+which arm starts. Separate planning, execution and manual review time.
+
+**Review all submitted code before running it.** Grading executes Python and
+JavaScript. Use an offline sandbox without credentials. Verify the local result
+descends from the seed, is clean, has no remotes, links or submodules, keeps
+the config and original tests intact and adds meaningful regressions. Extract
+`git archive HEAD` into a fresh directory. From here run
+`python3 -IB tasks/settlement/check.py --reviewed ARCHIVE_DIR`.
+The generic arena grader accepts only the stock seed and reference for this
+task. Passing requires the original and extended suites, all 42 hidden checks
+and a failing regression for each of the four individual component reverts.
+Record grader errors separately as ungraded.
