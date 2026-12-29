@@ -285,6 +285,54 @@ esac
             env=self.env, capture_output=True, text=True,
         )
 
+    def test_failed_linux_install_cleans_up_only_its_staging_directories(self):
+        self.bin.mkdir()
+        mock = r"""
+source "$1/scripts/desktop.sh"
+PATH="$HOME/no-tools"
+stage="$HOME/unrelated-stage"
+helper="$HOME/unrelated-helper"
+mkdir() { :; }
+mktemp() {
+  if [[ "$2" == "$INSTALL_DIR/"* ]]; then echo "$HOME/staging"; else echo "$HOME/helper"; fi
+}
+install() { return 37; }
+rm() { echo "remove $2 $3"; }
+install_linux_app "$2" "$3"
+"""
+        result = subprocess.run(
+            ["/bin/bash", "-c", mock, "cleanup-test", str(REPO), self.image, self.agent],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 37, result.stderr)
+        home = self.env["HOME"]
+        self.assertEqual(result.stdout.strip(), f"remove {home}/staging {home}/helper")
+
+    def test_failed_mac_ci_install_cleans_up_only_its_own_download(self):
+        # No executable tools beyond this point. The fake image lacks the app.
+        mock = r"""
+source "$1/scripts/desktop.sh"
+PATH="$HOME/no-tools"
+work="$HOME/unrelated"
+uname() { if [[ $1 == -s ]]; then echo Darwin; else echo arm64; fi; }
+mktemp() { echo "$HOME/download"; }
+gh() { if [[ $1 == api ]]; then printf '%040d\n' 0; fi; }
+cat() { printf '%040d\n' 0; }
+hdiutil() { if [[ $1 == attach ]]; then echo "attach $5"; else echo "detach $2"; fi; }
+rm() { echo "remove $2"; }
+install_from_ci 42
+"""
+        result = subprocess.run(
+            ["/bin/bash", "-c", mock, "cleanup-test", str(REPO)],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("incomplete Bonsai app", result.stderr)
+        download = Path(self.env["HOME"]) / "download"
+        self.assertEqual(result.stdout.splitlines(), [
+            f"attach {download}/mount", f"detach {download}/mount", f"remove {download}",
+        ])
+
     def test_ci_installs_the_pair_privately(self):
         result = self.linux_ci()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -399,6 +447,16 @@ build_desktop package
         (app / "build").write_text("second")
         self.install("install_mac_app", app)
         destination = Path(self.env["BONSAI_APP_DIR"])
+        self.assertEqual((destination / "Bonsai.app/build").read_text(), "second")
+        self.assertEqual((destination / "Bonsai.previous.app/build").read_text(), "first")
+        self.assertFalse(list(destination.glob(".bonsai-install.*")))
+
+        # A failed verification of the staged copy must preserve both versions.
+        codesign.write_text('#!/bin/sh\ncase "$4" in */.bonsai-install.*/*) exit 1;; esac\n')
+        (app / "build").write_text("third")
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.install("install_mac_app", app)
+        self.assertIn("staged app failed verification", failed.exception.stderr)
         self.assertEqual((destination / "Bonsai.app/build").read_text(), "second")
         self.assertEqual((destination / "Bonsai.previous.app/build").read_text(), "first")
         self.assertFalse(list(destination.glob(".bonsai-install.*")))

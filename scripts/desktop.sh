@@ -55,7 +55,7 @@ cmd_web() {
   exec cargo run --locked --profile "$profile" --manifest-path "$REPO/Cargo.toml" -- web
 }
 
-install_mac_app() {
+install_mac_app() (
   local app="$1" dest="${BONSAI_APP_DIR:-}"
   [[ -x "$app/Contents/MacOS/bonsai-desktop" && -x "$app/Contents/MacOS/bonsai-agent" ]] || die "incomplete Bonsai app"
   codesign --verify --deep --strict "$app" || die "invalid Bonsai app signature"
@@ -68,8 +68,9 @@ install_mac_app() {
     die "Quit Bonsai before installing Desktop"
   fi
   # Stage the complete bundle before replacing an existing installation.
-  local staged
+  # Keep the temporary path available to EXIT after a failed copy or check.
   staged="$(mktemp -d "$dest/.bonsai-install.XXXXXX")"
+  trap 'rm -rf "$staged"' EXIT
   ditto "$app" "$staged/Bonsai.app"
   codesign --verify --deep --strict "$staged/Bonsai.app" || die "staged app failed verification"
   rm -rf "$dest/Bonsai.previous.app"
@@ -79,11 +80,14 @@ install_mac_app() {
     die "failed to install Bonsai"
   fi
   rmdir "$staged"
+  trap - EXIT
   say "App: $dest/Bonsai.app (launch Bonsai to open a folder)"
-}
+)
 
 install_linux_app() (
-  local binary="$1" agent="$2" lib stage helper
+  # EXIT can run after Bash drops function locals on error. Keep stage
+  # and helper in this subshell so cleanup cannot see a caller's paths.
+  local binary="$1" agent="$2" lib
   [[ -x "$binary" && -x "$agent" ]] || die "incomplete Bonsai app"
   mkdir -p "$INSTALL_DIR"
   lib="$(cd "$INSTALL_DIR/.." && pwd -P)/lib/bonsai-desktop"
@@ -250,7 +254,8 @@ PY
 }
 
 install_from_ci() (
-  local run="${1:-}" target work commit
+  # Keep work in the subshell for the EXIT trap, as in install_linux_app.
+  local run="${1:-}" target commit
   target="$(target_triple)"
   command -v gh >/dev/null || die "the GitHub CLI (gh) is needed"
   if [[ -z "$run" ]]; then
