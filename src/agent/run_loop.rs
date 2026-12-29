@@ -2259,7 +2259,7 @@ fn foreground_bash_call(tool_call: &ToolCall) -> bool {
 /// simplify back to name-based hiding. The threshold must stay generous enough
 /// that routine check/build output passes whole — comparable coding agents keep
 /// far more than this before truncating.
-const COMMAND_OUTPUT_KEEP_FULL_CHARS: usize = 10_000;
+pub(super) const COMMAND_OUTPUT_KEEP_FULL_CHARS: usize = 10_000;
 const COMMAND_OUTPUT_EXCERPT_HEAD_CHARS: usize = 4_000;
 const COMMAND_OUTPUT_EXCERPT_TAIL_CHARS: usize = 4_000;
 

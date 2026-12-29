@@ -1229,6 +1229,136 @@ async fn repeated_inspection_loop_rejects_noop_coding_batch() {
 }
 
 #[tokio::test]
+async fn worker_command_tail_only_removes_duplicate_lines_on_the_wire() {
+    let fixture = TestFixture::new();
+    let mut agent = review_agent(&fixture, String::new());
+    let command = test_tool_call("check", "bash", r#"{"command":"run-tests"}"#);
+    let body = "first\n\n  passed α\nskipped β\n";
+    let kept = format!(
+        "{body}\n\n[Command summary]\ncommand: run-tests\nexit_code: 0\ntimed_out: false\n\
+         duration: 1s\nstdout_bytes: 0\nstderr_bytes: {}\ncombined_output_chars: {}",
+        body.len(),
+        body.chars().count()
+    );
+    let rendered = format!("{kept}\nlast_output:\nfirst\npassed α\nskipped β");
+    let result = ToolOutput::Command {
+        rendered: rendered.clone(),
+        stdout: String::new(),
+        stderr: body.to_string(),
+        exit_code: Some(0),
+        timed_out: false,
+        truncation: None,
+    };
+    agent.push_message(assistant_tool_call_message(
+        "check",
+        "bash",
+        &command.arguments,
+    ));
+    agent.push_message(tool_result_message("check", &rendered));
+    agent.tool_context_details.insert(
+        command.id.clone(),
+        crate::agent::output::tool_context_detail(&command, &result),
+    );
+    let wire = |agent: &Agent| {
+        let messages = agent.outgoing_messages_for(agent.context_messages());
+        let reply = messages
+            .iter()
+            .find(|msg| matches!(msg, ChatCompletionRequestMessage::Tool(_)))
+            .unwrap();
+        crate::agent::message_content_string(reply)
+    };
+    assert_eq!(wire(&agent), rendered);
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    assert_eq!(wire(&agent), kept);
+    assert_eq!(wire(&agent), kept, "retry projection must be stable");
+    assert_eq!(tool_message_text(&agent, "check"), rendered);
+    assert_eq!(
+        agent.tool_context_details["check"].result,
+        crate::agent::output::tool_context_detail(&command, &result).result
+    );
+
+    let projected = agent.context_projection_for_controls(
+        &agent.messages,
+        &agent.message_ids,
+        &agent.context_controls,
+    );
+    let row = projected
+        .items()
+        .iter()
+        .find(|row| row.role == ContextRole::Tool)
+        .unwrap();
+    assert_eq!(
+        row.transform,
+        ContextProjectionTransform::DuplicateCommandTail
+    );
+    assert!(agent.apply_context_control_action(&row.id, ContextControlAction::TogglePin));
+    assert_eq!(wire(&agent), rendered);
+    assert!(agent.apply_context_control_action(&row.id, ContextControlAction::TogglePin));
+    assert_eq!(wire(&agent), kept);
+
+    // Restoration without typed evidence must keep the original message.
+    let saved = agent.context_messages().to_vec();
+    agent.restore_context_messages(saved).await.unwrap();
+    assert_eq!(wire(&agent), rendered);
+}
+
+#[tokio::test]
+async fn worker_command_tail_requires_an_intact_matching_success() {
+    let fixture = TestFixture::new();
+    let mut agent = review_agent(&fixture, String::new());
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    let command = test_tool_call("check", "bash", r#"{"command":"run-tests"}"#);
+    let body = "ok\n".repeat(12);
+    let tail = "ok\n".repeat(8);
+    let kept = format!(
+        "{body}\n\n[Command summary]\ncommand: run-tests\nexit_code: 0\ntimed_out: false\n\
+         duration: 1s\nstdout_bytes: 36\nstderr_bytes: 0\ncombined_output_chars: 36"
+    );
+    let summary = format!("{kept}\nlast_output:\n{}", tail.trim_end());
+    let mut project = |raw: &str, body: &str, exit_code, timed_out, truncation| {
+        let output = ToolOutput::Command {
+            rendered: raw.into(),
+            stdout: body.into(),
+            stderr: String::new(),
+            exit_code,
+            timed_out,
+            truncation,
+        };
+        agent.tool_context_details.insert(
+            command.id.clone(),
+            crate::agent::output::tool_context_detail(&command, &output),
+        );
+        let wire = agent.outgoing_messages_for(&[tool_result_message("check", raw)]);
+        crate::agent::message_content_string(&wire[0])
+    };
+    assert_eq!(project(&summary, &body, Some(0), false, None), kept);
+    assert_eq!(project(&summary, &body, Some(1), false, None), summary);
+    assert_eq!(project(&summary, &body, None, true, None), summary);
+    let spill = OutputTruncationContext {
+        path: "output.log".into(),
+        total_chars: 20000,
+        preview_chars: 300,
+    };
+    assert_eq!(
+        project(&summary, &body, Some(0), false, Some(spill)),
+        summary
+    );
+    for changed in [
+        format!("{summary}\nok"),
+        format!("{kept}\nlast_output:\nok"),
+        format!("{summary}\n\nhook warning"),
+        format!("[Command summary]\n{summary}"),
+        format!("{kept}\nlast_output:\nfailed"),
+        summary.replace(
+            "last_output:",
+            "shell_error_before_success: bad\nlast_output:",
+        ),
+    ] {
+        assert_eq!(project(&changed, &body, Some(0), false, None), changed);
+    }
+}
+
+#[tokio::test]
 async fn successful_cargo_test_output_is_kept_for_model_context() {
     let fixture = TestFixture::new();
     let mut registry = ToolRegistry::new();

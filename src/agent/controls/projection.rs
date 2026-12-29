@@ -152,6 +152,7 @@ pub(in crate::agent) enum ContextProjectionTransform {
     VolatileReplaced,
     SmolSummarized,
     SmolCapped,
+    DuplicateCommandTail,
 }
 
 struct WireEstimateOutput<'a> {
@@ -203,6 +204,21 @@ impl Agent {
         // the results of grouped reads leaves their contents intact.
         if self.smol_applies_to_active_persona() {
             mark_smol_transforms(&mut rows.items, &rows.control_messages, &wire_messages);
+        } else if self.execution_lane.kind == ExecutionLaneKind::Subagent {
+            use async_openai::types::chat::ChatCompletionRequestToolMessageContent as Content;
+
+            // Keep stored messages, pinned rows and verification evidence intact.
+            for (message, &index) in wire_messages.iter_mut().zip(&rows.control_item_indices) {
+                if let ChatCompletionRequestMessage::Tool(tool) = message
+                    && rows.items[index].lifecycle != ContextProjectionLifecycle::Pinned
+                    && let Content::Text(text) = &mut tool.content
+                    && let Some(detail) = self.tool_context_details.get(&tool.tool_call_id)
+                    && let Some(end) = worker_command_end(detail, text)
+                {
+                    text.truncate(end);
+                    rows.items[index].transform = ContextProjectionTransform::DuplicateCommandTail;
+                }
+            }
         }
         super::read_files::project(self, &mut wire_messages, &mut wire_source_indices);
         let wire_request_context = crate::provider::ProviderRequestContext {
@@ -576,6 +592,33 @@ impl ProjectionRows {
         *source_tokens = source_tokens.saturating_add(tokens);
         Some(source_index)
     }
+}
+
+/// Only a Bash footer outside the complete captured stream can be redundant.
+/// Never parse a marker printed by the command as the start of its metadata.
+fn worker_command_end(detail: &ToolContextDetail, content: &str) -> Option<usize> {
+    let ToolContextResult::Command {
+        rendered,
+        stdout,
+        stderr,
+        exit_code: Some(0),
+        timed_out: false,
+        truncation: None,
+    } = &detail.result
+    else {
+        return None;
+    };
+    let body = match (stdout.as_str(), stderr.as_str()) {
+        (stream, "") | ("", stream) if !stream.is_empty() => stream,
+        _ => return None,
+    };
+    if detail.name != "bash"
+        || body.len() > run_loop::COMMAND_OUTPUT_KEEP_FULL_CHARS
+        || rendered != content
+    {
+        return None;
+    }
+    crate::tool::BashOutputBudget::normal().repeated_tail_start(rendered, body)
 }
 
 fn projection_lifecycle(

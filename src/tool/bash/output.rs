@@ -47,6 +47,25 @@ impl BashOutputBudget {
         }
     }
 
+    /// The end of a complete reply before an exact copy of its last lines.
+    /// Check only a generated footer outside the captured stream. A hook note
+    /// or even one shortened or extra line must keep the original rendering.
+    pub(crate) fn repeated_tail_start(self, rendered: &str, body: &str) -> Option<usize> {
+        let footer = rendered.strip_prefix(body)?.strip_prefix("\n\n")?;
+        if command_summary_footer_start(footer) != Some(0) {
+            return None;
+        }
+        let (metadata, tail) = footer.split_once("\nlast_output:\n")?;
+        let lines = body
+            .lines()
+            .rev()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(self.last_output_lines);
+        (!tail.is_empty() && tail.lines().rev().eq(lines))
+            .then_some(body.len() + 2 + metadata.len())
+    }
+
     pub(crate) const fn smol() -> Self {
         Self {
             max_output_chars: SMOL_MAX_OUTPUT_CHARS,
