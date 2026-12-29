@@ -7,7 +7,7 @@ pub(crate) const EXECUTION_FAILED_MESSAGE: &str = "Execution failed; inspect loc
 
 /// Display only. Never copy a failed task's prompt or local diagnostics.
 pub(crate) const UNSAVED_RESULT_NOTICE: &str =
-    "Run failed before its result was saved. Check the workspace before trying again.";
+    "The latest run failed before its result was saved. Check your files before retrying.";
 
 /// Keep internal diagnostics out of public transcript projections.
 /// Other entries stay borrowed so exports retain their inspection evidence.

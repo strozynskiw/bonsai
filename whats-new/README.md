@@ -14,7 +14,8 @@ important ones to test come first.
 ## Resume after a save failure (unreleased)
 
 Open the session again with `bonsai -c` or reopen its chat after restarting
-the server. If the last attempt failed while saving its result, check the
+the server. In the browser’s Inbox, choose **Open** on a **Result unsaved**
+entry. If the last attempt failed while saving its result, check the
 files before you repeat any work. For example, an edit to `calc.py` may
 already appear in `git diff -- calc.py` even though the last saved answer
 describes an earlier task.

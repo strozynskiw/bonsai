@@ -766,7 +766,8 @@ latest finish per session is available between polls. Older servers may
 omit the field. The independent `completion_status` field still describes
 the latest saved report and can outlive the controller. A session list row
 with `unsaved_result: true` has a newer attempt that failed to save its result.
-Skip recovery actions for the older report. Open the chat for the warning.
+Show the unsaved result separately. Open the chat for the warning and skip
+recovery actions for the older report.
 
 Each `GET /models` group maps model IDs to available catalog facts in
 `capabilities`. Entries have `context` and `output` token limits (nullable),

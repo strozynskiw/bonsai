@@ -6,7 +6,7 @@ import { resultFacts, resultDetails } from './outcomes.js';
 import { sessionTitle, promptFocus, activityText, runClock } from './view.js';
 
 const outcomes = {
-  completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted',
+  completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', unsaved: 'Result unsaved',
   blocked: 'Blocked', unverified: 'Unverified', budget_exhausted: 'Budget exhausted',
 };
 
@@ -16,7 +16,7 @@ export function inboxRows(sessions, peers, queue) {
   function add(row, peer) {
     const waiting = !peer?.saved && row.pending_interactions;
     // A previous report cannot offer recovery for a later unsaved attempt.
-    const status = !row.unsaved_result && row.completion_status;
+    const status = row.unsaved_result ? 'unsaved' : row.completion_status;
     const working = row.working && !peer?.saved;
     if (!waiting && ((peer ? row.queued : queued.has(row.id)) || (!working && !Object.hasOwn(outcomes, status)) || (peer?.saved && row.working))) return;
     const time = working ? row.run_started_at_ms : row.task_ended_at_ms || row.updated_at_ms || 0;
@@ -26,8 +26,10 @@ export function inboxRows(sessions, peers, queue) {
       questions && questions + (questions === 1 ? ' question' : ' questions')].filter(Boolean).join(' · ') : working ? 'Working' : outcomes[status];
     const failedCheck = row.checks_failed || row.completion_verification?.status === 'failed';
     const group = waiting ? 0 : working ? 3 : status === 'completed' && !failedCheck ? 2 : 1;
-    const reviewId = [row.id, status, time].join(':');
-    rows.push({ row, peer, time, group, label, reviewId, key: [peer?.label, reviewId].join(':') });
+    const key = [row.id, status, time].join(':');
+    // Only a saved result has evidence and review actions.
+    const reviewId = !waiting && !working && !row.unsaved_result && key;
+    rows.push({ row, peer, time, group, label, reviewId, key: [peer?.label, key].join(':') });
   }
   for (const row of sessions) add(row, null);
   for (const peer of peers ?? []) {
@@ -56,7 +58,7 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
   const coverage = liveRegion('status', 'div', 'meta');
   const empty = el('p', 'meta');
   const more = button('Show more', () => { limit += 20; draw(); });
-  const reviewed = item => (item.group === 1 || item.group === 2) && (preferences().reviewed ?? []).includes(item.reviewId);
+  const reviewed = item => item.reviewId && (preferences().reviewed ?? []).includes(item.reviewId);
   const expanded = new Map(), pending = new Set();
   const status = el('div', 'meta inbox-feedback');
   status.setAttribute('role','status');
@@ -119,7 +121,7 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
       else projects.openChat(peer, row.id);
     }, 'link-button open-result');
     line.append(info, actions);
-    if (group === 1 || group === 2) {
+    if (item.reviewId) {
       if (!peer) {
         const link = (text, action) => button(text, () => { dialog.close(); action(row); }, 'link-button');
         const failed = row.completion_status === 'failed';
@@ -217,7 +219,7 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
       : active.filter(r => !filter || r.group === filter - 1);
     const results = show.filter(r => r.group || r.peer);
     const visible = results.slice(0, limit).map(item => ({
-      ...item, facts: item.group === 3 ? activityText(item.row) : item.group ? resultFacts(item.row) : '',
+      ...item, facts: item.group === 3 ? activityText(item.row) : item.reviewId ? resultFacts(item.row) : '',
     }));
     const signature = JSON.stringify([filter, local, Math.floor(Date.now()/60000),
       visible.map(r => [r.key, r.label, r.group, r.row.title, r.peer?.name, !!r.row.worktree, r.facts])]);
