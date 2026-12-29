@@ -753,10 +753,14 @@ fn is_documentation_path(path: &str) -> bool {
 /// In the absence of a known check, keep unknown source and input types
 /// eligible for verification while excluding ordinary prose.
 pub(crate) fn is_potential_verification_input(path: &str) -> bool {
-    let plain_text = Path::new(path)
+    is_relevant_verification_input(path, "")
+        || !(is_plain_text(path) || is_documentation_path(path))
+}
+
+fn is_plain_text(path: &str) -> bool {
+    Path::new(path)
         .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"));
-    is_relevant_verification_input(path, "") || !(plain_text || is_documentation_path(path))
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"))
 }
 
 pub(in crate::agent) fn is_relevant_verification_input(path: &str, command: &str) -> bool {
@@ -784,6 +788,10 @@ pub(in crate::agent) fn is_relevant_verification_input(path: &str, command: &str
         || file_name
             .rsplit_once('.')
             .is_some_and(|(_, extension)| verification_extension(extension))
+        // A test can read a new data file without naming it on the command
+        // line. Bind text data like tracked changes, but don't turn a plain
+        // note into a reason to start checking an otherwise unchecked task.
+        || (!command.is_empty() && is_plain_text(&normalized) && !is_documentation_path(&normalized))
         || command_mentions_path(command, &normalized)
 }
 
@@ -1764,6 +1772,68 @@ mod tests {
         for path in ["manual.md", "notes.json", "logs/other.lock", "total.rb.bak"] {
             assert!(!is_relevant_verification_input(path, "./check"), "{path}");
         }
+    }
+
+    async fn check_text_input_identity(mode: WorkspaceCapture) {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("app");
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir(project.join("dist")).unwrap();
+        if mode == WorkspaceCapture::Git {
+            run_git(root.path(), &["init", "-q"]);
+            std::fs::write(project.join(".gitignore"), "dist/\n").unwrap();
+        }
+        let capture = || {
+            capture_verification_workspace_identity(
+                &project,
+                &project,
+                "python3 -B -m unittest",
+                mode,
+            )
+        };
+        let empty = capture().await.unwrap();
+        std::fs::write(project.join("docs/usage.txt"), "prose").unwrap();
+        std::fs::write(project.join("dist/generated.txt"), "build").unwrap();
+        std::fs::write(root.path().join("other.txt"), "sibling").unwrap();
+        assert_eq!(empty, capture().await.unwrap());
+        let marker = project.join("cli.txt");
+        std::fs::write(&marker, "cli-ready").unwrap();
+        let passing = capture().await.unwrap();
+        assert!(
+            !empty.same_files(&passing),
+            "missing and fixed inputs differ"
+        );
+        std::fs::write(&marker, "broken-cli").unwrap();
+        assert!(!passing.same_files(&capture().await.unwrap()));
+        std::fs::write(&marker, "cli-ready").unwrap();
+        assert_eq!(passing, capture().await.unwrap());
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(empty, capture().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn text_input_identity_includes_untracked_git_data() {
+        check_text_input_identity(WorkspaceCapture::Git).await;
+    }
+
+    #[tokio::test]
+    async fn text_input_identity_includes_data_without_git() {
+        check_text_input_identity(WorkspaceCapture::FilesOnly).await;
+    }
+
+    #[test]
+    fn text_input_identity_preserves_prose_and_explicit_inputs() {
+        assert!(!is_potential_verification_input("notes.txt"));
+        assert!(!is_relevant_verification_input("docs/usage.txt", "./test"));
+        assert!(is_relevant_verification_input(
+            "docs/usage.txt",
+            "./test docs/usage.txt"
+        ));
+        assert!(is_relevant_verification_input(
+            "docs/requirements.txt",
+            "./test"
+        ));
+        assert!(is_relevant_verification_input("data/codes.TXT", "./test"));
     }
 
     async fn check_language_inputs(mode: WorkspaceCapture) {

@@ -298,11 +298,15 @@ configuration, selected environment inputs (including `PATH`), and the
 resolved executable's content fingerprint. Capture never launches the
 candidate command or a `--version` probe. In a non-Git project the same model
 uses a content fingerprint of relevant project inputs. Ignored build products
-and unrelated scratch files are excluded from the input set: untracked inputs
-participate when they are source, test, fixture/snapshot data, a build or
-package manifest, or a path the command names; tracked and staged changes
-participate unless they are documentation prose (`docs/`, `*.md`, `README`,
-and friends), so a documentation-only edit cannot stale a passing check. Any
+stay outside the input set. Untracked inputs include source, tests, fixtures,
+snapshots, build and package manifests, and paths the command names. A check
+also includes non-ignored `.txt` files outside documentation directories.
+A test can read a new `cli.txt` even when its command never mentions the file.
+Writing plain notes alone does not require a project check.
+
+Tracked and staged changes participate unless they are documentation prose
+(`docs/`, `*.md`, `README`, and similar files). An explicit input or a known
+build file such as `requirements.txt` still counts inside `docs/`. Any
 change the capture cannot classify — an unscoped mutation attributed to the
 active agent task, a non-UTF-8 path, or a diff too large to path-scope — remains
 conservatively invalidating.

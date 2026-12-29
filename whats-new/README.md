@@ -76,6 +76,14 @@ merging. Custom project scripts still report their own exit status.
 Run `scripts/quick-test.sh batch_check_replay_and_final_suite` to check a
 repeated worker command, a final project check and a custom script together.
 
+## Check new text inputs (unreleased)
+
+In a Python project where a test reads a new `cli.txt`, ask Bonsai to run
+`python3 -B -m unittest`. Open `/finish` and confirm the pass. Close the
+preview, change only that untracked input, then open `/finish` again.
+The previous result should be out of date. Rerun the test on the new
+contents before relying on it.
+
 ## Check that Go tests ran (unreleased)
 
 In a Go project, ask Bonsai to run `go test -run TestNoSuchCase ./...`
