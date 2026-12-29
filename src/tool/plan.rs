@@ -557,11 +557,17 @@ impl DraftReview {
     /// waits. Leave contended canvases and implicit phase ordering to the planner.
     pub(crate) fn ready_tasks(&self) -> Option<usize> {
         let plan = self.store.try_lock().ok()?;
+        // A single phase only groups tasks. Later phases can introduce
+        // implicit dependencies that are absent from the explicit graph.
+        let tasks = match plan.phases.as_slice() {
+            [] => &plan.tasks,
+            [phase] if plan.tasks.is_empty() => &phase.tasks,
+            _ => return None,
+        };
         if plan.revision != self.expected_revision
             || !plan.questions.is_empty()
             || plan.findings.iter().any(|finding| !finding.resolved)
-            || !plan.phases.is_empty()
-            || plan.tasks.iter().any(|task| {
+            || tasks.iter().any(|task| {
                 // Only the launcher can resolve aliases of an opened repository.
                 task.status != crate::plan::PlanTaskStatus::Todo
                     || task.folder.is_some()
@@ -1523,6 +1529,46 @@ mod tests {
                 review.ready_tasks(),
                 shared.is_none().then_some(2),
                 "{left}, {right}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_accepts_one_phase_only_with_clear_task_scopes() {
+        let store = store();
+        let writer = plan_replace_tool(store.clone()).await;
+        for case in [
+            "independent",
+            "started",
+            "no scope",
+            "shared file",
+            "folder",
+            "two phases",
+        ] {
+            let mut draft = parallel_draft();
+            let mut tasks = draft["tasks"].take();
+            draft["tasks"] = serde_json::json!([]);
+            match case {
+                "started" => tasks[1]["status"] = "in_progress".into(),
+                "no scope" => tasks[1]["files"] = serde_json::json!([]),
+                "shared file" => tasks[1]["files"] = tasks[0]["files"].clone(),
+                "folder" => tasks[1]["folder"] = "client".into(),
+                _ => {}
+            }
+            draft["phases"] = if case == "two phases" {
+                serde_json::json!([
+                    {"name":"API","tasks":[tasks[0]]},
+                    {"name":"Client","tasks":[tasks[1]]}
+                ])
+            } else {
+                serde_json::json!([{"name":"Tests","tasks":tasks}])
+            };
+            let review = writer.begin_review().unwrap();
+            writer.execute(draft).await.unwrap();
+            assert_eq!(
+                review.ready_tasks(),
+                (case == "independent").then_some(2),
+                "{case}"
             );
         }
     }
