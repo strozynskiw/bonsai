@@ -91,8 +91,11 @@ pub(super) fn render_execution_group_summary_row(
     width: usize,
     options: ExecutionGroupSummaryRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
-    if !options.serenity_mode && group.tools.iter().all(ToolActivity::accepted_edit) {
-        // File headings already carry the totals. Avoid a second group banner.
+    if !options.serenity_mode
+        && (group.tools.iter().all(ToolActivity::accepted_edit) || single_agent(group).is_some())
+    {
+        // The visible card carries the details. One agent call can represent
+        // a whole batch, so its tool count says nothing about task progress.
         return Vec::new();
     }
     let compact = !options.serenity_mode && group.tools.iter().all(compact_call);
@@ -142,8 +145,13 @@ pub(super) fn render_execution_group_summary_row(
             let Some(model) = delegated_agent_model(activity) else {
                 continue;
             };
+            let label = if group.tools.len() == 1 {
+                format!("  · {model}")
+            } else {
+                format!("  · {}  {model}", tool_activity_display_name(activity))
+            };
             spans.push(Span::styled(
-                format!("  · {}  {model}", tool_activity_display_name(activity)),
+                label,
                 Style::default().fg(theme::palette().muted),
             ));
         }
@@ -257,11 +265,35 @@ pub(super) fn execution_group_summary(group: &ExecutionGroup) -> (String, Color,
     execution_group_summary_with_hidden(group, 0)
 }
 
+fn single_agent(group: &ExecutionGroup) -> Option<&ToolActivity> {
+    match group.tools.as_slice() {
+        [agent] if agent.name == "agent" => Some(agent),
+        _ => None,
+    }
+}
+
 fn execution_group_summary_with_hidden(
     group: &ExecutionGroup,
     hidden_tools: usize,
 ) -> (String, Color, Color) {
     let (accent, bg) = execution_group_summary_style();
+    if let Some(agent) = single_agent(group) {
+        if hidden_tools == 0 {
+            return ("Delegation".into(), accent, bg);
+        }
+        let mut parts = vec![tool_activity_display_name(agent)];
+        match agent.status {
+            ToolStatus::Running => parts.push("running".into()),
+            ToolStatus::Failed | ToolStatus::Interrupted => {
+                parts.push(agent.failure_label().unwrap_or_else(|| "failed".into()));
+            }
+            ToolStatus::Succeeded => {}
+        }
+        if let Some(duration) = meaningful_duration(agent.duration()) {
+            parts.push(duration);
+        }
+        return (parts.join(" · "), accent, bg);
+    }
     let semantics = summarize_group(group);
     (semantics.summary(hidden_tools), accent, bg)
 }
@@ -635,7 +667,10 @@ fn append_tool_timing(
             format!("  · {label}"),
             theme::label(theme::palette().error),
         ));
-        return;
+        // A standalone delegation has no separate heading with its elapsed time.
+        if activity.name != "agent" {
+            return;
+        }
     }
     if waiting_for_permission {
         spans.push(Span::styled(

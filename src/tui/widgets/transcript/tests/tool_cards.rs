@@ -1883,6 +1883,70 @@ fn denied_permission_renders_as_failed_tool_row() {
 }
 
 #[test]
+fn batch_card_identifies_the_tasks_once_without_guessing_worker_progress() {
+    let now = std::time::Instant::now();
+    for status in [
+        ToolStatus::Running,
+        ToolStatus::Succeeded,
+        ToolStatus::Failed,
+        ToolStatus::Interrupted,
+    ] {
+        let start = now - std::time::Duration::from_secs(8);
+        let mut agent = ToolActivity::new(
+            "batch".into(),
+            "agent".into(),
+            r#"{"tasks":[{"id":"parse","agent":"batch"},{"id":"report","agent":"batch"}]}"#.into(),
+            start,
+        );
+        agent.status = status;
+        agent.finished_at = (status != ToolStatus::Running).then_some(now);
+        agent.delegated_model = Some("codex:openai/gpt-5.6".into());
+        let end = agent.finished_at;
+        let item = TranscriptItem::ExecutionGroup(execution_group(1, start, vec![agent], end));
+        for (serenity_mode, execution_group_expanded) in
+            [(false, false), (true, false), (true, true)]
+        {
+            let options = TranscriptRenderOptions {
+                project_root: std::path::Path::new(""),
+                selected: ItemSelection::None,
+                focused: false,
+                active_group_tool_selection: None,
+                serenity_mode,
+                linear_output: false,
+                execution_group_expanded,
+                reasoning_active: false,
+                permission_command: None,
+                tick: 0,
+            };
+            let mut offsets = Vec::new();
+            let text =
+                rendered_text(render_transcript_item(&item, 80, options, &mut offsets)).join("\n");
+            for unwanted in ["Inspect", "1 tool", "1 running", "2 running", "2 passed"] {
+                assert!(!text.contains(unwanted), "{status:?}: {text}");
+            }
+            for once in ["agent:2 tasks", "gpt-5.6"] {
+                assert_eq!(text.matches(once).count(), 1, "{status:?}: {text}");
+            }
+            if status != ToolStatus::Running {
+                assert_eq!(text.matches("8.0s").count(), 1, "{status:?}: {text}");
+            }
+            if serenity_mode && !execution_group_expanded {
+                assert!(!text.contains("parse, report"), "{text}");
+                let label = match status {
+                    ToolStatus::Running => "running",
+                    ToolStatus::Failed => "failed",
+                    ToolStatus::Interrupted => "interrupted",
+                    ToolStatus::Succeeded => "agent:2 tasks",
+                };
+                assert!(text.contains(label), "{text}");
+            } else {
+                assert!(text.contains("parse, report"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_batch_of_agents_shows_how_many_tasks_it_holds() {
     let name = |arguments: &str| {
         let activity = ToolActivity {
