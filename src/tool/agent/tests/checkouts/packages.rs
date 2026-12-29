@@ -788,7 +788,7 @@ async fn package_batch_reserves_shell_checks_for_the_combined_workspace() {
     // A package worker has no shell. Even an explicit attempt cannot
     // produce a passing record for a differently populated checkout.
     assert!(
-        report.section("change").contains("It ran no checks."),
+        report.section("change").contains("No checks recorded."),
         "{}",
         report.text
     );

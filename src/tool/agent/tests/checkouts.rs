@@ -570,7 +570,11 @@ async fn a_task_works_on_what_it_builds_on() {
             "write",
             "writer",
             &[],
-            vec![read("tracked.txt"), write("tracked.txt", "good\n")],
+            vec![
+                read("tracked.txt"),
+                write("tracked.txt", "good\n"),
+                bash("grep -qx good tracked.txt && echo checked-$(cat tracked.txt)"),
+            ],
         ),
         // Only reads, but must see the change.
         task("review", "explore", &["write"], vec![read("tracked.txt")]),
@@ -608,6 +612,14 @@ async fn a_task_works_on_what_it_builds_on() {
         report.text
     );
     let (first, second) = (report.id("write"), report.id("improve"));
+    // The writer ran its own check outside the configured verification command.
+    assert!(project.script.results("write")[2].contains("checked-good"));
+    assert!(project.checkout(&first).await.checks.is_empty());
+    assert!(
+        report.section("write").contains("No checks recorded."),
+        "{}",
+        report.text
+    );
     let recorded = project.checkout(&second).await;
     assert_eq!(recorded.needs, std::slice::from_ref(&first));
     assert_eq!(recorded.checks[0].result, FinalResult::Passed);

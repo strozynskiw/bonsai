@@ -1554,7 +1554,7 @@ impl TaskWork {
     pub(super) fn check_summary(&self) -> String {
         let mut text = String::new();
         if self.checks.is_empty() {
-            text.push_str(" It ran no checks.");
+            text.push_str(" No checks recorded.");
         } else {
             let checks: Vec<String> = self
                 .checks
