@@ -651,7 +651,7 @@ fn apply_edit_mode(
 }
 
 const POST_EDIT_EXCERPT_MAX_LINES: usize = 40;
-const POST_EDIT_EXCERPT_MAX_CHARS: usize = 2_000;
+const POST_EDIT_EXCERPT_MAX_BYTES: usize = 2_000;
 
 /// Heads the model-facing post-edit excerpt. The TUI's tool detail stops the
 /// result there, because the diff it already shows covers the same lines.
@@ -680,14 +680,8 @@ fn post_edit_excerpt(diff: &crate::diff::FileDiff) -> Option<String> {
     let mut body = String::new();
     let mut lines_used = 0usize;
     let mut truncated = diff.truncated;
-    for (hunk_index, hunk) in diff.hunks.iter().enumerate() {
-        if lines_used >= POST_EDIT_EXCERPT_MAX_LINES || body.len() >= POST_EDIT_EXCERPT_MAX_CHARS {
-            truncated = true;
-            break;
-        }
-        if hunk_index > 0 {
-            body.push_str("  …\n");
-        }
+    'hunks: for hunk in &diff.hunks {
+        let mut separator = if body.is_empty() { "" } else { "  …\n" };
         for line in &hunk.lines {
             if matches!(line.kind, DiffLineKind::Removed) {
                 continue;
@@ -695,13 +689,29 @@ fn post_edit_excerpt(diff: &crate::diff::FileDiff) -> Option<String> {
             let Some(new_line) = line.new_line else {
                 continue;
             };
-            if lines_used >= POST_EDIT_EXCERPT_MAX_LINES
-                || body.len() >= POST_EDIT_EXCERPT_MAX_CHARS
-            {
+            if lines_used >= POST_EDIT_EXCERPT_MAX_LINES {
                 truncated = true;
-                break;
+                break 'hunks;
             }
-            body.push_str(&format!("  {new_line}: {}\n", line.content));
+            // Reserve the newline too. Never copy a whole minified line into
+            // the excerpt just to truncate it, or present a partial line as code.
+            let prefix = format!("{separator}  {new_line}: ");
+            let fits =
+                |text: &str| body.len() + prefix.len() + text.len() < POST_EDIT_EXCERPT_MAX_BYTES;
+            let text = if fits(&line.content) {
+                line.content.as_str()
+            } else {
+                truncated = true;
+                let omitted = "… (line omitted)";
+                if !fits(omitted) {
+                    break 'hunks;
+                }
+                omitted
+            };
+            body.push_str(&prefix);
+            body.push_str(text);
+            body.push('\n');
+            separator = "";
             lines_used += 1;
         }
     }
@@ -2302,6 +2312,36 @@ mod tests {
             summary.contains("2: fn two() { println!(\"hi\"); }"),
             "excerpt should show the changed line with its new line number: {summary}"
         );
+    }
+
+    #[test]
+    fn post_edit_excerpt_bounds_one_long_line_and_keeps_following_changes() {
+        let huge = "🦀".repeat(12_000);
+        let new = format!("before\n{huge}\nafter\n");
+        let diff = crate::diff::build_file_diff("one.txt".to_owned(), Some("old\n"), &new);
+        let excerpt = post_edit_excerpt(&diff).expect("excerpt for a real change");
+
+        assert!(excerpt.len() < 2_200, "got {} bytes", excerpt.len());
+        assert!(excerpt.contains("1: before"));
+        assert!(!excerpt.contains('🦀'), "do not present a partial line");
+        assert!(excerpt.contains("3: after"));
+        assert!(excerpt.contains("excerpt truncated"));
+        assert!(diff.hunks[0].lines.iter().any(|line| line.content == huge));
+    }
+
+    #[test]
+    fn post_edit_excerpt_counts_line_numbers_and_newlines_in_the_budget() {
+        // Each rendered row adds six bytes for the line number and newline.
+        let row = "é".repeat(497);
+        let exact = format!("{row}\n{row}\n");
+        let diff = |new: &str| crate::diff::build_file_diff("two.txt".to_owned(), None, new);
+        let full = post_edit_excerpt(&diff(&exact)).expect("exact fit");
+        assert!(full.contains(&format!("2: {row}")));
+        assert!(!full.contains("truncated"));
+
+        let overflow = post_edit_excerpt(&diff(&format!("{row}\n{row}x\n"))).expect("one over");
+        assert!(overflow.contains("excerpt truncated"));
+        assert!(!overflow.contains(&format!("2: {row}")));
     }
 
     #[test]
