@@ -397,7 +397,13 @@ async fn bind_inputs(
         project_root: project_root.to_string_lossy().into_owned(),
         head_oid,
         index_digest,
-        tracked_worktree_digest,
+        // A missing file today can match a file the old input policy omitted.
+        // Version the file comparison itself so Finish, cross-run comparisons
+        // and shared jobs all invalidate older results, even in a clean tree.
+        tracked_worktree_digest: digest_serializable(&(
+            "bonsai:verification:workspace-inputs:v2",
+            tracked_worktree_digest,
+        ))?,
         untracked_inputs,
         command_cwd: command_cwd.to_string_lossy().into_owned(),
         command_fingerprint,
@@ -1809,6 +1815,21 @@ mod tests {
         assert_eq!(passing, capture().await.unwrap());
         std::fs::remove_file(marker).unwrap();
         assert_eq!(empty, capture().await.unwrap());
+
+        // Before #409 an indirect cli.txt read left no trace. Reconstruct
+        // that saved pass with the original digests for a clean project.
+        let mut legacy = passing;
+        assert!(legacy.untracked_inputs.remove("cli.txt").is_some());
+        legacy.tracked_worktree_digest = match mode {
+            WorkspaceCapture::Git => NO_RELEVANT_TRACKED_INPUTS.into(),
+            WorkspaceCapture::FilesOnly => digest_serializable(&legacy.untracked_inputs).unwrap(),
+        };
+        assert_ne!(legacy, empty, "Finish must invalidate a pre-upgrade pass");
+        assert!(
+            !legacy.same_files(&empty),
+            "do not mix runs across policies"
+        );
+        assert_ne!(legacy.digest().unwrap(), empty.digest().unwrap());
     }
 
     #[tokio::test]

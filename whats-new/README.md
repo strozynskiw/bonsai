@@ -92,6 +92,9 @@ preview, change only that untracked input, then open `/finish` again.
 The previous result should be out of date. Rerun the test on the new
 contents before relying on it.
 
+After upgrading, rerun previously saved checks once. Older results could
+miss a deleted text input, so even unchanged projects need a fresh check.
+
 ## Check that Go tests ran (unreleased)
 
 In a Go project, ask Bonsai to run `go test -run TestNoSuchCase ./...`

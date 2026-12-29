@@ -304,6 +304,12 @@ also includes non-ignored `.txt` files outside documentation directories.
 A test can read a new `cli.txt` even when its command never mentions the file.
 Writing plain notes alone does not require a project check.
 
+An older saved pass cannot distinguish a missing text file from one the
+old input rules skipped. The first upgrade to these rules therefore marks
+previous passes out of date, even in unchanged projects. Run the checks
+again to establish a result for the current files. Saved reports remain
+available as history.
+
 Tracked and staged changes participate unless they are documentation prose
 (`docs/`, `*.md`, `README`, and similar files). An explicit input or a known
 build file such as `requirements.txt` still counts inside `docs/`. Any
