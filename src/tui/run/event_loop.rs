@@ -48,6 +48,7 @@ const TERMINAL_BUSY_EMPTY_POLL_LIMIT: u8 = 10;
 /// a duplicate of the same event rather than an escalation. Past this window a
 /// repeat hard-exits the process: the graceful path was asked and had ample
 /// time (the shutdown phases cap out around 4s combined), so it is wedged.
+#[cfg(unix)]
 const SIGNAL_ESCALATION_GRACE: Duration = Duration::from_secs(5);
 /// Pre-poll frame work that starves input long enough for a user to feel the
 /// app hang. 10 poll periods: genuine hitches (GC, one slow flush) stay under
@@ -186,6 +187,7 @@ impl TerminalInputHealth {
 /// poll to tell a sleeping wait from the dead-tty EOF spin. `None` when the
 /// clock is unavailable; the caller treats that as zero CPU, degrading the
 /// spin detector to disabled rather than risking a false positive.
+#[cfg(unix)]
 fn thread_cpu_time() -> Option<Duration> {
     let ts = nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID).ok()?;
     Some(Duration::new(
@@ -194,23 +196,34 @@ fn thread_cpu_time() -> Option<Duration> {
     ))
 }
 
+// Without a per-thread CPU clock, poll errors and repeated fast empty polls
+// still detect disconnection. Wall time alone cannot distinguish sleep from spin.
+#[cfg(not(unix))]
+fn thread_cpu_time() -> Option<Duration> {
+    None
+}
+
 /// Consecutive pre-poll hangup readings before the terminal is declared gone.
 /// 3 checks ≈ 150ms at the 50ms frame cadence — enough to shrug off a spurious
 /// reading, fast enough that a dead tty never gets a chance to spin.
+#[cfg(unix)]
 const TTY_HANGUP_CONSECUTIVE_LIMIT: u8 = 3;
 /// Once the frame loop can handle disconnects, allow it to cancel live work
 /// before the last-resort watchdog fires.
+#[cfg(unix)]
 const TTY_WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Watch a real PTY descriptor even when crossterm reads /dev/tty because
 /// stdin was redirected. On macOS polling the /dev/tty alias reports POLLNVAL
 /// even while the controlling terminal is healthy.
+#[cfg(unix)]
 #[derive(Clone)]
 struct TtyHangupWatch {
     tty: Option<Arc<std::os::fd::OwnedFd>>,
     consecutive_hangups: u8,
 }
 
+#[cfg(unix)]
 impl TtyHangupWatch {
     fn open() -> Self {
         use std::io::IsTerminal;
@@ -2456,9 +2469,12 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         issue,
         accessibility,
     } = runtime;
+    #[cfg(unix)]
     let tty_hangup_watch = TtyHangupWatch::open();
+    #[cfg(unix)]
     let watchdog = tty_hangup_watch.spawn_watchdog_thread();
     let terminal = TerminalSession::enter(accessibility.screen_reader)?;
+    #[cfg(unix)]
     let _ = watchdog.send(TTY_WATCHDOG_INTERVAL);
     startup.record("terminal_setup");
     let cwd = session_project_root
@@ -2905,6 +2921,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         deferred_ui_event,
         terminal_input,
         terminal_input_health,
+        #[cfg(unix)]
         tty_hangup_watch,
         next_persistence_flush,
         redraw_requested,
@@ -2922,6 +2939,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     let result = frame_loop.drive().await;
     // Once out of the input loop, let the bounded shutdown finish. Killing
     // Bonsai during the TERM grace period would leave its children behind.
+    #[cfg(unix)]
     drop(watchdog);
     if result.is_err() {
         // A terminal write can fail before the next hangup check.

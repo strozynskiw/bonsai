@@ -86,6 +86,7 @@ pub(super) struct TuiLoop {
     pub(super) deferred_ui_event: Option<UiEvent>,
     pub(super) terminal_input: TerminalInput,
     pub(super) terminal_input_health: TerminalInputHealth,
+    #[cfg(unix)]
     pub(super) tty_hangup_watch: TtyHangupWatch,
     pub(super) next_persistence_flush: Instant,
     pub(super) redraw_requested: bool,
@@ -174,12 +175,14 @@ impl TuiLoop {
     /// termination, Ctrl+C expiry and selection auto-scroll.
     async fn begin_frame(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
         // Avoid drawing, restoring raw mode or reading EOF during debounce.
+        #[cfg(unix)]
         if self.tty_hangup_watch.poll_hangup() {
             tracing::warn!("terminal disconnected; exiting TUI");
             self.tasks.abort();
             prepare_termination_shutdown(&mut self.app);
             return Ok(Some(Flow::Exit));
         }
+        #[cfg(unix)]
         if self.tty_hangup_watch.consecutive_hangups > 0 {
             tokio::time::sleep(EVENT_POLL_TIMEOUT).await;
             return Ok(Some(Flow::Continue));

@@ -519,6 +519,8 @@ pub(super) fn install_termination_signal_handler(
     spawns: &mut tokio::task::JoinSet<()>,
 ) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
+    #[cfg(not(unix))]
+    let _ = spawns;
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
