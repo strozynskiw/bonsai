@@ -46,11 +46,14 @@ pub(in crate::tui) async fn checks_label(
     if runs.iter().all(|run| run.checks.is_empty()) {
         return "no checks recorded".into();
     }
-    let Some(workflow) = VerificationProfile::resolve(root, config).check_run(None) else {
-        return "no project checks".into();
-    };
+    let workflow = VerificationProfile::resolve(root, config).check_run(None);
     let Ok(root) = tokio::fs::canonicalize(root).await else {
         return "checks unverified".into();
+    };
+    let Some(workflow) = workflow else {
+        return last_check_label(&root, runs)
+            .await
+            .unwrap_or_else(|| "no project checks".into());
     };
     let mut latest = workflow
         .checks
@@ -124,6 +127,45 @@ pub(in crate::tui) async fn checks_label(
         }
     }
     format!("{passed}/{total} checks passed")
+}
+
+/// A single observed command is evidence about that check alone. Retries move
+/// to the end of the ledger. Never fall back to an older pass.
+async fn last_check_label(
+    root: &std::path::Path,
+    runs: &[crate::verification::VerificationRunRecord],
+) -> Option<String> {
+    use crate::verification::{
+        VerificationBinding, VerificationCheckStatus, VerificationRunStatus as Status,
+        VerificationTerminalReason,
+    };
+
+    let run = runs.last()?;
+    let [check] = run.checks.as_slice() else {
+        return None;
+    };
+    let VerificationBinding::Bound { identity, .. } = check.binding.as_ref()? else {
+        return None;
+    };
+    if std::path::Path::new(&identity.project_root) != root
+        || std::path::Path::new(&identity.command_cwd) != root
+        || check.tool_call_id.is_none()
+        || check.completed_at_ms.is_none()
+        || (check.status == VerificationCheckStatus::Passed && check.attempt_count == 0)
+    {
+        return None;
+    }
+    if check.status == VerificationCheckStatus::Pending
+        && check.terminal_reason_kind == Some(VerificationTerminalReason::UserSkipped)
+    {
+        return Some("last check skipped".into());
+    }
+    let preview = crate::agent::VerificationPreview::new(root, vec![&check.command]);
+    let detail = match current_check(&preview, run, check).await {
+        Status::Stale => "outdated",
+        status => status.label(),
+    };
+    Some(format!("last check {detail}"))
 }
 
 /// A delivery match alone says nothing about edits made since the run.
@@ -754,6 +796,125 @@ mod tests {
         VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
         VerificationRunStatus as Status,
     };
+
+    async fn observed_check(
+        root: &std::path::Path,
+        cwd: &std::path::Path,
+        command: &str,
+        status: &str,
+    ) -> VerificationRunRecord {
+        use crate::agent::{WorkspaceCapture, capture_verification_workspace_identity};
+        use crate::verification::{VerificationBinding, test_utils::run};
+
+        let identity =
+            capture_verification_workspace_identity(root, cwd, command, WorkspaceCapture::Git)
+                .await
+                .unwrap();
+        let bound = VerificationBinding::Bound {
+            digest: identity.digest().unwrap(),
+            identity: Box::new(identity),
+        };
+        let mut record = run(command, status, "a", "a");
+        record.checks[0].tool_call_id = Some("call".into());
+        record.checks[0].binding = Some(bound.clone());
+        record.checks[0].delivered_binding = Some(bound.clone());
+        record.delivered_workspace_binding = Some(bound);
+        record
+    }
+
+    #[tokio::test]
+    async fn finish_unconfigured_shows_the_latest_check_even_after_a_pass() {
+        use crate::verification::VerificationTerminalReason;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let config = crate::config::VerificationConfig::default();
+        let passed = observed_check(root, root, "ruby -Ilib test/test_pages.rb", "passed").await;
+        let failed = observed_check(root, root, "prove -l t/export.t", "failed").await;
+        // Tied timestamps are common. The ledger puts the latest attempt last.
+        let mut runs = vec![passed.clone(), failed];
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "last check failed"
+        );
+
+        // A refusal is a new pending record with a launch binding and no exit.
+        let mut skipped = passed;
+        skipped.status = Status::Incomplete;
+        skipped.terminal_reason_kind = Some(VerificationTerminalReason::UserSkipped);
+        skipped.observed_final_workspace = None;
+        skipped.delivered_workspace_binding = None;
+        let check = &mut skipped.checks[0];
+        check.status = VerificationCheckStatus::Pending;
+        check.exit_code = None;
+        check.attempt_count = 0;
+        check.attempt_timestamps_ms.clear();
+        check.delivered_binding = None;
+        check.terminal_reason_kind = skipped.terminal_reason_kind;
+        runs.push(skipped);
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "last check skipped"
+        );
+
+        let config = crate::config::VerificationConfig {
+            test: Some(vec!["other-test".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "other checks only"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_unconfigured_requires_local_current_delivery_for_a_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let config = crate::config::VerificationConfig::default();
+        let command = "prove -l t/export.t";
+        let passed = observed_check(root, root, command, "passed").await;
+        let mut runs = vec![passed.clone()];
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "last check passed"
+        );
+        for other in [
+            observed_check(root, &sub, command, "passed").await,
+            observed_check(&sub, &sub, command, "passed").await,
+        ] {
+            runs.push(other);
+            assert_eq!(
+                checks_label(root, &config, &runs).await,
+                "no project checks"
+            );
+            runs.pop();
+        }
+        let mut missing = passed.clone();
+        missing.checks[0].attempt_count = 0;
+        missing.checks[0].attempt_timestamps_ms.clear();
+        runs.push(missing);
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "no project checks"
+        );
+        runs.pop();
+        let mut unconfirmed = passed;
+        unconfirmed.checks[0].delivered_binding = None;
+        runs.push(unconfirmed);
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "last check outdated"
+        );
+        runs.pop();
+        std::fs::write(root.join("input.rs"), "changed").unwrap();
+        assert_eq!(
+            checks_label(root, &config, &runs).await,
+            "last check outdated"
+        );
+    }
 
     #[tokio::test]
     async fn finish_does_not_infer_execution_from_missing_evidence() {
