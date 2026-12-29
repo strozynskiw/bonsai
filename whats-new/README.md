@@ -441,9 +441,11 @@ use **Split for agents** in a plan.
 In an unreleased build, a complete split can go straight to review without
 a separate model reply. Try `/batch add tests for the CSV and JSON parsers`
 in a project with separate test files. Ask for both tasks in one phase.
+For a staged split, add a second phase with an integration test in a
+third file that explicitly depends on both parser tasks. Bonsai can
+invite you to review either split without another planner reply.
 At the review prompt, ask for a change to one task. Check the revised
-plan and confirm no worker starts
-until you approve it.
+plan and confirm no worker starts until you approve it.
 
 A foreground worker now stops if Bonsai cannot confirm that its progress
 was saved. To test this in a development checkout, run

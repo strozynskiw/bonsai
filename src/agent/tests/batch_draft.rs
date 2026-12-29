@@ -24,6 +24,11 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
     let batch = crate::plan::split_goal_prompt("Add separate invoice tests");
     for scenario in [
         "ready",
+        "explicit stages",
+        "partial stages",
+        "implicit stages",
+        "overlapping stages",
+        "implicit last stage",
         "pasted",
         "overlap",
         "truncated",
@@ -79,6 +84,30 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
         let mut calls = Vec::new();
         let mut responses = Vec::new();
         match scenario {
+            "explicit stages"
+            | "partial stages"
+            | "implicit stages"
+            | "overlapping stages"
+            | "implicit last stage" => {
+                let checks = draft["tasks"].take();
+                draft["tasks"] = json!([]);
+                draft["phases"] = json!([
+                    {"name":"Checks", "tasks":checks},
+                    {"name":"Integration", "tasks":[
+                        {"id":"c", "text":"Test both paths", "files":["invoice.rs"], "depends_on":["b","a"]}
+                    ]}
+                ]);
+                let integration = &mut draft["phases"][1]["tasks"][0];
+                match scenario {
+                    "partial stages" => integration["depends_on"] = json!(["a"]),
+                    "implicit stages" => integration["depends_on"] = json!([]),
+                    "overlapping stages" => integration["files"] = json!(["./refund.rs"]),
+                    "implicit last stage" => draft["phases"].as_array_mut().unwrap().push(json!({
+                        "name":"Docs","tasks":[{"id":"d","text":"Document invoices","files":["README.md"]}]
+                    })),
+                    _ => {}
+                }
+            }
             "declined" => draft["request_review"] = json!(false),
             "disabled" => draft["request_review"] = json!("true"),
             "null" => draft["request_review"] = json!(null),
@@ -286,11 +315,15 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
             }
             sent.len()
         };
-        if matches!(scenario, "ready" | "successful inspection") {
+        if matches!(
+            scenario,
+            "ready" | "successful inspection" | "explicit stages"
+        ) {
             assert_eq!(count, tool_turns, "{scenario}");
             let answer = sink.assistant_text();
+            let expected = if scenario == "explicit stages" { 3 } else { 2 };
             assert!(
-                answer.contains("2 tasks") && answer.contains("go"),
+                answer.contains(&format!("{expected} tasks")) && answer.contains("go"),
                 "{answer:?}"
             );
             assert_eq!(result, AgentRunResult::Completed(answer.clone()));
@@ -317,14 +350,24 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
             {
                 let plan = store.lock().await;
                 assert_eq!(plan.title, "Invoice tests");
-                assert_eq!(plan.tasks.len(), 2);
+                let tasks = plan.all_tasks().collect::<Vec<_>>();
+                assert_eq!(tasks.len(), expected);
                 assert!(
-                    plan.tasks
+                    tasks
                         .iter()
                         .all(|task| task.status == crate::plan::PlanTaskStatus::Todo)
                 );
-                assert_eq!(plan.tasks[0].files, ["refund.rs"]);
-                assert_eq!(plan.tasks[1].files, ["prorate.rs"]);
+                assert_eq!(tasks[0].files, ["refund.rs"]);
+                assert_eq!(tasks[1].files, ["prorate.rs"]);
+                if scenario == "explicit stages" {
+                    let workers = plan.parallel_tasks().unwrap();
+                    assert_eq!(
+                        workers[2].after,
+                        [workers[1].id.clone(), workers[0].id.clone()]
+                    );
+                } else {
+                    assert_eq!(plan.tasks.len(), 2);
+                }
             }
             let starts = sink.tool_starts();
             assert_eq!(starts.len(), tool_turns);
@@ -357,6 +400,15 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
                 ChatCompletionRequestMessage::Tool(tool) if tool.tool_call_id == "plan")));
         } else {
             assert_eq!(count, tool_turns + 1, "{scenario}");
+            if scenario.ends_with("stages") || scenario == "implicit last stage" {
+                let plan = store.lock().await;
+                let phases = if scenario == "implicit last stage" {
+                    3
+                } else {
+                    2
+                };
+                assert_eq!(plan.phases.len(), phases, "{scenario}");
+            }
             if matches!(
                 scenario,
                 "declined" | "mixed" | "hook" | "no request" | "prose"

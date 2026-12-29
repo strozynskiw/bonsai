@@ -244,12 +244,13 @@ again when ready. If it says “Save unconfirmed”, open **Saved plans**
 to check which revision reached the library. A connection error can
 arrive after the save. Bonsai never repeats the write automatically.
 
-For an initial split with clear, separate files, the planner can hand a
-flat list or a single phase directly to Bonsai for review. You can then
-review the tasks without another model request. Multiple phases, unresolved
-questions, overlapping paths or a failed planning step keep the planner
-involved.
-In either case, check the scope and dependencies before starting work.
+For an initial split with clear, separate files, the planner can hand the
+draft directly to Bonsai for review without another model request. This
+works for a flat list or a single phase. With several phases, each task
+after the first phase must explicitly list every task in the preceding
+phase as a dependency for this shortcut. Implicit or partial dependencies,
+unresolved questions, overlapping paths or a failed planning step keep
+the planner involved. Review the scope and dependencies before starting.
 
 The planner and built-in writers can use `read_files` to inspect two to
 eight named text files in one turn. For up to four files it requests the

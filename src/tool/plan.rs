@@ -557,17 +557,11 @@ impl DraftReview {
     /// waits. Leave contended canvases and implicit phase ordering to the planner.
     pub(crate) fn ready_tasks(&self) -> Option<usize> {
         let plan = self.store.try_lock().ok()?;
-        // A single phase only groups tasks. Later phases can introduce
-        // implicit dependencies that are absent from the explicit graph.
-        let tasks = match plan.phases.as_slice() {
-            [] => &plan.tasks,
-            [phase] if plan.tasks.is_empty() => &phase.tasks,
-            _ => return None,
-        };
         if plan.revision != self.expected_revision
             || !plan.questions.is_empty()
             || plan.findings.iter().any(|finding| !finding.resolved)
-            || tasks.iter().any(|task| {
+            || (!plan.tasks.is_empty() && !plan.phases.is_empty())
+            || plan.all_tasks().any(|task| {
                 // Only the launcher can resolve aliases of an opened repository.
                 task.status != crate::plan::PlanTaskStatus::Todo
                     || task.folder.is_some()
@@ -577,6 +571,21 @@ impl DraftReview {
             return None;
         }
         let count = plan.validate_parallel_tasks().ok()?;
+        // A later phase normally waits for the preceding one. Only offer
+        // review when every such edge is explicit in the validated graph.
+        for pair in plan.phases.windows(2) {
+            let before = &pair[0].tasks;
+            let after = &pair[1].tasks;
+            if before.is_empty() || after.is_empty() {
+                return None;
+            }
+            for task in before {
+                let id = task.id.as_ref()?;
+                if after.iter().any(|next| !next.depends_on.contains(id)) {
+                    return None;
+                }
+            }
+        }
         // A task scope can name a directory or a glob. Keep the shortcut
         // lexical and conservative, without inspecting anything on disk.
         let mut files = Vec::new();
