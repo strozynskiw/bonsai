@@ -367,6 +367,14 @@ impl PreparedResume {
         // does not start a run or supersede the last terminal outcome.
         app.session.status = summary.status.clone();
         app.session.terminal_reason = summary.terminal_reason;
+        // A blocked task can also mean unverified work or an exhausted
+        // budget. Only the failed lifecycle conflates a blocker with a failure.
+        if summary.status == SessionStatus::Failed
+            && summary.latest_task.as_ref().and_then(|task| task.outcome)
+                == Some(crate::storage::TaskOutcome::Blocked)
+        {
+            app.activity.incomplete = Some(crate::agent::CompletionFailureOutcome::Blocked);
+        }
         agent.install(app, deps, &snapshot).await;
         *deps.plan_store.lock().await = plan.clone();
         deps.todo_store.lock().await.set_todos(todos.clone());

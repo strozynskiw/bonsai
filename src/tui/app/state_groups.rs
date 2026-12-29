@@ -242,8 +242,10 @@ pub(crate) struct RunActivity {
     pub(crate) active_tools: Vec<(String, Instant)>,
     /// First-prompt title, pending provider acceptance.
     pub(crate) pending_title: Option<String>,
-    /// Unfinished-work warning for this run, also used in the header.
-    pub(crate) last_incomplete_line: Option<String>,
+    /// The header can recover a blocked outcome without replaying a warning.
+    pub(crate) incomplete: Option<crate::agent::CompletionFailureOutcome>,
+    /// Suppress duplicate warnings within the same run.
+    pub(super) last_incomplete_line: Option<String>,
 }
 
 /// Transient status-line notices, toasts and hints (never persisted).

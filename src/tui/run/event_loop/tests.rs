@@ -8355,6 +8355,86 @@ async fn export_command_requires_plan_view_and_non_empty_plan() {
 }
 
 #[tokio::test]
+async fn blocked_task_header_survives_resume_and_resets_on_the_next_run() {
+    use crate::agent::{CompletionFailureOutcome, CompletionGap, CompletionGuardFailure};
+    use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
+    use crate::tui::event::AgentRunOutcome;
+    use ratatui::backend::TestBackend;
+
+    let project = tempfile::tempdir().unwrap();
+    let (storage, mut current) = storage_with_active_session(project.path()).await;
+    let id = storage
+        .start_session(
+            project.path(),
+            "codex",
+            "test-model",
+            ReasoningSelection::Default,
+        )
+        .await
+        .unwrap();
+    let task = storage
+        .start_task_run(id, None, "Read notes")
+        .await
+        .unwrap();
+    let reason = TaskTerminalReason::new(TaskTerminalReasonCode::ExecutionFailure, "Denied");
+    storage
+        .finish_task_run(task.id, TaskOutcome::Blocked, Some(&reason))
+        .await
+        .unwrap();
+    storage
+        .mark_session_status(id, SessionStatus::Failed)
+        .await
+        .unwrap();
+
+    let mut app = app();
+    let deps = PersistenceCommandDeps {
+        session_store: Arc::new(Mutex::new(authorized_codex_store())),
+        ..persistence_deps(&storage, project.path(), current)
+    };
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current,
+        signatures: &mut zero_signatures(),
+    };
+    resume_session(id, &mut app, deps, &mut state)
+        .await
+        .unwrap();
+
+    let check_header = |app: &AppState, width, expected: &str| {
+        let mut term = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        let frame = term
+            .draw(|f| {
+                let area = f.area();
+                crate::tui::view::draw_header(f, area, app, true);
+            })
+            .unwrap();
+        let text: String = frame
+            .buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains(&format!("#{id} {expected}")), "{text}");
+    };
+    let run = |event| AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(event)));
+    assert_eq!(app.session.status, SessionStatus::Failed);
+    check_header(&app, 120, "blocked");
+    check_header(&app, 49, "blocked");
+    app.reduce(run(RunEvent::Started));
+    check_header(&app, 120, "active");
+    app.reduce(run(RunEvent::Finished(Ok(AgentRunOutcome::Incomplete(
+        CompletionGuardFailure {
+            outcome: CompletionFailureOutcome::Blocked,
+            gaps: vec![CompletionGap::PermissionDenied("read".into())],
+            detail: String::new(),
+        },
+    )))));
+    check_header(&app, 49, "blocked");
+    app.reduce(run(RunEvent::Started));
+    app.reduce(run(RunEvent::Finished(Ok(AgentRunOutcome::Failed))));
+    check_header(&app, 120, "failed");
+}
+
+#[tokio::test]
 async fn resume_without_argument_restores_latest_prior_project_session() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))

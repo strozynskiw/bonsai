@@ -276,7 +276,7 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 fn header_left_spans(app: &AppState, show_input: bool, width: usize) -> Vec<Span<'static>> {
     let mut spans = header_prefix_spans(app, show_input);
     spans.push(Span::styled("✦ bonsai", theme::title()));
-    if show_input && width < 80 && app.activity.last_incomplete_line.is_none() {
+    if show_input && width < 80 && app.activity.incomplete.is_none() {
         if width >= 64
             && let Some(id) = app.session.id
         {
@@ -304,15 +304,13 @@ fn header_session_spans(app: &AppState) -> Vec<Span<'static>> {
 }
 
 fn header_session_label(app: &AppState) -> Option<String> {
+    use crate::agent::CompletionFailureOutcome;
+    use crate::storage::SessionStatus;
     let session_id = app.session.id?;
-    // A run that answered but left todos open is stored as failed for the
-    // completion guard; the header calls that what it is, not a failure.
-    let status = if app.session.status == crate::storage::SessionStatus::Failed
-        && app.activity.last_incomplete_line.is_some()
-    {
-        "incomplete"
-    } else {
-        app.session.status.label()
+    let status = match (&app.session.status, app.activity.incomplete) {
+        (SessionStatus::Failed, Some(CompletionFailureOutcome::Blocked)) => "blocked",
+        (SessionStatus::Failed, Some(_)) => "incomplete",
+        (status, _) => status.label(),
     };
     Some(match app.view {
         crate::tui::event::View::Plan => format!("#{session_id}"),

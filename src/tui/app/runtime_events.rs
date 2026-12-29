@@ -579,6 +579,10 @@ impl AppState {
         };
         self.activity.rejected_recovery = self.activity.rejected.as_ref().and(recovery);
         let check_summary = self.activity.check_summary.take();
+        self.activity.incomplete = match &result {
+            Ok(AgentRunOutcome::Incomplete(failure)) => Some(failure.outcome),
+            _ => None,
+        };
         match result {
             Err(err) => {
                 self.push_transcript_item(TranscriptItem::Error { error: err });
@@ -588,9 +592,7 @@ impl AppState {
             // sentence `status_line` owns; `Completed` and `Waiting`
             // stay silent. Guard details remain in storage/headless.
             Ok(outcome) => {
-                let incomplete = matches!(outcome, AgentRunOutcome::Incomplete(_))
-                    .then(|| outcome.status_line())
-                    .flatten();
+                let incomplete = self.activity.incomplete.and_then(|_| outcome.status_line());
                 let repeated =
                     incomplete.is_some() && incomplete == self.activity.last_incomplete_line;
                 self.activity.last_incomplete_line = incomplete;
@@ -702,6 +704,7 @@ impl AppState {
     }
 
     fn start_agent_activity(&mut self) {
+        self.activity.incomplete = None;
         self.activity.last_incomplete_line = None;
         self.queue.cancelled_followups.clear();
         self.activity.check_summary = None;

@@ -69,6 +69,7 @@ impl AppState {
         self.activity.submitted_recovery = None;
         self.activity.rejected_recovery = None;
         self.activity.pending_title = None;
+        self.activity.incomplete = None;
         self.activity.last_incomplete_line = None;
         self.activity.submitted = None;
         self.activity.rejected = None;
@@ -90,6 +91,7 @@ impl AppState {
         self.activity.submitted_recovery = None;
         self.activity.rejected_recovery = None;
         self.activity.pending_title = None;
+        self.activity.incomplete = None;
         self.activity.last_incomplete_line = None;
         self.activity.submitted = None;
         self.activity.rejected = None;
