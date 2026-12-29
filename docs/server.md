@@ -612,7 +612,12 @@ python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" goal 
 python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" message 12 "Inspect README.md"
 python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" events 12
 python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" answer 12 RUN 1 '{"kind":"permission","decision":"deny"}'
+python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" interrupt 12 --run-id RUN
 ```
+
+Replace `RUN` with the displayed `run_id`. If a targeted stop returns 409,
+refresh the session before deciding what to stop. Retrying without
+`--run-id` could cancel a newer run.
 
 Use `goal 12 pause`, `goal 12 resume`, or `goal 12 clear` for the other
 controls. Mutations return an acknowledgement; use `goal 12 get` for the

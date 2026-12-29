@@ -29,8 +29,11 @@ def main() -> None:
     subs.add_parser("about")
     subs.add_parser("list")
     subs.add_parser("create")
-    for operation in ("get", "resume", "interrupt", "artifacts"):
+    for operation in ("get", "resume", "artifacts"):
         subs.add_parser(operation).add_argument("session", type=int)
+    interrupt = subs.add_parser("interrupt")
+    interrupt.add_argument("session", type=int)
+    interrupt.add_argument("--run-id", help="Stop only this run. Omit to interrupt the loaded session")
     message = subs.add_parser("message")
     message.add_argument("session", type=int)
     message.add_argument("text")
@@ -75,6 +78,10 @@ def main() -> None:
             payload = {"action": args.goal_action}
             if args.goal_action == "set":
                 payload["objective"] = args.objective
+        if args.operation == "interrupt" and args.run_id is not None:
+            if not args.run_id.strip():
+                parser.error("--run-id must not be blank")
+            payload["run_id"] = args.run_id
         if args.operation == "message":
             payload["text"] = args.text
         if args.operation == "answer":

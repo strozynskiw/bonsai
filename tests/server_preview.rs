@@ -729,6 +729,27 @@ async fn settle(server: &Server, session: i64, approvals: bool) -> Result<Value>
     .context("run settlement timeout")?
 }
 
+fn assert_saved_edit(snapshot: &Value, saved: &str) -> Result<()> {
+    let edit = snapshot["transcript"]
+        .as_array()
+        .context("transcript")?
+        .iter()
+        .map(|item| &item["data"]["tool_result"])
+        .find(|result| result["content"]["type"] == "edit" && result["status"] == "succeeded")
+        .context("missing successful edit")?;
+    let diff = &edit["content"]["diff"];
+    assert_eq!(diff["path"], "report.txt");
+    assert_eq!(diff["truncated"], false);
+    let lines = diff["hunks"][0]["lines"].as_array().context("edit lines")?;
+    let added: Vec<_> = lines
+        .iter()
+        .filter(|line| line["kind"] == "added")
+        .map(|line| line["content"].as_str())
+        .collect();
+    assert_eq!(added, [Some(saved)]);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Result<()> {
     let mock = MockServer::start().await;
@@ -889,24 +910,15 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
             json!({"request_id":"chat","text":"Create the fixture, read it and edit it."}),
         )
         .await?;
-    assert!(admitted["run_id"].is_string());
+    let first_run = admitted["run_id"].as_str().context("first run")?;
     let snapshot = settle(&server, id, true).await?;
-    assert_eq!(
-        tokio::fs::read_to_string(workspace.path().join("report.txt"))
-            .await
-            .with_context(|| format!("fixture output missing; snapshot: {snapshot}"))?,
-        "qualified"
-    );
+    let saved_line = tokio::fs::read_to_string(workspace.path().join("report.txt"))
+        .await
+        .with_context(|| format!("fixture output missing; snapshot: {snapshot}"))?;
+    assert_eq!(saved_line, "qualified");
     let serialized = serde_json::to_string(&snapshot)?;
     assert!(serialized.contains("fixture complete"), "{serialized}");
-    let tools = snapshot["transcript"].as_array().context("transcript")?;
-    assert!(
-        tools.iter().any(
-            |item| item["data"]["tool_result"]["content"]["type"] == "edit"
-                && item["data"]["tool_result"]["status"] == "succeeded"
-        ),
-        "typed successful diff must survive snapshot: {serialized}"
-    );
+    assert_saved_edit(&snapshot, &saved_line)?;
     assert!(snapshot["transcript"].to_string().contains("user_approved"));
     assert_eq!(count.load(Ordering::SeqCst), 4);
     let requests = mock.received_requests().await.context("mock requests")?;
@@ -967,7 +979,8 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     );
     let from_python: Value = serde_json::from_slice(&client.stdout)?;
     assert_eq!(from_python["session_id"], id);
-    server
+    assert_saved_edit(&from_python, &saved_line)?;
+    let slow = server
         .post(
             &format!("/sessions/{id}/messages"),
             json!({"request_id":"interrupt-me","text":"Wait."}),
@@ -979,12 +992,17 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
         }
     })
     .await?;
-    server
-        .post(
-            &format!("/sessions/{id}/interrupt"),
-            json!({"request_id":"interrupt"}),
-        )
+    // A delayed Stop from the first turn must leave the new one running.
+    let stale = server
+        .python(&["interrupt", &session_arg, "--run-id", first_run])
+        .await
+        .expect_err("stale stop must be rejected");
+    assert!(stale.to_string().contains("HTTP Error 409"), "{stale}");
+    let slow_run = slow["run_id"].as_str().context("slow run")?;
+    let stop = server
+        .python(&["interrupt", &session_arg, "--run-id", slow_run])
         .await?;
+    assert_eq!(stop["state"], "cancellation_requested");
     let interrupted = settle(&server, id, false).await?;
     assert!(
         interrupted["transcript"]
@@ -1043,6 +1061,7 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     assert_eq!(data["session_id"], id);
     assert_eq!(data["pending"], json!([]));
     assert!(data["transcript"].to_string().contains("fixture complete"));
+    assert_saved_edit(data, &saved_line)?;
     drop(replay);
     restarted.stop().await?;
     // Same model/tool script through headless. Its noninteractive surface must

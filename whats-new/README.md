@@ -216,6 +216,11 @@ Run the [Python client](../docs/server.md#check-compatibility-before-sending-wor
 with `about`. Try a request with `Bonsai-Require: events@1` against the
 preview server. It should return 406 and leave the session unchanged.
 
+With the unreleased Python example, try `interrupt 12 --run-id RUN` in a
+test session. Substitute your session number and the previous turn’s
+`run_id`. Expect 409 while the current turn continues. Repeat with its
+own ID to stop it.
+
 ## See what the selected model declares
 
 Run `/doctor` and look for **Model declarations**. Try a local model that
