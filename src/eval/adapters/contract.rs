@@ -477,6 +477,20 @@ mod tests {
     }
 
     #[test]
+    fn supplied_adapter_requests_load_with_their_pinned_contracts() -> Result<()> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/adapters");
+        for (name, kind) in [
+            ("harbor-request-v1.json", BenchmarkKind::TerminalBench2),
+            ("swe-request-v1.json", BenchmarkKind::SweBenchVerified),
+        ] {
+            let requests = load_requests(&fixtures.join(name))?;
+            assert_eq!(requests.len(), 1, "{name}");
+            assert_eq!(requests[0].benchmark.kind, kind, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn supported_pins_validate_and_unknown_schema_fails() {
         let mut request = request(BenchmarkKind::SweBenchVerified);
         request.validate().unwrap();
