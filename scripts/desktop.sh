@@ -140,6 +140,33 @@ EOF
   say "App: $INSTALL_DIR/bonsai-desktop (launch Bonsai to open a folder)"
 )
 
+# A busy hdiutil create fails before Tauri attaches the image. Retry packaging
+# once, without rebuilding Rust or repeating Developer ID signing/notarization.
+bundle_desktop() (
+  local bundles="$1" config="$2" status
+  cd "$REPO/desktop"
+  # The DMG bundler checks CI separately before asking for Finder automation.
+  export CI=true
+  local options=(--ci --bundles "$bundles" --config "$config")
+  if [[ "$bundles" != app,dmg || -n "${APPLE_CERTIFICATE:-}${APPLE_SIGNING_IDENTITY:-}" ||
+        -n "${APPLE_ID:-}${APPLE_API_KEY+x}${BONSAI_DESKTOP_UPDATER_PUBKEY:-}" ]]; then
+    cargo tauri build "${options[@]}" -- --locked
+    exit
+  fi
+  # The EXIT trap outlives function locals on macOS Bash 3.2.
+  log="$(mktemp)"
+  trap 'rm -f "$log"' EXIT
+  cargo tauri build "${options[@]}" -- --locked 2>&1 | tee "$log" >&2 && exit 0
+  status=$?
+  case "$(tail -n 1 "$log")" in
+    *'error running bundle_dmg.sh: '*'/bundle_dmg.sh: hdiutil: create failed - Resource busy`') ;;
+    *) exit "$status" ;;
+  esac
+  say "macOS was busy creating the disk image. Retrying packaging once."
+  sleep 5
+  cargo tauri bundle "${options[@]}" --features bundled-agent
+)
+
 # The target is native. Tauri signs the macOS sidecar before signing the app.
 build_desktop() {
   local mode="$1" triple version agent dest stem bundles tauri_version config
@@ -197,8 +224,7 @@ if key := os.environ.get("BONSAI_DESKTOP_UPDATER_PUBKEY"):
     config["plugins"] = {"updater": {"pubkey": key, "requireSignedVersion": True}}
 print(json.dumps(config))
 PY
-  # The DMG bundler checks CI separately before asking for Finder automation.
-  (cd "$REPO/desktop" && CI=true cargo tauri build --ci --bundles "$bundles" --config "$config" -- --locked)
+  bundle_desktop "$bundles" "$config"
   local bundle="$REPO/desktop/target/release/bundle"
   if [[ "$(uname -s)" == Darwin ]]; then
     local app="$bundle/macos/Bonsai.app"

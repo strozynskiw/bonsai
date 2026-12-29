@@ -328,6 +328,60 @@ esac
             time.sleep(0.1)
         self.assertEqual(Path(self.env["BONSAI_TEST_ARGS"]).read_text(), str(folder) + "\n")
 
+    def test_only_a_busy_mac_disk_image_creation_retries_bundling(self):
+        # Exercise the package path without a native toolchain, signing or mounts.
+        desktop = self.root / "desktop"
+        desktop.mkdir()
+        (desktop / "Cargo.toml").write_text('version = "0.9.0"\n')
+        (desktop / "tauri-cli.version").write_text("test\n")
+        agent = self.root / "target/release/bonsai"
+        agent.parent.mkdir(parents=True)
+        shutil.copy(self.agent, agent)
+        mock = r"""
+source "$1/scripts/desktop.sh"
+REPO="$2"
+uname() { if [[ $1 == -s ]]; then echo Darwin; else echo arm64; fi; }
+sleep() { :; }
+codesign() { echo verify >> "$REPO/trace"; }
+cargo() {
+  case "$1 $2" in
+    "build --release") return 0 ;;
+    "tauri --version") echo "tauri-cli test" ;;
+    "tauri build"|"tauri bundle")
+      echo "tauri-$2" >> "$REPO/trace"
+      if [[ $2 == build ]]; then echo "$FAILURE" >&2; return 7; fi
+      if [[ $RETRY_STATUS != 0 ]]; then echo "$FAILURE" >&2; return "$RETRY_STATUS"; fi
+      output=target/release/bundle
+      mkdir -p "$output/macos/Bonsai.app/Contents/MacOS" "$output/dmg"
+      cp "$REPO/target/release/bonsai" "$output/macos/Bonsai.app/Contents/MacOS/bonsai-agent"
+      echo installer > "$output/dmg/Bonsai_0.9.0_aarch64.dmg" ;;
+    *) return 99 ;;
+  esac
+}
+build_desktop package
+"""
+        busy = ("Error failed to bundle project: error running bundle_dmg.sh: "
+                "`failed to run /build/bundle_dmg.sh: hdiutil: create failed - Resource busy`")
+        for failure, identity, retry_status, status, expected in [
+            (busy, "", 0, 0, ["tauri-build", "tauri-bundle", "verify"]),
+            (busy, "", 8, 8, ["tauri-build", "tauri-bundle"]),
+            (busy, "Developer ID", 0, 7, ["tauri-build"]),
+            (busy.replace("create", "attach"), "", 0, 7, ["tauri-build"]),
+            (busy.replace("Resource busy", "Permission denied"), "", 0, 7, ["tauri-build"]),
+            (busy + "\nsigning failed", "", 0, 7, ["tauri-build"]),
+        ]:
+            with self.subTest(failure=failure, identity=identity, status=status):
+                (self.root / "trace").write_text("")
+                env = {k: v for k, v in self.env.items() if not k.startswith(("APPLE_", "BONSAI_DESKTOP_"))}
+                result = subprocess.run(
+                    ["bash", "-c", mock, "package-test", str(REPO), str(self.root)],
+                    env=dict(env, FAILURE=failure, APPLE_SIGNING_IDENTITY=identity, RETRY_STATUS=str(retry_status)),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual((self.root / "trace").read_text().splitlines(), expected)
+                self.assertIn(failure, result.stderr)
+
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS bundle tools")
     def test_mac_upgrade_stages_the_bundle_and_keeps_a_previous_copy(self):
         app = self.root / "source.app"
