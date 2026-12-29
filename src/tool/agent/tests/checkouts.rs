@@ -1102,7 +1102,7 @@ async fn batch_writer_uses_its_checkout_cwd_without_repeating_the_path_or_sessio
     );
     // An explicit absolute reference in the assignment must still move with it.
     job["prompt"] = json!(format!(
-        "{}\nInspect {}",
+        "{}\nInspect {}. Check local cases by name.\nShared plan: test the final project together.",
         job["prompt"].as_str().unwrap(),
         project.root.join("tracked.txt").display()
     ));
@@ -1139,7 +1139,13 @@ async fn batch_writer_uses_its_checkout_cwd_without_repeating_the_path_or_sessio
             assert!(system.contains("edit or write for code and tests"));
             assert!(system.contains("select all independent cases by name"));
             assert!(system.contains("enabled for the combined run"));
+            let (local, tail) = assignment.split_once("Shared plan:").unwrap();
+            assert!(local.contains("Check local cases by name."));
+            assert!(tail.contains("local checks assigned to 'job'"));
+            assert!(tail.contains("separately selectable"));
+            assert!(!system.contains("Shared plan:"));
         } else {
+            assert!(!assignment.contains("local checks assigned"));
             assert!(!system.contains("select all independent cases by name"));
             assert!(assignment.contains(cwd));
             assert!(system.contains("- local data:"));

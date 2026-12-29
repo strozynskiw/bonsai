@@ -849,24 +849,31 @@ your changes are reviewed and applied later"
     };
     // Built-in writers already receive the checkout path in their system
     // context. Explicit paths in assignments still need relocation.
+    spec.task = relocated(&spec.task, &from, &root);
     let location = if spec.is_batch_writer() {
         // Only the initial checkout lacks concurrent changes. A repair runs
         // in the combined tree and must address the failing integration check.
-        if results == Results::Combined && spec.registry.get("bash").is_some() {
+        if results == Results::Combined
+            && spec.registry.get("bash").is_some()
+            && let Some(task) = &spec.batch_task
+        {
             spec.instructions.push_str(
                 " Defer only checks requiring unfinished work from other tasks. In mixed \
 suites, select all independent cases by name up front when possible. Keep deferred tests \
 enabled for the combined run and report them.",
+            );
+            // The goal and shared plan can end with instructions for the final tree.
+            let _ = write!(
+                spec.task,
+                "\n\nUse the local checks assigned to '{task}' here. Keep new cross-task tests \
+separately selectable for the combined run when possible."
             );
         }
         "the cwd shown in Project context".into()
     } else {
         root.to_string_lossy()
     };
-    spec.task = format!(
-        "{}\n\nYou work in {location}, {place}.",
-        relocated(&spec.task, &from, &root),
-    );
+    let _ = write!(spec.task, "\n\nYou work in {location}, {place}.");
     let child = workspace.runner(runner);
     let run = child
         .run_new_with_budget(spec, stop.clone(), share, observer)
