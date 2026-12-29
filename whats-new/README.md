@@ -153,6 +153,11 @@ The current checks should be outdated. The last run still shows the
 results from before your edit. Select only some of the changed files
 to confirm that the subset is unverified.
 
+For a worktree session, commit a new test on the destination branch
+outside Bonsai, then reopen Finish. Look for **Commit unverified**.
+The passing checks describe the worktree only. After a local save,
+use `bonsai recheck <session> --all` to test a clean copy of the commit.
+
 ## Verify a Make project (unreleased)
 
 In a C, C++, Objective-C or Swift project with a test target, ask “Fix the

@@ -152,8 +152,9 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
 
 // A worktree's form says what stays out, and offers no per-file choice.
 {
+  const evidence = 'Commit unverified · Worktree only · 2/2 checks passed';
   const lists = [
-    { ...preview, source: 'worktree', builds_on: ['mine.py'] },
+    { ...preview, source: 'worktree', builds_on: ['mine.py'], check_summary: evidence },
     { ...preview, source: 'worktree', builds_on: ['mine.py'], blocked: 'Commit those first.' },
   ];
   const panel = new FinishPanel({ load: async () => lists.shift(), commit: async () => {}, rerender: () => {} });
@@ -161,6 +162,8 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   await new Promise(resolve => setTimeout(resolve));
   let form = panel.render(9, { idle: true });
   assert.match(form.text(), /all 2 files/);
+  const verdict = form.all().find(n => n.attributes.role === 'status');
+  assert.equal(verdict.textContent, evidence, 'worktree checks are already scoped');
   assert.match(form.text(), /uncommitted edits in mine\.py .* stay out/);
   assert.equal(form.field('finish:file:mine.py'), undefined);
   assert.equal(panel.stuck(9), false);
