@@ -360,8 +360,10 @@ checkout.
 For a partial combined checkout, Bonsai narrows a plain Cargo test profile
 to affected packages, including reverse dependencies. It keeps compatible
 flags such as `--locked` and uses a private target directory. The report
-calls this **Partial verification**. A custom command that cannot be narrowed
-stays unrun. Explicit member lists can make Cargo require a manifest outside
+calls this **Partial verification**. If Cargo reports zero executed tests
+across all targets, the check stays inconclusive. Empty doc tests do not
+cancel a passing test in another target. A custom command that cannot
+be narrowed stays unrun. Explicit member lists can make Cargo require a manifest outside
 the checkout. Bonsai reports that failure and leaves the change for review.
 It never expands the checkout or rewrites the manifest to make tests pass.
 If a check changes a source file, Bonsai restores the proposed change

@@ -509,10 +509,11 @@ impl<'a> Combiner<'a> {
         let any = |result| work.checks.iter().any(|check| check.result == result);
         let warning = if any(FinalResult::Failed) {
             Some(BatchWarning::ChecksFailed)
-        } else if self
-            .blocked
-            .values()
-            .any(|reason| *reason == CheckBlock::Inconclusive)
+        } else if !inconclusive.is_empty()
+            || self
+                .blocked
+                .values()
+                .any(|reason| *reason == CheckBlock::Inconclusive)
         {
             Some(BatchWarning::ChecksInconclusive)
         } else if any(FinalResult::Blocked) || !self.blocked.is_empty() {
@@ -682,11 +683,11 @@ impl<'a> Combiner<'a> {
                 "Checking affected packages: {}",
                 scope.tests.join(", ")
             ));
-            let (checks, note) = self
+            let (checks, note, inconclusive) = self
                 .shell(workspace, "final package check")?
                 .check_packages(scope, workspace.root(), &profile)
                 .await;
-            return Ok((checks, Some(note), Vec::new()));
+            return Ok((checks, Some(note), inconclusive));
         }
         let mut wanted = profile.checks(VerificationKind::Test);
         if wanted.is_empty() {

@@ -424,7 +424,7 @@ impl Shell {
         scope: &crate::packages::PackageScope,
         root: &Path,
         profile: &crate::verification::VerificationProfile,
-    ) -> (Vec<CheckoutCheck>, String) {
+    ) -> (Vec<CheckoutCheck>, String, Vec<usize>) {
         use crate::verification::{FinalResult, VerificationKind, plain_cargo_test};
 
         let mut note = format!(
@@ -433,23 +433,33 @@ impl Shell {
         );
         if let Err(error) = scope.validate_checkout(root).await {
             note.push_str(&format!(" Skipped package tests. {error:#}"));
-            return (Vec::new(), note);
+            return (Vec::new(), note, Vec::new());
         }
         let [test] = profile.checks(VerificationKind::Test) else {
             note.push_str(" No single Cargo test profile could be narrowed.");
-            return (Vec::new(), note);
+            return (Vec::new(), note, Vec::new());
         };
         let Some(mut command) = plain_cargo_test(&test.command) else {
             note.push_str(" The configured test command cannot be limited to these packages.");
-            return (Vec::new(), note);
+            return (Vec::new(), note, Vec::new());
         };
         for package in &scope.tests {
             command.push_str(" -p ");
             command.push_str(package);
         }
-        let result = match self.run(&command, Path::new("")).await {
-            Ok(_) => FinalResult::Passed,
-            Err(ShellError::Blocked(_) | ShellError::Inconclusive) => FinalResult::Blocked,
+        let check = PassedCheck {
+            command,
+            folder: PathBuf::new(),
+        };
+        let mut inconclusive = Vec::new();
+        let result = match self.check(&check).await {
+            Ok(()) => FinalResult::Passed,
+            Err(ShellError::Blocked(_)) => FinalResult::Blocked,
+            Err(ShellError::Inconclusive) => {
+                inconclusive.push(0);
+                note.push_str(" Cargo did not confirm that any tests ran.");
+                FinalResult::Blocked
+            }
             Err(ShellError::Failed(error)) => {
                 if error.contains("failed to load manifest")
                     || error.contains("failed to read") && error.contains("Cargo.toml")
@@ -461,11 +471,12 @@ impl Shell {
         };
         (
             vec![CheckoutCheck {
-                command,
+                command: check.command,
                 result,
                 root_command: true,
             }],
             note,
+            inconclusive,
         )
     }
 

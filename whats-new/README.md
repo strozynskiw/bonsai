@@ -578,6 +578,12 @@ affected packages and label the result as partial. The independent crate
 should stay outside the worktrees. Repeat with an explicit member list.
 If Cargo requires a missing manifest, the check should fail and leave the
 changes ready to inspect.
+
+On development builds, try marking every test in the selected packages
+`#[ignore]`. Even if Cargo exits successfully, Bonsai should say that
+verification is incomplete. Remove one ignore attribute and rerun. A
+passing test counts even if the doc-test targets have no tests. Run
+`scripts/quick-test.sh package_batch` to check the package workflow.
 [Details](../docs/agents.md#split-a-goal-with-batch)
 
 ### Tests of the affected packages first

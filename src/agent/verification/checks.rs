@@ -1284,7 +1284,12 @@ pub(super) fn observed_check_output(
         if summary == Some(Pending) {
             primary_status = Pending;
         }
-        if (segment.status_masked || format.needs_summary()) && primary_index == Some(index) {
+        // Cargo can use a quiet custom harness. Keep an unmasked exit
+        // meaningful when there is no libtest summary to attribute.
+        let cargo_summary = format == VerificationOutput::CargoTest && summary.is_some();
+        if (segment.status_masked || format.needs_summary() || cargo_summary)
+            && primary_index == Some(index)
+        {
             // A shared summary cannot identify which of two invocations of
             // the same runner emitted it.
             let same_format = shell
@@ -1309,7 +1314,7 @@ fn verification_output_summary(
     stdout: &str,
     stderr: &str,
 ) -> Option<VerificationCheckStatus> {
-    use VerificationCheckStatus::{Failed, Passed};
+    use VerificationCheckStatus::{Failed, Passed, Pending};
 
     let summarize: fn(&str) -> Option<VerificationCheckStatus> = match format {
         VerificationOutput::ExitStatus => return None,
@@ -1321,8 +1326,9 @@ fn verification_output_summary(
             line.strip_prefix("test result: ")
                 .and_then(|summary| summary.split_once(". "))
                 .and_then(|(status, counts)| {
-                    counts.split_whitespace().next()?.parse::<u64>().ok()?;
+                    let passed = counts.split_whitespace().next()?.parse::<u64>().ok()?;
                     match status {
+                        "ok" if passed == 0 => Some(Pending),
                         "ok" => Some(Passed),
                         "FAILED" => Some(Failed),
                         _ => None,
@@ -1334,6 +1340,13 @@ fn verification_output_summary(
             return node_test_summary(arguments, stdout, stderr);
         }
         VerificationOutput::Pytest => pytest_output_summary,
+    };
+    // Cargo emits one summary per test binary and doctest target. Empty
+    // siblings do not erase a positive count. A failure still wins below.
+    let preserve = if format == VerificationOutput::CargoTest {
+        Passed
+    } else {
+        Pending
     };
     let mut result = None;
     for line in stdout.lines().chain(stderr.lines()).map(str::trim) {
@@ -1348,7 +1361,7 @@ fn verification_output_summary(
         if summary == Some(Failed) {
             return summary;
         }
-        if result != Some(VerificationCheckStatus::Pending) {
+        if result != Some(preserve) {
             result = summary.or(result);
         }
     }
@@ -1707,6 +1720,41 @@ mod tests {
                     "{chained} with {count} summaries"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn empty_suites_require_cargo_tests_across_the_invocation() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        let empty = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+        let ignored = "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out";
+        let filtered = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out";
+        let pass = "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out";
+        let fail = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+        let cargo = "cargo test --locked --workspace";
+        for (command, stdout, stderr, status) in [
+            ("cargo test -p empty", empty, "", Pending),
+            (cargo, &format!("{ignored}\n{empty}\n{empty}"), "", Pending),
+            ("cargo test missing_name", filtered, "", Pending),
+            ("cargo test | tail -10", ignored, "", Pending),
+            (cargo, &format!("{pass}\n{empty}\n{empty}"), "", Passed),
+            (cargo, &format!("{empty}\n{pass}"), ignored, Passed),
+            (cargo, ignored, pass, Passed),
+            (cargo, pass, fail, Failed),
+            (cargo, &format!("{fail}\n{pass}"), "", Failed),
+            (cargo, pass, "error: doctest failed", Failed),
+            ("cargo test -p a && cargo test -p b", empty, pass, Pending),
+            ("cargo test -p a && cargo test", "", "", Passed),
+            ("cargo test | tail -10", "", "", Pending),
+            ("cargo test --no-run", "", "Finished `test` profile", Passed),
+            ("cargo build", "", "Finished `dev` profile", Passed),
+        ] {
+            assert_eq!(
+                observed_check_output(command, stdout, stderr),
+                status,
+                "{command}: {stdout} {stderr}"
+            );
         }
     }
 

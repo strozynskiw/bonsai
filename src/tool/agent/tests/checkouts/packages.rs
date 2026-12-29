@@ -94,7 +94,14 @@ async fn package_batch_limits_files_checks_and_recovery_to_the_plan() {
             "crates/api/Cargo.toml",
             "[package]\nname = 'api'\nversion = '0.1.0'\n[lib]\npath = 'src/entry.rs'\n[dependencies]\nbase = { path = '../base' }\n",
         ),
-        ("crates/api/src/entry.rs", "// api\n"),
+        (
+            "crates/api/src/entry.rs",
+            r#"#[test]
+            fn both_changes_are_present() {
+                assert!(include_str!("new.rs").contains("added"));
+                assert!(include_str!("support.rs").contains("support"));
+            }"#,
+        ),
         (
             "crates/api/build.rs",
             r#"fn main() {
@@ -209,6 +216,69 @@ async fn package_batch_limits_files_checks_and_recovery_to_the_plan() {
         project.file("crates/other/src/lib.rs"),
         "dirty unrelated marker"
     );
+}
+
+#[tokio::test]
+async fn package_batch_cannot_verify_a_candidate_with_only_ignored_cargo_tests() {
+    let project = Project::new("").await;
+    for (name, body) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = ['crates/*']\nresolver = '2'\n",
+        ),
+        (
+            "crates/api/Cargo.toml",
+            "[package]\nname = 'api'\nversion = '0.1.0'\n",
+        ),
+        (
+            "crates/api/src/lib.rs",
+            "#[test] #[ignore] fn unavailable() { panic!() }",
+        ),
+        (
+            "crates/other/Cargo.toml",
+            "[package]\nname = 'other'\nversion = '0.1.0'\n",
+        ),
+        ("crates/other/src/lib.rs", "compile_error!(\"unrelated\");"),
+    ] {
+        let path = project.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let tasks = ["a", "b"].map(|id| {
+        let path = format!("crates/api/src/{id}.rs");
+        limited(
+            task(id, "writer", &[], vec![write(&path, "// task\n")]),
+            &[&path],
+        )
+    });
+    let report = project.combine(tasks.to_vec()).await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    let [check] = combined.checks.as_slice() else {
+        panic!("{}", report.text);
+    };
+    assert_eq!(check.command, "cargo test -p api");
+    assert_eq!(check.result, FinalResult::Blocked, "{}", report.text);
+    let summary = crate::tool::batch_summary(&report.text);
+    assert!(
+        summary.starts_with("Combined verification is incomplete."),
+        "{summary}"
+    );
+    assert!(summary.contains("ran without a clear result"), "{summary}");
+    assert!(summary.contains("Partial verification"), "{summary}");
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    let point = project
+        .db
+        .storage
+        .recovery_point(&combined.recovery_id)
+        .await
+        .unwrap();
+    let tree = point.worktree_path.unwrap();
+    assert!(!tree.join("crates/other").exists());
+    for name in ["a", "b"] {
+        let path = format!("crates/api/src/{name}.rs");
+        assert!(tree.join(&path).is_file());
+        assert!(!project.root.join(&path).exists());
+    }
 }
 
 #[tokio::test]
@@ -702,10 +772,10 @@ async fn package_batch_rejects_a_passing_test_that_rewrote_the_candidate() {
         ("crates/api/src/important.rs", "pub fn needed() {}"),
         (
             "crates/api/build.rs",
-            r#"fn main() {
-            std::fs::write("src/lib.rs", "pub fn temporary() {}").unwrap();
+            r##"fn main() {
+            std::fs::write("src/lib.rs", "#[test] fn temporary() {}").unwrap();
             std::fs::remove_file("src/important.rs").unwrap();
-        }"#,
+        }"##,
         ),
         (
             "crates/other/Cargo.toml",
