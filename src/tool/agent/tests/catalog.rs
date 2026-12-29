@@ -346,8 +346,8 @@ fn batch_writer_groups_compatible_test_targets_without_chaining_checks() {
     let prompt = batch.instructions();
     let guidance = "Group compatible targets in one test invocation";
     assert!(prompt.contains(guidance));
-    assert!(prompt.contains("Use separate shell calls for other checks"));
-    assert!(prompt.contains("Avoid &&"));
+    assert!(prompt.contains("separate bash calls"));
+    assert!(prompt.contains("Avoid chaining checks with ; or &&"));
     for other in builtin_agents().iter().filter(|spec| spec.id != batch.id) {
         assert!(!other.instructions().contains(guidance), "{}", other.name);
     }

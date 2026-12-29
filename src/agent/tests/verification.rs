@@ -115,26 +115,31 @@ async fn a_masked_earlier_check_cannot_pass_or_be_replayed_as_a_whole_sequence()
 
     let sequence = "go test ./a; go test ./b";
     let python = "python3 -B -m unittest tests.alpha; python3 -B -m unittest tests.beta";
+    let mixed = "python3 -B -m unittest tests.alpha; node --test beta.cjs";
+    let node_ok = "# tests 1\n# suites 0\n# pass 1\n# fail 0\n# skipped 0\n";
     let ok = "Ran 2 tests in 0.001s\nOK\n";
     let failure = "Ran 1 test in 0.002s\nFAILED (errors=1)\n";
     let a = "ok  \ta\t0.04s\n";
     let b = "ok  \tb\t(cached)\n";
-    for (command, configured, stdout, expected) in [
-        (sequence, None, "FAIL a\nok  \tb\t(cached)\n", Pending),
-        (sequence, Some("go test ./b"), b, Pending),
-        (sequence, Some(sequence), b, Passed),
+    for (command, configured, stdout, stderr, expected) in [
+        (mixed, None, node_ok, ok, Pending),
+        (mixed, None, node_ok, failure, Failed),
+        (sequence, None, "FAIL a\nok  \tb\t(cached)\n", "", Pending),
+        (sequence, Some("go test ./b"), b, "", Pending),
+        (sequence, Some(sequence), b, "", Passed),
         (
             "go test ./a && go test ./b",
             None,
             &format!("{a}{b}"),
+            "",
             Passed,
         ),
-        ("go test -run 'First;Second' ./a", None, a, Passed),
-        ("echo setup; go test ./b", None, b, Passed),
-        ("go test ./a; python3 -m unittest", None, ok, Pending),
-        (python, None, ok, Pending),
-        (python, None, &format!("{ok}{ok}"), Pending),
-        (python, None, &format!("{failure}{ok}"), Failed),
+        ("go test -run 'First;Second' ./a", None, a, "", Passed),
+        ("echo setup; go test ./b", None, b, "", Passed),
+        ("go test ./a; python3 -m unittest", None, ok, "", Pending),
+        (python, None, ok, "", Pending),
+        (python, None, &format!("{ok}{ok}"), "", Pending),
+        (python, None, &format!("{failure}{ok}"), "", Failed),
     ] {
         let fixture = TestFixture::new();
         let mut agent = match configured {
@@ -147,8 +152,14 @@ async fn a_masked_earlier_check_cannot_pass_or_be_replayed_as_a_whole_sequence()
             .capture_pending_verification_bindings(std::slice::from_ref(&call))
             .await;
         let mut output = command_result(0);
-        if let ToolOutput::Command { stdout: text, .. } = &mut output {
+        if let ToolOutput::Command {
+            stdout: text,
+            stderr: error,
+            ..
+        } = &mut output
+        {
             *text = stdout.to_string();
+            *error = stderr.to_string();
         }
         agent
             .record_verification_tool_result(&call, &output, Succeeded)
