@@ -65,6 +65,35 @@ class DesktopInstallTests(unittest.TestCase):
         self.agent.chmod(0o755)
         self.private = self.bin.parent / "lib/bonsai-desktop/bonsai-agent"
 
+    def test_unsupported_platform_suggests_locked_source_install_without_fetching(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        # Expose only installer prerequisites and local probes.
+        for name in ("tar", "sed", "awk", "mktemp", "rm"):
+            (tools / name).symlink_to(shutil.which(name, path=os.defpath))
+        for name, script in {
+            "uname": 'case "$1" in -s) echo "$TEST_OS";; -m) echo "$TEST_ARCH";; *) exit 1;; esac',
+            "curl": '> "$HOME/fetched"; exit 1',
+        }.items():
+            tool = tools / name
+            tool.write_text("#!/bin/sh\n" + script + "\n")
+            tool.chmod(0o755)
+        hint = "cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai"
+        for system, arch, reason in [
+            ("FreeBSD", "x86_64", "unsupported operating system"),
+            ("Linux", "riscv64", "unsupported architecture"),
+        ]:
+            with self.subTest(system=system, arch=arch):
+                env = dict(self.env, PATH=str(tools), TMPDIR=str(self.root), TEST_OS=system, TEST_ARCH=arch)
+                result = subprocess.run(
+                    ["/bin/sh", str(REPO / "install.sh")], env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(reason, result.stderr)
+                self.assertIn(hint, result.stderr)
+                self.assertFalse((Path(env["HOME"]) / "fetched").exists())
+                self.assertFalse(self.bin.exists())
+
     def test_cli_installer_skips_legacy_ui_tags_and_drafts(self):
         # Stop at the first manifest request, before any installation.
         tools = self.root / "tools"

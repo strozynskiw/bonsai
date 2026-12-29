@@ -53,17 +53,18 @@ need() {
 # Release targets: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin
 
 detect_target() {
+  source_install="cargo install --git https://github.com/${REPO}.git --locked bonsai"
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os" in
     Linux)  os_part="unknown-linux-gnu" ;;
     Darwin) os_part="apple-darwin" ;;
-    *) die "unsupported operating system: $os (build from source: cargo install --git https://github.com/$REPO)" ;;
+    *) die "unsupported operating system: $os (build from source: $source_install)" ;;
   esac
   case "$arch" in
     x86_64|amd64)  arch_part="x86_64" ;;
     arm64|aarch64) arch_part="aarch64" ;;
-    *) die "unsupported architecture: $arch (build from source: cargo install --git https://github.com/$REPO)" ;;
+    *) die "unsupported architecture: $arch (build from source: $source_install)" ;;
   esac
   printf '%s-%s' "$arch_part" "$os_part"
 }
