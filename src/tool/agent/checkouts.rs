@@ -5,7 +5,7 @@
 //! worktree run as tasks of their own: a cancelled call is dropped at once,
 //! and neither may stop halfway.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,7 +34,8 @@ use crate::tool::{
     ToolExecutionContext, ToolOutput, ToolRegistry,
 };
 use crate::verification::{
-    FinalResult, VerificationBinding, VerificationRunRecord, VerifyAfterEdit, final_results_by,
+    FinalResult, VerificationBinding, VerificationCheckRecord, VerificationCheckStatus,
+    VerificationRunRecord, VerificationRunStatus, VerifyAfterEdit, final_results_by,
 };
 use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
 
@@ -138,6 +139,8 @@ pub(super) fn check_label(command: &str, folder: Option<&Path>) -> String {
 /// What a subagent's checks said about the files it ended with.
 #[derive(Debug, Clone, Default)]
 pub(super) struct FinalChecks {
+    /// Display only. These attempts supply neither a result nor a replay target.
+    pub(super) unconfirmed: usize,
     pub(super) results: Vec<CheckoutCheck>,
     pub(super) passed: Vec<PassedCheck>,
 }
@@ -148,7 +151,7 @@ pub(crate) struct ChildChecks(Arc<Mutex<FinalChecks>>);
 
 impl ChildChecks {
     pub(super) fn record(&self, runs: &[VerificationRunRecord]) {
-        let outcomes = final_results_by(runs, |check| {
+        fn key(check: &VerificationCheckRecord) -> (&str, Option<&Path>) {
             let folder = match &check.binding {
                 Some(VerificationBinding::Bound { identity, .. }) => {
                     Path::new(&identity.command_cwd)
@@ -158,9 +161,21 @@ impl ChildChecks {
                 _ => None,
             };
             (check.command.as_str(), folder)
-        });
+        }
+        // Pending also covers checks that never ran. Count only observed exits,
+        // once per command and folder, unless we can show a result for that key.
+        let mut unconfirmed: BTreeSet<_> = runs
+            .iter()
+            .filter(|run| run.status == VerificationRunStatus::Incomplete)
+            .flat_map(|run| &run.checks)
+            .filter(|check| {
+                check.status == VerificationCheckStatus::Pending && check.exit_code.is_some()
+            })
+            .map(key)
+            .collect();
         let mut checks = FinalChecks::default();
-        for ((command, folder), result) in outcomes {
+        for ((command, folder), result) in final_results_by(runs, key) {
+            unconfirmed.remove(&(command, folder));
             let shown = check_label(command, folder);
             if let Some(folder) = folder
                 && result == FinalResult::Passed
@@ -175,6 +190,7 @@ impl ChildChecks {
                 result,
             });
         }
+        checks.unconfirmed = unconfirmed.len();
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = checks;
     }
 

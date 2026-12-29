@@ -304,9 +304,12 @@ edit in its own checkout.
   incomplete, even for a configured command.
 - **Task checks** run inside each worker’s checkout. A worker can finish
   while a test still needs code from a sibling. If the combined check
-  passes, the reply still flags recorded task checks that failed, were
-  blocked or went out of date. Expand the agent tool to see which check
-  needs review. “No combined checks recorded” leaves integration unverified.
+  passes, the reply still flags task checks that failed, were blocked or
+  went out of date. An **unconfirmed** check ran but gave no clear result.
+  For example, two test runs can share one summary. Bonsai counts these
+  checks without replaying them. Expand the agent tool to find the task
+  and run its checks separately. “No combined checks recorded” leaves
+  integration unverified.
 - **Repeated approvals.** A command that passed on two tasks can fail
   when a third joins them. The prompt shows how many tasks are being
   merged or checked after a repair. Final batch and package checks have

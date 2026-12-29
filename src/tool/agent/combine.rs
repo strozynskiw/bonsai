@@ -490,7 +490,11 @@ impl<'a> Combiner<'a> {
         let settled = workspace
             .settle_combined(outcome, checks.clone(), usage, combination)
             .await?;
-        let work = TaskWork { settled, checks };
+        let work = TaskWork {
+            settled,
+            checks,
+            unconfirmed: 0,
+        };
         let mut text = format!("Combined the results of {}.", quoted(&accepted));
         let any = |result| work.checks.iter().any(|check| check.result == result);
         let warning = if any(FinalResult::Failed) {

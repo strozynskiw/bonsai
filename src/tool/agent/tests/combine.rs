@@ -508,6 +508,59 @@ async fn batch_summary_distinguishes_task_checks_from_passing_combined_checks() 
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn batch_summary_counts_unconfirmed_worker_checks_without_replaying_them() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new("[verification]\ntest = ['cat cli.txt js.txt']\n").await;
+    // Both invocations print a passing summary, but neither can own the shared
+    // output. A replay after the merge would fail and trigger a repair.
+    let runner = project.root.join("python3");
+    std::fs::write(
+        &runner,
+        "#!/bin/sh\ntest ! -f js.txt || exit 1\nprintf 'Ran 1 test in 0.001s\\nOK\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    project.git(&["add", "--chmod=+x", "python3"]);
+    let report = project
+        .combine(vec![
+            task(
+                "cli",
+                "batch",
+                &[],
+                vec![
+                    write("cli.txt", "cli\n"),
+                    bash("./python3 -m unittest private_target && ./python3 -m unittest other"),
+                ],
+            ),
+            task(
+                "js",
+                "batch",
+                &[],
+                vec![
+                    write("js.txt", "js\n"),
+                    bash("printf 'Ran 1 test in 0.001s\\nOK\\n'"),
+                ],
+            ),
+        ])
+        .await;
+    let summary = crate::tool::batch_summary(&report.text);
+    assert_eq!(report.status, ToolExecutionStatus::Succeeded, "{summary}");
+    assert!(
+        summary.contains("Task checks · 1 unconfirmed."),
+        "{summary}"
+    );
+    assert!(summary.contains("`cat cli.txt js.txt` passed"), "{summary}");
+    assert!(!summary.contains("private_target"));
+    assert!(report.section("cli").contains("1 check unconfirmed."));
+    assert!(report.section("js").contains("No checks recorded."));
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.checks.len(), 1);
+    assert_eq!(combined.checks[0].result, FinalResult::Passed);
+}
+
 #[tokio::test]
 async fn batch_summary_reports_task_checks_without_a_combined_run() {
     let project = Project::new("[verification]\ntest = ['test -s missing.txt']\n").await;

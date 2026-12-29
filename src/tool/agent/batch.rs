@@ -443,6 +443,7 @@ struct TaskEnd {
 
 /// What a task left in its worktree.
 pub(super) struct TaskWork {
+    pub(super) unconfirmed: usize,
     pub(super) settled: SettledCheckout,
     pub(super) checks: Vec<CheckoutCheck>,
 }
@@ -916,6 +917,7 @@ separately selectable for the combined run when possible."
                 work = Some(TaskWork {
                     settled,
                     checks: checks.results,
+                    unconfirmed: checks.unconfirmed,
                 });
             }
             Err(error) => outcome.fail(&format!(
@@ -1512,11 +1514,12 @@ fn report(
 /// A task can finish even if a check in its own worktree failed. ChildChecks
 /// has already resolved retries by command and directory on the final files.
 fn note_task_checks(text: &mut String, outcomes: &[Option<Outcome>], work: &[Option<TaskWork>]) {
-    let (mut failed, mut blocked, mut stale) = (0, 0, 0);
+    let (mut failed, mut blocked, mut stale, mut unconfirmed) = (0, 0, 0, 0);
     for (outcome, work) in outcomes.iter().zip(work) {
         let (Some(Outcome::Succeeded(_)), Some(work)) = (outcome, work) else {
             continue;
         };
+        unconfirmed += work.unconfirmed;
         for check in &work.checks {
             match check.result {
                 FinalResult::Passed => {}
@@ -1530,6 +1533,7 @@ fn note_task_checks(text: &mut String, outcomes: &[Option<Outcome>], work: &[Opt
         (failed, "failed"),
         (blocked, "blocked"),
         (stale, "out of date"),
+        (unconfirmed, "unconfirmed"),
     ]
     .into_iter()
     .filter(|(count, _)| *count != 0)
@@ -1572,7 +1576,12 @@ impl TaskWork {
             Some(id) => format!("Recovery {id}: {}", self.change_summary()),
             None => "It changed no files.".to_owned(),
         };
-        text.push_str(&self.check_summary("No checks recorded.", &[]));
+        if self.unconfirmed == 0 || !self.checks.is_empty() {
+            text.push_str(&self.check_summary("No checks recorded.", &[]));
+        }
+        if self.unconfirmed > 0 {
+            let _ = write!(text, " {} unconfirmed.", counted(self.unconfirmed, "check"));
+        }
         text
     }
 
