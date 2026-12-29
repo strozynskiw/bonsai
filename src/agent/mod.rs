@@ -1401,14 +1401,26 @@ impl Agent {
         payload
     }
 
-    /// Append a message to the conversation and invalidate the cached prompt
-    /// estimate. The estimate is only valid while `messages` is unchanged, so
-    /// every push routes through here to keep the cache and the buffer in sync.
-    fn push_message(&mut self, mut message: ChatCompletionRequestMessage) -> String {
+    fn push_message(&mut self, message: ChatCompletionRequestMessage) -> String {
+        self.insert_message(self.messages.len(), message)
+    }
+
+    /// Keep messages and IDs aligned when appending or inserting a reply.
+    /// Older context can have missing IDs. Fill those before allocating a
+    /// new one so a reply never inherits an earlier message's identity.
+    fn insert_message(&mut self, at: usize, mut message: ChatCompletionRequestMessage) -> String {
+        if self.message_ids.len() != self.messages.len() {
+            let (ids, next) = Self::normalize_message_ids(
+                self.messages.len(),
+                std::mem::take(&mut self.message_ids),
+            );
+            self.message_ids = ids;
+            self.next_message_id = self.next_message_id.max(next);
+        }
         normalize_chat_message_tool_call_arguments(&mut message);
         let id = self.next_context_message_id();
-        self.messages.push(message);
-        self.message_ids.push(id.clone());
+        self.messages.insert(at, message);
+        self.message_ids.insert(at, id.clone());
         self.caches.last_prompt_estimate = None;
         id
     }

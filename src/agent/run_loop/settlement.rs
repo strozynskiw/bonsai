@@ -406,6 +406,7 @@ impl Agent {
             .filter_map(tool_message_call_id)
             .collect::<HashSet<_>>();
         let mut next = self.next_message_id;
+        let mut at = Self::tool_reply_position(&context.messages);
         for call in calls {
             if answered.contains(&call.call_id) {
                 continue;
@@ -427,8 +428,9 @@ impl Agent {
                 .build()?;
             context
                 .messages
-                .push(ChatCompletionRequestMessage::Tool(reply));
-            context.ids.push(format_context_message_id(next));
+                .insert(at, ChatCompletionRequestMessage::Tool(reply));
+            context.ids.insert(at, format_context_message_id(next));
+            at += 1;
             next = next.saturating_add(1);
         }
         Ok(())

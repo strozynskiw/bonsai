@@ -82,6 +82,22 @@ impl Agent {
         }
     }
 
+    /// Observers may have appended recovery advice or diagnostics since the
+    /// assistant requested these tools. Keep those notes in history for every
+    /// checkpoint, but place each reply before them, including skipped calls.
+    pub(super) fn tool_reply_position(messages: &[ChatCompletionRequestMessage]) -> usize {
+        messages
+            .iter()
+            .rposition(|message| {
+                matches!(
+                    message,
+                    ChatCompletionRequestMessage::Assistant(_)
+                        | ChatCompletionRequestMessage::Tool(_)
+                )
+            })
+            .map_or(messages.len(), |index| index + 1)
+    }
+
     /// Apply one tool result to the conversation: the
     /// stored context detail, trusted-context and successful-Rust-edit
     /// collection for the batch, read-admission rewriting, and the tool
@@ -120,7 +136,7 @@ impl Agent {
             self.tool_call_identities
                 .set_reuse_sources(&tool_call.id, self.reuse_source_call_ids(&tool_message));
         }
-        self.push_message(tool_message);
+        self.insert_message(Self::tool_reply_position(&self.messages), tool_message);
 
         if let ToolOutput::Image {
             mime_type,

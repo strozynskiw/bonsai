@@ -1829,6 +1829,10 @@ impl Tool for RepairingWriteTool {
 
 #[async_trait]
 impl Tool for ScriptedVerificationBashTool {
+    fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
+        crate::tool::ToolEffectPolicy::SelfAuthorized
+    }
+
     fn name(&self) -> &str {
         "bash"
     }
@@ -3129,6 +3133,165 @@ async fn a_check_known_to_be_unstable_runs_again_before_a_repair() {
             VerificationRunStatus::Failed
         };
         assert_eq!(agent.verification_runs()[0].status, expected);
+    }
+}
+
+fn unstable_check_provider() -> MockProvider {
+    MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![
+                test_tool_call("failed", "bash", r#"{"command":"cargo test"}"#),
+                test_tool_call("other", "bash", r#"{"command":"pwd"}"#),
+            ],
+            ..StreamedResponse::default()
+        }),
+        Ok(StreamedResponse {
+            content: "The test failed.".to_owned(),
+            ..StreamedResponse::default()
+        }),
+    ])
+}
+
+fn unstable_check_agent(fixture: &TestFixture, provider: MockProvider) -> Agent {
+    Agent::builder(
+        Box::new(provider),
+        scripted_verification_registry(vec![
+            command_failure("error: worker alpha crashed"),
+            command_result(0),
+        ]),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .build()
+    .unwrap()
+}
+
+fn assert_instability_sequence(messages: &[ChatCompletionRequestMessage], expected: &str) {
+    let calls = messages
+        .iter()
+        .position(
+            |m| matches!(m, ChatCompletionRequestMessage::Assistant(a) if a.tool_calls.is_some()),
+        )
+        .unwrap();
+    let replies = &messages[calls + 1..];
+    assert!(replies.len() >= 3, "missing replies or verification advice");
+    for (reply, id) in replies[..2].iter().zip(["failed", "other"]) {
+        assert!(
+            matches!(reply, ChatCompletionRequestMessage::Tool(m) if m.tool_call_id == id),
+            "missing consecutive reply for {id}"
+        );
+    }
+    assert!(
+        message_content(&replies[2]).contains(expected),
+        "missing advice after replies"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| message_content(m).contains(expected))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn instability_advice_follows_all_tool_replies_in_the_provider_request() {
+    for (active, expected) in [
+        (true, "known_unstable"),
+        (false, "Rerun it once without editing"),
+    ] {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        let provider = unstable_check_provider();
+        let requests = provider.requests();
+        let mut agent = unstable_check_agent(&fixture, provider);
+        let _storage = remember_checks(&mut agent, UNSTABLE_TWICE).await;
+        if active {
+            let checks = [VerificationCheck {
+                name: "Rust tests".to_owned(),
+                command: "cargo test".to_owned(),
+            }];
+            agent
+                .begin_verification_run(VerificationKind::Test, &checks, "verify")
+                .await;
+            agent
+                .run_current_context(CancellationToken::new(), Arc::new(StdoutSink))
+                .await
+                .unwrap();
+        } else {
+            agent
+                .run(
+                    "Check the project",
+                    CancellationToken::new(),
+                    Arc::new(StdoutSink),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(agent.message_ids.len(), agent.messages.len());
+        let requests = requests.lock().await;
+        assert_instability_sequence(&requests[1], expected);
+    }
+}
+
+#[tokio::test]
+async fn instability_advice_survives_interrupted_mutation_checkpoints() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for supersede in [2, 3] {
+        let fixture = TestFixture::new();
+        init_repo(&fixture.project_root);
+        let provider = unstable_check_provider();
+        let requests = provider.requests();
+        let mut agent = unstable_check_agent(&fixture, provider);
+        let db = remember_checks(&mut agent, UNSTABLE_TWICE).await;
+        let session = agent.parent_session_id().unwrap();
+        let storage = db.storage.clone();
+        let calls = AtomicUsize::new(0);
+        agent.enable_mutation_checkpoints(move || {
+            // Supersede the first settlement or the next intent after capture.
+            if calls.fetch_add(1, Ordering::SeqCst) + 1 == supersede {
+                let _ticket = crate::persistence::SnapshotTicket::new(&storage, session);
+            }
+            Vec::new()
+        });
+        let error = agent
+            .run(
+                "Check the project",
+                CancellationToken::new(),
+                Arc::new(StdoutSink),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("mutation checkpoint was superseded"),
+            "{error:#}"
+        );
+        assert_eq!(requests.lock().await.len(), 1);
+        let advice = "Rerun it once without editing";
+        assert_instability_sequence(&agent.messages, advice);
+        if supersede == 3 {
+            // The settled checkpoint holds a placeholder for the skipped call.
+            let saved = db
+                .storage
+                .load_runtime_session_snapshot(session)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut restored = verification_agent(&fixture);
+            crate::persistence::restore_agent_state(&mut restored, &saved).await;
+            assert_instability_sequence(&restored.messages, advice);
+            let advice_id = |agent: &Agent| {
+                let i = agent
+                    .messages
+                    .iter()
+                    .position(|m| message_content(m).contains(advice))
+                    .unwrap();
+                agent.message_ids[i].clone()
+            };
+            assert_eq!(advice_id(&agent), advice_id(&restored));
+        }
     }
 }
 
