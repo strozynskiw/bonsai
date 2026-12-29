@@ -309,3 +309,38 @@ assert.equal(rows.children.includes(thought), false);
     assert.equal(folded(replay(task(owner), boundary, task(wait))), false);
   }
 }
+
+// The combined checks in a batch can produce many receipts with no tool
+// between them. Keep the commands in order and focus on the disclosure.
+{
+  const grants = Array.from({length:5}, (_, i) => ({
+    kind:'answered', key:'grant-' + i, decision:'allow_once',
+    text:'Allowed once · 17:0' + i + ' · node --test test' + i + '.js',
+  }));
+  render(grants.slice(0, 1));
+  assert.equal(transcript.firstChild.textContent, grants[0].text);
+  render(grants.slice(0, 2));
+  const card = transcript.firstChild;
+  assert.ok(card instanceof HTMLDetailsElement && !card.open);
+  assert.equal(card.firstChild.firstChild.textContent, '2 one-time approvals');
+  card.open = true;
+  card.firstChild.focus();
+  render(grants);
+  assert.equal(transcript.firstChild, card);
+  assert.equal(document.activeElement, card.firstChild);
+  assert.equal(card.firstChild.firstChild.textContent, '5 one-time approvals');
+  assert.deepEqual(card.children[1].children.map(n => n.textContent), grants.map(g => g.text));
+
+  // Loading an earlier page can fold the receipts into a tool-led group.
+  render([read('older-check'), ...grants]);
+  assert.ok(transcript.firstChild.open);
+  assert.equal(document.activeElement, transcript.firstChild.firstChild);
+  assert.equal(transcript.firstChild.firstChild.firstChild.textContent, 'Read 1 file');
+
+  // A plain receipt has a text node for its first child, not a summary.
+  const plain = cache.get(grants[0].key).node;
+  plain.append(plain.textContent);
+  plain.firstChild.focus = undefined;
+  render(grants.slice(0, 1));
+  assert.equal(transcript.firstChild, plain);
+}

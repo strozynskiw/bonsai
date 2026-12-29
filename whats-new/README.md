@@ -23,6 +23,11 @@ it. A repair or a final project check gets its own label. Try denying
 the final check and confirm that the result stays available for review
 with verification blocked.
 
+In the browser or desktop app, approve several merge checks with
+**Allow once**. Open **3 one-time approvals** (the count varies) to
+review each command and time. Try Enter to expand and Space to collapse.
+A denial or a request that still needs a decision stays visible.
+
 ## Protect setup files during a batch (unreleased)
 
 Use `/batch` in a disposable project where worktree setup creates an

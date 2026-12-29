@@ -243,9 +243,9 @@ export function renderTranscript(container, session, cache, inspect, images, req
     if (oldGroup !== group) {
       // An explicitly collapsed group wins over any open children it contains.
       if (group && (oldGroup?.open ?? (entry.node.open || entry.node.contains(focused)))) group.open = true;
-      if (oldGroup && focused === oldGroup.firstChild && !oldGroup.isConnected) focused = (group ?? entry.node).firstChild;
+      if (oldGroup && focused === oldGroup.firstChild && !oldGroup.isConnected) focused = (group ?? entry.node).querySelector(':scope > summary');
     }
-    if (item.kind === 'tool') entry.group = group;
+    if (group || oldGroup) entry.group = group;
     const expected = previous ? previous.nextSibling : parent.firstChild;
     if (expected !== entry.node) parent.insertBefore(entry.node, expected);
     return entry.node;
@@ -359,18 +359,17 @@ function isRead(item) {
 // Group routine work and one-time receipts. Active reads have a live
 // summary. Other active calls, failures and persistent decisions stay visible.
 export function groupActivity(items) {
-  function routine(item) {
+  function routine(item, withTools) {
     if (item.kind === 'answered') return item.decision === 'allow_once';
-    return item.kind === 'tool' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
+    return withTools && item.kind === 'tool' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
   }
   const out = [];
   for (let i = 0; i < items.length; ) {
     let j = i;
-    if (items[i].kind === 'tool') {
-      while (j < items.length && routine(items[j])) j++;
-      if (items[j]?.status === 'running' && items.slice(i, j).every(isRead)) {
-        while (j < items.length && isRead(items[j])) j++;
-      }
+    // A group starting with a receipt ends before the next tool.
+    while (j < items.length && routine(items[j], items[i].kind === 'tool')) j++;
+    if (items[j]?.status === 'running' && items.slice(i, j).every(isRead)) {
+      while (j < items.length && isRead(items[j])) j++;
     }
     if (j - i >= 2 || (j > i && items[i].diff)) {
       const tools = items.slice(i, j);
@@ -448,6 +447,7 @@ function updateReadSummary(summary, entries) {
     }
   }
   const label = [
+    !tools.length && entries.length + ' one-time approvals',
     summarizeReads(reads),
     commands && 'Ran ' + plural(commands, 'command'),
     files && 'Edited ' + (files === 1 ? [...paths][0].split('/').pop() : plural(files, 'file')),
