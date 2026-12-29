@@ -40,6 +40,7 @@ use crate::storage::{CheckoutCheck, CheckoutOutcome, CheckoutUsage, RecoveryId};
 use crate::tool::read_evidence::DelegatedReadEvidence;
 use crate::tool::schema::{array_property, object};
 use crate::tool::{StartedBy, ToolOutput, ToolRegistry, ToolWorkspaceEffect};
+use crate::verification::FinalResult;
 
 pub(super) const MAX_TASKS: usize = 16;
 /// As long as the id of a plan's task.
@@ -1244,6 +1245,9 @@ async fn run_tasks(
     let batch_warning = combined.as_ref().and_then(|result| result.warning);
     let mut text = batch_warning.map_or(heading, |warning| warning.summary().to_owned());
     if results != Results::Separate {
+        if batch_warning.is_none() {
+            note_task_checks(&mut text, &outcomes, &work);
+        }
         text.push_str(&not_done(&labels, &outcomes));
     }
     if results == Results::AcrossRepositories
@@ -1491,6 +1495,37 @@ fn report(
     (heading, text, status)
 }
 
+/// A task can finish even if a check in its own worktree failed. ChildChecks
+/// has already resolved retries by command and directory on the final files.
+fn note_task_checks(text: &mut String, outcomes: &[Option<Outcome>], work: &[Option<TaskWork>]) {
+    let (mut failed, mut blocked, mut stale) = (0, 0, 0);
+    for (outcome, work) in outcomes.iter().zip(work) {
+        let (Some(Outcome::Succeeded(_)), Some(work)) = (outcome, work) else {
+            continue;
+        };
+        for check in &work.checks {
+            match check.result {
+                FinalResult::Passed => {}
+                FinalResult::Failed => failed += 1,
+                FinalResult::Blocked => blocked += 1,
+                FinalResult::FilesChanged => stale += 1,
+            }
+        }
+    }
+    let notes: Vec<_> = [
+        (failed, "failed"),
+        (blocked, "blocked"),
+        (stale, "out of date"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count != 0)
+    .map(|(count, state)| format!("{count} {state}"))
+    .collect();
+    if !notes.is_empty() {
+        let _ = write!(text, " Task checks · {}.", notes.join(", "));
+    }
+}
+
 /// Which tasks did not succeed and why, for the summary the user reads.
 fn not_done(labels: &[(String, String)], outcomes: &[Option<Outcome>]) -> String {
     let mut text = String::new();
@@ -1523,7 +1558,7 @@ impl TaskWork {
             Some(id) => format!("Recovery {id}: {}", self.change_summary()),
             None => "It changed no files.".to_owned(),
         };
-        text.push_str(&self.check_summary());
+        text.push_str(&self.check_summary("No checks recorded."));
         text
     }
 
@@ -1560,10 +1595,10 @@ impl TaskWork {
     }
 
     /// Verification shown with the result as well as each task.
-    pub(super) fn check_summary(&self) -> String {
+    pub(super) fn check_summary(&self, empty: &str) -> String {
         let mut text = String::new();
         if self.checks.is_empty() {
-            text.push_str(" No checks recorded.");
+            let _ = write!(text, " {empty}");
         } else {
             let checks: Vec<String> = self
                 .checks

@@ -114,6 +114,12 @@ async fn a_conflict_goes_back_to_the_agent_that_wrote_it() {
         "{}",
         report.text
     );
+    let summary = crate::tool::batch_summary(&report.text);
+    assert!(
+        summary.contains("No combined checks recorded."),
+        "{summary}"
+    );
+    assert!(!summary.contains("Task checks ·"), "{summary}");
     let seen = project.script.results("second").join("\n");
     assert!(
         seen.contains("<<<<<<<") && seen.contains("first") && seen.contains(">>>>>>>"),
@@ -444,6 +450,85 @@ async fn batch_checks_run_again_after_outside_files_are_left_out() {
         .unwrap();
     assert_eq!(project.file("feature.txt"), "fixed\n");
     assert!(!project.root.join("extra.txt").exists());
+}
+
+#[tokio::test]
+async fn batch_summary_distinguishes_task_checks_from_passing_combined_checks() {
+    // The CLI needs a sibling's change. Only the sibling can fix and rerun
+    // its own check. Neither worker's build command is the combined suite.
+    const WORKER: &str = "test -e js.txt";
+    const RETRY: &str = "test -s js.txt";
+    let project = Project::new(&format!(
+        "[verification]\ntest = ['cat cli.txt js.txt']\nbuild = ['{WORKER}', '{RETRY}']\n"
+    ))
+    .await;
+    let report = project
+        .combine(vec![
+            task(
+                "cli",
+                "batch",
+                &[],
+                vec![write("cli.txt", "cli\n"), bash(WORKER)],
+            ),
+            task(
+                "js",
+                "batch",
+                &[],
+                vec![bash(RETRY), write("js.txt", "js\n"), bash(RETRY)],
+            ),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    assert_eq!(report.completed_plan_tasks, ["cli", "js"]);
+    assert!(
+        report
+            .section("cli")
+            .contains(&format!("`{WORKER}` failed")),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.section("js").contains(&format!("`{RETRY}` passed")),
+        "{}",
+        report.text
+    );
+    let summary = crate::tool::batch_summary(&report.text);
+    assert!(summary.starts_with("2 of 2 tasks succeeded."), "{summary}");
+    assert!(summary.contains("`cat cli.txt js.txt` passed"), "{summary}");
+    assert!(!summary.contains(WORKER), "{summary}");
+    assert_eq!(
+        summary.matches("Task checks · 1 failed.").count(),
+        1,
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn batch_summary_reports_task_checks_without_a_combined_run() {
+    let project = Project::new("[verification]\ntest = ['test -s missing.txt']\n").await;
+    let report = project
+        .combine(vec![
+            task("inspect", "batch", &[], vec![bash("test -s missing.txt")]),
+            task("read", "batch", &[], vec![read("tracked.txt")]),
+        ])
+        .await;
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Succeeded,
+        "{}",
+        report.text
+    );
+    assert_eq!(report.completed_plan_tasks, ["inspect", "read"]);
+    assert!(project.settled(0).await.is_empty());
+    assert_eq!(
+        crate::tool::batch_summary(&report.text),
+        "2 of 2 tasks succeeded. Task checks · 1 failed."
+    );
 }
 
 #[tokio::test]

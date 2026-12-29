@@ -292,6 +292,11 @@ edit in its own checkout.
   Bonsai leaves that inferred sequence unverified. Run the tests
   separately or use `&&`. When a combined run repeats an inferred
   worker check, it needs fresh results on the combined files.
+- **Task checks** run inside each worker’s checkout. A worker can finish
+  while a test still needs code from a sibling. If the combined check
+  passes, the reply still flags recorded task checks that failed, were
+  blocked or went out of date. Expand the agent tool to see which check
+  needs review. “No combined checks recorded” leaves integration unverified.
 - **If you deny a combined check**, Bonsai leaves the result that needed
   the check separate for review. It does not send the worker back for a
   repair or ask again for that command in the same directory during the

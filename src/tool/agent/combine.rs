@@ -462,7 +462,7 @@ impl<'a> Combiner<'a> {
         } else {
             Some(BatchWarning::ChecksStale)
         };
-        text.push_str(&work.check_summary());
+        text.push_str(&work.check_summary("No combined checks recorded."));
         if let Some(note) = note {
             let _ = write!(text, " {note}");
         }

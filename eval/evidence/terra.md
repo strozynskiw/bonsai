@@ -144,6 +144,8 @@ hints. Each result was committed locally and graded from a clean archive.
 | e6f6d7a | Parallel | 122.86 | 18.01 | 3.73 | 101.12 | 28.12 | 23 | 23,765 | 104,549 | 5,566 | 42/42 |
 | 3cb54f4 | Parallel | 128.87 | 18.89 | 5.66 | 104.32 | 40.28 | 20 | 21,730 | 79,240 | 4,706 | 42/42 |
 | 3cb54f4 | Solo | 122.74 | — | — | 122.74 | 9.78 | 18 | 11,696 | 127,965 | 3,724 | 42/42 |
+| aee00e7 | Solo | 131.80 | — | — | 131.79 | 5.44 | 21 | 13,598 | 169,188 | 4,104 | 42/42 |
+| aee00e7 | Parallel | 106.20 | 18.30 | 3.01 | 84.89 | 15.39 | 21 | 22,761 | 89,022 | 4,706 | 42/42 |
 
 Elapsed time runs from the first task start to the last task end, including
 the gap for plan review. Wait time falls within the runs and can overlap
@@ -169,5 +171,16 @@ Solo needed 18 requests instead of 28. Parallel needed 20 instead of
 23, including planning. In this pair parallel took 5.0% longer than
 solo and used 85.8% more uncached input. Approval times varied, including
 manual review of a long shell command that appended Python tests.
-These are two observations on different builds, with opposite winners.
+
+On aee00e7, solo went first. Both passed the original suites, smoke test
+and four regression controls. Solo passed 14 visible tests and parallel
+passed 15. Solo recovered from a malformed task update. The parallel
+plan separated the independent cases, but the Python worker still ran
+a test that needed the other worker's changes. That check failed in its
+worktree. The Node task check and combined check passed. The planner
+used 7,027 uncached input tokens over four requests.
+
+Parallel finished 19.4% sooner in this pair and used 67.4% more
+uncached input. These three pairs used different builds. The elapsed
+time winner varied and solo used less uncached input every time.
 Keep `/batch` experimental.

@@ -340,6 +340,13 @@ that usually change along. There is nothing to turn on.
 
 ### Split a goal with `/batch` (experimental)
 
+On the current development build, look for **Task checks** in the
+reply. For example, a Python test can fail while a second worker edits
+the JavaScript it calls. Even if the combined check passes, expand the
+agent tool to review the earlier failure. Run
+`scripts/quick-test.sh batch_summary_` to test both a passing combined
+check and a run without one.
+
 Drafts a plan of separate tasks. After your approval, each agent works in its own
 copy. Bonsai combines and checks the results for a single project. Across
 repositories you review each change separately. Each agent also reads your goal
