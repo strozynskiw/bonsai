@@ -30,6 +30,12 @@ back, keep it as a branch, or discard it.
 - **ACP** — sessions work in the checkout; resuming one that already has a
   worktree reopens it.
 
+Only one process can resume a given recovery worktree at a time. If two
+terminals open the same isolated session together, one is refused before
+it can change the worktree or capture a result. Wait for the first run to
+exit, then retry from the original project with `bonsai -c <id>`. The
+operating system releases the lock even if the owner crashes.
+
 The snapshot includes tracked, staged, unstaged, and untracked non-ignored
 files, so the run starts from what you actually had, not from `HEAD`.
 

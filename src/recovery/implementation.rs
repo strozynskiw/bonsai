@@ -115,6 +115,9 @@ pub(crate) struct RecoveryDiffSummary {
 
 #[derive(Debug)]
 pub(crate) struct RecoveryWorkspace {
+    // A session heartbeat starts after checkout selection and ends before
+    // capture. Keep ownership across both gaps, including on failure.
+    _lease: checkout::CheckoutLease,
     storage: Storage,
     point: RecoveryPoint,
     execution_path: PathBuf,
@@ -161,6 +164,7 @@ impl RecoveryWorkspace {
                     )
                 })?;
         let id = generated_recovery_id(&repository_path);
+        let lease = checkout::CheckoutLease::take(storage.home_dir(), &id)?;
         let baseline_ref = format!("{RECOVERY_REF_ROOT}/{id}/baseline");
         let worktree_path = managed_worktree_path(storage.home_dir(), &repository_path, &id);
         let source_index_tree = Self::create_baseline(
@@ -199,6 +203,7 @@ impl RecoveryWorkspace {
             })?;
         let point = storage.recovery_point(&id).await?;
         Ok(Some(Self {
+            _lease: lease,
             storage,
             point,
             execution_path,
@@ -430,6 +435,16 @@ impl RecoveryWorkspace {
         point: RecoveryPoint,
     ) -> Result<Self> {
         let project_path = canonical_path(project_path)?;
+        // Another client can take the checkout between lookup and resume.
+        // Lock before changing any state, then reject an obsolete selection.
+        let lease = checkout::CheckoutLease::take(storage.home_dir(), &point.id)?;
+        let current = storage.recovery_point(&point.id).await?;
+        ensure_actionable(&current)?;
+        anyhow::ensure!(
+            current.session_id == point.session_id && current.worktree_path == point.worktree_path,
+            "Recovery {} changed while resuming. Try again.",
+            point.id
+        );
         let worktree_path = point
             .worktree_path
             .clone()
@@ -448,6 +463,7 @@ impl RecoveryWorkspace {
             .await?;
         let point = storage.recovery_point(&point.id).await?;
         Ok(Self {
+            _lease: lease,
             storage,
             point,
             execution_path: project_in(&worktree_path, relative),
@@ -2040,6 +2056,72 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_checkout_excludes_a_second_resume_before_session_claim() -> Result<()> {
+        let (_root, storage, repository) = recovery_fixture().await;
+        let mut first = RecoveryWorkspace::prepare(
+            storage.clone(),
+            &repository,
+            RecoveryMode::Worktree,
+            ApprovalLevel::Ask,
+        )
+        .await?
+        .unwrap();
+        let id = first.id().clone();
+        let session = storage
+            .start_session(
+                &repository,
+                "anthropic",
+                "test-model",
+                crate::provider::ReasoningSelection::default(),
+            )
+            .await?;
+        storage.attach_recovery_session(&id, session).await?;
+        first.finalize().await?;
+        drop(first);
+
+        // Both terminals saw the same ready point before either claimed
+        // the session. Model this ordering directly, without a timer.
+        let ready = storage.recovery_point(&id).await?;
+        assert_eq!(ready.state, RecoveryState::Ready);
+        let owner =
+            RecoveryWorkspace::reactivate(storage.clone(), &repository, ready.clone()).await?;
+        assert!(!storage.is_session_live(session).await?);
+        let refused = RecoveryWorkspace::reactivate(storage.clone(), &repository, ready).await;
+        assert!(refused.is_err(), "two terminals entered one worktree");
+        assert!(ensure_result(&storage, &id).await.is_err());
+        assert_eq!(
+            storage.recovery_point(&id).await?.state,
+            RecoveryState::Active
+        );
+
+        // An interrupted process releases its lease without capturing.
+        // Another client can then recover, save and reopen the same files.
+        let path = owner.execution_path().join("pending.txt");
+        std::fs::write(&path, "only the owner wrote this")?;
+        drop(owner);
+        let mut next = RecoveryWorkspace::reopen_for_session(storage.clone(), &repository, session)
+            .await?
+            .unwrap();
+        assert_eq!(next.id(), &id);
+        assert_eq!(std::fs::read_to_string(&path)?, "only the owner wrote this");
+        next.finalize().await?;
+        drop(next);
+        let saved = storage.recovery_point(&id).await?;
+        assert_eq!(saved.state, RecoveryState::Ready);
+        discard(&storage, &id).await?;
+        assert!(
+            RecoveryWorkspace::reactivate(storage.clone(), &repository, saved)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            storage.recovery_point(&id).await?.state,
+            RecoveryState::Discarded
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn resumed_session_reopens_its_recovery_worktree_with_prior_changes() {
         let (_root, storage, repository) = recovery_fixture().await;
         let mut first = RecoveryWorkspace::prepare(
@@ -2082,12 +2164,14 @@ pub(crate) mod tests {
                 .any(|file| file.path == "created.txt" && file.kind == ChangeKind::Added)
         );
 
+        let first_id = first.id().clone();
+        drop(first);
         let reopened =
             RecoveryWorkspace::reopen_for_session(storage.clone(), &repository, session_id)
                 .await
                 .expect("lookup should succeed")
                 .expect("the session's worktree should be reused");
-        assert_eq!(reopened.id(), first.id());
+        assert_eq!(reopened.id(), &first_id);
         assert_eq!(
             std::fs::read_to_string(reopened.execution_path().join("created.txt"))
                 .expect("prior change should be present"),
@@ -2325,6 +2409,13 @@ pub(crate) mod tests {
             .await
             .expect("point should load");
         assert_eq!(
+            recovery_activity(&storage, &point).await.unwrap(),
+            RecoveryActivity::Live
+        );
+        // A crash before session attachment releases the OS lock. Retain
+        // the startup grace and heartbeat fallback for unleased worktrees.
+        drop(workspace);
+        assert_eq!(
             recovery_activity(&storage, &point)
                 .await
                 .expect("activity should resolve"),
@@ -2424,6 +2515,8 @@ pub(crate) mod tests {
                 .session_id,
             Some(session_id)
         );
+        assert!(discard(&storage, &id).await.is_err());
+        drop(workspace);
         discard(&storage, &id)
             .await
             .expect("recovery should be discardable");

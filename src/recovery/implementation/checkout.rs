@@ -93,9 +93,9 @@ pub(crate) struct SettledCheckout {
     pub result: StartingPoint,
 }
 
-/// Shows other processes that a subagent still works in a checkout.
+/// Shows other processes that a session or subagent still owns a checkout.
 #[derive(Debug)]
-struct CheckoutLease {
+pub(super) struct CheckoutLease {
     lock: Option<FileLock>,
     path: PathBuf,
 }
@@ -108,7 +108,7 @@ impl CheckoutLease {
             .join(format!("{id}.lock"))
     }
 
-    fn take(home_dir: &Path, id: &RecoveryId) -> Result<Self> {
+    pub(super) fn take(home_dir: &Path, id: &RecoveryId) -> Result<Self> {
         let path = Self::path(home_dir, id);
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)
@@ -131,7 +131,7 @@ impl Drop for CheckoutLease {
     }
 }
 
-/// Whether a subagent works in checkout `id` right now, in any process.
+/// Whether a session or subagent works in checkout `id` right now, in any process.
 pub(super) fn checkout_in_use(home_dir: &Path, id: &RecoveryId) -> bool {
     FileLock::is_held(&CheckoutLease::path(home_dir, id))
 }
@@ -562,6 +562,7 @@ impl Checkout {
             .finish_subagent_checkout(&id, outcome, checks, usage)
             .await?;
         let mut workspace = RecoveryWorkspace {
+            _lease: lease,
             storage: storage.clone(),
             execution_path: root,
             point,
@@ -610,7 +611,6 @@ impl Checkout {
                 },
             }
         };
-        drop(lease);
         Ok(settled)
     }
 }
