@@ -54,6 +54,7 @@ mod memory;
 mod peers;
 mod permissions;
 mod plans;
+pub(crate) use plans::PlanSaveRolledBack;
 mod providers;
 pub(crate) use providers::ReleaseSeen;
 mod quality_evidence;

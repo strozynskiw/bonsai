@@ -48,6 +48,12 @@ For example, after revising a plan called “Parser tests”, check
 if the problem persists. On a narrow terminal, switch to chat for the
 full message.
 
+In the browser, choose **Save** again if Bonsai confirms the plan
+wasn’t saved. If the result is uncertain, check **Saved plans** first.
+For example, the new version of “Parser tests” can already be there
+when the connection drops. `scripts/quick-test.sh saved_plan_rollback`
+checks that only a confirmed rollback allows a fresh retry.
+
 Run `scripts/quick-test.sh plan_save_sql_failure` to simulate a failed
 write. Check that the draft survives and database details stay private.
 

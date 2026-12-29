@@ -1,5 +1,10 @@
 use super::*;
 
+/// A session's library write failed and SQLite confirmed the rollback.
+#[derive(Debug, thiserror::Error)]
+#[error("The plan library save was rolled back")]
+pub(crate) struct PlanSaveRolledBack;
+
 impl Storage {
     pub(crate) async fn replace_plan_snapshot_in_tx(
         &self,
@@ -63,31 +68,46 @@ impl Storage {
         plan: &PlanDoc,
     ) -> Result<SavedPlanSummary> {
         let mut tx = self.begin_write().await?;
-        let saved: Option<i64> =
-            sqlx::query_scalar("SELECT source_plan_id FROM sessions WHERE id = ?")
-                .bind(session_id.as_i64())
-                .fetch_one(&mut *tx)
-                .await?;
-        let plan_id = self
-            .write_saved_plan(
-                &mut tx,
-                session_id,
-                saved.map(SavedPlanId::from_raw),
-                plan,
-                None,
-            )
-            .await?;
-        sqlx::query("UPDATE sessions SET source_plan_id = ? WHERE id = ?")
-            .bind(plan_id.as_i64())
-            .bind(session_id.as_i64())
-            .execute(&mut *tx)
-            .await?;
+        let plan_id = match self.write_session_plan(&mut tx, session_id, plan).await {
+            Ok(id) => id,
+            Err(error) => {
+                // A failed rollback or commit leaves the outcome uncertain.
+                // Only a confirmed rollback permits a fresh save request.
+                tx.rollback()
+                    .await
+                    .context("Failed to roll back saved session plan")?;
+                return Err(error.context(PlanSaveRolledBack));
+            }
+        };
         tx.commit()
             .await
             .context("Failed to commit saved session plan")?;
         self.saved_plan_summary(plan_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Saved plan #{plan_id} was not found"))
+    }
+
+    async fn write_session_plan(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        plan: &PlanDoc,
+    ) -> Result<SavedPlanId> {
+        let saved: Option<i64> =
+            sqlx::query_scalar("SELECT source_plan_id FROM sessions WHERE id = ?")
+                .bind(session_id.as_i64())
+                .fetch_one(&mut **tx)
+                .await?;
+        let plan_id = self
+            .write_saved_plan(tx, session_id, saved.map(SavedPlanId::from_raw), plan, None)
+            .await?;
+        let link = sqlx::query("UPDATE sessions SET source_plan_id = ? WHERE id = ?")
+            .bind(plan_id.as_i64())
+            .bind(session_id.as_i64())
+            .execute(&mut **tx)
+            .await?;
+        anyhow::ensure!(link.rows_affected() == 1, "Failed to link saved plan");
+        Ok(plan_id)
     }
 
     async fn write_saved_plan(

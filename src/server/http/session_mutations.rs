@@ -425,14 +425,14 @@ pub(super) async fn save_plan(context: SessionRequest, req: Request) -> Result<R
     admit(api, id, "plan_save", session, &input.request_id, &content).await?;
     authorize(api, id, "control", None).await?;
     use crate::server::controller::PlanSave;
-    let saved = match loaded(api, sid)?
-        .save_plan(sid, input.revision)
-        .await
-        .map_err(|_| Failure::internal())?
-    {
-        PlanSave::Saved(saved) => saved,
-        PlanSave::Stale => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
-        PlanSave::Empty => return Err(Failure(StatusCode::BAD_REQUEST, "empty_plan")),
+    let saved = match loaded(api, sid)?.save_plan(sid, input.revision).await {
+        Ok(PlanSave::Saved(saved)) => saved,
+        Ok(PlanSave::Stale) => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
+        Ok(PlanSave::Empty) => return Err(Failure(StatusCode::BAD_REQUEST, "empty_plan")),
+        Err(error) if error.is::<crate::storage::PlanSaveRolledBack>() => {
+            return Err(Failure(StatusCode::CONFLICT, "plan_not_saved"));
+        }
+        Err(_) => return Err(Failure::internal()),
     };
     let result = json!({"saved_plan": saved_plan_summary(&saved), "revision": input.revision});
     finish(api, "plan_save", session, &input.request_id, &result).await?;

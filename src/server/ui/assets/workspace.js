@@ -9,7 +9,7 @@ import { browseModels, sessionSelection } from './models.js';
 import { Palette, buildCommands, wireCompletions } from './palette.js';
 import { createPanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
-import { planIsEmpty, saveState } from './plan.js';
+import { planIsEmpty, saveState, planSaveError } from './plan.js';
 import { createSessionViews } from './session-views.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
 import { agentDefaults, localDefaults } from './defaults.js';
@@ -850,7 +850,7 @@ export function createWorkspace({ state, dom, $ }) {
         savePlan: () => {
           if (!s) return;
           views.saveCurrentPlan(s.id, s.plan.revision).then((saved) => chat.flashHint(`Saved “${saved.saved_plan.title}”.`))
-            .catch((e) => setConn(e.code === 'plan_changed' ? 'The plan changed. Save its current revision again.' : `Not saved: ${e.code ?? e.message}`));
+            .catch(e => setConn(planSaveError(e.code)));
         },
         model: (providerId, model) => chat.switchModel(providerId, model),
         land: (action) => state.session && landWorktree(state.session.id, action),

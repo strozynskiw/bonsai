@@ -132,7 +132,10 @@ export class Api {
       forget();
       return result;
     } catch (e) {
-      if (e.status >= 400 && e.status < 500 && (refusable || e.status !== 409)) forget();
+      // A save can commit before its receipt fails. Release the ID only
+      // when the server confirms the library transaction rolled back.
+      if (e.status >= 400 && e.status < 500 &&
+          (refusable || e.status !== 409 || path.endsWith('/plan/save') && e.code === 'plan_not_saved')) forget();
       throw e;
     }
   }

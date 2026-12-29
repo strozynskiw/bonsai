@@ -1533,6 +1533,148 @@ async fn plan_selection_comments_never_queue_against_a_busy_revision() {
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
+async fn plan_save_response(
+    h: &HttpFixture,
+    request: &str,
+    revision: u64,
+    status: StatusCode,
+) -> Value {
+    let response = h
+        .post(
+            &format!("/sessions/{}/plan/save", h.f.id),
+            json!({"request_id": request, "revision": revision}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status, "{request}");
+    let body = response.text().await.unwrap();
+    assert!(!body.contains("private-plan-marker"));
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn saved_plan_rollback_allows_a_manual_retry_with_a_new_request_id() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let pool = failure_pool(&h.f).await;
+    let library = async || {
+        sqlx::query_as::<_, (i64, String)>("SELECT id, title FROM saved_plans")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let mut previous = Vec::new();
+    for (revision, request, trigger) in [
+        (
+            1,
+            "insert",
+            "CREATE TRIGGER reject_plan AFTER INSERT ON saved_plans
+             BEGIN SELECT RAISE(FAIL, 'private-plan-marker'); END",
+        ),
+        (
+            2,
+            "update",
+            "CREATE TRIGGER reject_plan AFTER UPDATE ON saved_plans
+             BEGIN SELECT RAISE(FAIL, 'private-plan-marker'); END",
+        ),
+        (
+            3,
+            "link",
+            "CREATE TRIGGER reject_plan AFTER UPDATE OF source_plan_id ON sessions
+             BEGIN SELECT RAISE(FAIL, 'private-plan-marker'); END",
+        ),
+    ] {
+        let title = format!("Parser {revision}");
+        let mut plan = library_plan(&title);
+        plan.revision = revision;
+        h.ctl().replace_plan_for_test(plan).await;
+        // FAIL leaves earlier writes in the transaction until rollback.
+        sqlx::query(trigger).execute(&pool).await.unwrap();
+        let failed = plan_save_response(&h, request, revision, StatusCode::CONFLICT).await;
+        assert_eq!(failed["error"]["code"], "plan_not_saved");
+        sqlx::query("DROP TRIGGER reject_plan")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let duplicate = plan_save_response(&h, request, revision, StatusCode::CONFLICT).await;
+        assert_eq!(duplicate["error"]["code"], "interrupted_acceptance");
+        assert_eq!(library().await, previous);
+
+        let retry = format!("retry-{request}");
+        let saved = plan_save_response(&h, &retry, revision, StatusCode::OK).await;
+        let id = saved["saved_plan"]["id"].as_i64().unwrap();
+        if let Some((old, _)) = previous.first() {
+            assert_eq!(id, *old);
+        }
+        previous = vec![(id, title)];
+        assert_eq!(library().await, previous);
+        assert_eq!(
+            plan_save_response(&h, &retry, revision, StatusCode::OK).await,
+            saved
+        );
+    }
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn saved_plan_failures_during_or_after_commit_never_offer_a_new_request() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.ctl().replace_plan_for_test(library_plan("Parser")).await;
+    let pool = failure_pool(&h.f).await;
+    sqlx::query(
+        "CREATE TABLE save_guard (
+            id INTEGER REFERENCES saved_plans(id) DEFERRABLE INITIALLY DEFERRED
+        )",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (request, trigger, linked) in [
+        (
+            "commit",
+            "CREATE TRIGGER reject_plan AFTER INSERT ON saved_plans BEGIN INSERT INTO save_guard VALUES (-1); END",
+            0,
+        ),
+        (
+            "receipt",
+            "CREATE TRIGGER reject_plan BEFORE UPDATE OF result_json ON server_mutations WHEN NEW.operation = 'plan_save'
+             BEGIN SELECT RAISE(ABORT, 'private-plan-marker'); END",
+            1,
+        ),
+        // The plan update commits, but the summary cannot decode its count.
+        (
+            "summary",
+            "CREATE TRIGGER reject_plan AFTER UPDATE OF title ON saved_plans BEGIN
+                UPDATE saved_plans SET task_count = 'private-plan-marker' WHERE id = NEW.id;
+             END",
+            1,
+        ),
+    ] {
+        sqlx::query(trigger).execute(&pool).await.unwrap();
+        let failure = plan_save_response(&h, request, 1, StatusCode::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(failure["error"]["code"], "internal_error");
+        sqlx::query("DROP TRIGGER reject_plan")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let duplicate = plan_save_response(&h, request, 1, StatusCode::CONFLICT).await;
+        assert_eq!(duplicate["error"]["code"], "interrupted_acceptance");
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sessions
+             JOIN saved_plans ON sessions.source_plan_id = saved_plans.id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, linked, "{request}");
+    }
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
 #[tokio::test]
 async fn saved_plan_saves_are_revision_bound_frozen_and_idempotent() {
     let h = HttpFixture::new().await;

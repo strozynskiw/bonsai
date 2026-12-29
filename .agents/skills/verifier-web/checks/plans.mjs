@@ -67,5 +67,38 @@ try {
   await api.setPlanTask(7, { revision: 5, phase: null, index: 0, done: true });
   assert.equal(requests[10].body.done, true);
   assert.equal('status' in requests[10].body, false);
+
+  // Only an acknowledged rollback releases the save ID. Losing the receipt
+  // can produce the same internal error after the library write committed.
+  for (const [status, code, rolledBack] of [
+    [409, 'plan_not_saved', true],
+    [409, 'interrupted_acceptance', false],
+    [409, 'request_conflict', false],
+    [500, 'internal_error', false],
+    [500, 'plan_not_saved', false],
+  ]) {
+    const ids = [];
+    globalThis.fetch = async (_, options) => {
+      ids.push(JSON.parse(options.body).request_id);
+      const headers = { 'Bonsai-API-Version': 'experimental-v0' };
+      return ids.length === 1
+        ? Response.json({error:{code, message:'private diagnostic'}}, {status, headers})
+        : Response.json({revision: 8}, {headers});
+    };
+    await assert.rejects(api.savePlan(7, 8), error => error.code === code);
+    assert.equal(ids.length, 1, 'never retry without a new Save');
+    await api.savePlan(7, 8);
+    assert.equal(ids.length, 2);
+    assert.equal(ids[0] !== ids[1], rolledBack, code);
+  }
+  const { planSaveError } = await import(dir + '/plan.js');
+  assert.match(planSaveError('plan_not_saved'), /Save again/);
+  assert.match(planSaveError('scope_denied'), /control/);
+  assert.match(planSaveError('plan_changed'), /Review/);
+  for (const code of ['internal_error', 'interrupted_acceptance', 'private diagnostic', undefined]) {
+    const text = planSaveError(code);
+    assert.match(text, /Check Saved plans/);
+    assert.doesNotMatch(text, /Not saved|private|internal_error|interrupted_acceptance/i);
+  }
 } finally { globalThis.fetch = originalFetch; }
 console.log('saved plan library checks passed');

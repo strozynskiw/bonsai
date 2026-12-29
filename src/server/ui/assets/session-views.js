@@ -345,9 +345,12 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   async function saveCurrentPlan(id, revision) {
     if (state.readOnly) throw new Error('read_only');
     await liveSession(id);
-    const saved = await state.api.savePlan(id, revision);
-    refreshSavedPlans();
-    return saved;
+    try {
+      return await state.api.savePlan(id, revision);
+    } finally {
+      // The write may have committed even if the receipt was lost.
+      refreshSavedPlans();
+    }
   }
 
   async function openSavedPlan(id) {

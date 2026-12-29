@@ -117,6 +117,14 @@ export function saveState({ plan, readOnly }) {
   return { ok: true, why: 'Freeze this revision in Saved plans' };
 }
 
+const planChanged = 'Plan updated. Review the latest version.';
+
+export function planSaveError(code) {
+  if (code === 'plan_changed') return planChanged;
+  if (code === 'scope_denied') return 'Saving plans needs workspace-wide control access.';
+  return code === 'plan_not_saved' ? 'Not saved. Try Save again.' : 'Save unconfirmed. Check Saved plans.';
+}
+
 export function saveStatus(plan, savedRevision) {
   if (savedRevision == null) return '';
   return plan?.revision === savedRevision ? 'Saved' : 'Unsaved changes';
@@ -242,7 +250,7 @@ export class PlanView {
       await run(id);
     } catch (e) {
       if (this.sessionId === id) {
-        this.error = e.code === 'plan_changed' ? 'Plan updated. Review the latest version.' : explain(e.code ?? e.message);
+        this.error = e.code === 'plan_changed' ? planChanged : explain(e.code ?? e.message);
         if (draft && !this.input.value) this.input.value = draft;
       } else if (draft && !this.drafts.has(id)) this.drafts.set(id, draft);
     } finally {
@@ -262,7 +270,7 @@ export class PlanView {
         this.savedRevision = saved.revision;
         this.savedNotice = `Saved revision ${saved.revision} of “${saved.saved_plan.title}”.`;
       }
-    }, why => why === 'scope_denied' ? 'Saving plans needs workspace-wide control access.' : `Not saved: ${why}`);
+    }, planSaveError);
   }
 
   /**

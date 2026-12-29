@@ -239,6 +239,11 @@ parallel** in the plan. On a phone, open **⋯** for **Run in parallel**,
 **Board** or **Graph**. The comment icon beside a heading lets you ask
 for a revision before you start work.
 
+If **Save** reports “Not saved”, review the draft and choose **Save**
+again when ready. If it says “Save unconfirmed”, open **Saved plans**
+to check which revision reached the library. A connection error can
+arrive after the save. Bonsai never repeats the write automatically.
+
 For an initial split with clear, separate files, the planner can hand the
 draft directly to Bonsai for review. Bonsai then shows the invitation to
 review the tasks without another model request. Unresolved questions,

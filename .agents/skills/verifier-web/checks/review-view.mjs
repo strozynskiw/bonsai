@@ -1494,3 +1494,21 @@ console.log('Sent review links survive fresh origins, paging and live delivery')
   assert.equal(next().disabled, false);
 }
 console.log('Next unviewed preserves filters and disables empty navigation');
+
+// Both the palette and the canvas save through these session views. A
+// missing response can follow a committed write. Refresh the outline once
+// without writing again or treating an unconfirmed revision as saved.
+{
+  const calls = [];
+  const error = new Error('receipt unavailable');
+  const state = {session:{id:5}, savedPlansGeneration:0, savedPlans:[], api:{
+    async savePlan() { calls.push('save'); throw error; },
+    async savedPlans() { calls.push('list'); return {plans:[{id:7,title:'Latest plan'}]}; },
+  }};
+  const dom = {review:new Element(), pullRequest:new Element(), plan:new Element(), library:new Element(), planSection:new Element()};
+  const views = createSessionViews({state,dom,schedule(){},chat:{ensureLive:async()=>true}});
+  await assert.rejects(views.saveCurrentPlan(5, 1), e=>e===error);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['save','list']);
+  assert.deepEqual(state.savedPlans, [{id:7,title:'Latest plan'}]);
+}
