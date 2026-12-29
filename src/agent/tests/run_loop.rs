@@ -2613,45 +2613,15 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
     assert_eq!(trace.attempts.len(), 1);
     assert!(trace.render_compact().starts_with("blocked · 1 attempt ·"));
     let summary = |id: &str| {
-        use crate::completion_report::{
-            CompletionEvidenceCollector, CompletionReport, CompletionSessionEvidence,
-            CompletionStatus,
-        };
-        let evidence = CompletionEvidenceCollector::default();
-        evidence.record_tool_started(id, "write", "{}");
-        evidence.record_tool_result(
-            id,
-            "failed",
+        let sink = crate::headless::HeadlessSink::silent();
+        sink.tool_started(id, "write", "{}");
+        let mut result = crate::protocol::ToolResult::legacy(
+            "failed".into(),
             crate::output::ToolExecutionStatus::Failed,
-            None,
         );
-        let decision = crate::storage::AuthorizationDecisionRecord {
-            id: 1,
-            tool_call_id: Some("first".into()),
-            surface: "tool".into(),
-            subject: "write".into(),
-            effects: Vec::new(),
-            risk_tier: String::new(),
-            rule_source: String::new(),
-            autonomy_level: String::new(),
-            sandbox_posture: String::new(),
-            decision: "deny".into(),
-            reason: "user denied".into(),
-            created_at_ms: evidence.snapshot().started_at_ms,
-        };
-        CompletionReport::from_evidence(
-            CompletionStatus::Blocked,
-            evidence.snapshot(),
-            CompletionSessionEvidence {
-                completion_guard: Some(trace.clone()),
-                verification: None,
-                review: None,
-                authorization_decisions: &[decision],
-                usage: Default::default(),
-                session_budget: Default::default(),
-                budget_exhaustion: None,
-            },
-        )
+        result.denied_request_id = Some(1);
+        sink.tool_result(id, result);
+        denial_report(&trace, sink.completion_evidence(), &[("first", "deny")])
     };
     let blocked = summary("first");
     assert_eq!(blocked.authorization.denied, 1);
@@ -2666,6 +2636,153 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
             .iter()
             .any(|text| text.starts_with("One tool call failed"))
     );
+}
+
+fn denial_report(
+    trace: &crate::agent::CompletionGuardTrace,
+    evidence: crate::completion_report::CompletionEvidenceSnapshot,
+    audit: &[(&str, &str)],
+) -> crate::completion_report::CompletionReport {
+    use crate::completion_report::{CompletionReport, CompletionSessionEvidence, CompletionStatus};
+    let decisions = audit
+        .iter()
+        .zip(1..)
+        .map(
+            |(&(id, decision), row)| crate::storage::AuthorizationDecisionRecord {
+                id: row,
+                tool_call_id: Some(id.into()),
+                surface: "tool".into(),
+                subject: "write".into(),
+                effects: Vec::new(),
+                risk_tier: String::new(),
+                rule_source: String::new(),
+                autonomy_level: String::new(),
+                sandbox_posture: String::new(),
+                decision: decision.into(),
+                reason: String::new(),
+                created_at_ms: evidence.started_at_ms,
+            },
+        )
+        .collect::<Vec<_>>();
+    CompletionReport::from_evidence(
+        CompletionStatus::Blocked,
+        evidence,
+        CompletionSessionEvidence {
+            completion_guard: Some(trace.clone()),
+            verification: None,
+            review: None,
+            authorization_decisions: &decisions,
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn completion_report_matches_each_denial_before_combining_warnings() {
+    use crate::interaction::PermissionDecision::{AllowOnce, Deny};
+    use crate::output::ToolExecutionStatus::{Failed, Interrupted};
+
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        write_file_response("report", "report.txt", "report"),
+        write_file_response("notes", "notes.txt", "notes"),
+        write_file_response("appendix", "appendix.txt", "appendix"),
+        finished_response("Review the report and the permission decisions."),
+    ]);
+    let (mut agent, respond) =
+        agent_asking_before_writes(&fixture, provider, vec![AllowOnce, Deny, Deny]);
+    let sink = crate::server::sink::SessionSink::new(vec![]);
+    let result = agent
+        .run(
+            "Create report.txt, notes.txt and appendix.txt.",
+            CancellationToken::new(),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+    respond.await.unwrap();
+    assert!(matches!(result, AgentRunResult::Incomplete { .. }));
+    let trace = agent.completion_guard_trace().unwrap();
+    let denied = [("appendix", "deny"), ("notes", "deny")];
+    let report = denial_report(&trace, sink.completion_evidence(), &denied);
+    assert_eq!(report.changed_files.len(), 1);
+    assert_eq!(report.authorization.denied, 2);
+    assert_eq!(
+        report.caveats,
+        ["2 requests were denied. Check whether the task is complete."]
+    );
+    let text = report.render_compact();
+    assert!(text.contains("Permissions · 2 denied"));
+    assert!(!text.contains("Caveats ·"));
+
+    let mut missing = trace.clone();
+    missing
+        .attempts
+        .last_mut()
+        .unwrap()
+        .gaps
+        .push(crate::agent::CompletionGap::WorkspaceMutationMissing);
+    assert_eq!(
+        denial_report(&missing, sink.completion_evidence(), &denied).caveats,
+        ["2 requests were denied. No workspace change was confirmed."]
+    );
+
+    // Matching counts alone cannot attribute a failure to a particular refusal.
+    for mismatched in [
+        &[denied[0], denied[0]][..],
+        &[denied[0], ("other", "deny")],
+        &[denied[0], denied[1], ("notes", "allow")],
+    ] {
+        let mixed = denial_report(&trace, sink.completion_evidence(), mismatched);
+        assert!(
+            mixed
+                .caveats
+                .iter()
+                .any(|text| text.starts_with("2 tool calls failed"))
+        );
+    }
+    for (status, denial, started, command) in [
+        (Failed, None, true, false),
+        (Interrupted, Some(2), true, false),
+        (Failed, Some(2), false, false),
+        (Failed, Some(2), true, true),
+    ] {
+        let mixed = crate::server::sink::SessionSink::new(vec![]);
+        for (id, status, denial) in [("notes", Failed, Some(1)), ("appendix", status, denial)] {
+            if started || id == "notes" {
+                mixed.tool_started(id, "write", "{}");
+            }
+            let mut result = crate::protocol::ToolResult::legacy("failed".into(), status);
+            result.denied_request_id = denial;
+            if command && id == "appendix" {
+                // Refusing a retry cannot erase a failed command.
+                result.content = crate::protocol::ToolResultContent::Command {
+                    rendered: "exit 1".into(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: Some(1),
+                    timed_out: false,
+                    truncation: None,
+                };
+            }
+            mixed.tool_result(id, result);
+        }
+        let report = denial_report(&trace, mixed.completion_evidence(), &denied);
+        assert!(
+            report
+                .caveats
+                .iter()
+                .any(|text| text.starts_with("2 tool calls failed"))
+        );
+        assert!(
+            report
+                .caveats
+                .iter()
+                .any(|text| text == "2 requests were denied.")
+        );
+    }
 }
 
 #[tokio::test]

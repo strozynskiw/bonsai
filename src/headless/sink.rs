@@ -150,6 +150,8 @@ impl HeadlessSink {
     ) {
         self.recorder
             .tool_finished_at(id, result, status, None, finished_at_ms);
+        self.completion_evidence
+            .record_tool_result(id, result, status, None);
         self.record_tool_finished_output(id, result, status, None);
     }
 
@@ -160,8 +162,6 @@ impl HeadlessSink {
         status: crate::output::ToolExecutionStatus,
         diff: Option<&crate::diff::FileDiff>,
     ) {
-        self.completion_evidence
-            .record_tool_result(id, result, status, diff);
         let state = status.label();
         self.emit_tool_progress(&format!("[tool:{id} {state}] {result}"));
         if let Some(diff) = diff {
@@ -510,6 +510,7 @@ impl OutputSink for HeadlessSink {
         if result.status == crate::output::ToolExecutionStatus::Started {
             self.tool_output(id, &result.preview);
         } else {
+            self.completion_evidence.record_tool_report(id, &result);
             self.record_tool_finished_output(id, &result.preview, result.status, result.diff());
             if let Some(changes) = &result.changes {
                 self.completion_evidence.record_command_changes(changes);

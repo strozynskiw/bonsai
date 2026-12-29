@@ -751,12 +751,7 @@ impl SessionSink {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for mut activity in self.recorder.settle_running_tools() {
             if let Some(result) = activity.tool_result.take() {
-                self.evidence.record_tool_result(
-                    &activity.id,
-                    &result.preview,
-                    result.status,
-                    result.diff(),
-                );
+                self.evidence.record_tool_report(&activity.id, &result);
                 state.emit(
                     &self.events,
                     SessionEvent::ToolResult {
@@ -958,8 +953,7 @@ impl OutputSink for SessionSink {
     }
     fn tool_result(&self, id: &str, mut result: ToolResult) {
         self.attach_inspection(&mut result);
-        self.evidence
-            .record_tool_result(id, &result.preview, result.status, result.diff());
+        self.evidence.record_tool_report(id, &result);
         if let Some(changes) = &result.changes {
             self.evidence.record_command_changes(changes);
         }

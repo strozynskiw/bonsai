@@ -1,6 +1,6 @@
 //! Observed-state completion evidence shared by TUI and headless surfaces.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,20 @@ fn denial_caveat(count: usize) -> Option<String> {
         1 => Some("One request was denied.".to_string()),
         _ => Some(format!("{count} requests were denied.")),
     }
+}
+
+fn counted_denial_blocker(
+    guard: Option<&crate::agent::CompletionGuardTrace>,
+    count: usize,
+) -> Option<String> {
+    let guard = guard.filter(|guard| count > 1 && guard.stopped_on_denial())?;
+    let gaps = &guard.attempts.last()?.gaps;
+    let advice = if gaps.contains(&crate::agent::CompletionGap::WorkspaceMutationMissing) {
+        "No workspace change was confirmed."
+    } else {
+        "Check whether the task is complete."
+    };
+    Some(format!("{count} requests were denied. {advice}"))
 }
 
 fn finding_noun(count: u32) -> &'static str {
@@ -259,29 +273,26 @@ impl CompletionReport {
         evidence: CompletionEvidenceSnapshot,
         session: CompletionSessionEvidence<'_>,
     ) -> Self {
-        let mut decisions = session
+        let decisions = session
             .authorization_decisions
             .iter()
             .filter(|record| record.created_at_ms >= evidence.started_at_ms);
         let authorization = summarize_authorization(decisions.clone());
-        // A denied call can appear in the guard, tool results and audit log.
-        // Keep all the evidence. Merge warnings only for a matching call ID.
-        let same_denial = status == CompletionStatus::Blocked
-            && authorization.denied == 1
-            && session
-                .completion_guard
-                .as_ref()
-                .is_some_and(crate::agent::CompletionGuardTrace::stopped_on_denial)
-            && evidence.single_failed_call.as_ref().is_some_and(|id| {
-                decisions.any(|record| {
-                    record.decision == "deny" && record.tool_call_id.as_ref() == Some(id)
-                })
-            });
+        let guard = session.completion_guard.as_ref();
+        let grouped = if status == CompletionStatus::Blocked
+            && guard.is_some_and(crate::agent::CompletionGuardTrace::stopped_on_denial)
+            && evidence.only_denials(decisions)
+        {
+            authorization.denied
+        } else {
+            0
+        };
         let mut caveats = Vec::new();
-        if let Some(caveat) = status.caveat(session.completion_guard.as_ref()) {
-            caveats.push(caveat.to_string());
+        if let Some(caveat) = status.caveat(guard) {
+            caveats
+                .push(counted_denial_blocker(guard, grouped).unwrap_or_else(|| caveat.to_string()));
         }
-        if evidence.unresolved_tool_failure && !same_denial {
+        if evidence.unresolved_tool_failure && grouped == 0 {
             // Only an identical retry clears the evidence. A different approach
             // may have succeeded, so describe attempts without claiming the
             // task is still blocked.
@@ -313,7 +324,7 @@ impl CompletionReport {
         }
         Self::review_caveats(
             session.review.as_ref(),
-            if same_denial { 0 } else { authorization.denied },
+            authorization.denied - grouped,
             &session.session_budget,
             &mut caveats,
         );
@@ -405,8 +416,11 @@ impl CompletionReport {
         // review, permission and verification rows. Preserve other warnings.
         let findings = self.review.as_ref().and_then(finding_caveat);
         let denials = denial_caveat(self.authorization.denied);
+        let counted =
+            counted_denial_blocker(self.completion_guard.as_ref(), self.authorization.denied);
         let shown = [
             self.status.caveat(self.completion_guard.as_ref()),
+            counted.as_deref(),
             self.review
                 .as_ref()
                 .and_then(|review| review_status(review.status).1),
@@ -751,9 +765,36 @@ pub(crate) struct CompletionEvidenceSnapshot {
     /// noise) still fails a nominally completed run.
     pub(crate) repeated_tool_failure: bool,
     pub(crate) failed_tool_attempts: usize,
-    /// Present only when exactly one tool failed in the run.
-    pub(crate) single_failed_call: Option<String>,
+    /// Started calls that failed with an explicit negative permission response.
+    pub(crate) denied_calls: BTreeSet<String>,
     pub(crate) started_at_ms: i64,
+}
+
+impl CompletionEvidenceSnapshot {
+    /// Require one distinct audited denial per failed call. Missing evidence,
+    /// interruptions, duplicate records or another outcome for the same ID
+    /// leave separate warnings intact.
+    fn only_denials<'a>(
+        &self,
+        decisions: impl Iterator<Item = &'a AuthorizationDecisionRecord>,
+    ) -> bool {
+        if self.failed_tool_attempts == 0 || self.denied_calls.len() != self.failed_tool_attempts {
+            return false;
+        }
+        let mut matched = BTreeSet::new();
+        for record in decisions {
+            let call = record
+                .tool_call_id
+                .as_ref()
+                .filter(|id| self.denied_calls.contains(*id));
+            match (record.decision.as_str(), call) {
+                ("deny", Some(id)) if matched.insert(id) => {}
+                ("deny", _) | (_, Some(_)) => return false,
+                _ => {}
+            }
+        }
+        matched.len() == self.failed_tool_attempts
+    }
 }
 
 #[derive(Debug, Default)]
@@ -766,7 +807,7 @@ struct CompletionEvidenceState {
     failure_streaks: BTreeMap<ToolInvocationKey, usize>,
     next_tool_sequence: u64,
     failed_tool_attempts: usize,
-    single_failed_call: Option<String>,
+    denied_calls: BTreeSet<String>,
     started_at_ms: i64,
 }
 
@@ -848,7 +889,7 @@ impl CompletionEvidenceCollector {
         );
     }
 
-    /// Record the terminal outcome and optional structured diff of one tool.
+    /// Legacy previews do not attest to a permission decision.
     pub(crate) fn record_tool_result(
         &self,
         id: &str,
@@ -856,10 +897,42 @@ impl CompletionEvidenceCollector {
         status: ToolExecutionStatus,
         diff: Option<&FileDiff>,
     ) {
+        self.record_result(id, result, status, diff, None);
+    }
+
+    /// A declined escalation can follow an actual command failure.
+    /// Keep structured outcomes and observed changes distinct from refusals.
+    pub(crate) fn record_tool_report(&self, id: &str, result: &crate::protocol::ToolResult) {
+        let denial = result.denied_request_id.filter(|_| {
+            result.changes.is_none()
+                && matches!(
+                    result.content,
+                    crate::protocol::ToolResultContent::Content { .. }
+                )
+        });
+        self.record_result(id, &result.preview, result.status, result.diff(), denial);
+    }
+
+    fn record_result(
+        &self,
+        id: &str,
+        result: &str,
+        status: ToolExecutionStatus,
+        diff: Option<&FileDiff>,
+        denied_request_id: Option<u64>,
+    ) {
         let Ok(mut state) = self.inner.lock() else {
             return;
         };
-        let invocation = state.active_tools.remove(id).unwrap_or_else(|| {
+        let started = state.active_tools.remove(id);
+        if started.is_some()
+            && !id.is_empty()
+            && status == ToolExecutionStatus::Failed
+            && denied_request_id.is_some()
+        {
+            state.denied_calls.insert(id.to_owned());
+        }
+        let invocation = started.unwrap_or_else(|| {
             let sequence = state.next_tool_sequence;
             state.next_tool_sequence = state.next_tool_sequence.saturating_add(1);
             ActiveToolInvocation {
@@ -873,8 +946,6 @@ impl CompletionEvidenceCollector {
         if status.is_success() || status.is_failure() {
             if status.is_failure() {
                 state.failed_tool_attempts = state.failed_tool_attempts.saturating_add(1);
-                state.single_failed_call =
-                    (state.failed_tool_attempts == 1 && !id.is_empty()).then(|| id.to_owned());
                 let streak = state
                     .failure_streaks
                     .entry(invocation.key.clone())
@@ -949,7 +1020,7 @@ impl CompletionEvidenceCollector {
                     .values()
                     .any(|streak| *streak >= REPEATED_TOOL_FAILURE_LOOP_THRESHOLD),
                 failed_tool_attempts: state.failed_tool_attempts,
-                single_failed_call: state.single_failed_call.clone(),
+                denied_calls: state.denied_calls.clone(),
                 started_at_ms: state.started_at_ms,
             })
             .unwrap_or_else(|_| CompletionEvidenceSnapshot {
@@ -957,7 +1028,7 @@ impl CompletionEvidenceCollector {
                 unresolved_tool_failure: true,
                 repeated_tool_failure: true,
                 failed_tool_attempts: 1,
-                single_failed_call: None,
+                denied_calls: BTreeSet::new(),
                 started_at_ms: crate::util::time::now_ms(),
             })
     }
@@ -1286,7 +1357,7 @@ mod tests {
                 unresolved_tool_failure: true,
                 repeated_tool_failure: false,
                 failed_tool_attempts: 1,
-                single_failed_call: None,
+                denied_calls: BTreeSet::new(),
                 started_at_ms: 0,
             },
             CompletionSessionEvidence {

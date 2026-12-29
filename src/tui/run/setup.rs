@@ -555,12 +555,7 @@ impl OutputSink for TuiSink {
 
     fn tool_result(&self, id: &str, result: crate::protocol::ToolResult) {
         if result.status != crate::output::ToolExecutionStatus::Started {
-            self.completion_evidence.record_tool_result(
-                id,
-                &result.preview,
-                result.status,
-                result.diff(),
-            );
+            self.completion_evidence.record_tool_report(id, &result);
             if let Some(changes) = &result.changes {
                 self.completion_evidence.record_command_changes(changes);
             }
