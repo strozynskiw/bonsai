@@ -13,6 +13,45 @@ fn show(text: &str) -> Vec<u8> {
     format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET").into_bytes()
 }
 
+/// A text object starts in a compressed stream and ends in a plain stream.
+/// The /Contents order deliberately differs from the object numbers.
+#[allow(dead_code)]
+pub(crate) fn split_contents() -> Vec<u8> {
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    let mut objects = objects(
+        &[b"72 0 Td (South) Tj ET".to_vec()],
+        "/MediaBox [0 0 612 792]",
+    );
+    objects[2] = String::from_utf8_lossy(&objects[2])
+        .replace("/Contents 4 0 R", "/Contents [6 0 R 4 0 R]")
+        .into_bytes();
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(b"BT /F1 12 Tf 72 720 Td (North) Tj ")
+        .unwrap();
+    let start = encoder.finish().unwrap();
+    let mut stream = format!(
+        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+        start.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&start);
+    stream.extend_from_slice(b"\nendstream");
+    objects.push(stream);
+    assemble(&objects, "")
+}
+
+/// A valid page tree whose first page object is missing.
+#[allow(dead_code)]
+pub(crate) fn missing_first_page() -> Vec<u8> {
+    let mut objects = objects(&[show("Lost"), show("Beta")], "/MediaBox [0 0 612 792]");
+    objects[2] = b"null".to_vec();
+    assemble(&objects, "")
+}
+
 /// The first page has no size, which the parser does not expect.
 #[allow(dead_code)]
 pub(crate) fn with_a_page_without_size() -> Vec<u8> {

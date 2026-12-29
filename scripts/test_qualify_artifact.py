@@ -14,13 +14,17 @@ from unittest.mock import patch
 import qualify_artifact as gate
 
 
+def read_toml(name):
+    with (Path(__file__).resolve().parents[1] / name).open("rb") as source:
+        return tomllib.load(source)
+
+
 class QualificationTests(unittest.TestCase):
     def test_linux_dbus_clients_have_the_unknown_header_fix(self):
         # RUSTSEC-2026-0724. Updating notifications alone leaves the keyring
         # and the desktop single-instance handler on a second copy of zbus.
-        root = Path(__file__).resolve().parents[1]
-        for lock in (root / "Cargo.lock", root / "desktop/Cargo.lock"):
-            packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+        for lock in ("Cargo.lock", "desktop/Cargo.lock"):
+            packages = read_toml(lock)["package"]
             for package in packages:
                 if package["name"] == "zbus":
                     version = package["version"]
@@ -28,6 +32,43 @@ class QualificationTests(unittest.TestCase):
                         numeric = tuple(map(int, version.split("-")[0].split(".")))
                         self.assertGreaterEqual(numeric, (6, 9, 0))
                         self.assertFalse(version.startswith("6.9.0-"))
+
+    def test_locks_exclude_unmaintained_ttf_parser(self):
+        for lock in ("Cargo.lock", "desktop/Cargo.lock"):
+            with self.subTest(lock=lock):
+                self.assertFalse(any(p["name"] == "ttf-parser" for p in read_toml(lock)["package"]),
+                                 "RUSTSEC-2026-0192: ttf-parser is unmaintained")
+
+    def test_private_lopdf_adapter_has_one_consumer(self):
+        # The crates.io patch can redirect any compatible dependency, but
+        # only pdf-extract 0.12.1 has been checked against this partial API.
+        # Remove this guard with the patch when pdf-extract updates lopdf.
+        packages = read_toml("Cargo.lock")["package"]
+        parsers = [p for p in packages if p["name"] == "lopdf"]
+        registry = "registry+https://github.com/rust-lang/crates.io-index"
+        self.assertCountEqual([p.get("source") for p in parsers], [None, registry])
+        upstream = next(p["version"] for p in parsers if "source" in p)
+        self.assertRegex(upstream, r"^0\.47\.\d+$")
+        adapter = "0.42.0+bonsai.1"
+        edges = [(p["name"], p["version"], p.get("source"), dep)
+                 for p in packages for dep in p.get("dependencies", [])
+                 if dep.partition(" ")[0] == "lopdf"]
+        self.assertCountEqual(edges, [
+            ("pdf-extract", "0.12.1", registry, f"lopdf {adapter}"),
+            ("lopdf", adapter, None, f"lopdf {upstream}"),
+        ])
+
+        # Cargo.lock records package edges, not enabled features.
+        patch = read_toml("Cargo.toml")["patch"]["crates-io"]["lopdf"]
+        self.assertEqual(patch, {"path": "vendor/lopdf-compat"})
+        manifest = read_toml("vendor/lopdf-compat/Cargo.toml")
+        package = manifest["package"]
+        self.assertEqual((package["name"], package["version"]), ("lopdf", adapter))
+        self.assertIs(package["publish"], False)
+        self.assertEqual(manifest["dependencies"], {
+            "upstream": {"package": "lopdf", "version": "0.47", "default-features": False},
+        })
+        self.assertEqual(manifest["features"], {"wasm_js": ["upstream/wasm_js"]})
 
     def test_required_results_fail_closed(self):
         with self.assertRaises(ValueError):
@@ -85,6 +126,12 @@ class QualificationTests(unittest.TestCase):
             self.assertIn(probe, darwin)
             self.assertIn(probe, linux)
         self.assertIn("artifact_confines_native_writes_and_network", gate.required_tests("Linux")["artifact-surface"])
+
+    def test_packaged_binaries_must_read_pdfs(self):
+        for system in ("Darwin", "Linux"):
+            self.assertIn(
+                "artifact_reads_pdfs_and_survives_hostile_ones", gate.required_tests(system)["artifact-surface"]
+            )
 
     def test_failed_summary_preserves_counts_and_safe_test_names(self):
         with tempfile.TemporaryDirectory() as temporary:

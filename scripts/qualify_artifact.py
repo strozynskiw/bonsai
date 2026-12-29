@@ -46,6 +46,7 @@ def required_tests(system: str) -> dict[str, tuple[str, ...]]:
             "artifact_confines_native_writes_and_network",
             "artifact_denies_noninteractive_mutation_and_project_escapes",
             "artifact_rejects_sandbox_escape_even_under_yolo",
+            "artifact_reads_pdfs_and_survives_hostile_ones",
             "artifact_frames_untrusted_tool_result_as_data",
             "artifact_startup_upgrades_supported_store_and_preserves_failures",
             "artifact_malformed_stream_never_reports_completed",

@@ -253,6 +253,11 @@ fn parse_document(bytes: &[u8], request: PageRequest) -> Reply {
     if document.trailer.get(b"Encrypt").is_ok() {
         return Reply::Encrypted;
     }
+    // A rebuilt cross-reference table can silently restore old revisions
+    // or omit pages. Only trust the document's own index.
+    if document.xref_recovery.is_some() {
+        return Reply::Damaged("its cross-reference table is missing or invalid".to_owned());
+    }
     let total_pages = document.get_pages().len();
     if total_pages == 0 {
         return Reply::Damaged("it has no pages".to_owned());
@@ -277,6 +282,16 @@ fn parse_document(bytes: &[u8], request: PageRequest) -> Reply {
         if left == 0 {
             break;
         }
+    }
+    // An unreadable page keeps its number in a mixed range. If no page
+    // yielded even a partial result, the read itself failed.
+    if pages
+        .iter()
+        .all(|page| page.state == PageState::Broken && page.text.is_empty())
+    {
+        return Reply::Damaged(format!(
+            "none of the requested pages could be read ({total_pages} in the file)"
+        ));
     }
     Reply::Text(PdfText { total_pages, pages })
 }
@@ -435,6 +450,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn positioned_words_keep_spaces_lines_and_the_character_budget() {
+        // WinAnsi text in three separate runs, with no literal spaces or newlines.
+        let stream =
+            b"BT /F1 12 Tf 72 720 Td (Caf\xe9) Tj 72 0 Td (bleu) Tj -72 -14 Td (fin) Tj ET";
+        let bytes = sample::document(&[stream.to_vec()], "", "/MediaBox [0 0 612 792]");
+        let text = read_bytes(&bytes, ALL).await.unwrap();
+        assert_eq!(
+            text,
+            "[PDF, page 1 of 1]\n\n--- page 1 ---\nCafé bleu\nfin\n"
+        );
+
+        let cut = read_bytes(
+            &bytes,
+            PageRequest {
+                max_chars: 4,
+                ..ALL
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cut,
+            "[PDF, page 1 of 1]\n\n--- page 1 ---\nCafé\n[This page is longer; its end is missing.]\n"
+        );
+    }
+
+    #[tokio::test]
     async fn every_page_comes_with_its_number() {
         let text = read_bytes(&sample::pages(&["Alpha one", "Beta two"]), ALL)
             .await
@@ -443,6 +485,12 @@ mod tests {
             text,
             "[PDF, pages 1-2 of 2]\n\n--- page 1 ---\nAlpha one\n\n--- page 2 ---\nBeta two\n"
         );
+    }
+
+    #[tokio::test]
+    async fn page_streams_follow_the_contents_array_and_share_text_state() {
+        let text = read_bytes(&sample::split_contents(), ALL).await.unwrap();
+        assert_eq!(text, "[PDF, page 1 of 1]\n\n--- page 1 ---\nNorth South\n");
     }
 
     #[tokio::test]
@@ -506,7 +554,10 @@ mod tests {
     #[tokio::test]
     async fn broken_files_give_clear_errors() {
         let whole = sample::pages(&["Alpha", "Beta"]);
+        // All page objects survive, but the revision index and trailer are gone.
+        let xref = whole.windows(6).position(|w| w == b"\nxref\n").unwrap();
         for bytes in [
+            &whole[..=xref],
             &whole[..whole.len() / 2],
             &whole[..20],
             b"%PDF-1.7\n".as_slice(),

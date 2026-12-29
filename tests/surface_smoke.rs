@@ -1777,6 +1777,7 @@ async fn artifact_reads_pdfs_and_survives_hostile_ones() -> Result<()> {
     let project = tempfile::tempdir()?;
     let write = |name: &str, bytes: Vec<u8>| std::fs::write(project.path().join(name), bytes);
     write("spec.pdf", pdf::pages(&["Alpha", "Beta"]))?;
+    write("partial.pdf", pdf::missing_first_page())?;
     // Arrays inside arrays, far deeper than a stack.
     let nested = "[".repeat(4_000_000);
     write(
@@ -1800,6 +1801,13 @@ async fn artifact_reads_pdfs_and_survives_hostile_ones() -> Result<()> {
     let (spec, deep, bomb) = tokio::join!(read("spec.pdf"), read("deep.pdf"), read("bomb.pdf"));
     let spec = spec?;
     assert!(spec.contains("--- page 2 ---\nBeta"), "{spec}");
+    // A missing object must not shift citations for every following page.
+    let partial = read("partial.pdf").await?;
+    assert!(
+        partial.contains("--- page 1 ---\n[Part of this page"),
+        "{partial}"
+    );
+    assert!(partial.contains("--- page 2 ---\nBeta"), "{partial}");
     let deep = deep?;
     assert!(deep.contains("The PDF"), "{deep}");
     let bomb = bomb?;
