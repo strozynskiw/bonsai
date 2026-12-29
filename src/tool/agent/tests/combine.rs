@@ -1077,6 +1077,114 @@ async fn batch_check_replay_needs_its_own_summary_when_the_shell_masks_failure()
 
 #[cfg(unix)]
 #[tokio::test]
+async fn batch_check_replay_observes_checkout_flags_on_the_combined_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new(
+        "[verification]\ntest = ['./go test ./...']\n[worktree.env]\nGOFLAGS = '-list=.'\n",
+    )
+    .await;
+    let runner = project.root.join("go");
+    std::fs::write(&runner, "#!/bin/sh\ntest \"$GOFLAGS\" = '-list=.' || exit 1\necho TestTotal\nprintf 'ok  \\texample/cart\\t0.04s\\n'\n").unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    project.git(&["add", "--chmod=+x", "go"]);
+
+    let report = project
+        .combine(vec![
+            task("base", "writer", &[], vec![write("base", "base\n")]),
+            task("later", "writer", &[], vec![write("later", "later\n")]),
+        ])
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.checks.len(), 1, "{}", report.text);
+    assert_eq!(
+        combined.checks[0].result,
+        FinalResult::Blocked,
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("ran without a clear result"),
+        "{}",
+        report.text
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn batch_check_replay_and_final_suite_both_require_tests_on_the_combined_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const REPLAY: &str = "./python3 -m unittest";
+    const FINAL: &str = "./python3 -m unittest discover";
+    const SCRIPT: &str = "sh check-project.sh";
+    let project = Project::new(&format!(
+        "[verification]\ntest = ['{REPLAY}', '{FINAL}', '{SCRIPT}']\n"
+    ))
+    .await;
+    // Both runner invocations exit zero. Only the worker found a test.
+    let runner = project.root.join("python3");
+    std::fs::write(
+        &runner,
+        "#!/bin/sh\n\
+         if test -f later; then echo 'Ran 0 tests in 0.001s'; else echo 'Ran 1 test in 0.001s'; fi\n\
+         echo OK\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    project.git(&["add", "--chmod=+x", "python3"]);
+    std::fs::write(
+        project.root.join("check-project.sh"),
+        "test -f base && test -f later\n",
+    )
+    .unwrap();
+    project.git(&["add", "check-project.sh"]);
+
+    let report = project
+        .combine(vec![
+            task("base", "writer", &[], vec![write("base", "base\n")]),
+            task("inspect", "writer", &["base"], vec![bash(REPLAY)]),
+            task("later", "writer", &[], vec![write("later", "later\n")]),
+        ])
+        .await;
+    assert!(
+        report
+            .section("inspect")
+            .contains(&format!("`{REPLAY}` passed")),
+        "{}",
+        report.text
+    );
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    let results: Vec<_> = combined
+        .checks
+        .iter()
+        .map(|c| (c.command.as_str(), c.result))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (REPLAY, FinalResult::Blocked),
+            (FINAL, FinalResult::Blocked),
+            (SCRIPT, FinalResult::Passed),
+        ],
+        "{}",
+        report.text
+    );
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    for command in [REPLAY, FINAL] {
+        assert!(
+            report
+                .text
+                .contains(&format!("`{command}` ran without a clear result")),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn batch_check_replay_distinguishes_inconclusive_output_from_a_refusal() {
     use crate::agent::{AgentRunResult, CompletionFailureOutcome, CompletionGap};
     use std::os::unix::fs::PermissionsExt;

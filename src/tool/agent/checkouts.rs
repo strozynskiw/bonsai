@@ -382,6 +382,7 @@ pub(super) struct Placement {
 /// The shell of one worktree, for commands that Bonsai runs there itself. The
 /// permissions, sandbox, environment and hooks of a subagent's shell apply.
 pub(super) struct Shell {
+    sandbox: CommandSandbox,
     tool: Arc<dyn Tool>,
     context: ToolExecutionContext,
 }
@@ -443,27 +444,26 @@ impl Shell {
         (vec![CheckoutCheck { command, result }], note)
     }
 
-    /// Repeating a worker's inferred check needs fresh evidence. A shell
-    /// sequence can exit zero even when its test runner reported a failure.
-    pub(super) async fn replay(
-        &self,
-        check: &PassedCheck,
-        config: &VerificationConfig,
-    ) -> Result<(), ShellError> {
+    /// Use the foreground output parser for both replays and final checks.
+    /// A runner can exit zero when it finds no tests in the combined tree.
+    pub(super) async fn check(&self, check: &PassedCheck) -> Result<(), ShellError> {
         use crate::verification::VerificationCheckStatus;
 
         let output = self.run(&check.command, &check.folder).await?;
-        if check.folder.as_os_str().is_empty() && config.contains_command(&check.command) {
-            return Ok(());
-        }
         let ToolOutput::Command { stdout, stderr, .. } = &output else {
             return Err(ShellError::Blocked("No command result.".into()));
         };
         let rewritten = self.tool.verification_command_rewrite(&check.command);
         let command = rewritten.as_deref().unwrap_or(&check.command);
         match crate::agent::observed_check_output(command, stdout, stderr) {
-            VerificationCheckStatus::Passed => Ok(()),
-            VerificationCheckStatus::Pending => Err(ShellError::Inconclusive),
+            VerificationCheckStatus::Passed
+                if !crate::agent::checkout_overrides_check(command, &self.sandbox) =>
+            {
+                Ok(())
+            }
+            VerificationCheckStatus::Pending | VerificationCheckStatus::Passed => {
+                Err(ShellError::Inconclusive)
+            }
             VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut => Err(
                 ShellError::Failed(tail(&crate::redact::redact(output.rendered_summary()))),
             ),
@@ -649,6 +649,7 @@ impl Workspace {
             .cloned()
             .unwrap_or_else(|| Arc::new(crate::agent::SilentSink));
         Ok(Shell {
+            sandbox: self.sandbox.clone(),
             tool: tools.get("bash").context("The shell tool is missing")?,
             context: ToolExecutionContext::new(format!("shell-{}", self.id), sink)
                 .with_cancellation_token(cancellation.child_token())

@@ -592,7 +592,7 @@ impl<'a> Combiner<'a> {
                 continue;
             }
             let label = || super::checkouts::check_label(&check.command, Some(&check.folder));
-            let result = shell.replay(check, self.grounds.host.verification()).await;
+            let result = shell.check(check).await;
             ensure!(!self.stop.is_cancelled(), "stopped");
             match result {
                 Ok(()) => known.0.insert(check.clone()),
@@ -673,12 +673,7 @@ impl<'a> Combiner<'a> {
                 blocked_result(*reason)
             } else {
                 self.say(&format!("Checking the combined result: {shown}"));
-                let result = if targets.contains(&check) {
-                    shell.replay(&check, self.grounds.host.verification()).await
-                } else {
-                    shell.run(&check.command, &check.folder).await.map(drop)
-                };
-                match result {
+                match shell.check(&check).await {
                     Ok(()) => FinalResult::Passed,
                     Err(ShellError::Blocked(_)) => {
                         self.blocked.insert(check, CheckBlock::NotRun);
@@ -700,7 +695,7 @@ impl<'a> Combiner<'a> {
     }
 
     fn shell(&self, workspace: &Workspace) -> Result<Shell> {
-        // What a check prints matters only when it fails.
+        // The check reads its output even when no observer is attached.
         workspace.shell(self.runner.full_registry(), "batch checks", self.stop, None)
     }
 

@@ -293,8 +293,10 @@ edit in its own checkout.
 - **Check results need evidence.** For example, the last command in
   `go test ./a; go test ./b` can succeed after the first one fails.
   Bonsai leaves that inferred sequence unverified. Run the tests
-  separately or use `&&`. When a combined run repeats an inferred
-  worker check, it needs fresh results on the combined files.
+  separately or use `&&`. A repeated worker check and the project's
+  final checks need fresh results on the combined files. For example,
+  Python's `unittest` can exit successfully with zero tests. In that case
+  Bonsai leaves verification incomplete, even for a configured command.
 - **Task checks** run inside each worker’s checkout. A worker can finish
   while a test still needs code from a sibling. If the combined check
   passes, the reply still flags recorded task checks that failed, were

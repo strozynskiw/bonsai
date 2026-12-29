@@ -1144,7 +1144,7 @@ const MAKE_FLAGS: [&str; 3] = ["MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"];
 
 /// The shell also sees settings from [worktree.env], which are absent from
 /// the parent process even when both run in the same project.
-pub(super) fn checkout_overrides_check(
+pub(crate) fn checkout_overrides_check(
     command: &str,
     sandbox: &crate::sandbox::CommandSandbox,
 ) -> bool {

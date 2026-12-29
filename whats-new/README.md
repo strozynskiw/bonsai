@@ -65,6 +65,17 @@ two files from your project. Check that the transcript shows a separate
 read for each. Repeat with a missing path and a real one. Only the real
 file should supply content. Each path keeps its own permission checks.
 
+## Check the combined files after a batch (unreleased)
+
+In a disposable Python project, set `test = ["python3 -m unittest"]`
+under `[verification]` and run `/batch`. If a worker passed its tests but
+the combined files produce “Ran 0 tests”, the batch should report that
+verification is incomplete. Check the combined result in `/finish` before
+merging. Custom project scripts still report their own exit status.
+
+Run `scripts/quick-test.sh batch_check_replay_and_final_suite` to check a
+repeated worker command, a final project check and a custom script together.
+
 ## Check that Go tests ran (unreleased)
 
 In a Go project, ask Bonsai to run `go test -run TestNoSuchCase ./...`
