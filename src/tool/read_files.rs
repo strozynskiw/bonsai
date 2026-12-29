@@ -64,12 +64,19 @@ pub(crate) fn paths(args: Value) -> Result<Vec<String>> {
 }
 
 impl ReadFiles {
+    fn prioritizes_first(&self) -> bool {
+        matches!(
+            self.0,
+            DiscoveryMode::BatchDraft | DiscoveryMode::BatchWriter
+        )
+    }
+
     pub(super) fn expand(&self, call: &ToolCall) -> Option<Vec<ToolCall>> {
         let files = paths(serde_json::from_str(&call.arguments).ok()?).ok()?;
-        // The first file often supplies the contract for the split. Spend
+        // The first file often holds the task or split contract. Spend
         // one unused 50-line slot on it without exceeding 400 lines total.
         let wide = files.len() > WAVE_SIZE;
-        let prioritize_first = self.0 == DiscoveryMode::BatchDraft && files.len() < MAX_FILES;
+        let prioritize_first = self.prioritizes_first() && files.len() < MAX_FILES;
         Some(
             files
                 .into_iter()
@@ -102,7 +109,7 @@ impl Tool for ReadFiles {
     }
 
     fn description(&self) -> &str {
-        if self.0 == DiscoveryMode::BatchDraft {
+        if self.prioritizes_first() {
             return "Call alone with 2–8 known relative text paths. Up to 4: first 100 lines each. For 5–8: 12 KiB/file, first 50 lines each (100 for the first path in groups of 5–7). Read larger files separately.";
         }
         "Call alone with 2–8 known relative text paths. Up to 4 files: first 100 lines each. For 5–8 small files: first 50 lines each, 12 KiB per file. Read larger files separately."
@@ -161,7 +168,8 @@ mod tests {
                     assert_eq!(args["path"], path.as_str());
                     assert_eq!(args["start_line"], 1);
                     let lines = match (mode, n, i) {
-                        (_, 2..=4, _) | (DiscoveryMode::BatchDraft, 5..=7, 0) => 100,
+                        (_, 2..=4, _)
+                        | (DiscoveryMode::BatchDraft | DiscoveryMode::BatchWriter, 5..=7, 0) => 100,
                         _ => 50,
                     };
                     assert_eq!(args["end_line"], lines);
@@ -170,6 +178,19 @@ mod tests {
                 assert!(total <= 400);
             }
         }
+    }
+
+    #[test]
+    fn read_files_describes_the_primary_preview_for_both_batch_roles() {
+        let detail = "100 for the first path in groups of 5–7";
+        for mode in [DiscoveryMode::BatchDraft, DiscoveryMode::BatchWriter] {
+            assert!(ReadFiles(mode).description().contains(detail), "{mode:?}");
+        }
+        assert!(
+            !ReadFiles(DiscoveryMode::Standard)
+                .description()
+                .contains(detail)
+        );
     }
 
     #[test]

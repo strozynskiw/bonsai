@@ -531,6 +531,11 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
     use crate::tool::Tool;
 
     let fixture = TestFixture::new();
+    fixture.create_file("contract.md", &("rule\n".repeat(99) + "FINAL_REQUIREMENT"));
+    fixture.create_file("other.rs", &("line\n".repeat(50) + "UNREAD_SECOND_TAIL"));
+    for file in ["left.rs", "right.rs", "check.sh"] {
+        fixture.create_file(file, "sample");
+    }
     let short = fixture.create_file("short.rs", "const SHORT: usize = 0;\n");
     let long = fixture.create_file(
         "long.rs",
@@ -545,6 +550,14 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
     let provider = MockProvider::new(vec![
         Ok(StreamedResponse {
             tool_calls: vec![test_tool_call(
+                "wide",
+                "read_files",
+                r#"{"paths":["contract.md","other.rs","left.rs","right.rs","check.sh"]}"#,
+            )],
+            ..StreamedResponse::default()
+        }),
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
                 "sources",
                 "read_files",
                 r#"{"paths":["short.rs","long.rs"]}"#,
@@ -557,6 +570,7 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
         }),
     ]);
     let names = provider.tool_names();
+    let requests = provider.requests();
     let mut agent = Agent::new(
         Box::new(provider),
         registry,
@@ -566,7 +580,7 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
         fixture.project_root.clone(),
     )
     .unwrap();
-    let mut input = crate::agent::UserInput::from_text("Inspect both files");
+    let mut input = crate::agent::UserInput::from_text("Inspect the files");
     input.discovery = crate::tool::discovery::DiscoveryMode::BatchWriter;
     agent
         .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
@@ -577,13 +591,19 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
             .iter()
             .any(|name| name == "read_files")
     );
+    let follow_up = serde_json::to_string(&requests.lock().await[1]).unwrap();
+    assert!(follow_up.contains("100: FINAL_REQUIREMENT"));
+    assert!(!follow_up.contains("UNREAD_SECOND_TAIL"));
     let rewrite =
         |file: &str| write.execute(serde_json::json!({"path":file,"content":"replacement\n"}));
-    let refused = rewrite("long.rs").await.unwrap_err();
-    assert!(
-        refused.to_string().contains("only read in part"),
-        "{refused:#}"
-    );
+    rewrite("contract.md").await.unwrap();
+    for path in ["other.rs", "long.rs"] {
+        let refused = rewrite(path).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("only read in part"),
+            "{path}: {refused:#}"
+        );
+    }
     assert!(
         std::fs::read_to_string(long)
             .unwrap()
