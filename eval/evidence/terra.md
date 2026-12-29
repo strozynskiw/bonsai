@@ -222,3 +222,34 @@ records and literal markup.
 Parallel finished 44% sooner in this pair and used 69% more uncached
 input. One pair with two incomplete results cannot justify changing
 the experimental status.
+
+#### Two more runs of the same importer
+
+We kept the starting tree, grader, model, effort, approval policy and shell
+network restrictions fixed. On 72d8ad0 solo ran first. On 41ab3bd parallel
+ran first. Waiting is included in elapsed time and can overlap other work.
+
+| Build | Mode | Elapsed (s) | Wait (s) | Requests | Cached input | Uncached input | Output | Visible | Hidden | Reverts caught by assertion |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 72d8ad0 | Solo | 220.125 | 9.957 | 29 | 344,276 | 19,136 | 7,599 | 19 | 115/115 | 6/6 |
+| 72d8ad0 | Parallel | 187.048 | 15.304 | 65 | 384,722 | 45,641 | 9,269 | 17 | 114/115 | 6/6 |
+| 41ab3bd | Parallel | 127.435 | 27.573 | 35 | 205,175 | 40,893 | 9,201 | 23 | 115/115 | 6/6 |
+| 41ab3bd | Solo | 206.741 | 26.314 | 21 | 230,806 | 18,112 | 6,534 | 17 | 115/115 | 6/6 |
+
+On 72d8ad0 two research agents inspected the same components as the planner.
+Planning took 69.165 seconds, review 4.073 and execution 113.809. The parallel
+solution missed invalid JSON containing a nonfinite number in Python. Its
+public tests passed. Only solo passed the full rubric.
+
+On 41ab3bd the planner inspected files directly. Planning took 23.065
+seconds, review 2.766 and execution 101.601. The plan used four requests
+and 8,403 uncached tokens, similar to the first pair on b00f82b. Solo fixed
+a syntax error after its first verification attempt. Parallel reported
+four earlier task checks as out of date and passed the final project check.
+Both clean exports passed the full rubric and Chrome keyboard tests for
+CSV, JSONL, retries, malformed input, escaping and invalid headers.
+
+**Keep parallel work experimental.** The third parallel run finished 38%
+sooner but used 2.26 times the uncached input. The first two pairs show why
+one successful run cannot establish equal reliability. The subscription
+reported token counts without a monetary cost.
