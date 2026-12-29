@@ -1,5 +1,7 @@
 //! Recognize requested checks and classify observed commands and their output.
 
+mod go;
+
 use super::*;
 use crate::tool::ScriptLink;
 
@@ -992,6 +994,11 @@ fn classify_verification_check(
     let args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
     // These flags exit without running a check, even with a zero exit status.
     if args.iter().any(|arg| {
+        // Go listings emit a normal package result. Keep the runner
+        // identifiable so even a configured --list command stays unverified.
+        if *arg == "--list" && program == "go" && args.first() == Some(&"test") {
+            return false;
+        }
         matches!(
             *arg,
             "--help"
@@ -1137,14 +1144,21 @@ const MAKE_FLAGS: [&str; 3] = ["MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"];
 
 /// The shell also sees settings from [worktree.env], which are absent from
 /// the parent process even when both run in the same project.
-pub(super) fn checkout_changes_make_test(
+pub(super) fn checkout_overrides_check(
     command: &str,
     sandbox: &crate::sandbox::CommandSandbox,
 ) -> bool {
-    command == MAKE_TEST
-        && MAKE_FLAGS
+    if command == MAKE_TEST {
+        return MAKE_FLAGS
             .iter()
-            .any(|key| sandbox.sets_checkout_variable(key))
+            .any(|key| sandbox.sets_checkout_variable(key));
+    }
+    sandbox.sets_checkout_variable("GOFLAGS")
+        && verification_segments(command).is_some_and(|shell| {
+            shell.segments.iter().any(|segment| {
+                verification_check_format(&segment.arguments) == Some(VerificationOutput::GoTest)
+            })
+        })
 }
 
 /// A summary can establish the primary check without establishing an
@@ -1222,6 +1236,9 @@ pub(crate) fn observed_check_output(
         let Some(format) = verification_check_format(&segment.arguments) else {
             continue;
         };
+        if format == VerificationOutput::GoTest && go::overridden(command) {
+            primary_status = Pending;
+        }
         let summary = verification_output_summary(format, &segment.arguments, stdout, stderr);
         if summary == Some(Failed) {
             return Failed;
@@ -1260,7 +1277,7 @@ fn verification_output_summary(
 
     let summarize: fn(&str) -> Option<VerificationCheckStatus> = match format {
         VerificationOutput::ExitStatus => return None,
-        VerificationOutput::GoTest => return Some(go_test_summary(arguments, stdout, stderr)),
+        VerificationOutput::GoTest => return Some(go::summary(arguments, stdout, stderr)),
         VerificationOutput::CargoBuild => {
             |line| (line.starts_with("Finished ") && line.contains("profile")).then_some(Passed)
         }
@@ -1300,68 +1317,6 @@ fn verification_output_summary(
         }
     }
     result
-}
-
-/// A package can pass without running any tests. In JSON even the package
-/// "pass" event is emitted for an empty selection, so require a named test.
-fn go_test_summary(arguments: &[String], stdout: &str, stderr: &str) -> VerificationCheckStatus {
-    use VerificationCheckStatus::{Passed, Pending};
-
-    let mut json = false;
-    for arg in arguments.iter().skip(2) {
-        let Some(flag) = arg.strip_prefix('-') else {
-            continue;
-        };
-        let flag = flag.strip_prefix('-').unwrap_or(flag);
-        let name = flag.split_once('=').map_or(flag, |(name, _)| name);
-        match name {
-            "c" | "n" | "exec" | "list" | "test.list" => return Pending,
-            "json" => json = !matches!(flag, "json=false" | "json=0"),
-            _ => {}
-        }
-    }
-
-    if json {
-        return if stdout.lines().any(|line| {
-            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
-                event["Action"] == "pass" && event["Test"].as_str().is_some_and(|s| !s.is_empty())
-            })
-        }) {
-            Passed
-        } else {
-            Pending
-        };
-    }
-
-    let mut passed = false;
-    let mut warning = false;
-    let mut empty_package = false;
-    for line in stdout.lines().chain(stderr.lines()).map(str::trim) {
-        if line == "testing: warning: no tests to run" {
-            warning = true;
-        }
-        let mut fields = line.split_whitespace();
-        if let (Some("ok"), Some(_), Some(duration)) = (fields.next(), fields.next(), fields.next())
-        {
-            if line.contains("[no tests to run]") {
-                empty_package = true;
-            } else if duration == "(cached)"
-                || duration
-                    .strip_suffix('s')
-                    .and_then(|n| n.split_once('.'))
-                    .is_some_and(|(secs, fraction)| decimal_count(secs) && decimal_count(fraction))
-            {
-                passed = true;
-            }
-        }
-    }
-    // Local-directory mode prints the warning without the package suffix.
-    // In a package list a warning can belong to a different, empty package.
-    if passed && (!warning || empty_package) {
-        Passed
-    } else {
-        Pending
-    }
 }
 
 // Pair the count with its actual result in the same stream. A second
@@ -1539,90 +1494,6 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn go_test_requires_a_nonempty_package_result() {
-        use VerificationCheckStatus::{Passed, Pending};
-
-        // Short-circuit alternatives are excluded before output parsing.
-        assert_eq!(observed_verification_kind("go test ./... || true"), None);
-        let empty = "?   \texample/empty\t[no test files]\n";
-        let miss = "ok  \texample/cart\t0.074s [no tests to run]\n";
-        let pass = "ok  \texample/cart\t0.074s\n";
-        let cached = "ok  \texample/cart\t(cached)\n";
-        let warning = "testing: warning: no tests to run\n";
-        for (command, output, error, expected) in [
-            ("go test ./...", empty, "", Pending),
-            ("go test ./...", "", "", Pending),
-            (
-                "go test -run Absent ./...",
-                &format!("{empty}{miss}"),
-                "",
-                Pending,
-            ),
-            (
-                "go test -run Absent",
-                &format!("{warning}PASS\n{pass}"),
-                "",
-                Pending,
-            ),
-            ("go test -run Absent", pass, warning, Pending),
-            (
-                "go test -list . ./cart",
-                &format!("TestTotal\n{pass}"),
-                "",
-                Pending,
-            ),
-            ("go test --list=Total ./cart", cached, "", Pending),
-            ("go test ./cart -args -test.list=.", pass, "", Pending),
-            (
-                "go test -run Absent -cover ./cart",
-                "ok  \tfoo\t(cached)\tcoverage: [no statements] [no tests to run]\n",
-                "",
-                Pending,
-            ),
-            ("go test -c ./cart", "", "", Pending),
-            ("go test -n ./cart", "cd .\n", "", Pending),
-            ("go test -exec=true ./cart", pass, "", Pending),
-            ("go test -run TestTotal ./cart", pass, "", Passed),
-            ("go test ./...", &format!("{empty}{cached}"), "", Passed),
-            (
-                "go test -run TestTotal ./...",
-                &format!("{miss}{cached}"),
-                "",
-                Passed,
-            ),
-            ("go test ./... && git diff --check", pass, "", Passed),
-            ("go test ./... | tail -1", pass, "", Pending),
-            ("go test ./...", "ok cart\n", "", Pending),
-            ("go test ./...", "PASS\n", "", Pending),
-        ] {
-            assert_eq!(
-                observed_check_output(command, output, error),
-                expected,
-                "{command} {output}"
-            );
-        }
-    }
-
-    #[test]
-    fn go_test_json_needs_a_test_pass_not_just_a_package_pass() {
-        use VerificationCheckStatus::{Passed, Pending};
-
-        let command = "go test -json ./...";
-        let package = r#"{"Action":"pass","Package":"example/cart","Elapsed":0.07}"#;
-        let skip = r#"{"Action":"skip","Package":"example/cart","Test":"TestTotal"}"#;
-        let test = r#"{"Action":"pass","Package":"example/cart","Test":"TestTotal"}"#;
-        for output in [package, skip, &format!("{skip}\n{package}"), "{bad json"] {
-            assert_eq!(
-                observed_check_output(command, output, ""),
-                Pending,
-                "{output}"
-            );
-        }
-        let output = format!("{skip}\n{test}\n{package}");
-        assert_eq!(observed_check_output(command, &output, ""), Passed);
-    }
 
     #[test]
     fn file_tests_need_a_single_named_test_and_an_unmasked_exit() {

@@ -1383,7 +1383,7 @@ impl Agent {
         let checked = rewritten_command.as_deref().unwrap_or(command);
         let mut outcome = verification_check_outcome(checked, result, status);
         if outcome.0 == VerificationCheckStatus::Passed
-            && (checks::checkout_changes_make_test(checked, &self.sandbox)
+            && (checks::checkout_overrides_check(checked, &self.sandbox)
                 || checks::masked_prior_check(checked, self.verification_config()))
         {
             outcome.0 = VerificationCheckStatus::Pending;

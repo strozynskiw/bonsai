@@ -4363,6 +4363,34 @@ fn make_recipe_result(code: i32) -> ToolOutput {
 }
 
 #[tokio::test]
+async fn go_test_in_a_checkout_cannot_ignore_its_own_flags() {
+    use crate::output::ToolExecutionStatus::Succeeded;
+
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    agent.sandbox = agent.sandbox().for_checkout(
+        &fixture.project_root,
+        None,
+        [("GOFLAGS".into(), "-list=.".into())].into(),
+    );
+    let call = test_tool_call("native", "bash", r#"{"command":"go test ./..."}"#);
+    let mut result = command_result(0);
+    if let ToolOutput::Command { stdout, .. } = &mut result {
+        *stdout = "TestTotal\nok  \texample/cart\t0.02s\n".into();
+    }
+    agent
+        .capture_pending_verification_bindings(std::slice::from_ref(&call))
+        .await;
+    agent
+        .record_verification_tool_result(&call, &result, Succeeded)
+        .await;
+    agent.revalidate_verification_for_delivery(0).await;
+    let run = agent.verification_runs().last().unwrap();
+    assert_eq!(run.checks[0].status, VerificationCheckStatus::Pending);
+    assert_eq!(run.status, VerificationRunStatus::Incomplete);
+}
+
+#[tokio::test]
 async fn make_test_in_a_checkout_must_account_for_its_own_flags() {
     use crate::output::ToolExecutionStatus::{Failed, Succeeded};
     use VerificationCheckStatus::{Failed as CheckFailed, Pending};
