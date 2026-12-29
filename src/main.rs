@@ -133,6 +133,7 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        CliMode::AcpHelp => write_stdout(&format!("{}\n", acp::USAGE)),
         CliMode::Acp => {
             logging::init_headless_tracing();
             block_on_with_shutdown(acp::run())?

@@ -21,6 +21,7 @@ pub(crate) enum ResumeTarget {
 pub(crate) enum CliMode {
     /// `bonsai acp` — Agent Client Protocol v1 agent over stdio.
     Acp,
+    AcpHelp,
     ExternalReview(Vec<String>),
     /// `bonsai review --pr`.
     ReviewPullRequest(crate::headless::PullRequestReview),
@@ -107,9 +108,7 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     if args.get(1).is_some_and(|arg| arg == "acp") {
         return match &args[2..] {
             [] => Ok(CliMode::Acp),
-            [flag] if matches!(flag.as_str(), "--help" | "-h") => {
-                anyhow::bail!("{}", crate::acp::USAGE)
-            }
+            [flag] if matches!(flag.as_str(), "--help" | "-h") => Ok(CliMode::AcpHelp),
             _ => anyhow::bail!("{}", crate::acp::USAGE),
         };
     }

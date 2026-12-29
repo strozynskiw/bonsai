@@ -28,6 +28,33 @@ fn binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_bonsai")))
 }
 
+#[test]
+fn acp_help_succeeds_without_starting_a_session() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let run = |flag| {
+        std::process::Command::new(binary())
+            .args(["acp", flag])
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("BONSAI_HOME", home.path().join("state"))
+            .env("BONSAI_DOTENV", "0")
+            .output()
+    };
+    for flag in ["--help", "-h"] {
+        let help = run(flag)?;
+        assert!(help.status.success(), "{flag}: {}", help.status);
+        assert!(help.stdout.starts_with(b"Usage: bonsai acp\n"));
+        assert!(help.stderr.is_empty());
+    }
+    let invalid = run("--invalid")?;
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    assert!(invalid.stderr.starts_with(b"Usage: bonsai acp\n"));
+    assert!(!home.path().join("state").exists());
+    Ok(())
+}
+
 /// How the scripted client answers `session/request_permission`.
 #[derive(Clone, Copy)]
 enum Answer {
