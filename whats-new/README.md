@@ -65,6 +65,14 @@ two files from your project. Check that the transcript shows a separate
 read for each. Repeat with a missing path and a real one. Only the real
 file should supply content. Each path keeps its own permission checks.
 
+## Check that Go tests ran (unreleased)
+
+In a Go project, ask Bonsai to run `go test -run TestNoSuchCase ./...`
+using a name that matches nothing. Open `/finish`. Even if Go exits zero,
+the check should stay unverified. Run `go test ./...` with a passing
+test and check that the new result appears. For JSON output, use
+`go test -json ./...` and look for a passing test by name.
+
 ## Check a Ruby or Perl test file (unreleased)
 
 After an edit, ask “Run the test with `ruby -Ilib test/test_pages.rb`”

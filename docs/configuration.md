@@ -227,6 +227,12 @@ the filter selected no tests. A filename alone leaves the result
 unconfirmed. Other package scripts may use a different runner and still
 rely on its exit status.
 
+For `go test`, keep the package results visible. A cached pass counts.
+Packages with no test files can accompany a passing package. If no
+package ran tests, a listing or a compile-only run cannot confirm a fix.
+Go's plain output can hide skipped tests. Use `go test -json ./...` for
+a stricter check that requires a named test to pass.
+
 Bonsai can record one Ruby Minitest or Perl test file after you approve
 the command. For example, run `ruby -Ilib test/test_pages.rb` or
 `prove -l t/export.t`. Keep the runner’s summary visible. Minitest needs

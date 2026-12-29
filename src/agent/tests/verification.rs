@@ -117,13 +117,20 @@ async fn a_masked_earlier_check_cannot_pass_or_be_replayed_as_a_whole_sequence()
     let python = "python3 -B -m unittest tests.alpha; python3 -B -m unittest tests.beta";
     let ok = "Ran 2 tests in 0.001s\nOK\n";
     let failure = "Ran 1 test in 0.002s\nFAILED (errors=1)\n";
+    let a = "ok  \ta\t0.04s\n";
+    let b = "ok  \tb\t(cached)\n";
     for (command, configured, stdout, expected) in [
-        (sequence, None, "FAIL a\nok b\n", Pending),
-        (sequence, Some("go test ./b"), "ok b\n", Pending),
-        (sequence, Some(sequence), "ok b\n", Passed),
-        ("go test ./a && go test ./b", None, "ok a\nok b\n", Passed),
-        ("go test -run 'First;Second' ./a", None, "ok a\n", Passed),
-        ("echo setup; go test ./b", None, "ok b\n", Passed),
+        (sequence, None, "FAIL a\nok  \tb\t(cached)\n", Pending),
+        (sequence, Some("go test ./b"), b, Pending),
+        (sequence, Some(sequence), b, Passed),
+        (
+            "go test ./a && go test ./b",
+            None,
+            &format!("{a}{b}"),
+            Passed,
+        ),
+        ("go test -run 'First;Second' ./a", None, a, Passed),
+        ("echo setup; go test ./b", None, b, Passed),
         ("go test ./a; python3 -m unittest", None, ok, Pending),
         (python, None, ok, Pending),
         (python, None, &format!("{ok}{ok}"), Pending),
