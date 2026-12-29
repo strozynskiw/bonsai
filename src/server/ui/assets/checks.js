@@ -1,6 +1,6 @@
 // Running the project's own checks from a result, and asking for a fix.
 import { button as actionButton, el } from './dom.js';
-import { verificationSummary } from './view.js';
+import { reportCheckSummary } from './view.js';
 
 const FAILED = new Set(['failed', 'timed_out']);
 
@@ -9,10 +9,7 @@ export function checkOffer(report) {
   if (!report) return null;
   const checks = report.verification?.checks ?? [];
   if (!checks.length && !report.changed_files?.length) return null;
-  const evidence = verificationSummary({ status: report.verification?.status,
-    freshness: report.verification_evidence?.freshness,
-    passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
-  if (evidence.tone === 'verified') return null;
+  if (reportCheckSummary(report, checks).tone === 'verified') return null;
   // Rerunning a build after a build: the evidence says which lane it was.
   return { kind: report.verification?.kind ?? null, again: checks.length > 0,
     failed: checks.filter(check => FAILED.has(check.status)) };

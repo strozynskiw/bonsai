@@ -1242,12 +1242,18 @@ export function renderCompletion(result, verification, review = false) {
   const node = el('div', review ? 'report' : 'item completion');
   // Keep the turn boundary and any reply actions attached to a review.
   const complete = status === 'completed';
-  const brief = !review && !files && !caveats?.length && !report.verification && !report.verification_evidence;
+  const simple = !review && !files && !report.verification && !report.verification_evidence;
+  const brief = simple && !caveats?.length;
+  // The combined worktree notice belongs to the session. A delegated turn
+  // still needs its own warning, without guessing which check caused it.
+  const blocked = simple && status === 'blocked' && verification.delegated &&
+    caveats?.length === 1 && caveats[0] === 'One tool call failed or was interrupted.';
   node.hidden = complete && brief;
-  if (interrupted && brief) node.className += ' interruption-note';
+  if (blocked || interrupted && brief) node.className += ' interruption-note';
   node.dataset.status = status;
   // The agent finished; it is the project's own check that did not pass.
   const heading = interrupted ? 'Interrupted. Partial work may remain.'
+    : blocked ? 'Blocked · One failed or interrupted call'
     : complete ? 'Run complete'
     : failed ? 'Checks failed' : `Run ${status}`;
   node.append(el('h3', !review && (files && complete || failed) ? 'visually-hidden' : '', heading));
@@ -1271,8 +1277,8 @@ export function renderCompletion(result, verification, review = false) {
     node.append(el('span', '', count));
   }
   // Without edits there was nothing to verify.
-  if (review || files || report.verification || report.verification_evidence) node.append(verificationPanel(verification));
-  if (caveats?.length) {
+  if (!simple) node.append(verificationPanel(verification));
+  if (!blocked && caveats?.length) {
     const list = el('ul');
     for (const caveat of caveats) list.append(el('li', '', caveat));
     node.append(list);
@@ -1304,11 +1310,16 @@ export function* reportTools(report, items, end = report ? items.findIndex(item 
   }
 }
 
-export function reportVerification(report, items = [], index) {
-  const checks = report?.verification?.checks ?? [];
-  const summary = verificationSummary({ status: report?.verification?.status,
+// The offer to rerun checks and the result in chat share one verdict.
+export function reportCheckSummary(report, checks) {
+  return verificationSummary({ status: report?.verification?.status,
     freshness: report?.verification_evidence?.freshness,
     passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
+}
+
+export function reportVerification(report, items = [], index) {
+  const checks = report?.verification?.checks ?? [];
+  const summary = reportCheckSummary(report, checks);
   // Provider call IDs can repeat. Never link to another turn or guess by command.
   const tools = new Map();
   let delegated = false;

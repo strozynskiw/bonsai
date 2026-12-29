@@ -419,6 +419,32 @@ for (const extra of [
     assert.deepEqual(labels(panel(false, {...report, ...extra}).all('li')), [other, unchecked]);
   }
 }
+// A blocked delegated turn can have its own check or a separate failure.
+// Keep the one standard warning visible even without a combined review bar.
+{
+  const { renderCompletion, reportVerification } = await import(`${dir}/view.js`);
+  const other = 'One tool call failed or was interrupted.';
+  const report = { status:'blocked', changed_files:[], caveats:[other] };
+  const agent = { kind:'tool', name:'agent', status:'failed' };
+  const show = (data, items = [agent], review = false) =>
+    renderCompletion({report:data}, reportVerification(data, items, items.length), review);
+  const note = show(report);
+  assert.ok(!note.hidden && note.className.includes('interruption-note'));
+  assert.deepEqual(labels(note.all('h3')), ['Blocked · One failed or interrupted call']);
+  assert.deepEqual(labels(note.all('li')), []);
+  assert.deepEqual(labels(show(report, [agent], true).all('li')), [other]);
+  for (const extra of [
+    { changed_files:[{path:'app.js'}] }, { verification:{status:'failed'} },
+    { verification_evidence:{reason:'blocked'} }, { status:'failed' },
+    { caveats:[other, 'A separate check failed.'] }, { caveats:[other + ' See logs.'] },
+  ]) {
+    const data = {...report, ...extra};
+    assert.deepEqual(labels(show(data).all('li')).slice(-data.caveats.length), data.caveats);
+  }
+  for (const kind of ['completion', 'user', 'retried']) {
+    assert.deepEqual(labels(show(report, [agent, {kind}]).all('li')), [other]);
+  }
+}
 // A stopped turn has one warning. An edit, a check or an extra caveat
 // must survive even when the ordinary interruption notice is condensed.
 {
