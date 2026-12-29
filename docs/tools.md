@@ -118,8 +118,13 @@ are for text. For an image or PDF, use `read` to attach the image or
 extract the requested pages.
 
 ### `read_files`
-When drafting a parallel plan or working as a built-in batch writer, use
-one call with two to eight distinct relative paths, for example
+The parallel planner and built-in batch writers can inspect several
+files in one turn. The default coding agent can also group reads on
+Codex Responses Lite, which accepts one tool call per reply. With
+configured hooks, a fallback provider, a custom persona or a reduced
+tool set, ordinary coding keeps its individual reads.
+
+Use one call with two to eight distinct relative paths, for example
 `{"paths":["src/list.rs","tests/list.rs"]}`. Each becomes a separate
 `read_region` in that agent's checkout. For two to four files it requests
 the first 100 lines of each. For five to eight it previews up to 50 lines

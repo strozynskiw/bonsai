@@ -48,6 +48,7 @@ impl Agent {
         // Measure what the first request advertises: discoverable tools (MCP,
         // plan, peers, memory, recall) stay hidden behind discover_tools.
         let advertised = crate::tool::discovery::ToolDiscovery::default()
+            .coding_reads(self.grouped_coding_reads(self.mode))
             .project(self.tool_registry.snapshot_extensions())
             .map_or_else(|_| self.tool_registry.clone(), |(_, advertised)| advertised);
         for tool in advertised.to_openai_tools() {

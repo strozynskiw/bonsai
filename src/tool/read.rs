@@ -254,6 +254,17 @@ impl ReadTool {
 }
 #[async_trait]
 impl Tool for ReadTool {
+    fn grouped_region_reader(&self) -> Option<super::ReadRegionTool> {
+        let mut reader =
+            super::ReadRegionTool::new(self.project_root.clone(), self.read_tracker.clone())
+                .with_folders(self.folders.clone())
+                .with_credential_gate(self.credentials.clone());
+        if let Some(evidence) = &self.path_evidence {
+            reader = reader.with_path_evidence(evidence.clone());
+        }
+        Some(reader)
+    }
+
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
         crate::tool::ToolEffectPolicy::ReadOnly
     }

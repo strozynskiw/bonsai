@@ -133,6 +133,7 @@ fn matches(hook: &PreparedHook, ctx: &HookContext<'_>) -> bool {
 }
 
 pub(crate) struct HookEngine {
+    configured: bool,
     /// Mutable at runtime: a hook awaiting interactive trust approval is
     /// spliced in later by a background task (see [`Self::build`]), well
     /// after this list is first returned to the caller.
@@ -240,6 +241,7 @@ impl HookEngine {
     /// They run there, confined by that checkout's sandbox.
     pub(crate) fn for_checkout(&self, root: PathBuf, sandbox: CommandSandbox) -> Self {
         Self {
+            configured: self.configured,
             hooks: self.hooks.clone(),
             extensions: self.extensions.clone(),
             llm: self.llm.clone(),
@@ -283,6 +285,7 @@ impl HookEngine {
     /// always returns `Continue` with no warnings and no hook ever runs.
     pub(crate) fn disabled() -> Self {
         Self {
+            configured: false,
             hooks: Arc::new(RwLock::new(Vec::new())),
             extensions: Arc::new(ExtensionRegistry::new()),
             llm: None,
@@ -538,6 +541,7 @@ impl HookEngine {
         }
 
         Self {
+            configured: !config.hooks.is_empty(),
             hooks,
             extensions,
             llm,
@@ -772,6 +776,12 @@ impl HookEngine {
                     && hook.def.blocking
                     && hook.tool_matcher.as_ref().is_none_or(|p| p.matches(name))
             })
+    }
+
+    /// Includes hooks awaiting a trust decision. A request can still be
+    /// in flight when an operator activates one of these hooks.
+    pub(crate) fn has_configured_hooks(&self) -> bool {
+        self.configured
     }
 
     /// Names of hooks that loaded successfully (compiled matchers, passed

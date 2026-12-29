@@ -528,6 +528,10 @@ impl Provider for CodexProvider {
         self.tool_call_identities = store;
     }
 
+    fn requires_single_tool_call(&self) -> bool {
+        self.use_responses_lite
+    }
+
     fn project_state_cache_strategy(&self) -> crate::provider::ProjectStateCacheStrategy {
         // IMPORTANT: Codex automatic caching records the complete latest input.
         // Do not fall back to the mutable system-tail strategy: rewriting or
@@ -3331,6 +3335,119 @@ mod tests {
             .remote_model_ids();
 
         assert_eq!(models, codex_fallback_models());
+    }
+
+    #[tokio::test]
+    async fn read_files_coding_uses_one_lite_exchange_per_group_with_separate_evidence() {
+        use crate::tool::{ReadTool, ToolRegistry, question::QuestionTool};
+        use std::sync::Arc;
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let input = body["input"].as_array().unwrap();
+                let returned = input.iter().filter(|item| item["type"] == "function_call_output").count();
+                let item = if returned == 1 {
+                    json!({"type":"function_call","id":"fc_next","call_id":"call_next","name":"read_files","arguments":r#"{"paths":["a","c"]}"#,"status":"completed"})
+                } else if returned > 1 {
+                    json!({"type":"message","id":"msg_done","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Inspected both files."}]})
+                } else {
+                    json!({"type":"function_call","id":"fc_solo","call_id":"call_solo","name":"read_files","arguments":r#"{"paths":["a","missing","b",".env"]}"#,"status":"completed"})
+                };
+                ResponseTemplate::new(200).set_body_string(native_responses_sse(&[item], "response.completed", true))
+            })
+            .mount(&server).await;
+        let fixture = crate::tool::test_utils::TestFixture::new();
+        let a = fixture.create_file("a", "ALPHA_SOURCE");
+        let b = fixture.create_file("b", "BETA_SOURCE");
+        let c = fixture.create_file("c", "GAMMA_SOURCE");
+        let secret = fixture.create_file(".env", "UNREQUESTED_SECRET_CONTENT");
+        let mut coding = ToolRegistry::new();
+        coding.register(Arc::new(ReadTool::new(
+            fixture.project_root.clone(),
+            fixture.read_tracker.clone(),
+        )));
+        coding.register(Arc::new(QuestionTool::new(fixture.interaction.clone())));
+        let mut provider = loopback_codex_provider(&server, true);
+        provider.persist_reasoning = true;
+        let mut agent = crate::agent::Agent::new(
+            Box::new(provider),
+            Arc::new(coding),
+            Arc::new(ToolRegistry::new()),
+            fixture.read_tracker.clone(),
+            String::new(),
+            fixture.project_root.clone(),
+        )
+        .unwrap();
+        agent
+            .run(
+                "Compare the requested files",
+                CancellationToken::new(),
+                Arc::new(crate::output::StdoutSink),
+            )
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(first["parallel_tool_calls"], false);
+        let tools = first["input"][0]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "read_files"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "read_region"));
+        let second: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        let input = second["input"].as_array().unwrap();
+        let exchange: Vec<_> = input
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item["type"].as_str(),
+                    Some("function_call" | "function_call_output")
+                )
+            })
+            .collect();
+        assert_eq!(exchange.len(), 2);
+        assert_eq!(exchange[0]["name"], "read_files");
+        assert_eq!(exchange[0]["call_id"], "call_solo");
+        assert_eq!(exchange[1]["call_id"], "call_solo");
+        let rows: Value = serde_json::from_str(exchange[1]["output"].as_str().unwrap()).unwrap();
+        for (index, marker) in ["ALPHA_SOURCE", "missing", "BETA_SOURCE", "credential file"]
+            .iter()
+            .enumerate()
+        {
+            assert!(rows[index]["output"].as_str().unwrap().contains(*marker));
+        }
+        assert!(!second.to_string().contains("UNREQUESTED_SECRET_CONTENT"));
+        let third: Value = serde_json::from_slice(&requests[2].body).unwrap();
+        let follow = third["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == "call_next")
+            .unwrap();
+        let rows: Value = serde_json::from_str(follow["output"].as_str().unwrap()).unwrap();
+        assert!(
+            rows[0]["output"]
+                .as_str()
+                .unwrap()
+                .contains(crate::agent::REUSED_READ_MARKER)
+        );
+        assert!(rows[1]["output"].as_str().unwrap().contains("GAMMA_SOURCE"));
+        for path in [a, b, c] {
+            assert!(
+                fixture
+                    .read_tracker
+                    .was_fully_read(&path.canonicalize().unwrap())
+                    .await
+            );
+        }
+        assert!(
+            !fixture
+                .read_tracker
+                .is_read(&secret.canonicalize().unwrap())
+                .await
+        );
     }
 
     #[tokio::test]

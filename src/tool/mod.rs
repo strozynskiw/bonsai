@@ -1226,6 +1226,11 @@ pub trait Tool: Send + Sync {
     fn batch_writer_description(&self, _parameter: Option<&str>) -> Option<&'static str> {
         None
     }
+    /// A bounded reader for explicit groups in Coding. Only the built-in
+    /// read opts in and it must carry over all of its access controls.
+    fn grouped_region_reader(&self) -> Option<ReadRegionTool> {
+        None
+    }
     /// Whether this implementation can service individual regions in a
     /// batch `read_files` call. A name match alone never grants the shortcut.
     fn supports_grouped_reads(&self) -> bool {

@@ -726,3 +726,119 @@ async fn read_files_wide_preserves_each_veto() {
         );
     }
 }
+
+#[tokio::test]
+async fn read_files_coding_tracks_transport_without_changing_normal_reads() {
+    use crate::provider::codex::{CODEX_METADATA, CodexProvider};
+
+    let fixture = TestFixture::new();
+    let coding = || {
+        // Real Coding carries read without read_region.
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tool::ReadTool::new(
+            fixture.project_root.clone(),
+            fixture.read_tracker.clone(),
+        )));
+        registry.register(Arc::new(MockTool::new("question", "answer")));
+        registry
+    };
+    let provider = |lite| -> Box<dyn Provider> {
+        let session =
+            crate::provider::test_utils::provider_session_with_base("", "http://127.0.0.1:1");
+        let mut target = crate::provider::fallback_run_target(&CODEX_METADATA, &session);
+        target.use_responses_lite = lite;
+        Box::new(CodexProvider::new(&session, &target))
+    };
+    let make = |registry| {
+        Agent::builder(
+            provider(true),
+            Arc::new(registry),
+            planner_registry(&fixture),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .build()
+        .unwrap()
+    };
+    let advertised = |agent: &Agent| {
+        let schema = agent.next_request_tools(agent.mode).0;
+        let grouped = schema.names().iter().any(|name| name == "read_files");
+        assert_eq!(
+            grouped,
+            agent
+                .prompt_budget()
+                .tools
+                .iter()
+                .any(|t| t.name == "read_files")
+        );
+        grouped
+    };
+    let mut agent = make(coding());
+    assert!(advertised(&agent));
+    let before = agent.next_request_tools(AgentMode::Coding).0;
+    let original = coding()
+        .to_openai_tools()
+        .into_iter()
+        .find(|t| t.function.name == "read")
+        .unwrap();
+    assert!(before.tools().contains(&original));
+    assert!(!before.names().iter().any(|name| name == "read_region"));
+    for (transport, expected) in [
+        (provider(false), false),
+        (provider(true), true),
+        (MockProvider::empty_append_only(), false),
+    ] {
+        agent.set_provider(
+            transport,
+            128_000,
+            PromptEstimator::heuristic(),
+            crate::agent::ActiveModelIdentity {
+                provider_id: "codex".parse().unwrap(),
+                model: "same-model".into(),
+            },
+        );
+        assert_eq!(advertised(&agent), expected);
+    }
+    for name in ["read", "read_region"] {
+        let mut registry = coding();
+        registry.register(Arc::new(MockTool::new(name, "custom")));
+        assert!(!advertised(&make(registry)));
+    }
+    let mut agent = make(coding());
+    agent.set_mode(AgentMode::Planning);
+    assert!(!advertised(&agent));
+    let preview = agent.next_request_tools(AgentMode::Coding).0;
+    assert!(preview.names().iter().any(|name| name == "read_files"));
+    agent.set_mode(AgentMode::Coding);
+    assert!(advertised(&agent));
+    agent.hooks = super::read_dedup::rewrite_hook(&fixture, "read", "exit 1").await;
+    assert!(!advertised(&agent));
+    let mut agent = make(coding());
+    // A project hook may become trusted while a model request is in flight.
+    let mut config = super::hook_recovery::pre_tool_use_hook(
+        "read",
+        "exit 1",
+        crate::config::FailureBehavior::Block,
+    );
+    config.hooks[0].1 = crate::config::ConfigSource::Project;
+    let (interaction, _pending) = crate::interaction::InteractionService::new();
+    agent.hooks = Arc::new(
+        crate::hooks::HookEngine::build(
+            &config,
+            fixture.project_root.clone(),
+            crate::permissions::PermissionManager::memory_only_hooks(),
+            Arc::new(interaction),
+            Arc::new(crate::extension::status::ExtensionRegistry::new()),
+            None,
+        )
+        .await,
+    );
+    assert!(agent.hooks.hook_names().is_empty());
+    assert!(!advertised(&agent));
+    let mut agent = make(coding());
+    agent.execution_lane = crate::agent::ExecutionLane::subagent("worker");
+    assert!(!advertised(&agent));
+    let mut agent = make(coding());
+    agent.active_persona = crate::agent::ActivePersona::Custom("reviewer".into());
+    assert!(!advertised(&agent));
+}

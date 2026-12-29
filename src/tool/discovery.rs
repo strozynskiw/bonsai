@@ -74,13 +74,14 @@ struct DiscoverArgs {
 #[derive(Default)]
 pub(crate) struct ToolDiscovery {
     mode: DiscoveryMode,
+    coding_reads: bool,
     enabled: Arc<Mutex<BTreeSet<String>>>,
     projection: Option<DiscoveryProjection>,
 }
 
 struct DiscoveryProjection {
     docs_attached: bool,
-    grouped_reads: bool,
+    grouped_reads: Option<Arc<ToolRegistry>>,
     batch_draft: Option<Arc<super::plan::PlanReplaceDraftTool>>,
     base: ToolRegistryCacheKey,
     enabled: BTreeSet<String>,
@@ -161,12 +162,15 @@ impl ToolDiscovery {
     pub(crate) fn expand_read_files(
         &self,
         calls: &[crate::provider::ToolCall],
-    ) -> Option<Vec<crate::provider::ToolCall>> {
+        active: &Arc<ToolRegistry>,
+    ) -> Option<(Vec<crate::provider::ToolCall>, Arc<ToolRegistry>)> {
         let [call] = calls else { return None };
-        if call.name != "read_files" || !self.projection.as_ref()?.grouped_reads {
+        let projection = self.projection.as_ref()?;
+        if call.name != "read_files" || !Arc::ptr_eq(active, &projection.dispatch) {
             return None;
         }
-        super::read_files::ReadFiles::expand(call)
+        let grouped = projection.grouped_reads.as_ref()?;
+        Some((super::read_files::ReadFiles::expand(call)?, grouped.clone()))
     }
 
     pub(crate) fn new(mode: DiscoveryMode) -> Self {
@@ -174,6 +178,16 @@ impl ToolDiscovery {
             mode,
             ..Self::default()
         }
+    }
+
+    /// Switching providers can change this capability without changing the
+    /// registry or the tools already loaded by discovery.
+    pub(crate) fn coding_reads(&mut self, enabled: bool) -> &mut Self {
+        if self.coding_reads != enabled {
+            self.coding_reads = enabled;
+            self.projection = None;
+        }
+        self
     }
 
     pub(crate) fn project(
@@ -219,17 +233,29 @@ impl ToolDiscovery {
             }
             return Ok((base.clone(), base));
         }
-        let grouped_reads = discover
-            && match mode {
-                DiscoveryMode::Standard => false,
-                DiscoveryMode::BatchDraft => planning,
-                DiscoveryMode::BatchWriter => !planning,
-            }
-            && base.get("read").is_some()
-            && base.get("read_files").is_none()
-            && base
-                .get("read_region")
-                .is_some_and(|reader| reader.supports_grouped_reads());
+        let can_group = discover && base.get("read_files").is_none();
+        let coding_reader = if can_group
+            && self.coding_reads
+            && mode == DiscoveryMode::Standard
+            && !planning
+            && base.get("read_region").is_none()
+        {
+            base.get("read")
+                .and_then(|reader| reader.grouped_region_reader())
+        } else {
+            None
+        };
+        let grouped_reads = coding_reader.is_some()
+            || (can_group
+                && match mode {
+                    DiscoveryMode::Standard => false,
+                    DiscoveryMode::BatchDraft => planning,
+                    DiscoveryMode::BatchWriter => !planning,
+                }
+                && base.get("read").is_some()
+                && base
+                    .get("read_region")
+                    .is_some_and(|reader| reader.supports_grouped_reads()));
         let base = if grouped_reads {
             base.with_extra(Arc::new(super::read_files::ReadFiles))?
         } else {
@@ -259,6 +285,12 @@ impl ToolDiscovery {
             advertised.register(writer.clone());
         }
         let advertised = Arc::new(advertised);
+        // Coding omits read_region. Grant it only to internally expanded
+        // standalone groups, never to ordinary, mixed or malformed calls.
+        let grouped_reads = match coding_reader {
+            Some(reader) => Some(dispatch.with_extra(Arc::new(reader))?),
+            None => grouped_reads.then(|| dispatch.clone()),
+        };
         self.projection = Some(DiscoveryProjection {
             base: key,
             docs_attached,
@@ -429,6 +461,43 @@ mod tests {
         async fn execute(&self, _: serde_json::Value) -> anyhow::Result<ToolOutput> {
             Ok(ToolOutput::Text("No peers".to_string()))
         }
+    }
+
+    #[test]
+    fn read_files_coding_expands_only_for_current_standalone_groups() {
+        let mut base = ToolRegistry::new();
+        base.register(Arc::new(OptionalTool));
+        base.register(Arc::new(crate::tool::ReadTool::new(
+            ".".into(),
+            crate::tool::ReadTracker::new(),
+        )));
+        let base = Arc::new(base);
+        let mut discovery = ToolDiscovery::default();
+        let (dispatch, advertised) = discovery.coding_reads(true).project(base.clone()).unwrap();
+        assert!(advertised.get("read_files").is_some());
+        assert!(dispatch.get("read_region").is_none());
+        let group = crate::provider::ToolCall {
+            name: "read_files".into(),
+            id: "group".into(),
+            arguments: r#"{"paths":["a","b"]}"#.into(),
+        };
+        let calls = std::slice::from_ref(&group);
+        let (regions, internal) = discovery.expand_read_files(calls, &dispatch).unwrap();
+        assert!(internal.get("read_region").is_some());
+        assert!(discovery.expand_read_files(calls, &base).is_none());
+        assert!(
+            discovery
+                .expand_read_files(&[group.clone(), regions[0].clone()], &dispatch)
+                .is_none()
+        );
+        assert!(
+            discovery
+                .expand_read_files(&regions[..1], &dispatch)
+                .is_none()
+        );
+        let (next, _) = discovery.coding_reads(false).project(base).unwrap();
+        assert!(next.get("read_files").is_none());
+        assert!(discovery.expand_read_files(calls, &dispatch).is_none());
     }
 
     #[tokio::test]

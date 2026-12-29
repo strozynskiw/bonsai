@@ -1212,6 +1212,12 @@ pub trait Provider: Send + Sync {
             count_auth_header: None,
         })
     }
+    /// True only when the current transport explicitly limits a response to
+    /// one tool call. Unknown capabilities keep the ordinary tool inventory.
+    fn requires_single_tool_call(&self) -> bool {
+        false
+    }
+
     /// Select the provider's project-state cache representation.
     ///
     /// IMPORTANT CACHE COMPATIBILITY CONTRACT: the default deliberately keeps

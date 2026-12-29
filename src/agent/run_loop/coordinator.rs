@@ -226,7 +226,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             state.policies.draft_review = DraftReviewPolicy::Eligible;
         }
         let mut tool_discovery = crate::tool::discovery::ToolDiscovery::new(discovery);
-        let (tool_registry, advertised) = tool_discovery.project(tool_registry)?;
+        let (tool_registry, advertised) = tool_discovery
+            .coding_reads(agent.grouped_coding_reads(agent.mode))
+            .project(tool_registry)?;
         let tool_schema = agent.tool_schema_for_registry(&advertised);
         agent.set_run_tool_schema(Some(tool_schema.clone()));
         Ok(Self {
@@ -279,7 +281,10 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             &mut self.goal_registry_cache,
         )?;
         let registry = self.state.policies.session_title.project_registry(base);
-        let (dispatch, advertised) = self.tool_discovery.project(registry)?;
+        let (dispatch, advertised) = self
+            .tool_discovery
+            .coding_reads(self.agent.grouped_coding_reads(self.agent.mode))
+            .project(registry)?;
         self.tool_registry = dispatch;
         self.tool_schema = self.agent.tool_schema_for_registry(&advertised);
         self.agent
@@ -923,11 +928,17 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     ) -> Result<TurnOutcome> {
         super::settlement::checkpoint_child_progress(self.agent).await?;
         let mut preview_read = false;
-        if let Some(reads) = self.tool_discovery.expand_read_files(&response.tool_calls) {
+        let dispatch = if let Some((reads, grouped)) = self
+            .tool_discovery
+            .expand_read_files(&response.tool_calls, &self.tool_registry)
+        {
             preview_read = reads.len() > crate::tool::read_files::WAVE_SIZE;
             self.agent.tool_call_identities.record_read_group(&reads);
             response.tool_calls = reads;
-        }
+            grouped
+        } else {
+            self.tool_registry.clone()
+        };
         let has_other_tool = response
             .tool_calls
             .iter()
@@ -935,7 +946,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if has_other_tool && let Some(lease) = &self.agent.goal_run_lease {
             lease.invalidate_completion_claim();
         }
-        let mut tool_decisions = self.evaluate_tool_guards(&response, has_other_tool).await?;
+        let mut tool_decisions = self
+            .evaluate_tool_guards(&response, has_other_tool, &dispatch)
+            .await?;
         tool_decisions.preview_read = preview_read;
 
         self.agent
@@ -948,7 +961,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             .agent
             .execute_tool_calls(
                 &response.tool_calls,
-                &self.tool_registry,
+                &dispatch,
                 tool_decisions,
                 &self.sink,
                 self.cancellation_token.clone(),
@@ -1170,12 +1183,11 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         &mut self,
         response: &StreamedResponse,
         has_other_tool: bool,
+        dispatch: &ToolRegistry,
     ) -> Result<ToolDecisions> {
         let guards = self.resolve_turn_guards(response).await?;
         self.record_inspection_declaration(response);
-        let reads = self
-            .agent
-            .plan_reads(&response.tool_calls, &self.tool_registry);
+        let reads = self.agent.plan_reads(&response.tool_calls, dispatch);
         let auto_background = self
             .agent
             .auto_background_verification_calls(&response.tool_calls)

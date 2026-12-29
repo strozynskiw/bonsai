@@ -2504,6 +2504,10 @@ impl Provider for CountingProvider {
         self.inner.set_conversation_cache_key(key);
     }
 
+    fn requires_single_tool_call(&self) -> bool {
+        self.inner.requires_single_tool_call()
+    }
+
     fn project_state_cache_strategy(&self) -> crate::provider::ProjectStateCacheStrategy {
         self.inner.project_state_cache_strategy()
     }

@@ -11,6 +11,14 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Compare files in one turn (unreleased)
+
+With Codex Responses Lite and the default coding agent, ask “Use
+`read_files` to compare `src/tax.py` with `tests/test_tax.py`.” Substitute
+two files from your project. Check that the transcript shows a separate
+read for each. Repeat with a missing path and a real one. Only the real
+file should supply content. Each path keeps its own permission checks.
+
 ## Verify a Make project (unreleased)
 
 In a C, C++, Objective-C or Swift project with a test target, ask “Fix the

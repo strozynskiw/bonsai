@@ -1278,6 +1278,21 @@ impl Agent {
             .unwrap_or_else(|| self.tool_schema_for_registry(&self.tool_registry))
     }
 
+    /// Ordinary coding only. Keep the existing tool surface for custom
+    /// personas, reduced profiles and runs with operator hooks or fallbacks.
+    fn grouped_coding_reads(&self, mode: AgentMode) -> bool {
+        mode == AgentMode::Coding
+            && self.provider.requires_single_tool_call()
+            && self.execution_lane.kind == ExecutionLaneKind::Parent
+            // A cross-mode context preview uses the destination's built-in persona.
+            && (mode != self.mode || self.active_persona.builtin() == Some(mode))
+            && !self.smol_mode
+            && !self.pure_mode
+            && self.provider_fallback.is_none()
+            && !crate::tool::repair_scope::active()
+            && !self.hooks.has_configured_hooks()
+    }
+
     /// The tool definitions the next request carries, and the names of tools a
     /// run can still load. Between runs the registry holds every tool, but a
     /// new run starts with the discoverable ones left out.
@@ -1296,6 +1311,7 @@ impl Agent {
                 .report_discovery
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .coding_reads(self.grouped_coding_reads(mode))
                 .project(registry.clone());
             match projected {
                 Ok((_, advertised)) => self.tool_schema_for_registry(&advertised),
