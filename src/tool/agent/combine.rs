@@ -299,10 +299,15 @@ impl<'a> Combiner<'a> {
             now.0.extend(own.iter().cloned());
         }
         let wanted = merged(targets, &own);
-        let mut fit = if added.conflicts.is_empty() {
-            self.first_failure(workspace, &wanted, &mut now).await?
-        } else {
+        let mut fit = if !added.conflicts.is_empty() {
             Fit::Repair(Problem::Conflicts(added.conflicts.clone()))
+        } else if wanted.iter().all(|check| now.0.contains(check)) {
+            // Acceptance already installs the result. Avoid a full snapshot
+            // and reset just to display files that no check needs to inspect.
+            Fit::Ready
+        } else {
+            combination.tidy(workspace.checkout()?).await?;
+            self.first_failure(workspace, &wanted, &mut now).await?
         };
         // Repairs run in the combined checkout. Never give a writer the
         // sources of another package by retrying it on a wider scope.

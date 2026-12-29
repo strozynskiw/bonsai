@@ -12,7 +12,7 @@ use crate::tool::write_scope::WriteScope;
 pub(crate) struct Added {
     /// Files that now hold conflict markers.
     pub(crate) conflicts: Vec<String>,
-    /// The worktree holds exactly the files the result was made with.
+    /// The candidate Git tree matches the tree of the incoming result.
     pub(crate) unchanged: bool,
 }
 
@@ -54,12 +54,12 @@ impl Combination {
         }
     }
 
-    /// Put `result` on top of what is taken in. Its changes show as
-    /// uncommitted in the worktree, conflicts with markers.
+    /// Merge `result` into a candidate without changing the worktree.
+    /// Call `tidy` before inspecting it, or `accept` to install it directly.
     ///
     /// # Errors
     ///
-    /// Fails when Git cannot merge or write the files.
+    /// Fails when Git cannot merge or compare the trees.
     pub(crate) async fn add(
         &mut self,
         checkout: &Checkout,
@@ -68,7 +68,6 @@ impl Combination {
         let repository = checkout.repository();
         let (candidate, conflicts) =
             merge_results(repository, &self.accepted, result.commit()).await?;
-        self.show(checkout, &candidate).await?;
         let unchanged =
             tree_of(repository, &candidate).await? == tree_of(repository, result.commit()).await?;
         self.candidate = Some(Candidate {
@@ -81,8 +80,8 @@ impl Combination {
         })
     }
 
-    /// Undo what checks left in the worktree since the last result was added
-    /// or repaired.
+    /// Show the candidate as uncommitted changes, including any conflict
+    /// markers. Calling this again undoes what checks left behind.
     ///
     /// # Errors
     ///

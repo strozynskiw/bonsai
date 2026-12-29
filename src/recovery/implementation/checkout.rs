@@ -853,6 +853,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batch_candidates_reach_disk_only_for_inspection_or_acceptance() {
+        let bench = bench("").await;
+        let before = bench.project_files();
+        let combined = bench.open("combined", &[], SetupState::None).await;
+        let mut combination = Combination::begin(&combined);
+        let one = bench.open("one", &[], SetupState::None).await;
+        let two = bench.open("two", &[], SetupState::None).await;
+        write(&one, "tracked.txt", "one\n");
+        write(&two, "tracked.txt", "two\n");
+        let (one, two) = (done(one).await, done(two).await);
+
+        // A straight acceptance needs no intermediate checkout.
+        let added = combination.add(&combined, &one.result).await.unwrap();
+        assert!(added.unchanged);
+        assert!(added.conflicts.is_empty());
+        assert_eq!(read(&combined, "tracked.txt"), "working\n");
+        combination
+            .accept(&combined, &one.id.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(read(&combined, "tracked.txt"), "one\n");
+
+        // A repair sees the markers, but only once it really needs the files.
+        let added = combination.add(&combined, &two.result).await.unwrap();
+        assert_eq!(added.conflicts, ["tracked.txt"]);
+        assert_eq!(read(&combined, "tracked.txt"), "one\n");
+        combination.tidy(&combined).await.unwrap();
+        let conflict = read(&combined, "tracked.txt");
+        assert!(conflict.contains("<<<<<<<") && conflict.contains(">>>>>>>"));
+        combination.step_back(&combined).await.unwrap();
+        assert_eq!(read(&combined, "tracked.txt"), "one\n");
+        assert_eq!(bench.project_files(), before);
+    }
+
+    #[tokio::test]
     async fn two_writers_never_meet_and_conflicts_show_before_anything_is_applied() {
         let bench = bench("").await;
         let before = bench.project_files();
