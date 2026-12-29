@@ -96,7 +96,7 @@ description ends with `Closes #30` and the results of the checks that ran on
 the final files. The form shows the text before anything is sent. The issue
 closes when the pull request is merged into the default branch.
 
-In unreleased builds, the terminal’s `/finish` preview counts the project
+In unreleased builds, the terminal and browser `/finish` previews count the project
 checks for the current files. It uses the test commands or, if there are
 none, the build commands. Running the formatter twice still covers only
 one command. If the preview shows `1/2 checks passed`, press Escape and
@@ -105,7 +105,10 @@ If the project has no test or build commands, the preview can show
 the last individual check in this folder. For example, the label
 `last check passed` covers only that command and the current files.
 A later failure or skipped check replaces the earlier result.
-The browser’s **Last run** section describes that run alone.
+In the browser, **Current files** describes the whole workspace when you
+opened Finish. Reopen it after further edits. The recorded diff and the
+last run describe what the agent saw earlier. Selecting only some files
+does not verify that subset.
 
 In unreleased builds, reopen **Comments & finish** in a saved chat to
 continue from its last commit. **Open pull request…** checks the destination.

@@ -59,7 +59,7 @@ impl Work {
             crate::tui::app::combined_checks_label(&checks).to_owned()
         } else {
             let runs = self.storage.load_verification_runs(self.session).await?;
-            crate::tui::app::checks_label(&self.root, &self.verification, &runs).await
+            crate::finish::checks_label(&self.root, &self.verification, &runs).await
         };
         let session_branch = match &self.repair {
             Some(repair) => Some(repair.branch.clone()),

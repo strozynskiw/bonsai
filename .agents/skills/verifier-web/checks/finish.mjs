@@ -29,7 +29,8 @@ const ready = { idle: true, busy: false };
 
 // Every reason the button is off.
 {
-  const why = (change, state = ready, from = preview) => commitBlocked(from, { ...newDraft(), ...change }, state);
+  const why = (change, state = ready, from = preview) =>
+    commitBlocked(from, commitRequest(from, { ...newDraft(), ...change }), state);
   assert.equal(why({}), '');
   assert.match(why({}, { idle: false, busy: false }), /agent/);
   assert.match(why({}, { idle: true, busy: true }), /Committing/);
@@ -104,6 +105,37 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   assert.match(form.text(), /Committed 1 file to feat\/x/);
   assert.doesNotMatch(form.text(), /lint/);
   assert.equal(form.field('finish:commit'), undefined);
+}
+
+// The current check describes the entire checkout, never a partial commit.
+{
+  const fresh = '2/2 checks passed';
+  let check_summary = fresh;
+  const panel = new FinishPanel({ load: async () => ({ ...preview, check_summary }), rerender() {} });
+  const form = () => panel.render(9, ready);
+  panel.sync(9, 'a');
+  await new Promise(resolve => setTimeout(resolve));
+  const first = form();
+  assert.match(first.text(), /Selected files · checks unverified/);
+  assert.ok(!first.text().includes(fresh));
+  const other = first.field('finish:file:yours.py');
+  other.checked = true;
+  other.dispatchEvent(new Event('change'));
+  assert.ok(first.text().includes('Current files · ' + fresh));
+  assert.ok(!panel.render(9, { idle:false }).text().includes(fresh));
+  const previous = JSON.stringify(panel.key(9));
+  check_summary = '<b>outdated</b>';
+  panel.sync(9, 'b');
+  assert.ok(!form().text().includes(fresh), 'hide prior verdict while refreshing');
+  await new Promise(resolve => setTimeout(resolve));
+  assert.notEqual(JSON.stringify(panel.key(9)), previous, 'checks can change without a new revision');
+  assert.ok(form().text().includes('Current files · <b>outdated</b>'));
+  const next = form();
+  const mine = next.field('finish:file:mine.py');
+  mine.checked = false;
+  mine.dispatchEvent(new Event('change'));
+  assert.ok(!next.text().includes('outdated'));
+  assert.equal(next.field('finish:commit').disabled, false);
 }
 
 // A worktree's form says what stays out, and offers no per-file choice.

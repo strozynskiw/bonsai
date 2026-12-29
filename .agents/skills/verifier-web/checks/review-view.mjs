@@ -1087,7 +1087,7 @@ console.log('Live, reconnected and paged review anchors passed');
     .all().find(n => n.textContent === 'Review changes');
   state.session = history;
   views.openReview(null, button);
-  assert.ok(find('Session changes'));
+  assert.ok(find('Recorded edits'));
   assert.ok(find('Selected run'));
   assert.equal(document.activeElement, find('Edit 2 of 3'));
   for (const label of ['2 files changed', 'generated.txt', 'Verification failed', 'test b',
@@ -1270,6 +1270,46 @@ console.log('Worktree conflict checks and recovery passed');
   delete document.body;
 }
 console.log('Conflict choices passed');
+
+// Never present a stored run's checks as the state of the files about to be committed.
+{
+  const previous = {kind:'completion', key:'previous', report:{status:'completed',changed_files:[{path:'a'}],
+    verification_evidence:{freshness:'fresh'},
+    verification:{status:'passed',checks:[{status:'passed',command:'test a',exit_code:0,tool_call_id:'shell'}]}}};
+  const session = {id:92,state:'idle',items:[
+    {kind:'tool', key:'edit', diff:file('a','recorded')},
+    {kind:'tool', key:'test', id:'shell', name:'bash', args:'{"command":"test a"}',
+      content:{type:'command',stdout:'OK',exit_code:0}}, previous,
+  ]};
+  const list = {source:'checkout', revision:'same', files:[{path:'a',kind:'added',owned:true}],
+    message:'add a', suggested_branch:'a', branch:'main', check_summary:'0/2 passed · outdated'};
+  let summary = {id:92};
+  const draw = () => review.render(session, 'Changes', summary);
+  const review = new ReviewView(root, {rerender:draw, preview:async () => null, finish:{load:async () => list},
+    checks:() => Object.assign(new Element('button'), {textContent:'Run again'})});
+  const show = async selected => {
+    review.open(session.id, null, null, selected);
+    draw();
+    await new Promise(resolve => setTimeout(resolve));
+  };
+  await show();
+  const now = 'Current files · 0/2 passed · outdated';
+  const finish = () => root.querySelector('.review-finish');
+  assert.ok(find(now) && finish().contains(find(now)));
+  assert.ok(!finish().contains(find('Verified')));
+  assert.ok(find('Last finished run').parentElement.contains(find('Verified')));
+  assert.ok(find('Run again'));
+  session.items.push({kind:'completion',key:'end',report:{status:'completed',changed_files:[]}});
+  await show(previous);
+  assert.ok(finish().contains(find(now)));
+  assert.ok(find('Selected run').parentElement.contains(find('Verified')));
+  assert.equal(find('View output').dataset.checkTarget, 'test');
+  summary = {id:92, worktree:{id:'r2', combined:true, checks:{status:'failed'}}};
+  await show(previous);
+  assert.ok(!find(now) && !find('Run again'));
+  assert.ok(finish().contains(find('Combined result')) && finish().contains(find('Verification failed')));
+  assert.ok(find('Selected run').parentElement.contains(find('Verified')));
+}
 
 // The last run's checks stay on screen through committing and the push step.
 {

@@ -136,6 +136,12 @@ Ask Bonsai to make a small change and run only `sh format.sh`. Open
 and reopen `/finish`. Once both commands pass on the current files, the
 count should be **2/2**. Press Escape to leave without committing.
 
+In the browser, open **Comments & finish** and check **Current files**
+next to Commit. Change one script outside Bonsai, then reopen Finish.
+The current checks should be outdated. The last run still shows the
+results from before your edit. Select only some of the changed files
+to confirm that the subset is unverified.
+
 ## Verify a Make project (unreleased)
 
 In a C, C++, Objective-C or Swift project with a test target, ask “Fix the

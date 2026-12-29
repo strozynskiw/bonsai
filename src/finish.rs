@@ -21,6 +21,9 @@ use crate::util::git::{
     run_git_stdout,
 };
 
+mod checks;
+pub(crate) use checks::checks_label;
+
 mod publish;
 pub(crate) use publish::{
     Checks, PublishPreview, PublishReceipt, PublishRequest, Publisher, PullRequest, SessionCommit,

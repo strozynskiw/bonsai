@@ -38,6 +38,51 @@ async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
+async fn finish_preview_revalidates_current_inputs_without_rewriting_history() {
+    use crate::verification::test_utils::observed_check;
+
+    let h = HttpFixture::new().await;
+    h.f.factory
+        .runtime
+        .trust
+        .set_state(WorkspaceTrust::Trusted)
+        .await
+        .unwrap();
+    let path = format!("/sessions/{}/finish", h.f.id);
+    let root = h.f.db.project_path();
+    init_git(root);
+    std::fs::write(root.join(".gitignore"), "*\n!*.md\n!cli.txt\n").unwrap();
+    let input = root.join("cli.txt");
+    std::fs::write(&input, "cli-ready\n").unwrap();
+    let (status, before) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(before.get("check_summary").is_none());
+
+    let command = "python3 -B -m unittest";
+    let saved = vec![observed_check(root, root, command, "passed").await];
+    let db = &h.f.db.storage;
+    db.replace_verification_runs_snapshot(h.f.id, &saved)
+        .await
+        .unwrap();
+    let (status, fresh) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fresh["check_summary"], "last check passed");
+    assert_eq!(before["revision"], fresh["revision"]);
+    std::fs::write(&input, "broken-cli\n").unwrap();
+    let (status, stale) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(fresh["revision"], stale["revision"]);
+    assert_eq!(stale["check_summary"], "last check outdated");
+    assert_eq!(db.load_verification_runs(h.f.id).await.unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(input).unwrap(), "broken-cli\n");
+
+    let other = h.f.db.start_session().await;
+    let (status, unrelated) = answer(h.get(&format!("/sessions/{other}/finish"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(unrelated.get("check_summary").is_none());
+}
+
+#[tokio::test]
 async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
     let h = HttpFixture::new().await;
     let path = format!("/sessions/{}/finish", h.f.id);

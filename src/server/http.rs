@@ -1938,6 +1938,7 @@ mod contract_tests {
         };
         let mut preview = serde_json::to_value(preview).unwrap();
         preview["session_id"] = json!(7);
+        preview["check_summary"] = json!("1/2 checks passed");
         assert_eq!(preview, fixture["finish_preview"]);
         let mut receipt = serde_json::to_value(crate::finish::CommitReceipt {
             commit: "0123456789abcdef0123456789abcdef01234567".into(),

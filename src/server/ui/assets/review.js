@@ -981,7 +981,7 @@ export class ReviewView {
     this.matches = [...files.keys()];
     const nav = el('nav', 'review-files');
     nav.setAttribute('aria-label', 'Changed files');
-    nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Session changes'));
+    nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Recorded edits'));
     if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading worktree changes…'));
     else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No diffs recorded.'));
     const viewed = path => this.current.positions.get(path)?.viewed;
@@ -1631,7 +1631,7 @@ export class ReviewView {
   }
 
   /** Worktree status and the ways to land it without a commit (SPEC §5.3, G13). */
-  #landingPanel(state) {
+  #landingPanel(state, combined) {
     const section = el('section', 'review-landing');
     section.append(el('h2', 'label', 'Worktree'));
     const status = liveRegion('status', 'p', `land-status ${state.status.tone}`, state.status.text);
@@ -1645,6 +1645,7 @@ export class ReviewView {
       for (const path of state.conflicts) list.append(el('li', 'path', path));
       section.append(list);
     }
+    if (combined) section.append(combined);
     const row = el('div', 'land-actions');
     for (const [action, label] of /** @type {const} */ ([['merge', 'Apply without commit'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
       const button = actionButton(label, () => this.#land(action), action === 'merge' && !this.finishing ? 'button primary' : 'button');
@@ -1667,9 +1668,15 @@ export class ReviewView {
 
   #side(landing) {
     const aside = el('aside', 'review-side');
-    const worktree = landing && this.#landingPanel(landing);
-    const landingPanel = this.finishing ? this.finish.render(this.sessionId, { idle: this.idle && !this.locked }) : worktree;
-    if (landingPanel) aside.append(landingPanel);
+    // Combined checks belong to the worktree. Keep the saved turn's
+    // verification, disclosures and output links with that turn instead.
+    const idle = this.idle && !this.locked;
+    const combined = this.combined && el('div', 'merge-verification');
+    if (combined) combined.append(el('span', 'meta', 'Combined result'),
+      verificationPanel({ ...verificationSummary(this.combined.checks), checks: [] }));
+    const worktree = landing && this.#landingPanel(landing, !this.finishing && combined);
+    if (this.finishing) aside.append(this.finish.render(this.sessionId, { idle, combined }));
+    else if (worktree) aside.append(worktree);
     if (landing?.resolve && this.actions.conflicts) {
       // Your uncommitted edits can block applying the change, but not a commit.
       const main = !this.finishing || this.finish.stuck(this.sessionId);
@@ -1717,25 +1724,13 @@ export class ReviewView {
       group.append(el('summary', '', 'Resolved (' + resolved.childElementCount + ')'), resolved);
       comments.append(group);
     }
-    const section = el('section');
+    const section = el('section', 'merge-verification');
     section.append(el('h2', 'label', this.#selectedRun ? 'Selected run' : 'Last finished run'));
     if (this.#report) {
       const { result, node } = this.#report;
-      this.#report.verification ??= node.querySelector('.verification')?.closest('details') ?? node.querySelector('.verification');
-      const { verification } = this.#report;
-      // A combined result was checked by itself, not by the run.
-      const own = this.combined && verificationPanel({ ...verificationSummary(this.combined.checks), checks: [] });
-      if (own && verification && !node.contains(verification)) node.append(verification);
-      if ((own || verification) && landingPanel) {
-        const evidence = el('div', 'merge-verification');
-        evidence.append(el('span', 'meta', own ? 'Combined result' : this.#selectedRun ? 'Selected run' : 'Last run'), own || verification);
-        const actions = landingPanel.querySelector('.land-actions');
-        if (actions) actions.parentElement.insertBefore(evidence, actions);
-        else landingPanel.append(evidence);
-        const checks = !own && this.idle && !this.locked && this.actions.checks?.(result);
-        if (checks) evidence.append(checks);
-      } else if (verification && !node.contains(verification)) node.append(verification);
-      section.append(node, el('p', 'meta fine', 'Recorded by bonsai.'));
+      section.append(node);
+      const checks = !combined && idle && this.actions.checks?.(result);
+      if (checks) section.append(checks);
       if (this.actions.chat) section.append(textButton('View in chat', () => this.actions.chat(result.key)));
     } else section.append(el('p', 'meta', 'No finished runs.'));
     aside.append(comments, section, this.#historyButtons());

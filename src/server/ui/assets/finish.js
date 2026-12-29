@@ -2,9 +2,10 @@
 // the checkout, or a worktree's whole change.
 // bonsai runs Git itself; nothing here sends a message to the model.
 import { button as actionButton, el, liveRegion } from './dom.js';
+import { plural } from './view.js';
 
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
-/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
+/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, check_summary?: string, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
 /** @typedef {{commit: string, branch: string, files: number}} Receipt */
 /** @typedef {{number: number, url: string, title: string, state: string, draft: boolean, checks: {passed: number, failed: number, pending: number, cancelled: number, failures: string[]}}} PullRequest */
 /** @typedef {{revision: string, commit: string, branch: string, remote: string, url: string, repository: string, base: string, commits: string[], commit_count: number, pull_request: PullRequest|null, title: string, body: string, blocked: string|null}} Destination */
@@ -36,18 +37,17 @@ export function draftBranch(preview, draft) {
 
 /**
  * Why the commit button is off, or '' when it can be pressed.
- * @param {FinishPreview} preview @param {FinishDraft} draft
+ * @param {FinishPreview} preview @param {ReturnType<typeof commitRequest>} request
  * @param {{idle: boolean, busy: boolean}} state
  */
-export function commitBlocked(preview, draft, { idle, busy }) {
+export function commitBlocked(preview, { files, message, branch }, { idle, busy }) {
   if (busy) return 'Committing…';
   if (!idle) return REASONS.session_busy;
   if (preview.blocked) return preview.blocked;
-  const { files, message, branch } = commitRequest(preview, draft);
-  if (!files.length) return 'Choose at least one file';
+  if (!files.length) return 'Choose a file';
   if (!message) return 'Write a commit message';
   if (branch === '') return 'Name the new branch';
-  if (draft.onCurrent && !preview.branch) return 'No branch is checked out';
+  if (branch === undefined && !preview.branch) return 'No branch checked out';
   return '';
 }
 
@@ -62,14 +62,14 @@ export function commitRequest(preview, draft) {
 }
 
 export function receiptText({ commit, branch, files }) {
-  const action = files ? `Committed ${files} file${files === 1 ? '' : 's'} to` : 'Saved';
+  const action = files ? `Committed ${plural(files, 'file')} to` : 'Saved';
   return `${action} ${branch} · ${commit.slice(0, 8)}`;
 }
 
 const REASONS = {
   session_busy: 'Wait for the agent to finish.',
-  workspace_untrusted: 'Trust this project in the bonsai terminal app.',
-  slot_busy: 'Wait for the checkout to be idle.',
+  workspace_untrusted: 'Trust this workspace in the terminal.',
+  slot_busy: 'Checkout busy. Try again later.',
   changes_moved: 'Files, branch or destination changed since preview. Review again.',
   interrupted_acceptance: 'Interrupted. Check the branch before retrying.',
 };
@@ -77,9 +77,9 @@ const REASONS = {
 /** A pull request in a few words. @param {PullRequest} pr */
 export function pullRequestText({ number, state, draft, checks: { passed, failed, pending, cancelled } }) {
   const status = state !== 'open' ? state
-    : failed ? `${failed} check${failed === 1 ? '' : 's'} failed`
+    : failed ? `${plural(failed, 'check')} failed`
     : pending ? 'checks running'
-    : cancelled ? `${cancelled} check${cancelled === 1 ? '' : 's'} cancelled`
+    : cancelled ? `${plural(cancelled, 'check')} cancelled`
     : passed ? 'checks passed' : (draft ? 'draft' : 'open') + ' · no checks yet';
   return `PR #${number} · ${status}`;
 }
@@ -143,7 +143,7 @@ export function finishError(e) {
 
 /** What a worktree's commit holds, and what it leaves out. */
 function worktreeFiles({ files, builds_on: shared, blocked }) {
-  const count = files.length === 1 ? '1 file' : `all ${files.length} files`;
+  const count = (files.length === 1 ? '' : 'all ') + plural(files.length, 'file');
   const nodes = [el('p', 'meta', `Includes ${count} from the worktree.`)];
   if (shared.length && !blocked) {
     nodes.push(el('p', 'land-status warn', `Your uncommitted edits in ${shared.join(', ')} at launch stay out.`));
@@ -187,10 +187,9 @@ export class FinishPanel {
   }
 
   #entry(id) {
-    if (!this.#sessions.has(id)) {
-      this.#sessions.set(id, { draft: newDraft(), busy: false });
-    }
-    return this.#sessions.get(id);
+    let entry = this.#sessions.get(id);
+    if (!entry) this.#sessions.set(id, entry = { draft: newDraft(), busy: false });
+    return entry;
   }
 
   /** Reads the checkout again on the next render. */
@@ -212,8 +211,8 @@ export class FinishPanel {
 
   /** What a re-render depends on. */
   key(id) {
-    const { preview, error, receipt, busy, push } = this.#entry(id);
-    return [preview?.revision, preview?.last_commit, preview?.blocked, error, receipt, busy,
+    const { preview, error, receipt, busy, push, loading } = this.#entry(id);
+    return [preview?.revision, preview?.last_commit, preview?.blocked, preview?.check_summary, loading, error, receipt, busy,
       push && [push.to?.revision, push.error, push.busy, push.done], this.actions.pullRequests?.get(id)];
   }
 
@@ -237,6 +236,7 @@ export class FinishPanel {
       error = finishError(e);
     }
     if (entry.loading !== request) return;
+    entry.loading = null;
     // Keep an in-flight publication's receipt even if the branch moves.
     const { push } = entry;
     if (push && !push.done && !(push.busy && push.to) && !matchesTip(preview?.last_commit, entry.preview?.last_commit)) entry.push = null;
@@ -363,7 +363,8 @@ export class FinishPanel {
       section.append(line);
       if (pr.checks.failures.length) section.append(el('p', 'meta', `Failed: ${pr.checks.failures.join(', ')}`));
     }
-    const eligible = saved?.commit && saved.tip === saved.commit;
+    // Publishing the last saved commit only requires its own branch tip to match.
+    const eligible = matchesTip(saved, saved);
     if (saved && !matchesTip(saved, entry.receipt)) {
       section.append(el('p', eligible ? 'land-status md' : 'review-error',
         receiptText(saved) + (eligible ? '' : saved.tip ? '. Branch changed.' : '. Branch unavailable.')));
@@ -403,14 +404,15 @@ export class FinishPanel {
   }
 
   /**
-   * @param {number} id @param {{idle: boolean}} state
+   * @param {number} id @param {{idle: boolean, combined?: HTMLElement|null}} state
    * @returns {HTMLElement}
    */
-  render(id, { idle }) {
+  render(id, { idle, combined }) {
     const entry = this.#entry(id);
     const { preview, draft, error, receipt, busy } = entry;
     const section = el('section', 'review-landing review-finish');
     section.append(el('h2', 'label', 'Finish'));
+    if (combined) section.append(combined);
     if (receipt) section.append(liveRegion('status', 'p', 'land-status ok md', receiptText(receipt)));
     if (error) section.append(liveRegion('alert', 'p', 'review-error', error));
     this.#pullRequest(id, entry, idle, section);
@@ -419,10 +421,17 @@ export class FinishPanel {
       return section;
     }
 
+    // The preview checks the entire checkout. A partial selection has no
+    // separate result and an in-flight refresh can replace the verdict.
+    const current = idle && !busy && !combined && !entry.loading && preview.check_summary &&
+      liveRegion('status', 'p', 'land-status');
     const commit = control('commit', actionButton(busy ? 'Committing…' : 'Commit', () => this.#commit(id, entry), 'button primary'));
     const both = this.actions.destination && control('both', actionButton('Commit and open PR…', () => this.#commit(id, entry, true)));
     const update = () => {
-      const why = commitBlocked(preview, draft, { idle, busy });
+      const request = commitRequest(preview, draft);
+      const why = commitBlocked(preview, request, { idle, busy });
+      if (current) current.textContent = request.files.length === preview.files.length
+        ? 'Current files · ' + preview.check_summary : 'Selected files · checks unverified';
       commit.title = why;
       commit.disabled = !!why;
       if (both) both.disabled = !!why;
@@ -457,6 +466,7 @@ export class FinishPanel {
       if (!onCurrent) target.append(branch);
     }
     section.append(target);
+    if (current) section.append(current);
 
     const row = el('div', 'land-actions');
     row.append(commit, ...(both ? [both] : []), hint);

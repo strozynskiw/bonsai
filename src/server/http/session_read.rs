@@ -124,6 +124,37 @@ pub(super) async fn mentions(context: SessionRequest, req: Request) -> Result<Re
     Ok(response(json!(result)))
 }
 
+/// Recheck recorded inputs, never the commands. Only the trusted workspace
+/// preview may do this. An older chat report describes its own delivery.
+async fn finish_check_summary(
+    api: &Api,
+    sid: SessionId,
+    source: crate::finish::FinishSource,
+) -> anyhow::Result<Option<String>> {
+    let storage = &api.0.storage;
+    let runs = storage.load_verification_runs(sid).await?;
+    if runs.iter().all(|run| run.checks.is_empty()) {
+        return Ok(None);
+    }
+    let project = &api.0.pool.root;
+    let root =
+        crate::recovery::RecoveryWorkspace::session_execution_root(storage, project, sid).await?;
+    // A combined worktree has separate evidence. Never apply the parent
+    // checkout's checks to it, or compare across a change of destination.
+    if (source == crate::finish::FinishSource::Checkout) != (root == *project) {
+        return Ok(None);
+    }
+    let home = storage.home_dir().to_owned();
+    let (root, config) = tokio::task::spawn_blocking(move || {
+        let config = crate::config::load(&root, &home);
+        (root, config.verification)
+    })
+    .await?;
+    Ok(Some(
+        crate::finish::checks_label(&root, &config, &runs).await,
+    ))
+}
+
 /// `GET /sessions/{id}/finish`: the uncommitted files, a drafted message and
 /// where a commit would go. Names and line counts only, never content.
 pub(super) async fn finish_preview(context: SessionRequest) -> Result<Response> {
@@ -146,8 +177,14 @@ pub(super) async fn finish_preview(context: SessionRequest) -> Result<Response> 
         }
         Err(error) => return Err(pool_failure(error)),
     };
+    let checks = finish_check_summary(api, context.sid, preview.source).await;
     let mut value = serde_json::to_value(preview).map_err(|_| Failure::internal())?;
     value["session_id"] = json!(context.sid.as_i64());
+    match checks {
+        Ok(Some(label)) => value["check_summary"] = json!(label),
+        Ok(None) => {}
+        Err(_) => value["check_summary"] = json!("checks unverified"),
+    }
     match api.0.pool.last_commit(context.sid).await {
         Ok(Some(saved)) => value["last_commit"] = json!(saved),
         Ok(None) => {}

@@ -754,6 +754,32 @@ fn configured_checks(
 pub(crate) mod test_utils {
     use super::VerificationRunRecord;
 
+    /// A check bound to real files without executing the command.
+    pub(crate) async fn observed_check(
+        root: &std::path::Path,
+        cwd: &std::path::Path,
+        command: &str,
+        status: &str,
+    ) -> VerificationRunRecord {
+        use crate::agent::{WorkspaceCapture, capture_verification_workspace_identity};
+        use crate::verification::{VerificationBinding, test_utils::run};
+
+        let identity =
+            capture_verification_workspace_identity(root, cwd, command, WorkspaceCapture::Git)
+                .await
+                .unwrap();
+        let bound = VerificationBinding::Bound {
+            digest: identity.digest().unwrap(),
+            identity: Box::new(identity),
+        };
+        let mut record = run(command, status, "a", "a");
+        record.checks[0].tool_call_id = Some("call".into());
+        record.checks[0].binding = Some(bound.clone());
+        record.checks[0].delivered_binding = Some(bound.clone());
+        record.delivered_workspace_binding = Some(bound);
+        record
+    }
+
     /// One check that saw the files `seen`, in a run that ended with `delivered`.
     pub(crate) fn run(
         command: &str,
