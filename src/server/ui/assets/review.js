@@ -3,7 +3,7 @@
 // browser until sent; sending turns them into one follow-up message.
 import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
-import { button as actionButton, leaveGuard, liveRegion } from './dom.js';
+import { button as actionButton, leaveGuard, liveRegion, navigationKey, verticalStep } from './dom.js';
 import { FinishPanel } from './finish.js';
 import { openConflicts } from './conflicts.js';
 
@@ -1076,17 +1076,17 @@ export class ReviewView {
       };
       search.addEventListener('input', filter);
       const navigate = e => {
-        if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        const key = navigationKey(e);
+        const step = verticalStep(key);
         if (step) {
           e.preventDefault();
           return buttons.at(buttons.indexOf(e.target) + step)?.focus();
         }
         if (e.target !== search) return;
-        if (e.key === 'Enter') {
+        if (key === 'Enter') {
           e.preventDefault();
           buttons[1]?.click();
-        } else if (e.key === 'Escape') {
+        } else if (key === 'Escape') {
           e.preventDefault();
           search.value = '';
           filter();

@@ -8,7 +8,7 @@ import { button, wireOptions } from './dom.js';
 import { chatFind } from './find.js';
 import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
 import { quotedReply } from './markdown.js';
-import { holdReason, modelLabel, sendKey } from './mission.js';
+import { approvalOption, holdReason, LEVEL_LABELS, modelLabel, sendKey } from './mission.js';
 import { effortLabel, sessionSelection } from './models.js';
 import { strayCommand } from './palette.js';
 import { testConnection } from './providers.js';
@@ -19,7 +19,7 @@ import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prepe
 import { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } from './checks.js';
 import { activityText, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, combinedNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
-export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
+export const MODE_LABELS = LEVEL_LABELS;
 
 export function createConsole({
   state, dom, $, schedule, renderWorkspace, setConn, panels, mission, MAC,
@@ -1082,14 +1082,7 @@ export function createConsole({
     const key = JSON.stringify(info);
     if (dom.modeWrap.dataset.policyKey !== key) {
       dom.modeWrap.dataset.policyKey = key;
-      const options = info.levels.map((level) => {
-        const option = document.createElement('option');
-        option.value = level.id;
-        option.textContent = MODE_LABELS[level.id] ?? level.id;
-        option.title = level.summary;
-        return option;
-      });
-      dom.mode.replaceChildren(...options);
+      dom.mode.replaceChildren(...info.levels.map(approvalOption));
       dom.mode.value = info.level;
       const current = info.levels.find((level) => level.id === info.level);
       dom.modeWrap.title = info.levels.length < 2

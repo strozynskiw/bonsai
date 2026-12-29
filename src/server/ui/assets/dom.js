@@ -89,6 +89,16 @@ export function segments(label, choices, value, changed) {
   return group;
 }
 
+/** Local keyboard navigation leaves modifiers and text composition alone. */
+export function navigationKey(event) {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  return event.key;
+}
+
+export function verticalStep(key) {
+  return key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0;
+}
+
 // The desktop bridge can add actions after startup. Resolve the visible
 // buttons when moving focus so a hidden action is never a keyboard stop.
 export function wireOptions(trigger, list) {
@@ -104,12 +114,13 @@ export function wireOptions(trigger, list) {
     items.at(next)?.focus();
   }
   trigger.onkeydown = list.onkeydown = e => {
-    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.key === 'Escape' && !list.hidden) {
+    if (e.defaultPrevented) return;
+    const key = navigationKey(e);
+    const step = verticalStep(key);
+    if (key === 'Escape' && !list.hidden) {
       show(false);
       trigger.focus();
-    } else if (e.key === 'ArrowDown') move(1);
-    else if (e.key === 'ArrowUp') move(-1);
+    } else if (step) move(step);
     else return;
     e.preventDefault();
   };

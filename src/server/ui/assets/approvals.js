@@ -1,5 +1,5 @@
 // Requests of the open chat, answered one at a time above the message box.
-import { el } from './dom.js';
+import { el, verticalStep } from './dom.js';
 import { entryKey } from './responses.js';
 import { answeredLine, promptBrief, renderPending } from './view.js';
 
@@ -27,7 +27,7 @@ export class ApprovalDeck {
       event.stopPropagation();
     }, true);
     list.addEventListener('keydown', event => {
-      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      const step = verticalStep(event.key);
       if (!step) return;
       event.preventDefault();
       const buttons = [...list.querySelectorAll('button:not(:disabled)')];

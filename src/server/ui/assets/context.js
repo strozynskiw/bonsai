@@ -1,5 +1,5 @@
 // What the next message sends: the header meter and the Context tab.
-import { button, el, segments, liveRegion } from './dom.js';
+import { button, el, segments, liveRegion, verticalStep } from './dom.js';
 import { isCompacting, isRunning } from './store.js';
 import { relative } from './view.js';
 
@@ -207,7 +207,7 @@ export class ContextView {
     const rows = [...this.root.querySelectorAll('.ctx-row')];
     const at = rows.indexOf(document.activeElement);
     if (at < 0) return;
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    const step = verticalStep(event.key);
     const toggle = TOGGLES.find(entry => entry[6] === event.key.toLowerCase());
     if (!step && !toggle) return;
     if (step) {

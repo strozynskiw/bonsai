@@ -1,6 +1,6 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
-import { button as actionButton, el, liveRegion } from './dom.js';
+import { button as actionButton, el, liveRegion, navigationKey } from './dom.js';
 import { patchMarkdown } from './markdown.js';
 import { entryKey } from './responses.js';
 
@@ -972,9 +972,8 @@ export function lineNavigation() {
       if (row.length > 1) side = column;
     });
     button.addEventListener('keydown', event => {
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
       let next = index, lane = side;
-      switch (event.key) {
+      switch (navigationKey(event)) {
         case 'ArrowUp': next--; break;
         case 'ArrowDown': next++; break;
         case 'ArrowLeft': lane = 0; break;

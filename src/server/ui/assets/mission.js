@@ -7,7 +7,7 @@
 // Closing this page does not cancel a start.
 
 import { axis, track } from './run-timeline.js';
-import { button, leaveGuard, selectField, liveRegion } from './dom.js';
+import { button, leaveGuard, selectField, liveRegion, navigationKey, verticalStep } from './dom.js';
 import { strayCommand } from './palette.js';
 import { resizeMessageInput } from './chat.js';
 import { effortLabel, isOffered } from './models.js';
@@ -18,8 +18,16 @@ const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited'])
 const BRIEFS_KEY = 'bonsai.briefs';
 const BRIEFS_KEPT = 100;
 const VIEW_KEY = 'bonsai.mission';
-const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
-export const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced','auto-accept':'Auto-accept',yolo:'Yolo'};
+export const LEVEL_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
+const LEVELS = Object.keys(LEVEL_LABELS);
+
+/** Preserve the server's order and explanation in both approval pickers. */
+export function approvalOption({ id, summary }) {
+  const option = el('option', '', LEVEL_LABELS[id] ?? id);
+  option.value = id;
+  option.title = summary;
+  return option;
+}
 
 /** Match the same session details on the board and in the console sidebar. */
 export function matchesSession(summary, brief, filter) {
@@ -514,21 +522,22 @@ export class MissionView {
 
   /** Only the card openers participate, never a queue or landing action. */
   navigate(e) {
-    if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.defaultPrevented) return;
+    const key = navigationKey(e);
+    const delta = verticalStep(key);
     const input = e.target === this.filter;
-    if (e.key === 'Escape') {
+    if (key === 'Escape') {
       e.preventDefault();
       if (!input) this.filter.focus();
       else if (this.filter.value) this.clearFilter();
       else this.filter.blur();
-    } else if (input && e.key === 'Enter' && this.filter.value.trim()) {
+    } else if (input && key === 'Enter' && this.filter.value.trim()) {
       e.preventDefault();
       const peer = this.firstPeer;
       if (!e.repeat && this.firstId != null) peer ? this.hooks.openPeer(peer) : this.hooks.open(this.firstId);
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    } else if (delta) {
       e.preventDefault();
-      const down = e.key === 'ArrowDown';
-      const index = input ? (down ? 0 : this.cards.length - 1) : this.cards.indexOf(e.target) + (down ? 1 : -1);
+      const index = input ? (delta > 0 ? 0 : this.cards.length - 1) : this.cards.indexOf(e.target) + delta;
       if (index < 0) this.filter.focus();
       else this.cards[index]?.focus();
     }
@@ -541,9 +550,7 @@ export class MissionView {
     if (key === this.autonomyKey) return;
     this.autonomyKey = key;
     const keep = this.autonomy.value || 'ask';
-    this.autonomy.replaceChildren(...offered.map(level => {
-      const option = el('option','',LEVEL_LABELS[level.id]); option.value=level.id; option.title=level.summary; return option;
-    }));
+    this.autonomy.replaceChildren(...offered.map(approvalOption));
     this.autonomy.value = offered.some(level => level.id === keep) ? keep : offered.some(level => level.id === 'ask') ? 'ask' : '';
     this.autonomy.disabled = !offered.length;
     this.updateStart();

@@ -1,7 +1,7 @@
 // Project focus keeps local keyboard travel in session order. The desktop
 // bridge resolves cross-project navigation in the owning window.
 import { loadBriefs, matchesSession } from './mission.js';
-import { wireOptions } from './dom.js';
+import { wireOptions, navigationKey, verticalStep } from './dom.js';
 import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle, activityText, runClock } from './view.js';
 
@@ -167,8 +167,9 @@ export class SessionSidebar {
   }
 
   navigate(e) {
-    if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const delta = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (e.defaultPrevented) return;
+    const key = navigationKey(e);
+    const delta = verticalStep(key);
     if (this.mode === 'activity') {
       if (!delta) return;
       e.preventDefault();
@@ -178,7 +179,7 @@ export class SessionSidebar {
     }
     if (this.mode === 'projects' || e.target === this.dom.sidebarBack) return;
     const input = e.target === this.filter;
-    if (e.key === 'Escape') {
+    if (key === 'Escape') {
       if (this.filter.value) {
         e.preventDefault();
         this.filter.value = '';
@@ -192,7 +193,7 @@ export class SessionSidebar {
     }
     if (input && this.list.hidden && delta) this.project.click();
     if (this.list.hidden) return;
-    if (input && e.key === 'Enter' && (this.query || this.scope !== 'all') && this.ids.length) {
+    if (input && key === 'Enter' && (this.query || this.scope !== 'all') && this.ids.length) {
       e.preventDefault();
       if (!e.repeat) this.open(this.ids[0], this.found.get(this.ids[0]));
       return;
