@@ -45,11 +45,11 @@ export class PlanLibraryView {
     this.selection = 0;
     this.loading = false;
     const header = el('header', 'library-head');
-    const title = el('h1', '', 'Saved plans');
-    title.tabIndex = -1;
-    this.title = title;
+    this.back = button('← Back', actions.home, 'link-button');
+    this.title = el('h1', '', 'Saved plans');
+    this.title.tabIndex = -1;
     this.refresh = button('Refresh', () => this.open(this.selectedId));
-    header.append(button('← Back', actions.home, 'link-button'), title, this.refresh);
+    header.append(this.back, this.title, this.refresh);
     const rail = el('nav', 'library-list');
     rail.setAttribute('aria-label', 'Saved plans');
     this.filter = /** @type {HTMLInputElement} */ (el('input'));
@@ -68,7 +68,7 @@ export class PlanLibraryView {
     root.replaceChildren(header, this.error, rail, this.preview);
   }
 
-  focus() { this.title.focus(); }
+  focus() { (this.title.offsetWidth ? this.title : this.back).focus(); }
 
   previewMessage(message, className = 'meta') { this.preview.replaceChildren(this.backToList, el('p', className, message)); }
 

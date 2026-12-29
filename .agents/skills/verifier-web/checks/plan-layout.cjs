@@ -109,8 +109,32 @@ async function check() {
     ]);
     assert.ok(download.suggestedFilename().endsWith('.md'));
     await options.click();
-    await menu.getByRole('button', {name:'Saved plans'}).click();
+    await menu.getByRole('button', {name:'Saved plans'}).press('Enter');
     await page.locator('#plan-library').waitFor();
+    const library = page.getByRole('main', {name:'Saved plans'});
+    const goBack = library.getByRole('button', {name:'← Back', exact:true});
+    const reload = library.getByRole('button', {name:'Refresh'});
+    const search = library.getByRole('searchbox', {name:'Filter saved plans'});
+    await library.locator('.library-row').first().waitFor();
+    assert.equal(await page.getByRole('heading', {name:'Saved plans', exact:true, level:1}).count(), 1,
+      'Use the phone header as the only Saved plans heading');
+    assert.ok(await goBack.evaluate(n => n === document.activeElement), 'Enter the phone library at Back');
+    for (const control of [reload, search]) {
+      await page.keyboard.press('Tab');
+      assert.ok(await control.evaluate(n => n === document.activeElement), 'Tab from Back to Refresh to filter');
+    }
+    for (const width of [320, 390, 600]) {
+      await page.setViewportSize({width, height:568});
+      for (const size of ['default', 'larger']) {
+        await page.evaluate(size => { document.documentElement.dataset.textSize = size; }, size);
+        const header = await library.locator('.library-head').boundingBox();
+        assert.ok(header.height <= 64, 'Keep Back and Refresh on one row');
+        for (const control of [goBack, reload, search]) {
+          const box = await control.boundingBox();
+          assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width);
+        }
+      }
+    }
     console.log('PASS plan toolbar, document, views, keyboard options, save, comment, export and library');
   } finally { await browser.close(); }
 }

@@ -1683,8 +1683,9 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .shell.home #needs-you { display: none; }
   .main, .mission, .review, .plan, .settings, .plan-library { grid-column: 1; grid-row: 2; min-width: 0; }
   .plan-library { grid-template-columns: minmax(0, 1fr); }
-  .library-head { flex-wrap: wrap; gap: 8px 14px; padding: 8px 18px; }
-  .library-head .link-button { flex-basis: 100%; min-height: 44px; text-align: left; }
+  .library-head { justify-content: space-between; padding: 4px 12px; }
+  .library-head h1 { display: none; }
+  .library-head .link-button { padding: 0 6px; border-radius: 6px; }
   .library-list { border: 0; }
   .plan-library .library-preview { display: none; grid-column: 1; padding: 18px 18px 40px; }
   .plan-library.has-selection .library-list { display: none; }
