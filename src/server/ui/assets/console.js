@@ -15,7 +15,7 @@ import { testConnection } from './providers.js';
 import { replyQueue } from './replies.js';
 import { RewindDialog } from './rewind.js';
 import { readEvents } from './sse.js';
-import { applyEvent, applySnapshot, emptySession, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
+import { applyEvent, applySnapshot, emptySession, hasRuntime, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } from './checks.js';
 import { activityText, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, combinedNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
@@ -471,17 +471,14 @@ export function createConsole({
     if (starting) return;
     const summary = state.sessions.find((x) => x.id === id);
     const queued = state.queue.some(entry => entry.id === id);
-    const needsRuntime = !queued && (live || !summary || summary.loaded || summary.working || summary.pending_interactions > 0);
-    if (!needsRuntime) {
-      const tail = await state.api.sessionTail(id);
-      if (generation !== state.selectGeneration) return;
-      state.session = applySnapshot(state.session, tail);
-      state.dormant = true;
-      if (queued) { state.readOnly = true; state.waitCode = 'start_queued'; }
-      schedule();
-      return;
-    }
-    await attach(id, generation);
+    if (!queued && (live || !summary || hasRuntime(summary))) return attach(id, generation);
+
+    const tail = await state.api.sessionTail(id);
+    if (!current(generation)) return;
+    state.session = applySnapshot(state.session, tail);
+    state.dormant = true;
+    if (queued) { state.readOnly = true; state.waitCode = 'start_queued'; }
+    schedule();
   }
 
   /** True while `generation` is still the open selection. */
@@ -1107,10 +1104,10 @@ export function createConsole({
     if (selected == null) return;
     try {
       const info = await state.api.autonomy(selected);
-      if (state.session?.id !== selected || generation !== state.selectGeneration) return;
+      if (state.session?.id !== selected || !current(generation)) return;
       state.sessionAutonomy = info;
     } catch {
-      if (state.session?.id !== selected || generation !== state.selectGeneration) return;
+      if (state.session?.id !== selected || !current(generation)) return;
       state.sessionAutonomy = null;
     }
     showSessionAutonomy();

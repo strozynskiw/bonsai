@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
 const { retryTarget, canRetryRun, RETRY_MESSAGE } = await import(`${dir}/chat.js`);
-const { emptySession, applyEvent, applySnapshot, prependTranscript } = await import(`${dir}/store.js`);
+const { emptySession, applyEvent, applySnapshot, prependTranscript, hasRuntime } = await import(`${dir}/store.js`);
 const { Api } = await import(`${dir}/api.js`);
+
+// A second client can resume and finish between two session list polls.
+const stored = {loaded: false, working: false, pending_interactions: 0};
+assert.equal(hasRuntime(stored), false, 'keep untouched chats in storage');
+assert.equal(hasRuntime({...stored, loaded: true}), true, 'follow a newly idle runtime');
+assert.equal(hasRuntime({...stored, working: true}), true);
+assert.equal(hasRuntime({...stored, pending_interactions: 1}), true);
 
 const s = emptySession(4);
 applyEvent(s, { kind: 'lifecycle', state: 'running', run_id: 'failed-run' });

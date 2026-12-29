@@ -16,7 +16,7 @@ import { agentDefaults, localDefaults } from './defaults.js';
 import { ThemeController } from './theme.js';
 import { SessionSidebar, matchesSessionScope } from './sidebar.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
-import { isCompacting, isRunning } from './store.js';
+import { hasRuntime, isCompacting, isRunning } from './store.js';
 import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
 import { createLanding, createConfirmation } from './landing.js';
@@ -463,8 +463,8 @@ export function createWorkspace({ state, dom, $ }) {
     if (wasQueued && !queue.some(entry => entry.id === state.session?.id)) {
       select(state.session.id).catch(e => setConn(`Could not open started agent: ${e.code ?? e.message}`));
     }
-    const open = state.dormant && state.session && all.find((x) => x.id === state.session?.id);
-    if (!document.hidden && open && (open.working || open.pending_interactions > 0)) {
+    if (!document.hidden && state.dormant &&
+        all.some(row => row.id === state.session?.id && hasRuntime(row))) {
       chat.ensureLive().catch(() => {});
     }
     schedule();

@@ -8,6 +8,11 @@ const OUTPUT_LIMIT = 64 * 1024;
 
 /** @typedef {{key: string, kind: string, version: number, [k: string]: any}} Item */
 
+/** Another client can load a chat and finish a turn between list polls. */
+export function hasRuntime(row) {
+  return row.loaded || row.working || row.pending_interactions > 0;
+}
+
 export function emptySession(id) {
   return {
     id,
