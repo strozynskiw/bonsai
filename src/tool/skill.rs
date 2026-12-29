@@ -44,6 +44,16 @@ impl Tool for SkillTool {
         "Load the full instructions for a named skill listed in the Skills index. Returns the skill's trusted instructions to follow for the current task. Read the index first; call this only when a skill is relevant."
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        match parameter {
+            None => Some(
+                "Check the Skills index first. Load a relevant skill's full trusted instructions for this task.",
+            ),
+            Some("name") => Some("Exact name from the index"),
+            _ => None,
+        }
+    }
+
     fn parameters_schema(&self) -> serde_json::Value {
         closed_object(
             [(

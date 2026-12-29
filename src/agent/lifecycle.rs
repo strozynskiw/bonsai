@@ -98,6 +98,8 @@ impl Agent {
         #[cfg(unix)]
         self.clear_active_checkpoint();
         self.goal.detach().await;
+        // A dropped run may not have reached its normal schema cleanup.
+        self.set_run_tool_schema(None);
         // Episode hard boundary: must run before the message buffer is
         // replaced, or the active span's end could never be resolved.
         self.close_active_episode_for_hard_boundary();
@@ -254,6 +256,17 @@ impl Agent {
             }
         }
         self.normalize_project_state_cache_strategy(ProjectStateNormalization::RestoredHistory);
+        // Append-only providers normally keep the saved prefix in this folder.
+        // An in-flight split checkpoint carries a temporary persona and tool
+        // inventory. Neither is valid for an ordinary continuation.
+        if let Some(ChatCompletionRequestMessage::System(system)) = self.messages.first()
+            && system.name.is_none()
+            && let async_openai::types::chat::ChatCompletionRequestSystemMessageContent::Text(text) =
+                &system.content
+            && text.starts_with(initial_split_prompt())
+        {
+            self.refresh_system_context_message();
+        }
         self.rebuild_recalled_memory_from_messages();
     }
 

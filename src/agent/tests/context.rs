@@ -1110,6 +1110,49 @@ async fn a_reopened_session_shows_the_current_git_state() {
     assert!(!system.contains("git branch: master"), "{system}");
 }
 
+#[tokio::test]
+async fn an_interrupted_split_cannot_pin_the_draft_prompt_on_same_workspace_resume() {
+    use crate::agent::prompts::{PlanningStage, initial_split_prompt};
+
+    let fixture = TestFixture::new();
+    let planner = || {
+        let mut agent = Agent::builder(
+            MockProvider::empty_append_only(),
+            empty_registry(),
+            mock_registry(&["read", "plan_replace_draft", "plan_tasks"]),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .project_context_snapshot(cache_strategy_test_context())
+        .system_prompt_suffix("Keep the delivery checklist.")
+        .build()
+        .unwrap();
+        agent.set_mode(AgentMode::Planning);
+        agent
+    };
+    let mut previous = planner();
+    let ordinary = message_content(&previous.context_messages()[0]);
+    previous.push_user_message_raw("Split the work");
+    let opening = mock_registry(&["read", "plan_replace_draft", "discover_tools"]);
+    previous.set_run_tool_schema(Some(previous.tool_schema_for_registry(&opening)));
+    previous.set_planning_stage(PlanningStage::InitialSplit);
+    assert!(message_content(&previous.context_messages()[0]).starts_with(initial_split_prompt()));
+
+    // A delegated inspection can checkpoint the parent before run cleanup.
+    let saved = previous.context_message_snapshot();
+    for mut resumed in [planner(), previous] {
+        resumed
+            .restore_persisted_context_messages_with_ids(saved.messages.clone(), saved.ids.clone())
+            .await;
+        assert_eq!(message_content(&resumed.context_messages()[0]), ordinary);
+        assert_eq!(
+            message_content(&resumed.context_messages()[1]),
+            "Split the work"
+        );
+        assert_eq!(resumed.context_message_snapshot().ids, saved.ids);
+    }
+}
+
 /// Everything else keeps the saved bytes, so the provider's cache still holds.
 #[tokio::test]
 async fn an_append_only_session_reopened_in_place_keeps_its_prefix() {

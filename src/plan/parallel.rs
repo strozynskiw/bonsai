@@ -229,8 +229,10 @@ explain why and draft an ordinary plan.
 - Give each task an `id` and list every file it may change in `files`, including tests. For another \
 opened repository set `folder` and use paths relative to it. Review repositories separately.
 - Use `depends_on` for true prerequisites such as a package API. Order edits to the same file.
-- Put the common contract and combined check in `Implementation details`. Avoid repeating file lists \
-in prose. Keep each assignment short. Include each task's own constraints and targeted checks.
+- For a routine split, aim for a one-sentence overview, 2–3 short bullets in `Implementation details` \
+and about 25 words per task. Expand as needed for decisions, risks, assumptions or verification.
+- Put the common contract, shared discoveries and combined check in those bullets. Use `text` for \
+the action and each task's own constraints and targeted checks. Avoid repeating file lists in prose.
 - Every agent gets the goal. Package and repository tasks get no other plan sections. Include the \
 relevant contract in each such task. Name shared Cargo files explicitly. Package-only workers have \
 file tools and Bonsai attempts targeted tests.
@@ -489,6 +491,10 @@ mod tests {
         for instruction in [
             "Balance by work",
             "For small jobs prefer two balanced tasks unless asked otherwise",
+            "For a routine split, aim for a one-sentence overview",
+            "2–3 short bullets in `Implementation details`",
+            "about 25 words per task",
+            "Expand as needed for decisions, risks, assumptions or verification",
             "Avoid repeating file lists",
             "common contract",
             "each task's own constraints and targeted checks",

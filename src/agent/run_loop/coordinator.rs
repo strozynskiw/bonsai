@@ -382,6 +382,17 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         self.refresh_external_state().await;
         // Messages may have arrived while either refresh was awaiting work.
         self.accept_queued_steering().await?;
+        // An inspection can retain the same prompt prefix. Steering, a
+        // question, a failed call or a draft attempt returns to the planner.
+        let stage = if self.state.policies.draft_review == DraftReviewPolicy::Eligible
+            && self.agent.active_persona.builtin() == Some(AgentMode::Planning)
+            && self.tool_discovery.offers_batch_draft()
+        {
+            PlanningStage::InitialSplit
+        } else {
+            PlanningStage::Standard
+        };
+        self.agent.set_planning_stage(stage);
         self.push_turn_budget_note();
         self.agent.caches.last_perf_report = None;
         let deferred_sink = DeferredAssistantSink::new(self.sink.clone());

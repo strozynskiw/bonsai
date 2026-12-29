@@ -513,6 +513,7 @@ pub struct Agent {
     pub(crate) goal: crate::goal::GoalService,
     goal_run_lease: Option<crate::goal::GoalRunLease>,
     active_run_tool_schema: Option<ToolSchemaPayload>,
+    planning_stage: PlanningStage,
     provider: Box<dyn Provider>,
     tool_call_identities: crate::provider::ToolCallIdentityStore,
     native_replay: crate::provider::NativeReplayStore,
@@ -1146,7 +1147,13 @@ impl Agent {
         } else if self.smol_applies_to_mode(mode) {
             smol_coding_system_prompt()
         } else {
-            let prompt = persona::persona_for(mode).system_prompt();
+            let prompt = if mode == AgentMode::Planning
+                && self.planning_stage == PlanningStage::InitialSplit
+            {
+                initial_split_prompt()
+            } else {
+                persona::persona_for(mode).system_prompt()
+            };
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {
                 return Cow::Owned(self.with_tool_inventory(prompt, &self.registry_for_mode(mode)));
             }

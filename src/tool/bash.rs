@@ -657,6 +657,27 @@ impl Tool for BashTool {
         }
     }
 
+    fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        if self.capability != BashCapability::Coding {
+            return None;
+        }
+        // Keep the original sandbox approval and mode restrictions verbatim.
+        Some(match parameter {
+            None => {
+                "Run shell commands from persistent cwd. Use workdir instead of cd. Prefer grep \
+                 (mode=content, limit caps files). Uses pipefail where supported. Piping checks \
+                 to head can interrupt them. Sandbox escape requires approval."
+            }
+            Some("command") => "Shell command (initial cwd is project root)",
+            Some("timeout") => {
+                "Seconds. Defaults to 45 foreground, 900 background. Use background above 30s."
+            }
+            Some("workdir") => "Project-relative working directory",
+            Some("run_in_background") => "Return a task ID immediately",
+            _ => return None,
+        })
+    }
+
     fn parallel_policy(&self) -> ParallelPolicy {
         ParallelPolicy::Serialized
     }

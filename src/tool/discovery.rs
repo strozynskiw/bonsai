@@ -124,6 +124,13 @@ fn discovery_description(available: &[String], enabled: &BTreeSet<String>) -> St
 }
 
 impl ToolDiscovery {
+    /// Custom tools with the same name must keep the standard planner.
+    pub(crate) fn offers_batch_draft(&self) -> bool {
+        self.projection
+            .as_ref()
+            .is_some_and(|p| p.batch_draft.is_some())
+    }
+
     /// Apply to execution copies after recording the original assistant calls.
     /// Consume both boolean values even when other guards will require another
     /// model turn. Invalid and duplicate flags stay in the call for validation.

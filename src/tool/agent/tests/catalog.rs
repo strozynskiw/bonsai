@@ -54,7 +54,7 @@ async fn batch_setup_sends_smaller_schemas_with_the_same_grants() {
 }
 
 #[tokio::test]
-async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
+async fn batch_writer_shortens_only_builtin_help_without_another_turn() {
     use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};
     use crate::tool::registry_assembly::{build_tool_registries, tests::fixture};
 
@@ -105,8 +105,8 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
         "full {full:?}, compact {compact:?}"
     );
     assert_eq!(before.len(), after.len());
-    let files = ["read", "glob", "grep", "write", "edit"];
-    for name in files {
+    let shortened = ["read", "glob", "grep", "write", "edit", "bash", "skill"];
+    for name in shortened {
         assert!(
             initial.get(name).is_some(),
             "{name} must remain immediately available"
@@ -118,8 +118,23 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
     }
     for (old, new) in before.iter().zip(&after) {
         assert_eq!(old.function.name, new.function.name);
-        if files.contains(&old.function.name.as_str()) {
+        if shortened.contains(&old.function.name.as_str()) {
             assert_ne!(old.function.description, new.function.description);
+            if old.function.name == "bash" {
+                let previous = &old.function.parameters.as_ref().unwrap()["properties"];
+                let current = &new.function.parameters.as_ref().unwrap()["properties"];
+                for field in ["escape_sandbox", "interactive", "parallel"] {
+                    assert!(previous[field].is_object());
+                    assert_eq!(previous[field], current[field]);
+                }
+                let summary = new.function.description.as_deref().unwrap();
+                for term in ["workdir", "pipefail", "head", "approval"] {
+                    assert!(summary.contains(term), "missing {term}");
+                }
+            } else if old.function.name == "skill" {
+                let summary = new.function.description.as_deref().unwrap();
+                assert!(summary.contains("trusted") && summary.contains("relevant"));
+            }
             let mut a = serde_json::to_value(old).unwrap();
             let mut b = serde_json::to_value(new).unwrap();
             remove_help(&mut a);
@@ -139,7 +154,7 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
     let (_, updated) = discovery.project(writer.clone()).unwrap();
     let expanded = updated.to_openai_tools();
     for tool in &after {
-        if files.contains(&tool.function.name.as_str()) {
+        if shortened.contains(&tool.function.name.as_str()) {
             assert!(expanded.contains(tool));
         }
     }
@@ -147,7 +162,9 @@ async fn batch_writer_shortens_only_builtin_file_help_without_another_turn() {
     assert_eq!(initial.to_openai_tools(), after);
     assert_eq!(writer.to_openai_tools(), original);
     // Neither name matches nor shared builtin handles opt another role in.
-    let custom = sub_registry_with(&["read", "glob", "grep", "write", "edit", "git"]);
+    let custom = sub_registry_with(&[
+        "read", "glob", "grep", "write", "edit", "bash", "skill", "git",
+    ]);
     for (mode, registry) in [
         (DiscoveryMode::BatchWriter, custom),
         (DiscoveryMode::Standard, writer),

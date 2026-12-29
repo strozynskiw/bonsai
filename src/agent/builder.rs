@@ -287,6 +287,7 @@ impl Agent {
             goal: crate::goal::GoalService::default(),
             goal_run_lease: None,
             active_run_tool_schema: None,
+            planning_stage: Default::default(),
             finalization: FinalizationState::default(),
             messages: Vec::new(),
             budget,
