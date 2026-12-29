@@ -185,6 +185,19 @@ async fn batch_writer_shortens_only_builtin_help_without_another_turn() {
                 .remove("request_review")
                 .unwrap();
             assert_eq!(flag["type"], "boolean");
+            let compact_phase = size(std::slice::from_ref(draft));
+            let original = dispatch
+                .get("plan_replace_draft")
+                .unwrap()
+                .parameters_schema();
+            crate::tool::plan::restore_phase_task_help(
+                draft.function.parameters.as_mut().unwrap(),
+                &original,
+            );
+            let full_phase = size(std::slice::from_ref(draft));
+            eprintln!("draft phase help (bytes, local tokens) {full_phase:?} -> {compact_phase:?}");
+            assert!(compact_phase.0 + 400 <= full_phase.0);
+            assert!(compact_phase.1 + 75 <= full_phase.1);
             let ordinary = regular_help(&dispatch, &advertised);
             let (full, compact) = (size(&ordinary), size(&tools));
             assert!(compact.1 + 100 <= full.1);

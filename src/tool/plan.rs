@@ -733,6 +733,25 @@ impl Tool for PlanReplaceDraftTool {
             &["title", "episode_action", "sections"],
         );
         if matches!(self.schema, DraftSchema::Batch) {
+            // Keep every constraint inline for all providers. Flat tasks
+            // already describe both accepted forms and every field.
+            fn omit_repeated_help(schema: &mut serde_json::Value) {
+                use serde_json::Value;
+                match schema {
+                    Value::Object(map) => {
+                        if map.get("description").is_some_and(Value::is_string) {
+                            map.remove("description");
+                        }
+                        map.values_mut().for_each(omit_repeated_help);
+                    }
+                    Value::Array(values) => values.iter_mut().for_each(omit_repeated_help),
+                    _ => {}
+                }
+            }
+
+            let phase = &mut schema["properties"]["phases"]["items"]["properties"]["tasks"];
+            phase["description"] = "Ordered tasks for this phase. Same rules as flat tasks.".into();
+            omit_repeated_help(&mut phase["items"]);
             schema["properties"]["request_review"] = crate::tool::schema::boolean_property(
                 "For a complete parallel split, call alone with request_review=true and no prose. Bonsai asks for review. Only the user can start workers.",
             );
@@ -1162,6 +1181,32 @@ plan_tool!(
     }
 );
 
+/// Restore only the help shared with flat tasks, so both registry tests can
+/// still compare every advertised parameter with the original tool.
+#[cfg(test)]
+pub(super) fn restore_phase_task_help(batch: &mut serde_json::Value, full: &serde_json::Value) {
+    let path = "/properties/phases/items/properties/tasks";
+    let regular = full.pointer(path).unwrap();
+    assert_eq!(regular["items"], full["properties"]["tasks"]["items"]);
+    let mut expected = regular.clone();
+    expected["description"] = "Ordered tasks for this phase. Same rules as flat tasks.".into();
+    let choices = expected["items"]["anyOf"].as_array_mut().unwrap();
+    choices[0].as_object_mut().unwrap().remove("description");
+    for field in choices[1]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        field.as_object_mut().unwrap().remove("description");
+        if let Some(item) = field.get_mut("items") {
+            item.as_object_mut().unwrap().remove("description");
+        }
+    }
+    let phase = batch.pointer_mut(path).unwrap();
+    assert_eq!(*phase, expected);
+    *phase = regular.clone();
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1347,6 +1392,7 @@ mod tests {
                     assert!(help.contains("request_review=true"));
                     assert!(help.contains("alone") && help.contains("no prose"));
                     assert!(help.contains("Only the user can start workers"));
+                    restore_phase_task_help(&mut projected, &schema);
                 }
                 assert_eq!(projected, schema, "{mode:?}");
             }
