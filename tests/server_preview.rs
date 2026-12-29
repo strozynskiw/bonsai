@@ -992,13 +992,32 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
         }
     })
     .await?;
-    // A delayed Stop from the first turn must leave the new one running.
-    let stale = server
-        .python(&["interrupt", &session_arg, "--run-id", first_run])
-        .await
-        .expect_err("stale stop must be rejected");
-    assert!(stale.to_string().contains("HTTP Error 409"), "{stale}");
+    // A stale Stop, its exact retry and conflicting reuse of the ID all
+    // return 409. The client must tell them apart and leave this run alone.
     let slow_run = slow["run_id"].as_str().context("slow run")?;
+    for (run, code) in [
+        (first_run, "interrupt_conflict"),
+        (first_run, "interrupted_acceptance"),
+        (slow_run, "request_conflict"),
+    ] {
+        let rejected = server
+            .python(&[
+                "--request-id",
+                "stop-first",
+                "interrupt",
+                &session_arg,
+                "--run-id",
+                run,
+            ])
+            .await
+            .expect_err("stop must be rejected");
+        assert!(
+            rejected
+                .to_string()
+                .contains(&format!("HTTP Error 409: {code}")),
+            "{rejected}"
+        );
+    }
     let stop = server
         .python(&["interrupt", &session_arg, "--run-id", slow_run])
         .await?;

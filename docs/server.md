@@ -615,9 +615,17 @@ python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" answe
 python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" interrupt 12 --run-id RUN
 ```
 
-Replace `RUN` with the displayed `run_id`. If a targeted stop returns 409,
-refresh the session before deciding what to stop. Retrying without
-`--run-id` could cancel a newer run.
+Replace `RUN` with the displayed `run_id`. On HTTP failure the example exits
+nonzero and prints the status and, when available, the protocol error code
+to standard error. Three stop failures can return 409.
+
+| Code | What to do |
+| --- | --- |
+| `interrupt_conflict` | Refresh the session to check which run is active. |
+| `interrupted_acceptance` | Check the current state before sending another stop. The original request has no recorded outcome. |
+| `request_conflict` | Check which command used this request ID. Reuse an ID only for the identical request. |
+
+Keep `--run-id` when retrying. Omitting it could cancel a newer run.
 
 Use `goal 12 pause`, `goal 12 resume`, or `goal 12 clear` for the other
 controls. Mutations return an acknowledgement; use `goal 12 get` for the

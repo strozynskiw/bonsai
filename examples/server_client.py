@@ -4,8 +4,10 @@
 Never follows redirects with credentials; decisions are always explicit.
 """
 import argparse
+import http.client
 import json
 from pathlib import Path
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -18,6 +20,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def http_failure(error: urllib.error.HTTPError) -> str:
+    """Report the protocol code without echoing arbitrary response text."""
+    status = f"HTTP Error {error.code}"
+    if error.headers.get("Bonsai-API-Version") != "experimental-v0":
+        return status
+    limit = 8 * 1024
+    try:
+        body = error.read(limit + 1)
+        if len(body) > limit:
+            return status
+        code = json.loads(body)["error"]["code"]
+    except (OSError, http.client.HTTPException, ValueError, RecursionError, KeyError, TypeError):
+        return status
+    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        return f"{status}: {code}"
+    return status
 
 
 def main() -> None:
@@ -110,6 +130,10 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except urllib.error.HTTPError as error:
+        with error:
+            print(f"Request failed: {http_failure(error)}", file=sys.stderr)
+        sys.exit(1)
     except (OSError, ValueError, urllib.error.URLError) as error:
         print(f"Request failed: {error}", file=sys.stderr)
         sys.exit(1)
