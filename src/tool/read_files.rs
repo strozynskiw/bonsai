@@ -8,17 +8,18 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::discovery::DiscoveryMode;
 use super::{Tool, ToolEffectPolicy, ToolOutput, schema};
 use crate::provider::ToolCall;
 
 pub(crate) const WAVE_SIZE: usize = 4;
 const MAX_FILES: usize = 2 * WAVE_SIZE;
-pub(super) const PREVIEW_LINES: usize = LINES / 2;
+const PREVIEW_LINES: usize = LINES / 2;
 const MAX_PATH: usize = 512;
-const LINES: usize = 100;
+pub(super) const LINES: usize = 100;
 
 #[derive(Debug)]
-pub(super) struct ReadFiles;
+pub(super) struct ReadFiles(pub(super) DiscoveryMode);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,25 +64,31 @@ pub(crate) fn paths(args: Value) -> Result<Vec<String>> {
 }
 
 impl ReadFiles {
-    pub(super) fn expand(call: &ToolCall) -> Option<Vec<ToolCall>> {
+    pub(super) fn expand(&self, call: &ToolCall) -> Option<Vec<ToolCall>> {
         let files = paths(serde_json::from_str(&call.arguments).ok()?).ok()?;
-        let lines = if files.len() > WAVE_SIZE {
-            PREVIEW_LINES
-        } else {
-            LINES
-        };
+        // The first file often supplies the contract for the split. Spend
+        // one unused 50-line slot on it without exceeding 400 lines total.
+        let wide = files.len() > WAVE_SIZE;
+        let prioritize_first = self.0 == DiscoveryMode::BatchDraft && files.len() < MAX_FILES;
         Some(
             files
                 .into_iter()
                 .enumerate()
-                .map(|(i, path)| ToolCall {
-                    id: if i == 0 {
-                        call.id.clone()
+                .map(|(i, path)| {
+                    let lines = if !wide || (prioritize_first && i == 0) {
+                        LINES
                     } else {
-                        format!("call_{}", uuid::Uuid::now_v7().simple())
-                    },
-                    name: "read_region".into(),
-                    arguments: json!({"path":path,"start_line":1,"end_line":lines}).to_string(),
+                        PREVIEW_LINES
+                    };
+                    ToolCall {
+                        id: if i == 0 {
+                            call.id.clone()
+                        } else {
+                            format!("call_{}", uuid::Uuid::now_v7().simple())
+                        },
+                        name: "read_region".into(),
+                        arguments: json!({"path":path,"start_line":1,"end_line":lines}).to_string(),
+                    }
                 })
                 .collect(),
         )
@@ -95,6 +102,9 @@ impl Tool for ReadFiles {
     }
 
     fn description(&self) -> &str {
+        if self.0 == DiscoveryMode::BatchDraft {
+            return "Call alone with 2–8 known relative text paths. Up to 4: first 100 lines each. For 5–8: 12 KiB/file, first 50 lines each (100 for the first path in groups of 5–7). Read larger files separately.";
+        }
         "Call alone with 2–8 known relative text paths. Up to 4 files: first 100 lines each. For 5–8 small files: first 50 lines each, 12 KiB per file. Read larger files separately."
     }
 
@@ -128,23 +138,36 @@ mod tests {
 
     #[test]
     fn read_files_wide_keeps_the_total_line_budget() {
-        let schema = ReadFiles.parameters_schema();
+        let schema = ReadFiles(DiscoveryMode::Standard).parameters_schema();
         assert_eq!(schema["properties"]["paths"]["maxItems"], 8);
         for n in 2..=8 {
             let paths = (0..n).map(|i| format!("file{i}")).collect::<Vec<_>>();
-            let calls = ReadFiles::expand(&ToolCall {
+            let request = ToolCall {
                 id: "inspect".into(),
                 name: "read_files".into(),
                 arguments: json!({"paths": paths}).to_string(),
-            })
-            .unwrap();
-            assert_eq!(calls.len(), n);
-            for (call, path) in calls.iter().zip(paths) {
-                let args: Value = serde_json::from_str(&call.arguments).unwrap();
-                assert_eq!(call.name, "read_region");
-                assert_eq!(args["path"], path);
-                assert_eq!(args["start_line"], 1);
-                assert_eq!(args["end_line"], if n <= 4 { 100 } else { 50 });
+            };
+            for mode in [
+                DiscoveryMode::Standard,
+                DiscoveryMode::BatchWriter,
+                DiscoveryMode::BatchDraft,
+            ] {
+                let calls = ReadFiles(mode).expand(&request).unwrap();
+                assert_eq!(calls.len(), n);
+                let mut total = 0;
+                for (i, (call, path)) in calls.iter().zip(&paths).enumerate() {
+                    let args: Value = serde_json::from_str(&call.arguments).unwrap();
+                    assert_eq!(call.name, "read_region");
+                    assert_eq!(args["path"], path.as_str());
+                    assert_eq!(args["start_line"], 1);
+                    let lines = match (mode, n, i) {
+                        (_, 2..=4, _) | (DiscoveryMode::BatchDraft, 5..=7, 0) => 100,
+                        _ => 50,
+                    };
+                    assert_eq!(args["end_line"], lines);
+                    total += lines;
+                }
+                assert!(total <= 400);
             }
         }
     }

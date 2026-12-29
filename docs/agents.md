@@ -253,8 +253,10 @@ In either case, check the scope and dependencies before starting work.
 
 The planner and built-in writers can use `read_files` to inspect two to
 eight named text files in one turn. For up to four files it requests the
-first 100 lines of each. For five to eight files it previews up to 50 lines
-per file and skips files over 12 KiB. Bonsai checks permissions and
+first 100 lines of each. For five to eight files it skips files over 12 KiB
+and previews up to 50 lines each. In a split draft with five to seven files,
+the first path gets up to 100 lines so the planner can read a longer
+contract alongside its tests. Bonsai checks permissions and
 records coverage separately for each file. A missing or denied file stays
 visible in the result. A writer can follow up with `read` or `read_region`
 for more detail. Reading the start of a long file does not authorize

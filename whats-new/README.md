@@ -401,6 +401,12 @@ Each keeps its own permission checks. Up to four files get 100 lines
 each. Try five files including one over 12 KiB. The smaller files should
 show up to 50 lines each and the oversized file should need a separate read.
 
+For an initial split with five to seven paths, the first file can now
+show 100 lines within the same 12 KiB limit. Try asking the planner to
+inspect an 80-line spec first alongside six small files in one call.
+Check the last requirement is visible without a follow-up read. With
+eight paths, each preview still stops at 50 lines.
+
 To try the scheduler, set **parallel agents** to two in a session without
 shared token or cost limits. Put two independent docs tasks before a chain of
 three code changes. The first code change should start alongside the first

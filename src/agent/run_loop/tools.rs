@@ -44,6 +44,7 @@ struct PreparedTool {
     targets: MutationTargets,
     tool: Arc<dyn crate::tool::Tool>,
     hook_name: String,
+    preview_lines: Option<usize>,
     args: serde_json::Value,
 }
 
@@ -75,6 +76,7 @@ impl Agent {
                 targets: prepared_targets,
                 tool,
                 hook_name,
+                preview_lines,
                 args,
             }) => {
                 // Check the final arguments after hook rewrites. A replacement
@@ -90,7 +92,7 @@ impl Agent {
                         .with_child_budget(env.child_budget)
                         .with_started_by(env.tool_decisions.started_by)
                         .with_timing(env.timing);
-                context.preview_read = env.tool_decisions.preview_read;
+                context.preview_lines = preview_lines;
                 if let Some(background_wakes) = env.background_wakes {
                     context = context.with_background_wakes(background_wakes);
                 }
@@ -210,6 +212,14 @@ impl Agent {
                     crate::output::ToolExecutionStatus::Failed,
                 ))
             })?;
+        // Only standalone read_files expansion can request previews. Pin
+        // this member's limit before a hook can rewrite its arguments.
+        let preview_lines = tool_decisions.preview_read.then(|| {
+            args["end_line"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or_default()
+        });
         let hook_name = tool.hook_match_name().to_string();
         let args = match run_pre_tool_hook(
             hooks,
@@ -244,6 +254,7 @@ impl Agent {
             targets,
             tool,
             hook_name,
+            preview_lines,
             args,
         })
     }

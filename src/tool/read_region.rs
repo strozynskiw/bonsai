@@ -136,7 +136,7 @@ impl Tool for ReadRegionTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
-        self.read(args, false).await
+        self.read(args, None).await
     }
 
     async fn execute_with_context(
@@ -144,7 +144,7 @@ impl Tool for ReadRegionTool {
         args: serde_json::Value,
         context: super::ToolExecutionContext,
     ) -> Result<ToolOutput> {
-        self.read(args, context.preview_read).await
+        self.read(args, context.preview_lines).await
     }
 }
 
@@ -189,13 +189,19 @@ impl ReadRegionTool {
         Some((numbered, total))
     }
 
-    async fn read(&self, args: serde_json::Value, preview: bool) -> Result<ToolOutput> {
+    async fn read(
+        &self,
+        args: serde_json::Value,
+        preview_lines: Option<usize>,
+    ) -> Result<ToolOutput> {
         let args: ReadRegionArgs = parse_args("read_region", args)?;
         // A hook rewrite must not widen a preview into an unbounded scan.
-        anyhow::ensure!(
-            !preview || args.end_line <= super::read_files::PREVIEW_LINES,
-            "Grouped previews cover only the first 50 lines."
-        );
+        if let Some(limit) = preview_lines {
+            anyhow::ensure!(
+                limit <= super::read_files::LINES && args.end_line <= limit,
+                "Grouped previews cover only the first {limit} lines."
+            );
+        }
         let mut resolver = ProjectPathResolver::new(&self.project_root)
             .action("read files")
             .folders(&self.folders)
@@ -223,7 +229,7 @@ impl ReadRegionTool {
             resolved.canonical_path(),
             &args.path,
             Region {
-                preview,
+                preview: preview_lines.is_some(),
                 start_line: args.start_line,
                 end_line: args.end_line,
             },
@@ -817,7 +823,7 @@ mod tests {
         let file = fixture.create_file(&path, &"\u{1}".repeat(2290));
         let tool = ReadRegionTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
         let args = json!({"path":path, "start_line":1, "end_line":50});
-        assert!(tool.read(args.clone(), true).await.is_err());
+        assert!(tool.read(args.clone(), Some(50)).await.is_err());
         assert!(
             !fixture
                 .read_tracker

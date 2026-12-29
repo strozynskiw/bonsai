@@ -1320,8 +1320,8 @@ pub trait Tool: Send + Sync {
 #[derive(Clone)]
 pub struct ToolExecutionContext {
     tool_call_id: String,
-    /// A smaller I/O allowance for wide groups, never supplied in tool arguments.
-    pub(crate) preview_read: bool,
+    /// Per-file ceiling fixed before hooks for a bounded grouped preview.
+    pub(crate) preview_lines: Option<usize>,
     sink: SharedSink,
     origin: Option<String>,
     /// Cancellation token for the in-flight turn, when the caller has one. Tools
@@ -1355,7 +1355,7 @@ impl ToolExecutionContext {
     pub fn new(tool_call_id: String, sink: SharedSink) -> Self {
         Self {
             tool_call_id,
-            preview_read: false,
+            preview_lines: None,
             sink,
             origin: None,
             cancellation_token: None,

@@ -170,7 +170,10 @@ impl ToolDiscovery {
             return None;
         }
         let grouped = projection.grouped_reads.as_ref()?;
-        Some((super::read_files::ReadFiles::expand(call)?, grouped.clone()))
+        Some((
+            super::read_files::ReadFiles(self.mode).expand(call)?,
+            grouped.clone(),
+        ))
     }
 
     pub(crate) fn new(mode: DiscoveryMode) -> Self {
@@ -257,7 +260,7 @@ impl ToolDiscovery {
                     .get("read_region")
                     .is_some_and(|reader| reader.supports_grouped_reads()));
         let base = if grouped_reads {
-            base.with_extra(Arc::new(super::read_files::ReadFiles))?
+            base.with_extra(Arc::new(super::read_files::ReadFiles(mode)))?
         } else {
             base
         };

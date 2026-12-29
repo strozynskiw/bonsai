@@ -128,7 +128,9 @@ Use one call with two to eight distinct relative paths, for example
 `{"paths":["src/list.rs","tests/list.rs"]}`. Each becomes a separate
 `read_region` in that agent's checkout. For two to four files it requests
 the first 100 lines of each. For five to eight it previews up to 50 lines
-of each small file (12 KiB maximum). Oversized files or results, denied
+of each small file (12 KiB maximum). Only the initial parallel planner
+gets up to 100 lines for the first path in a group of five to seven.
+The 12 KiB cap still applies. Oversized files or results, denied
 reads, missing files and non-text inputs give no read credit. A file
 that cannot be read as text does not block the rest of the group.
 Results stay in order.
