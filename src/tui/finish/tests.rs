@@ -67,6 +67,7 @@ fn receipt() -> CommitReceipt {
     CommitReceipt {
         commit: "0123456789ab".into(),
         branch: "feat/add-x".into(),
+        combined: None,
         files: 1,
     }
 }

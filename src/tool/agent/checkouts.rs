@@ -186,6 +186,8 @@ impl ChildChecks {
                 });
             }
             checks.results.push(CheckoutCheck {
+                root_command: folder.is_some_and(|path| path.as_os_str().is_empty())
+                    && command == shown,
                 command: shown,
                 result,
             });
@@ -457,7 +459,14 @@ impl Shell {
                 FinalResult::Failed
             }
         };
-        (vec![CheckoutCheck { command, result }], note)
+        (
+            vec![CheckoutCheck {
+                command,
+                result,
+                root_command: true,
+            }],
+            note,
+        )
     }
 
     /// Use the foreground output parser for both replays and final checks.

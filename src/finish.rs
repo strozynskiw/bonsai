@@ -150,12 +150,23 @@ pub(crate) struct CommitRequest {
     pub destination: Destination,
 }
 
+/// Which batch result supplied a commit, and whether its files survived
+/// replay and commit hooks. None means Git could not confirm the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CombinedSource {
+    pub recovery: crate::storage::RecoveryId,
+    pub same_tree: Option<bool>,
+}
+
 /// The commit that was made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct CommitReceipt {
     pub commit: String,
     pub branch: String,
     pub files: usize,
+    /// Local evidence only. Keep the public receipt unchanged.
+    #[serde(skip)]
+    pub combined: Option<CombinedSource>,
 }
 
 /// The checkout as it is now, without touching its index, refs or files.
@@ -512,6 +523,7 @@ pub(crate) async fn commit(
             commit,
             branch,
             files: chosen.len(),
+            combined: None,
         }),
         Err(error) => {
             if created && let Err(restore) = checkout.restore_head(&branch).await {

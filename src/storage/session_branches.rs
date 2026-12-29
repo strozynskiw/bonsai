@@ -3,8 +3,10 @@
 use anyhow::{Context, Result};
 use sqlx::Row;
 
-use super::{SessionId, Storage};
+use super::{CheckoutCheck, SessionId, Storage};
+use crate::finish::CommitReceipt;
 use crate::util::time::now_ms;
+use crate::verification::{FinalResult, SessionCheck, command_key, final_results};
 
 /// The branch a session last committed to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,37 +67,123 @@ impl Storage {
         Ok(())
     }
 
-    /// Records a commit. A pull request stays linked while the session keeps
-    /// committing to its branch.
-    ///
-    /// # Errors
-    ///
-    /// Fails when storage cannot be written.
+    #[cfg(test)]
     pub(crate) async fn record_session_commit(
         &self,
         session_id: SessionId,
         branch: &str,
         commit: &str,
     ) -> Result<()> {
+        self.record_finish(
+            session_id,
+            &CommitReceipt {
+                commit: commit.into(),
+                branch: branch.into(),
+                files: 1,
+                combined: None,
+            },
+        )
+        .await
+    }
+
+    /// Records a commit. A pull request stays linked while the session keeps
+    /// committing to its branch.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be written.
+    pub(crate) async fn record_finish(
+        &self,
+        session_id: SessionId,
+        receipt: &CommitReceipt,
+    ) -> Result<()> {
+        let combined = receipt.combined.as_ref();
         sqlx::query(
             r#"
-            INSERT INTO session_branches (session_id, branch, commit_id, updated_at_ms)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO session_branches
+                (session_id, branch, commit_id, updated_at_ms, combined_checkout, same_tree)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(session_id) DO UPDATE SET
               pull_request_url = CASE WHEN branch = excluded.branch THEN pull_request_url END,
               branch = excluded.branch,
               commit_id = excluded.commit_id,
+              combined_checkout = excluded.combined_checkout,
+              same_tree = excluded.same_tree,
               updated_at_ms = excluded.updated_at_ms
             "#,
         )
         .bind(session_id.as_i64())
-        .bind(branch)
-        .bind(commit)
+        .bind(&receipt.branch)
+        .bind(&receipt.commit)
         .bind(now_ms())
+        .bind(combined.map(|source| source.recovery.as_str()))
+        .bind(combined.and_then(|source| source.same_tree))
         .execute(&self.pool)
         .await
         .with_context(|| format!("Failed to record the commit of session {session_id}"))?;
         Ok(())
+    }
+
+    /// Checks for a saved change. A combined checkout has its own evidence,
+    /// even when the list is empty or the parent kept working afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the saved link or check records cannot be read.
+    pub(crate) async fn finished_checks(
+        &self,
+        session: SessionId,
+        commit: &str,
+    ) -> Result<Vec<(SessionCheck, FinalResult)>> {
+        let saved = sqlx::query(
+            "SELECT b.commit_id, b.combined_checkout IS NOT NULL AS combined, b.same_tree, c.checks_json
+             FROM session_branches b LEFT JOIN subagent_checkouts c
+               ON c.recovery_id = b.combined_checkout AND c.session_id = b.session_id
+             WHERE b.session_id = ?",
+        )
+        .bind(session.as_i64())
+        .fetch_optional(&self.pool)
+        .await
+        .context("Failed to load the source of a saved change")?;
+        if let Some(row) = saved {
+            if row.try_get::<&str, _>("commit_id")? != commit {
+                return Ok(Vec::new());
+            }
+            let same = row.try_get::<Option<bool>, _>("same_tree")?;
+            if row.try_get::<bool, _>("combined")? {
+                let json = row
+                    .try_get::<Option<&str>, _>("checks_json")?
+                    .context("The saved batch result is missing")?;
+                let checks: Vec<CheckoutCheck> =
+                    serde_json::from_str(json).context("Could not read the saved batch checks")?;
+                return Ok(checks
+                    .into_iter()
+                    .map(|check| {
+                        let result = match same {
+                            Some(true) => check.result,
+                            Some(false) => FinalResult::FilesChanged,
+                            None => FinalResult::Blocked,
+                        };
+                        let entry = SessionCheck {
+                            command: if check.root_command {
+                                command_key(&check.command)
+                            } else {
+                                check.command
+                            },
+                            directory: None,
+                            root_command: check.root_command,
+                        };
+                        (entry, result)
+                    })
+                    .collect());
+            }
+            // An older batch save may lack a checkout link. The parent's
+            // checks cannot be attributed to this commit.
+            if same == Some(false) {
+                return Ok(Vec::new());
+            }
+        }
+        Ok(final_results(&self.load_verification_runs(session).await?))
     }
 
     /// Links the pull request opened from `branch`.

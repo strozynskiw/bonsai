@@ -61,6 +61,10 @@ impl CheckoutOutcome {
 pub(crate) struct CheckoutCheck {
     pub command: String,
     pub result: FinalResult,
+    /// The displayed command is unchanged and ran at the project root.
+    /// Redacted or scoped labels must not pair with a clean-copy command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root_command: bool,
 }
 
 /// What the subagent spent.
@@ -476,6 +480,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_batch_upgrade_withholds_only_possible_checkout_results() {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let mut connection = fixture.storage.pool.acquire().await.unwrap();
+        // Exercise the migration on a pre-link branch table. Include a
+        // merged part, which cannot identify the destination on its own.
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE session_branches(session_id INTEGER, branch TEXT);
+             CREATE TEMP TABLE subagent_checkouts(session_id INTEGER, recovery_id TEXT, part_of TEXT);
+             CREATE TEMP TABLE recovery_points(id TEXT, state TEXT, branch_name TEXT);
+             INSERT INTO session_branches VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d');
+             INSERT INTO subagent_checkouts VALUES (1,'x',NULL),(2,'y',NULL),(3,'z',NULL),(3,'p','z');
+             INSERT INTO recovery_points VALUES ('x','kept','a'),('y','merged',NULL),
+               ('z','kept','elsewhere'),('p','merged',NULL);"
+        ).execute(&mut *connection).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0037_combined_commit.sql"))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let flags: Vec<Option<bool>> =
+            sqlx::query_scalar("SELECT same_tree FROM session_branches ORDER BY session_id")
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(flags, [Some(false), Some(false), None, None]);
+    }
+
+    #[tokio::test]
+    async fn saved_batch_checks_are_bound_to_the_commit_and_their_own_session() {
+        use crate::finish::{CombinedSource, CommitReceipt};
+        use crate::verification::test_utils::run;
+
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let session = fixture.start_session().await;
+        let storage = &fixture.storage;
+        let (id, _) = add(storage, session, "combined").await;
+        storage
+            .replace_verification_runs_snapshot(session, &[run("parent", "passed", "a", "a")])
+            .await
+            .unwrap();
+        let receipt = |same_tree| CommitReceipt {
+            commit: "c1".into(),
+            branch: "saved".into(),
+            files: 2,
+            combined: Some(CombinedSource {
+                recovery: id.clone(),
+                same_tree,
+            }),
+        };
+        let checks = || storage.finished_checks(session, "c1");
+        storage
+            .record_finish(session, &receipt(Some(true)))
+            .await
+            .unwrap();
+        assert!(checks().await.unwrap().is_empty());
+        // A pre-upgrade label cannot be treated as an exact root command.
+        let old: CheckoutCheck =
+            serde_json::from_str(r#"{"command":"make test","result":"passed"}"#).unwrap();
+        assert!(!old.root_command);
+        storage
+            .finish_subagent_checkout(&id, CheckoutOutcome::Succeeded, &[old], None)
+            .await
+            .unwrap();
+        for (same, result) in [
+            (Some(true), FinalResult::Passed),
+            (Some(false), FinalResult::FilesChanged),
+            (None, FinalResult::Blocked),
+        ] {
+            let saved = receipt(same);
+            assert!(
+                serde_json::to_value(&saved)
+                    .unwrap()
+                    .get("combined")
+                    .is_none()
+            );
+            storage.record_finish(session, &saved).await.unwrap();
+            let [(entry, actual)] = checks().await.unwrap().try_into().unwrap();
+            assert_eq!(actual, result);
+            assert_eq!(entry.command, "make test");
+            assert!(!entry.root_command);
+        }
+        let other = fixture.start_session().await;
+        storage
+            .record_finish(other, &receipt(Some(true)))
+            .await
+            .unwrap();
+        assert!(storage.finished_checks(other, "c1").await.is_err());
+        sqlx::query("UPDATE subagent_checkouts SET checks_json = 'bad' WHERE recovery_id = ?")
+            .bind(id.as_str())
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        assert!(checks().await.is_err());
+        storage
+            .record_session_commit(session, "saved", "c2")
+            .await
+            .unwrap();
+        assert!(checks().await.unwrap().is_empty());
+        let next = storage.finished_checks(session, "c2").await.unwrap();
+        assert_eq!(next[0].0.command, "parent");
+    }
+
+    #[tokio::test]
     async fn a_slot_is_free_again_once_its_checkout_is_gone() {
         let fixture = crate::storage::test_utils::TestStorage::new().await;
         let session = fixture.start_session().await;
@@ -508,6 +614,7 @@ mod tests {
         let checks = vec![CheckoutCheck {
             command: "cargo test".to_owned(),
             result: FinalResult::Failed,
+            root_command: true,
         }];
         let usage = CheckoutUsage {
             prompt_tokens: 10,

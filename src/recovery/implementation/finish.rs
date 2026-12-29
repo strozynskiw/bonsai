@@ -348,6 +348,7 @@ pub(crate) async fn commit_worktree(
         )));
     }
 
+    let combined = storage.subagent_checkout(id).await?.is_some();
     let landed = async {
         switch_worktree(worktree, &replay.result_tree, head, &merged).await?;
         git_commit(worktree, message, &[], None).await?;
@@ -397,6 +398,22 @@ pub(crate) async fn commit_worktree(
         }
     };
 
+    // A hook can change what Git committed even after an exact preview.
+    let combined = if combined {
+        let same_tree = tree_of(&point.repository_path, &commit)
+            .await
+            .map(|tree| tree == replay.result_tree)
+            .inspect_err(|error| {
+                tracing::warn!(error = %format!("{error:#}"), %id, "could not confirm committed files");
+            })
+            .ok();
+        Some(crate::finish::CombinedSource {
+            recovery: point.id.clone(),
+            same_tree,
+        })
+    } else {
+        None
+    };
     // The commit is in place, so a cleanup problem must not read as a failure.
     let settled = match after {
         WorktreeAfter::KeepWorking => rebase_live(&point, worktree, &commit, &replay).await,
@@ -424,6 +441,7 @@ pub(crate) async fn commit_worktree(
         commit,
         branch,
         files: all.len(),
+        combined,
     })
 }
 

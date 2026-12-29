@@ -805,6 +805,88 @@ async fn failed_tasks_leave_nothing_to_combine() {
 }
 
 #[tokio::test]
+async fn saved_batch_uses_combined_checks_instead_of_the_parent_pass() {
+    use crate::finish::{CommitRequest, Destination, PublishPreview};
+    use crate::recovery::{WorktreeAfter, commit_worktree, preview_worktree};
+    use crate::verification::test_utils::run;
+
+    let project = Project::new(TOGETHER).await;
+    for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.com")] {
+        project.git(&["config", key, value]);
+    }
+    // Deliver exactly the tree that failed, without dropping any local changes.
+    project.git(&["add", "tracked.txt", "untracked.txt"]);
+    project.git(&["commit", "--quiet", "-m", "starting files"]);
+    let storage = &project.db.storage;
+    let session = project.session;
+    let parent = [run(CHECK, "passed", "original", "original")];
+    storage
+        .replace_verification_runs_snapshot(session, &parent)
+        .await
+        .unwrap();
+    project
+        .combine(vec![
+            task("one", "writer", &[], vec![write("one.txt", "1\n")]),
+            task("two", "writer", &[], vec![write("two.txt", "2\n")]),
+        ])
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.checks[0].result, FinalResult::Failed);
+    let id = &combined.recovery_id;
+    let shown = preview_worktree(storage, id, "Both parts", None)
+        .await
+        .unwrap();
+    assert!(!shown.replay_differs);
+    let request = CommitRequest {
+        revision: shown.revision,
+        files: shown.files.iter().map(|file| file.path.clone()).collect(),
+        message: shown.message,
+        destination: Destination::New("both".into()),
+    };
+    let receipt = commit_worktree(storage, id, &request, WorktreeAfter::Remove)
+        .await
+        .unwrap();
+    storage.record_finish(session, &receipt).await.unwrap();
+    let mut draft = PublishPreview {
+        branch: receipt.branch,
+        commit: receipt.commit,
+        revision: String::new(),
+        remote: "origin".into(),
+        url: String::new(),
+        repository: "owner/name".into(),
+        base: "main".into(),
+        commits: vec![],
+        commit_count: 1,
+        pull_request: None,
+        title: String::new(),
+        body: String::new(),
+        blocked: None,
+    };
+    draft.describe_session(storage, session).await.unwrap();
+    let results = crate::recheck::saved_results(storage, session).await;
+    assert_eq!(
+        results,
+        [(CHECK.to_string(), Some(FinalResult::Failed))],
+        "{}",
+        draft.body
+    );
+    assert!(
+        draft.body.contains(&format!("`{CHECK}`: failed")),
+        "{}",
+        draft.body
+    );
+    assert!(!draft.body.contains("passed"), "{}", draft.body);
+    assert_eq!(
+        storage.load_verification_runs(session).await.unwrap(),
+        parent
+    );
+    assert_eq!(project.git(&["show", "both:one.txt"]), "1\n");
+    assert_eq!(project.git(&["show", "both:two.txt"]), "2\n");
+    assert!(!project.root.join("one.txt").exists());
+    assert!(!project.root.join("two.txt").exists());
+}
+
+#[tokio::test]
 async fn finish_settles_and_commits_the_combined_result() {
     use crate::finish::{CommitRequest, Destination};
     use crate::recovery::{
@@ -861,9 +943,18 @@ async fn finish_settles_and_commits_the_combined_result() {
         message: shown.message,
         destination: Destination::New("both".into()),
     };
-    commit_worktree(storage, &point.id, &request, WorktreeAfter::Remove)
+    let receipt = commit_worktree(storage, &point.id, &request, WorktreeAfter::Remove)
         .await
         .unwrap();
+    storage
+        .record_finish(project.session, &receipt)
+        .await
+        .unwrap();
+    let results = crate::recheck::saved_results(storage, project.session).await;
+    assert_eq!(
+        results,
+        [("cat two.txt".to_owned(), Some(FinalResult::FilesChanged))]
+    );
     assert_eq!(project.git(&["show", "both:two.txt"]), "2\n");
     assert_eq!(project.git(&["show", "both:tracked.txt"]), "mine\ntheirs\n");
     assert_eq!(project.file("tracked.txt"), "mine\n");

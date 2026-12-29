@@ -1,5 +1,6 @@
 use super::*;
 use crate::recheck::{CheckOutcome, RecheckedCommand};
+use crate::verification::final_results;
 use crate::verification::test_utils::run;
 
 /// A repository with a local bare remote, and a stand-in `gh` that answers
@@ -907,7 +908,7 @@ async fn a_child_directory_pass_cannot_replace_the_root_check_in_a_draft() {
         observed_check(root, root, command, "failed").await,
         observed_check(root, &child, command, "passed").await,
     ];
-    let text = checks_text(&runs);
+    let text = checks_text(final_results(&runs));
     // The first spelling aliases the second. The other directory is independent.
     assert!(text.contains("`python3 -B -m unittest`: failed"), "{text}");
     assert_eq!(text.matches("unittest").count(), 2, "{text}");
@@ -943,7 +944,10 @@ fn check_descriptions_preserve_shell_spacing_and_escape_line_breaks() {
             })
             .collect(),
     };
-    for text in [checks_text(&runs), recheck_text(Some(clean), "abc")] {
+    for text in [
+        checks_text(final_results(&runs)),
+        recheck_text(Some(clean), "abc"),
+    ] {
         assert!(text.contains("`test 'a b' = 'a b'`: passed"), "{text}");
         assert!(text.contains("`test 'a  b' = 'a b'`: failed"), "{text}");
         assert!(text.contains(r"`true\nfalse`: failed"), "{text}");

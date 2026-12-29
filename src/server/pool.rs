@@ -708,11 +708,7 @@ impl AgentPool {
         self.set_landing(None);
         let receipt = result?;
         // The commit is made; losing this record only costs a shortcut later.
-        if let Err(error) = self
-            .storage
-            .record_session_commit(id, &receipt.branch, &receipt.commit)
-            .await
-        {
+        if let Err(error) = self.storage.record_finish(id, &receipt).await {
             tracing::warn!(error = %format!("{error:#}"), "commit not linked to its session");
         }
         Ok(receipt)

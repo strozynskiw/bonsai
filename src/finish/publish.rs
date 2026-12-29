@@ -19,7 +19,7 @@ use crate::util::gh::Gh;
 use crate::util::git::{
     ensure_git_success, git_output_within, optional_git_stdout, run_git_bytes, run_git_stdout,
 };
-use crate::verification::{FinalResult, VerificationRunRecord, final_results};
+use crate::verification::{FinalResult, SessionCheck};
 
 /// Pre-push hooks may run a test suite.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -113,7 +113,7 @@ impl PublishPreview {
             }
         }
         self.append(&checks_text(
-            &storage.load_verification_runs(session).await?,
+            storage.finished_checks(session, &self.commit).await?,
         ));
         let recheck = storage.session_recheck(session).await?;
         self.append(&recheck_text(recheck, &self.commit));
@@ -133,20 +133,18 @@ impl PublishPreview {
 
 /// The results that speak for the final files. Older ones say nothing about
 /// what is delivered.
-fn checks_text(runs: &[VerificationRunRecord]) -> String {
-    let results = final_results(runs)
-        .into_iter()
-        .filter_map(|(check, result)| {
-            let outcome = match result {
-                FinalResult::Passed => "passed",
-                FinalResult::Failed => "failed",
-                FinalResult::Blocked | FinalResult::FilesChanged => return None,
-            };
-            Some((
-                scoped_label(&check.command, check.directory.as_deref()),
-                outcome,
-            ))
-        });
+fn checks_text(checks: Vec<(SessionCheck, FinalResult)>) -> String {
+    let results = checks.into_iter().filter_map(|(check, result)| {
+        let outcome = match result {
+            FinalResult::Passed => "passed",
+            FinalResult::Failed => "failed",
+            FinalResult::Blocked | FinalResult::FilesChanged => return None,
+        };
+        Some((
+            scoped_label(&check.command, check.directory.as_deref()),
+            outcome,
+        ))
+    });
     check_list("Checks when bonsai finished:", results)
 }
 

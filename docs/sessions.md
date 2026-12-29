@@ -245,6 +245,12 @@ restore the missing setup and run `bonsai recheck --all` again. The
 original result stays in its own column. Rerun older checks if you
 suspect a skip. Saved results from older versions lack that detail.
 
+After saving a combined `/batch` result, the report and draft PR use the
+checks from the combined checkout. A passing test on the original project
+cannot replace a failure there. If a replay changes the files, or an older
+save cannot be matched to its checkout, run `bonsai recheck --all` to test
+the saved commit. The clean-copy result stays in its own column.
+
 In unreleased builds, the report lists the same command in different
 directories separately. For example, a pass in `child/` cannot replace
 a failure at the project root. Only the root row gets the clean-copy

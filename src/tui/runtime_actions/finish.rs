@@ -104,11 +104,7 @@ impl Work {
             None => crate::finish::commit(self.storage.home_dir(), &self.root, request).await?,
         };
         // The commit is real even if the shortcut to its preview cannot be saved.
-        if let Err(error) = self
-            .storage
-            .record_session_commit(self.session, &receipt.branch, &receipt.commit)
-            .await
-        {
+        if let Err(error) = self.storage.record_finish(self.session, &receipt).await {
             tracing::warn!(error = %format!("{error:#}"), "commit not linked to its session");
         }
         Ok(receipt)

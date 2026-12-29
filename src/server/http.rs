@@ -1859,6 +1859,7 @@ mod contract_tests {
         let check = |result| CheckoutCheck {
             command: "cargo test".to_owned(),
             result,
+            root_command: true,
         };
         let passed = || check(FinalResult::Passed);
         let of = |checks: &[CheckoutCheck]| {
@@ -1951,6 +1952,7 @@ mod contract_tests {
         let mut receipt = serde_json::to_value(crate::finish::CommitReceipt {
             commit: "0123456789abcdef0123456789abcdef01234567".into(),
             branch: "fix/parser-input".into(),
+            combined: None,
             files: 1,
         })
         .unwrap();

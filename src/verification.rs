@@ -386,6 +386,8 @@ impl FinalResult {
 pub(crate) struct SessionCheck {
     pub(crate) command: String,
     pub(crate) directory: Option<String>,
+    /// Only unchanged root commands can be paired with a clean-copy result.
+    pub(crate) root_command: bool,
 }
 
 /// Each command once per directory, with what it says about the final files.
@@ -414,6 +416,7 @@ pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(SessionCheck
             });
         SessionCheck {
             command: command_key(&check.command),
+            root_command: directory.is_none(),
             directory,
         }
     })

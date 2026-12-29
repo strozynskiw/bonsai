@@ -714,6 +714,7 @@ impl<'a> Combiner<'a> {
         let mut inconclusive = Vec::new();
         for check in final_checks {
             let shown = super::checkouts::check_label(&check.command, Some(&check.folder));
+            let root_command = check.folder.as_os_str().is_empty() && shown == check.command;
             let mut blocked_result = |reason| {
                 if reason == CheckBlock::Inconclusive {
                     inconclusive.push(checks.len());
@@ -747,6 +748,7 @@ impl<'a> Combiner<'a> {
             checks.push(CheckoutCheck {
                 command: shown,
                 result,
+                root_command,
             });
         }
         Ok((checks, None, inconclusive))

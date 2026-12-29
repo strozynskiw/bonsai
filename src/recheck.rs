@@ -27,7 +27,7 @@ use crate::tool::{
     ReadTracker, Tool, ToolOutput,
 };
 use crate::util::git::{optional_git_stdout, run_git_bytes, run_git_stdout};
-use crate::verification::{VerificationCheck, VerificationProfile, command_key, final_results};
+use crate::verification::{VerificationCheck, VerificationProfile, command_key};
 use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
 use crate::yolo::YoloMode;
 
@@ -433,8 +433,7 @@ impl Delivery {
         let id = self.session.id;
         let commit = &self.branch.commit;
         let base = self.base().await?;
-        let runs = self.storage.load_verification_runs(id).await?;
-        let mut results = final_results(&runs);
+        let mut results = self.storage.finished_checks(id, commit).await?;
         let recheck = self.storage.session_recheck(id).await?;
         let clean = |key: &str| {
             let recheck = recheck.as_ref()?;
@@ -459,7 +458,7 @@ impl Delivery {
                 }
                 let known = results
                     .iter()
-                    .position(|(entry, _)| entry.directory.is_none() && entry.command == key);
+                    .position(|(entry, _)| entry.root_command && entry.command == key);
                 Some(ReportedCheck {
                     directory: None,
                     when_finished: known.map(|index| results.remove(index).1),
@@ -471,7 +470,7 @@ impl Delivery {
         let foreign = results.len();
         checks.extend(results.into_iter().map(|(entry, result)| ReportedCheck {
             when_finished: Some(result),
-            clean_copy: if entry.directory.is_none() {
+            clean_copy: if entry.root_command {
                 clean(&entry.command)
             } else {
                 None
@@ -740,6 +739,25 @@ async fn run_check(
         ),
         Err(error) => (CheckOutcome::Refused, Some(format!("{error:#}"))),
     }
+}
+
+/// Reload the saved report through the normal delivery path in batch tests.
+#[cfg(test)]
+pub(crate) async fn saved_results(
+    storage: &Storage,
+    session: SessionId,
+) -> Vec<(String, Option<crate::verification::FinalResult>)> {
+    let delivery = Delivery::load(storage.clone(), Path::new(""), Some(session))
+        .await
+        .unwrap();
+    delivery
+        .report()
+        .await
+        .unwrap()
+        .checks
+        .into_iter()
+        .map(|check| (check.command, check.when_finished))
+        .collect()
 }
 
 #[cfg(all(test, unix))]
