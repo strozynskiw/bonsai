@@ -316,6 +316,9 @@ impl<'a> Combiner<'a> {
                 "was kept separate to protect ignored files in the combined checkout".to_owned(),
             ));
         }
+        // Count only results in this candidate. Earlier tasks may have
+        // been left out, and a repair still covers the same set of tasks.
+        let tasks = counted(accepted.len() + 1, "task");
         let mut fit = if !added.conflicts.is_empty() {
             Fit::Repair(Problem::Conflicts(added.conflicts.clone()))
         } else if wanted.iter().all(|check| now.0.contains(check)) {
@@ -328,7 +331,13 @@ impl<'a> Combiner<'a> {
             blocked
         } else {
             combination.tidy(workspace.checkout()?).await?;
-            self.first_failure(workspace, &wanted, &mut now).await?
+            self.first_failure(
+                workspace,
+                &wanted,
+                &mut now,
+                &format!("batch merge · {tasks}"),
+            )
+            .await?
         };
         // Repairs run in the combined checkout. Never give a writer the
         // sources of another package by retrying it on a wider scope.
@@ -378,7 +387,13 @@ impl<'a> Combiner<'a> {
             } else if !repaired.outside.is_empty() {
                 Fit::Repair(Problem::Outside(repaired.outside))
             } else {
-                self.first_failure(workspace, &wanted, &mut now).await?
+                self.first_failure(
+                    workspace,
+                    &wanted,
+                    &mut now,
+                    &format!("batch repair · {tasks}"),
+                )
+                .await?
             };
             if gave_up.is_some() {
                 break;
@@ -594,8 +609,9 @@ impl<'a> Combiner<'a> {
         workspace: &Workspace,
         wanted: &[PassedCheck],
         known: &mut Known,
+        origin: &str,
     ) -> Result<Fit> {
-        let shell = self.shell(workspace)?;
+        let shell = self.shell(workspace, origin)?;
         for check in wanted {
             if known.0.contains(check) {
                 continue;
@@ -639,7 +655,7 @@ impl<'a> Combiner<'a> {
                 scope.tests.join(", ")
             ));
             let (checks, note) = self
-                .shell(workspace)?
+                .shell(workspace, "final package check")?
                 .check_packages(scope, workspace.root(), &profile)
                 .await;
             return Ok((checks, Some(note), Vec::new()));
@@ -663,7 +679,7 @@ impl<'a> Combiner<'a> {
                 final_checks.push(check.clone());
             }
         }
-        let shell = self.shell(workspace)?;
+        let shell = self.shell(workspace, "final batch check")?;
         let mut checks = Vec::with_capacity(final_checks.len());
         // Keep only the positions of inconclusive commands for display.
         // Redacted command labels need not be unique.
@@ -703,9 +719,9 @@ impl<'a> Combiner<'a> {
         Ok((checks, None, inconclusive))
     }
 
-    fn shell(&self, workspace: &Workspace) -> Result<Shell> {
+    fn shell(&self, workspace: &Workspace, origin: &str) -> Result<Shell> {
         // The check reads its output even when no observer is attached.
-        workspace.shell(self.runner.full_registry(), "batch checks", self.stop, None)
+        workspace.shell(self.runner.full_registry(), origin, self.stop, None)
     }
 
     /// Let the agent that wrote `part` change the combined files.

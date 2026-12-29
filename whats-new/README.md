@@ -11,6 +11,18 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## See why a batch asks again (unreleased)
+
+In Ask mode, try `/batch Fix the parser, report and export in separate
+tasks. Run each component’s tests.` Review the split before starting.
+
+If a test needs approval again as the results come together, look for
+**batch merge · 2 tasks** and then **batch merge · 3 tasks**. The same
+command now tests different files. Check the command before approving
+it. A repair or a final project check gets its own label. Try denying
+the final check and confirm that the result stays available for review
+with verification blocked.
+
 ## Protect setup files during a batch (unreleased)
 
 Use `/batch` in a disposable project where worktree setup creates an

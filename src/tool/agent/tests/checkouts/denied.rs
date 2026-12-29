@@ -15,14 +15,14 @@ async fn refuse(
     tasks: Vec<Value>,
     setup: impl FnOnce(&Project),
 ) -> (Project, Report, Vec<String>) {
-    reply_to_checks(settings, tasks, setup, |_| false).await
+    reply_to_checks(settings, tasks, setup, |_, _| false).await
 }
 
 async fn reply_to_checks(
     settings: &str,
     tasks: Vec<Value>,
     setup: impl FnOnce(&Project),
-    approve: impl Fn(&str) -> bool,
+    mut approve: impl FnMut(&str, &str) -> bool,
 ) -> (Project, Report, Vec<String>) {
     let (interaction, mut requests) = InteractionService::new();
     let interaction = Arc::new(interaction);
@@ -46,8 +46,10 @@ async fn reply_to_checks(
                         panic!("unexpected approval");
                     };
                     let mut decision = PermissionDecision::AllowOnce;
-                    if origin.as_deref() == Some("batch checks") {
-                        if !approve(&command) {
+                    if let Some(origin) = origin.as_deref()
+                        && (origin.starts_with("batch ") || origin.starts_with("final "))
+                    {
+                        if !approve(origin, &command) {
                             decision = PermissionDecision::Deny;
                         }
                         prompted.push(command);
@@ -65,6 +67,80 @@ async fn reply_to_checks(
         report.text
     );
     (project, report, prompted)
+}
+
+#[tokio::test]
+async fn batch_check_prompts_distinguish_merges_and_the_final_project_check() {
+    let tasks = vec![
+        task(
+            "first",
+            "writer",
+            &[],
+            vec![write("one.txt", "1\n"), bash(CHECK)],
+        ),
+        task("second", "writer", &[], vec![write("two.txt", "2\n")]),
+        task("third", "writer", &[], vec![write("three.txt", "3\n")]),
+    ];
+    let mut origins = Vec::new();
+    let (_, report, commands) = reply_to_checks(
+        "[verification]\ntest = ['printf ok', 'printf final']\n",
+        tasks,
+        |_| {},
+        |origin, command| {
+            origins.push(origin.to_owned());
+            command == CHECK
+        },
+    )
+    .await;
+    assert_eq!(commands, [CHECK, CHECK, "printf final"], "{}", report.text);
+    assert_eq!(
+        origins,
+        [
+            "batch merge · 2 tasks",
+            "batch merge · 3 tasks",
+            "final batch check"
+        ]
+    );
+    assert!(report.text.contains("`printf final` was blocked"));
+}
+
+#[tokio::test]
+async fn batch_check_prompts_identify_a_repaired_candidate() {
+    let tasks = vec![
+        task(
+            "first",
+            "writer",
+            &[],
+            vec![
+                read("tracked.txt"),
+                write("tracked.txt", "first\n"),
+                bash(CHECK),
+            ],
+        ),
+        task(
+            "second",
+            "writer",
+            &[],
+            vec![
+                read("tracked.txt"),
+                write("tracked.txt", "second\n"),
+                answer(),
+                read("tracked.txt"),
+                write("tracked.txt", "both\n"),
+            ],
+        ),
+    ];
+    let (_, report, commands) = reply_to_checks(
+        PROFILE,
+        tasks,
+        |_| {},
+        |origin, _| {
+            assert_eq!(origin, "batch repair · 2 tasks");
+            false
+        },
+    )
+    .await;
+    assert_eq!(commands, [CHECK], "{}", report.text);
 }
 
 #[tokio::test]
@@ -184,7 +260,7 @@ async fn denied_replay_avoids_an_earlier_prompt_on_an_unverifiable_candidate() {
         task("third", "writer", &[], vec![write("third.txt", "3\n")]),
     ];
     let (project, report, prompted) =
-        reply_to_checks(profile, tasks, |_| {}, |command| command == EARLIER).await;
+        reply_to_checks(profile, tasks, |_| {}, |_, command| command == EARLIER).await;
     // The second candidate needs both checks. The third cannot pass the second one.
     assert_eq!(prompted, [EARLIER, CHECK], "{}", report.text);
     assert!(
@@ -406,9 +482,17 @@ async fn denied_package_check_is_not_a_cargo_failure() {
             &[&path],
         )
     });
-    let (project, report, refused) = refuse("", tasks.into(), |project| {
-        crate::packages::test_utils::write_shop(&project.root);
-    })
+    let (project, report, refused) = reply_to_checks(
+        "",
+        tasks.into(),
+        |project| {
+            crate::packages::test_utils::write_shop(&project.root);
+        },
+        |origin, _| {
+            assert_eq!(origin, "final package check");
+            false
+        },
+    )
     .await;
     assert_eq!(refused.len(), 1, "{}", report.text);
     assert!(refused[0].starts_with("cargo test -p ") && refused[0].contains("-p shop-api"));

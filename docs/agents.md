@@ -303,6 +303,10 @@ edit in its own checkout.
   passes, the reply still flags recorded task checks that failed, were
   blocked or went out of date. Expand the agent tool to see which check
   needs review. “No combined checks recorded” leaves integration unverified.
+- **Repeated approvals.** A command that passed on two tasks can fail
+  when a third joins them. The prompt shows how many tasks are being
+  merged or checked after a repair. Final batch and package checks have
+  their own labels. Each one-time approval covers only that run.
 - **If you deny a combined check**, Bonsai leaves the result that needed
   the check separate for review. It does not send the worker back for a
   repair or ask again for that command in the same directory during the
