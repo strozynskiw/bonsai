@@ -585,6 +585,107 @@ async fn batch_summary_reports_task_checks_without_a_combined_run() {
 }
 
 #[tokio::test]
+async fn batch_check_rewrites_do_not_verify_the_restored_files() {
+    // Even when a later check would undo a rewrite, it must see the
+    // accepted files. A failed check keeps its actual failure.
+    for (command, expected) in [
+        ("echo temporary > one.txt", FinalResult::FilesChanged),
+        ("rm one.txt", FinalResult::FilesChanged),
+        ("echo generated > new.txt", FinalResult::FilesChanged),
+        ("echo temporary > one.txt && false", FinalResult::Failed),
+        ("echo generated > ignored.log", FinalResult::Passed),
+        ("cat one.txt two.txt", FinalResult::Passed),
+    ] {
+        let project = Project::new(&format!(
+            "[verification]\ntest = ['{command}', 'grep -q original one.txt && test ! -f new.txt']\n"
+        )).await;
+        std::fs::write(project.root.join(".gitignore"), "ignored.log\n").unwrap();
+        let before = project.state();
+        let report = project
+            .combine(vec![
+                task("one", "writer", &[], vec![write("one.txt", "original\n")]),
+                task("two", "writer", &[], vec![write("two.txt", "second\n")]),
+            ])
+            .await;
+        assert_eq!(before, project.state());
+        let [combined] = project.settled(1).await.try_into().unwrap();
+        let results: Vec<_> = combined.checks.iter().map(|check| check.result).collect();
+        assert_eq!(
+            results,
+            [expected, FinalResult::Passed],
+            "{command}: {}",
+            report.text
+        );
+        let passed = expected == FinalResult::Passed;
+        assert_eq!(combined.outcome == Some(CheckoutOutcome::Succeeded), passed);
+        assert_eq!(report.status == ToolExecutionStatus::Succeeded, passed);
+        if expected == FinalResult::FilesChanged {
+            let summary = crate::tool::batch_summary(&report.text);
+            assert!(summary.contains("changed project files"), "{summary}");
+            assert!(summary.contains("/finish"), "{summary}");
+        }
+        let storage = &project.db.storage;
+        merge(storage, &combined.recovery_id).await.unwrap();
+        assert_eq!(project.file("one.txt"), "original\n");
+        assert_eq!(project.file("two.txt"), "second\n");
+        assert!(!project.root.join("new.txt").exists());
+    }
+}
+
+#[tokio::test]
+async fn batch_check_rewrites_during_replay_keep_the_unverified_part_separate() {
+    let project =
+        Project::new("[verification]\ntest = ['cat one.txt']\nbuild = ['sh pair.sh']\n").await;
+    std::fs::write(
+        project.root.join("pair.sh"),
+        "if test -f one.txt && test -f two.txt; then echo temporary > one.txt; fi\n",
+    )
+    .unwrap();
+    let before = project.state();
+    let report = project
+        .combine(vec![
+            task(
+                "one",
+                "writer",
+                &[],
+                vec![write("one.txt", "original\n"), bash("sh pair.sh")],
+            ),
+            task("two", "writer", &[], vec![write("two.txt", "second\n")]),
+            // Without the rejected task, the same command is clean again.
+            task("three", "writer", &[], vec![write("three.txt", "third\n")]),
+        ])
+        .await;
+    assert_eq!(project.state(), before);
+    assert_eq!(
+        report.status,
+        ToolExecutionStatus::Failed,
+        "{}",
+        report.text
+    );
+    assert_eq!(
+        report.completed_plan_tasks,
+        ["one", "three"],
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("changed project files"),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("Sending it back"));
+    let saved = project.settled(2).await;
+    let combined = saved.iter().find(|r| r.task_id == "combined").unwrap();
+    assert!(saved.iter().any(|r| r.task_id == "two"));
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("one.txt"), "original\n");
+    assert!(!project.root.join("two.txt").exists());
+    assert_eq!(project.file("three.txt"), "third\n");
+}
+
+#[tokio::test]
 async fn failing_project_checks_are_reported_with_the_result() {
     // Nobody runs the check alone, so only the final run can find it.
     let project = Project::new(TOGETHER).await;

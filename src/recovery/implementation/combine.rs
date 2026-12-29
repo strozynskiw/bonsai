@@ -185,6 +185,28 @@ impl Combination {
         self.show(checkout, &self.accepted).await.map(drop)
     }
 
+    /// Restore the candidate (or the final result) if an ordinary check
+    /// changed non-ignored files. Compare before the next check can run on
+    /// those changes or undo them. Sparse package checks have their own
+    /// rules for lockfiles in [`Self::finish_package_check`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the checkout cannot be captured, compared or restored.
+    pub(crate) async fn restore_changed_check(&self, checkout: &Checkout) -> Result<bool> {
+        let worktree = checkout.worktree()?;
+        let expected = self
+            .candidate
+            .as_ref()
+            .map_or(&self.accepted, |c| &c.latest);
+        let actual = snapshot_tree(worktree, &self.index(checkout)).await?;
+        if actual == tree_of(worktree, expected).await? {
+            return Ok(false);
+        }
+        show_in_worktree(worktree, &actual, &self.accepted, expected).await?;
+        Ok(true)
+    }
+
     /// Restore the accepted files after a successful Cargo check. A build
     /// script can rewrite or delete sources before the compiler sees them.
     /// A newly generated lockfile is normal for a library. Changes to a

@@ -121,6 +121,8 @@ enum Fit {
     Ready,
     Repair(Problem),
     Blocked(String, CheckBlock),
+    /// A replay changed this candidate. Another combination may still pass.
+    FilesChanged(String),
 }
 
 /// The stored result is blocked in both cases. Avoid describing a replay
@@ -333,6 +335,7 @@ impl<'a> Combiner<'a> {
             combination.tidy(workspace.checkout()?).await?;
             self.first_failure(
                 workspace,
+                combination,
                 &wanted,
                 &mut now,
                 &format!("batch merge · {tasks}"),
@@ -389,6 +392,7 @@ impl<'a> Combiner<'a> {
             } else {
                 self.first_failure(
                     workspace,
+                    combination,
                     &wanted,
                     &mut now,
                     &format!("batch repair · {tasks}"),
@@ -407,6 +411,11 @@ impl<'a> Combiner<'a> {
                 *known = now;
                 *targets = wanted;
                 return Ok(None);
+            }
+            Fit::FilesChanged(command) => {
+                format!(
+                    "was kept separate because `{command}` changed project files during verification"
+                )
             }
             Fit::Blocked(command, CheckBlock::NotRun) => {
                 format!("was kept separate because `{command}` was blocked")
@@ -462,8 +471,9 @@ impl<'a> Combiner<'a> {
                 complete: false,
             }));
         }
-        let (mut checks, mut note, inconclusive) =
-            self.check_all(&workspace, &known, &targets).await?;
+        let (mut checks, mut note, inconclusive) = self
+            .check_all(&workspace, &combination, &known, &targets)
+            .await?;
         let checkout = workspace.checkout()?;
         if let (Some(note), [check]) = (&mut note, checks.as_mut_slice())
             && check.result == FinalResult::Passed
@@ -517,6 +527,10 @@ impl<'a> Combiner<'a> {
         text.push_str(&work.check_summary("No combined checks recorded.", &inconclusive));
         if let Some(note) = note {
             let _ = write!(text, " {note}");
+        } else if any(FinalResult::FilesChanged) {
+            text.push_str(
+                " A check changed project files. Its result does not cover the restored files.",
+            );
         }
         if !self.left_behind.is_empty() {
             let files = named(self.left_behind.iter().map(String::as_str));
@@ -611,6 +625,7 @@ impl<'a> Combiner<'a> {
     async fn first_failure(
         &mut self,
         workspace: &Workspace,
+        combination: &Combination,
         wanted: &[PassedCheck],
         known: &mut Known,
         origin: &str,
@@ -624,7 +639,15 @@ impl<'a> Combiner<'a> {
             let result = shell.check(check).await;
             ensure!(!self.stop.is_cancelled(), "stopped");
             match result {
-                Ok(()) => known.0.insert(check.clone()),
+                Ok(()) => {
+                    if combination
+                        .restore_changed_check(workspace.checkout()?)
+                        .await?
+                    {
+                        return Ok(Fit::FilesChanged(label()));
+                    }
+                    known.0.insert(check.clone())
+                }
                 Err(ShellError::Blocked(_)) => {
                     self.blocked.insert(check.clone(), CheckBlock::NotRun);
                     return Ok(Fit::Blocked(label(), CheckBlock::NotRun));
@@ -648,6 +671,7 @@ impl<'a> Combiner<'a> {
     async fn check_all(
         &mut self,
         workspace: &Workspace,
+        combination: &Combination,
         known: &Known,
         targets: &[PassedCheck],
     ) -> Result<(Vec<CheckoutCheck>, Option<String>, Vec<usize>)> {
@@ -702,7 +726,12 @@ impl<'a> Combiner<'a> {
                 blocked_result(*reason)
             } else {
                 self.say(&format!("Checking the combined result: {shown}"));
-                match shell.check(&check).await {
+                let outcome = shell.check(&check).await;
+                let changed = combination
+                    .restore_changed_check(workspace.checkout()?)
+                    .await?;
+                match outcome {
+                    Ok(()) if changed => FinalResult::FilesChanged,
                     Ok(()) => FinalResult::Passed,
                     Err(ShellError::Blocked(_)) => {
                         self.blocked.insert(check, CheckBlock::NotRun);

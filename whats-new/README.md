@@ -436,6 +436,12 @@ agent tool to review the earlier failure. Run
 `scripts/quick-test.sh batch_summary_` to test both a passing combined
 check and a run without one.
 
+If a check rewrites a source file, Bonsai restores the file and marks
+that check unverified. For example, use `prettier --check` instead of
+`prettier --write` for JavaScript verification. Run
+`scripts/quick-test.sh batch_check_rewrites` to test both intermediate
+and final checks.
+
 Drafts a plan of separate tasks. After your approval, each agent works in its own
 copy. Bonsai combines and checks the results for a single project. Across
 repositories you review each change separately. Each agent also reads your goal

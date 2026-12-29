@@ -302,6 +302,12 @@ edit in its own checkout.
   checks and the project's final checks need fresh results on the combined
   files. A successful `unittest` exit with zero tests still leaves verification
   incomplete, even for a configured command.
+- **Checks that rewrite files.** If a check rewrites a source file in the
+  combined worktree, Bonsai restores the file before the next check. A
+  successful exit on the temporary version leaves the restored files
+  unverified. If this happens while adding a task, its changes stay
+  separate for review. Configure check-only mode for formatters and
+  put generated output in an ignored directory.
 - **Task checks** run inside each worker’s checkout. A worker can finish
   while a test still needs code from a sibling. If the combined check
   passes, the reply still flags task checks that failed, were blocked or
