@@ -658,6 +658,13 @@ impl Tool for BashTool {
     }
 
     fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
+        if self.capability == BashCapability::Planning {
+            return parameter.is_none().then_some(
+                "Foreground only. Safe local inspection (fixed paths) or approved gh/glab issue \
+                 and PR/MR collaboration (validated PATH allowed). Session sandbox applies. \
+                 No shell syntax, redirects, project mutation or sandbox escape.",
+            );
+        }
         if self.capability != BashCapability::Coding {
             return None;
         }
@@ -693,7 +700,11 @@ impl Tool for BashTool {
             (
                 "timeout",
                 bounded_integer_property(
-                    "Timeout in seconds (foreground default: 45; background default: 900; max: 900). Use background for work expected to take over 30 seconds.",
+                    if self.capability == BashCapability::Planning {
+                        "Foreground timeout in seconds (default: 45)"
+                    } else {
+                        "Timeout in seconds (foreground default: 45; background default: 900; max: 900). Use background for work expected to take over 30 seconds."
+                    },
                     Some(1),
                     Some(MAX_TIMEOUT_SECS as i64),
                 ),
@@ -4426,6 +4437,15 @@ mod tests {
         assert_eq!(schema["properties"]["timeout"]["minimum"], 1);
         assert_eq!(schema["properties"]["timeout"]["maximum"], MAX_TIMEOUT_SECS);
         assert!(schema["properties"]["interactive"].is_object());
+
+        let planning = tool.for_planning().parameters_schema();
+        let properties = &planning["properties"];
+        assert!(properties.get("run_in_background").is_none());
+        let help = properties["timeout"]["description"].as_str().unwrap();
+        assert!(!help.contains("background"), "{help}");
+        assert!(help.contains(&DEFAULT_TIMEOUT_SECS.to_string()), "{help}");
+        assert_eq!(properties["timeout"]["maximum"], MAX_TIMEOUT_SECS);
+        assert!(schema["properties"]["run_in_background"].is_object());
     }
 
     #[cfg(unix)]

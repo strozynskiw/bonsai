@@ -652,6 +652,11 @@ impl Tool for PlanReplaceDraftTool {
     }
 
     fn description(&self) -> &str {
+        if matches!(self.schema, DraftSchema::Batch) {
+            // The fields already describe the mandatory handoff and topic choice.
+            return "Replace the complete plan atomically with flat tasks or phases. Omit empty \
+                    collections. Keeps review findings. Use granular plan tools only for later edits.";
+        }
         "Write a complete plan draft atomically in one call: title, ordered sections including \
          a non-empty `Implementation details` handoff section, and \
          either flat tasks or phases. Use this for the initial canvas and \

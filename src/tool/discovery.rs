@@ -32,7 +32,7 @@ impl DiscoveryMode {
                     "Read numbered text, directories, images or PDF (offset and limit in pages). \
                      For several known text paths prefer read_files alone."
                 }),
-                "glob" | "grep" => tool.batch_writer_description(None),
+                "glob" | "grep" | "bash" | "skill" => tool.batch_writer_description(None),
                 _ => None,
             },
             Self::Standard => None,

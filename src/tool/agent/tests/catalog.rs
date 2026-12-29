@@ -187,8 +187,29 @@ async fn batch_writer_shortens_only_builtin_help_without_another_turn() {
             assert_eq!(flag["type"], "boolean");
             let ordinary = regular_help(&dispatch, &advertised);
             let (full, compact) = (size(&ordinary), size(&tools));
-            eprintln!("planner file help (bytes, local tokens) {full:?} -> {compact:?}");
             assert!(compact.1 + 100 <= full.1);
+            // Compare against the previous split projection with compact file
+            // help. Keep every field and all the same tools on the first turn.
+            for name in ["bash", "plan_replace_draft", "skill"] {
+                let t = tools.iter_mut().find(|t| t.function.name == name).unwrap();
+                let old = ordinary.iter().find(|t| t.function.name == name).unwrap();
+                if name == "skill" {
+                    assert!(after.contains(t));
+                } else {
+                    assert_eq!(t.function.parameters, old.function.parameters);
+                    if name == "bash" {
+                        let summary = t.function.description.as_deref().unwrap();
+                        for term in ["approved", "gh/glab", "Foreground", "sandbox", "mutation"] {
+                            assert!(summary.contains(term), "missing {term}");
+                        }
+                    }
+                }
+                *t = old.clone();
+            }
+            let previous = size(&tools);
+            eprintln!("planner help (bytes, local tokens) {full:?} -> {previous:?} -> {compact:?}");
+            assert!(compact.0 + 500 <= previous.0);
+            assert!(compact.1 < previous.1);
             assert!(advertised.get("read_files").is_some());
             let single = advertised.filtered(|name| name != "read_files");
             let read = single
