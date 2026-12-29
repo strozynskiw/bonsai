@@ -1228,6 +1228,154 @@ async fn repeated_inspection_loop_rejects_noop_coding_batch() {
     assert!(rejected.contains("take a concrete next step"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_command_tail_keeps_the_real_diagnostics_and_history() {
+    let fixture = TestFixture::new();
+    fixture
+        .permissions
+        .add_session_rule("*", crate::permissions::Permission::Allow);
+    let bash = crate::tool::BashTool::new(
+        fixture.project_root.clone(),
+        fixture.permissions.clone(),
+        fixture.read_tracker.clone(),
+        fixture.interaction.clone(),
+    );
+    let args = serde_json::json!({"command": "printf 'error: broken α\\nline two\\n' >&2; exit 7"});
+    let call = test_tool_call("failed", "bash", &args.to_string());
+    let result = bash.execute(args).await.unwrap();
+    let rendered = result.rendered_summary();
+    let (kept, last) = rendered.rsplit_once("\nlast_output:\n").unwrap();
+    assert_eq!(last, "error: broken α\nline two");
+    assert!(kept.contains("diagnostic_excerpt:\nerror: broken α\nline two"));
+    assert!(kept.contains("\n\nerror: broken α\nline two\n\n\n[Command summary]"));
+    assert_eq!(kept.matches("exit_code: 7").count(), 2);
+
+    let mut agent = review_agent(&fixture, String::new());
+    agent.push_message(assistant_tool_call_message(
+        "failed",
+        "bash",
+        &call.arguments,
+    ));
+    agent.push_message(tool_result_message("failed", rendered));
+    let detail = crate::agent::output::tool_context_detail(&call, &result);
+    agent
+        .tool_context_details
+        .insert(call.id.clone(), detail.clone());
+    let wire = |agent: &Agent| {
+        let messages = agent.outgoing_messages_for(agent.context_messages());
+        crate::agent::message_content_string(messages.last().unwrap())
+    };
+    assert_eq!(wire(&agent), kept);
+    assert_eq!(wire(&agent), kept, "retry");
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    assert_eq!(wire(&agent), kept);
+    let projected = agent.context_projection_for_controls(
+        &agent.messages,
+        &agent.message_ids,
+        &agent.context_controls,
+    );
+    let row = projected.items().last().unwrap();
+    assert_eq!(
+        row.transform,
+        ContextProjectionTransform::DuplicateCommandTail
+    );
+    assert!(agent.apply_context_control_action(&row.id, ContextControlAction::TogglePin));
+    assert_eq!(wire(&agent), rendered);
+    assert!(agent.apply_context_control_action(&row.id, ContextControlAction::TogglePin));
+    assert_eq!(tool_message_text(&agent, "failed"), rendered);
+    assert_eq!(agent.tool_context_details["failed"].result, detail.result);
+
+    agent.set_smol_mode(true);
+    let smol = agent.context_projection_for_controls(
+        &agent.messages,
+        &agent.message_ids,
+        &agent.context_controls,
+    );
+    assert!(
+        smol.items()
+            .iter()
+            .all(|row| row.transform != ContextProjectionTransform::DuplicateCommandTail)
+    );
+    agent.set_smol_mode(false);
+    agent.tool_context_details.clear();
+    assert_eq!(wire(&agent), rendered);
+}
+
+#[tokio::test]
+async fn failed_command_tail_requires_the_original_single_stream_and_both_exit_codes() {
+    let fixture = TestFixture::new();
+    let mut agent = review_agent(&fixture, String::new());
+    let call = test_tool_call("failed", "bash", r#"{"command":"run-tests"}"#);
+    let body = "[Command summary]\nlast_output:\nwrong value\n";
+    let kept = format!(
+        "[Command failure summary]\ncommand: run-tests\nexit_code: 2\ntimed_out: false\n\n\
+         {body}\n\n[Command summary]\ncommand: run-tests\nexit_code: 2\ntimed_out: false\n\
+         duration: 1.3s\nstdout_bytes: {}\nstderr_bytes: 0\ncombined_output_chars: {}",
+        body.len(),
+        body.len(),
+    );
+    let raw = format!("{kept}\nlast_output:\n{}", body.trim_end());
+    let mut project = |detail, text: &str| {
+        agent.tool_context_details.insert(call.id.clone(), detail);
+        let wire = agent.outgoing_messages_for(&[tool_result_message("failed", text)]);
+        crate::agent::message_content_string(&wire[0])
+    };
+    let reply = |text: &str, stderr: &str, exit_code, timed_out, truncation| {
+        crate::agent::output::tool_context_detail(
+            &call,
+            &ToolOutput::Command {
+                rendered: text.into(),
+                stdout: body.into(),
+                stderr: stderr.into(),
+                exit_code,
+                timed_out,
+                truncation,
+            },
+        )
+    };
+    let detail = reply(&raw, "", Some(2), false, None);
+    assert_eq!(project(detail.clone(), &raw), kept);
+    let hook = format!("{raw}\nwarning");
+    assert_eq!(project(detail.clone(), &hook), hook);
+    let mut wrong = detail.clone();
+    wrong.name = "custom".into();
+    assert_eq!(project(wrong, &raw), raw);
+    let mut wrong = detail.clone();
+    wrong.arguments = r#"{"command":"other"}"#.into();
+    assert_eq!(project(wrong, &raw), raw);
+    for changed in [
+        raw.replacen("exit_code: 2", "exit_code: 1", 1),
+        raw.replace(
+            "exit_code: 2\ntimed_out: false\nduration",
+            "exit_code: 0\ntimed_out: false\nduration",
+        ),
+        raw.replace("stderr_bytes: 0", "stderr_bytes: 1"),
+        raw.replace("timed_out: false", "timed_out: true"),
+        raw.replace("duration:", "saved_output: log\nduration:"),
+        format!("{raw}\nchanged"),
+        format!("hook\n{raw}"),
+        format!("{kept}\nlast_output:\nwrong value"),
+    ] {
+        let mismatch = reply(&changed, "", Some(2), false, None);
+        assert_eq!(project(mismatch, &changed), changed);
+    }
+    let spill = OutputTruncationContext {
+        path: "log".into(),
+        total_chars: 12000,
+        preview_chars: 300,
+    };
+    for incomplete in [
+        reply(&raw, "warning", Some(2), false, None),
+        reply(&raw, "", Some(2), true, None),
+        reply(&raw, "", Some(2), false, Some(spill)),
+        reply(&raw, "", None, false, None),
+        reply(&raw, "", Some(3), false, None),
+    ] {
+        assert_eq!(project(incomplete, &raw), raw);
+    }
+}
+
 #[tokio::test]
 async fn worker_command_tail_only_removes_duplicate_lines_on_the_wire() {
     let fixture = TestFixture::new();

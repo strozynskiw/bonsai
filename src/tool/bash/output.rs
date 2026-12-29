@@ -66,6 +66,39 @@ impl BashOutputBudget {
             .then_some(body.len() + 2 + metadata.len())
     }
 
+    /// Match a plain failure against its original command and complete stream.
+    /// Require both summaries in their original positions. A sandbox hint,
+    /// rewritten command or differently sanitized stream keeps the full reply.
+    pub(crate) fn repeated_failure_tail_start(
+        self,
+        rendered: &str,
+        body: &str,
+        arguments: &str,
+        code: i32,
+        (stdout, stderr): (usize, usize),
+    ) -> Option<usize> {
+        let args: super::BashArgs = serde_json::from_str(arguments).ok()?;
+        let command = args.command;
+        if command.is_empty() || super::compact_summary_line(&command) != command {
+            return None;
+        }
+        let failure = super::BashTool::failure_summary(&command, body, Some(code), false)?;
+        let output = rendered.strip_prefix(&failure)?.strip_prefix("\n\n")?;
+        let end = self.repeated_tail_start(output, body)?;
+        let header = format!(
+            "\n\n{COMMAND_SUMMARY_MARKER}\ncommand: {command}\nexit_code: {code}\ntimed_out: false\nduration: "
+        );
+        let (duration, counts) = output[..end]
+            .strip_prefix(body)?
+            .strip_prefix(&header)?
+            .split_once('\n')?;
+        let expected = format!(
+            "stdout_bytes: {stdout}\nstderr_bytes: {stderr}\ncombined_output_chars: {}",
+            body.chars().count()
+        );
+        (!duration.is_empty() && counts == expected).then_some(rendered.len() - output.len() + end)
+    }
+
     pub(crate) const fn smol() -> Self {
         Self {
             max_output_chars: SMOL_MAX_OUTPUT_CHARS,

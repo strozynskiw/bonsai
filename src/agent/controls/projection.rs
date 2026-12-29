@@ -204,7 +204,11 @@ impl Agent {
         // the results of grouped reads leaves their contents intact.
         if self.smol_applies_to_active_persona() {
             mark_smol_transforms(&mut rows.items, &rows.control_messages, &wire_messages);
-        } else if self.execution_lane.kind == ExecutionLaneKind::Subagent {
+        } else if self.execution_lane.kind == ExecutionLaneKind::Subagent
+            || (self.execution_lane.kind == ExecutionLaneKind::Parent
+                && !self.pure_mode
+                && self.active_persona.builtin() == Some(AgentMode::Coding))
+        {
             use async_openai::types::chat::ChatCompletionRequestToolMessageContent as Content;
 
             // Keep stored messages, pinned rows and verification evidence intact.
@@ -213,7 +217,8 @@ impl Agent {
                     && rows.items[index].lifecycle != ContextProjectionLifecycle::Pinned
                     && let Content::Text(text) = &mut tool.content
                     && let Some(detail) = self.tool_context_details.get(&tool.tool_call_id)
-                    && let Some(end) = worker_command_end(detail, text)
+                    && detail.call_id == tool.tool_call_id
+                    && let Some(end) = command_tail_start(detail, text, self.execution_lane.kind)
                 {
                     text.truncate(end);
                     rows.items[index].transform = ContextProjectionTransform::DuplicateCommandTail;
@@ -596,12 +601,16 @@ impl ProjectionRows {
 
 /// Only a Bash footer outside the complete captured stream can be redundant.
 /// Never parse a marker printed by the command as the start of its metadata.
-fn worker_command_end(detail: &ToolContextDetail, content: &str) -> Option<usize> {
+fn command_tail_start(
+    detail: &ToolContextDetail,
+    content: &str,
+    lane: ExecutionLaneKind,
+) -> Option<usize> {
     let ToolContextResult::Command {
         rendered,
         stdout,
         stderr,
-        exit_code: Some(0),
+        exit_code: Some(code),
         timed_out: false,
         truncation: None,
     } = &detail.result
@@ -618,7 +627,18 @@ fn worker_command_end(detail: &ToolContextDetail, content: &str) -> Option<usize
     {
         return None;
     }
-    crate::tool::BashOutputBudget::normal().repeated_tail_start(rendered, body)
+    let budget = crate::tool::BashOutputBudget::normal();
+    match *code {
+        0 if lane == ExecutionLaneKind::Subagent => budget.repeated_tail_start(rendered, body),
+        code if code > 0 => budget.repeated_failure_tail_start(
+            rendered,
+            body,
+            &detail.arguments,
+            code,
+            (stdout.len(), stderr.len()),
+        ),
+        _ => None,
+    }
 }
 
 fn projection_lifecycle(
