@@ -204,11 +204,7 @@ impl Agent {
         if self.smol_applies_to_active_persona() {
             mark_smol_transforms(&mut rows.items, &rows.control_messages, &wire_messages);
         }
-        super::read_files::project(
-            &self.tool_call_identities,
-            &mut wire_messages,
-            &mut wire_source_indices,
-        );
+        super::read_files::project(self, &mut wire_messages, &mut wire_source_indices);
         let wire_request_context = crate::provider::ProviderRequestContext {
             assistant_response_ids: Some(self.wire_assistant_response_ids(
                 &wire_messages,

@@ -207,6 +207,83 @@ async fn inspect_fixture(
 }
 
 #[tokio::test]
+async fn read_files_compacts_only_intact_complete_regions_on_the_wire() {
+    use async_openai::types::chat::ChatCompletionRequestToolMessageContent as Content;
+    use serde_json::{Value, json};
+
+    let fixture = TestFixture::new();
+    let source = fixture.create_file(
+        "src/one.txt",
+        "α\r\n\n3: literal\n[Region ended at EOF. Total lines: 4.]",
+    );
+    fixture.create_file("exact", &"xx\n".repeat(100));
+    fixture.create_file("long", &"xx\n".repeat(101));
+    fixture.create_file("empty", "");
+    let mut agent = inspect_fixture(
+        &fixture,
+        vec![test_tool_call(
+            "inspect",
+            "read_files",
+            r#"{"paths":["src/one.txt","exact","long","empty"]}"#,
+        )],
+        None,
+    )
+    .await;
+    let project = |agent: &Agent, messages: &[ChatCompletionRequestMessage]| {
+        let wire = agent.outgoing_messages_for(messages);
+        let reply = wire
+            .iter()
+            .find(|row| matches!(row, ChatCompletionRequestMessage::Tool(_)))
+            .unwrap();
+        serde_json::from_str::<Value>(&crate::agent::message_content_string(reply)).unwrap()
+    };
+    let rows = project(&agent, &agent.messages);
+    let numbered = "1: α\n2: \n3: 3: literal\n4: [Region ended at EOF. Total lines: 4.]\n";
+    assert_eq!(
+        rows[0],
+        json!({"path":"src/one.txt","output":numbered,"eof":4})
+    );
+    assert_eq!(rows[1]["eof"], 100);
+    assert!(rows[1]["output"].as_str().unwrap().ends_with("100: xx\n"));
+    let local = agent
+        .messages
+        .iter()
+        .filter(|row| matches!(row, ChatCompletionRequestMessage::Tool(_)))
+        .map(crate::agent::message_content_string)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        local[0],
+        format!(
+            "[Region: src/one.txt lines 1-100]\n{numbered}[Region ended at EOF. Total lines: 4.]\n"
+        )
+    );
+    for (index, path) in [(2, "long"), (3, "empty")] {
+        assert_eq!(rows[index], json!({"path":path,"output":local[index]}));
+    }
+
+    // Staleness affects the tail advisory, never replay of the cached prefix.
+    std::fs::write(source, "edited").unwrap();
+    agent.refresh_read_evidence_freshness().await;
+    assert_eq!(project(&agent, &agent.messages), rows);
+
+    // Keep an altered message verbatim even if it has exactly the same framing.
+    let mut changed = agent.messages.clone();
+    let text = changed
+        .iter_mut()
+        .find_map(|message| match message {
+            ChatCompletionRequestMessage::Tool(tool) => Some(&mut tool.content),
+            _ => None,
+        })
+        .unwrap();
+    let replaced = local[0].replace("literal", "REDACTED");
+    *text = Content::Text(replaced.clone());
+    let original = json!({"path":"src/one.txt","output":replaced});
+    assert_eq!(project(&agent, &changed)[0], original);
+    agent.tool_context_details.clear();
+    assert_eq!(project(&agent, &agent.messages)[0]["output"], local[0]);
+}
+
+#[tokio::test]
 async fn read_files_preserves_partial_coverage_and_never_grants_a_secret_read() {
     let fixture = TestFixture::new();
     let credential = fixture.create_file(".env", "HIDDEN_CREDENTIAL_FIXTURE");

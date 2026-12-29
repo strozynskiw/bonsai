@@ -1,6 +1,7 @@
 //! Preserve the provider's original single call and single result while
 //! keeping each read and its provenance separately in the local history.
-use crate::provider::ToolCallIdentityStore;
+use crate::agent::Agent;
+use crate::tool::ReadRegionTool;
 use async_openai::types::chat::{
     ChatCompletionMessageToolCalls as Call, ChatCompletionRequestMessage as Message,
     ChatCompletionRequestToolMessageContent as Content,
@@ -8,7 +9,7 @@ use async_openai::types::chat::{
 use serde_json::{Value, json};
 
 pub(super) fn project(
-    identities: &ToolCallIdentityStore,
+    agent: &Agent,
     messages: &mut Vec<Message>,
     sources: &mut Vec<Option<usize>>,
 ) {
@@ -26,7 +27,7 @@ pub(super) fn project(
         if rest.is_empty() || first.function.name != "read_region" {
             continue;
         }
-        let Some(group) = identities.read_group(&first.id) else {
+        let Some(group) = agent.tool_call_identities.read_group(&first.id) else {
             continue;
         };
         let start = index + 1;
@@ -34,7 +35,7 @@ pub(super) fn project(
         let Some(outputs) = messages.get(start..end) else {
             continue;
         };
-        let Some((args, content)) = join(calls, outputs, &group) else {
+        let Some((args, content)) = join(agent, calls, outputs, &group) else {
             continue;
         };
         let Message::Assistant(assistant) = &mut messages[index] else {
@@ -58,7 +59,12 @@ pub(super) fn project(
     }
 }
 
-fn join(calls: &[Call], outputs: &[Message], group: &[String]) -> Option<(String, String)> {
+fn join(
+    agent: &Agent,
+    calls: &[Call],
+    outputs: &[Message],
+    group: &[String],
+) -> Option<(String, String)> {
     if calls.len() != group.len() {
         return None;
     }
@@ -80,7 +86,19 @@ fn join(calls: &[Call], outputs: &[Message], group: &[String]) -> Option<(String
         let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
         let path = args.get("path")?.as_str()?;
         paths.push(path.to_owned());
-        rows.push(json!({"path":path, "output":content}));
+        let complete = agent
+            .tool_context_details
+            .get(id)
+            .and_then(|detail| detail.read_evidence.as_ref())
+            .filter(|read| {
+                args["start_line"] == 1
+                    && args["end_line"] == read.observation().window().requested_limit
+            })
+            .and_then(|read| ReadRegionTool::grouped_body(path, content, read));
+        rows.push(match complete {
+            Some((lines, total)) => json!({"path":path, "output":lines, "eof":total}),
+            None => json!({"path":path, "output":content}),
+        });
     }
     Some((
         json!({"paths": paths}).to_string(),

@@ -149,6 +149,46 @@ impl Tool for ReadRegionTool {
 }
 
 impl ReadRegionTool {
+    /// Recover the numbered body of an intact full read for a grouped reply.
+    /// Use the original observation, independent of later edits to the file.
+    /// Any transformed or older rendering keeps its entire message.
+    pub(crate) fn grouped_body<'a>(
+        path: &str,
+        content: &'a str,
+        evidence: &ReadEvidence,
+    ) -> Option<(&'a str, usize)> {
+        let observed = evidence.observation();
+        let window = observed.window();
+        let total = window.total_lines?;
+        if observed.coverage() != ReadCoverage::Full
+            || observed.display_path() != path
+            || window.requested_offset != 1
+            || window.start_line != 1
+            || window.end_line != Some(total)
+            || !(1..=window.requested_limit).contains(&total)
+            || observed.visible_digest() != digest_content(content.as_bytes())
+        {
+            return None;
+        }
+        let region = Region {
+            start_line: 1,
+            end_line: window.requested_limit,
+            preview: false,
+        };
+        let header = region_header(path, &region, None);
+        let mut footer = String::new();
+        append_region_notes(
+            &mut footer,
+            &region,
+            Some(total),
+            false,
+            region.end_line,
+            region.end_line,
+        );
+        let numbered = content.strip_prefix(&header)?.strip_suffix(&footer)?;
+        Some((numbered, total))
+    }
+
     async fn read(&self, args: serde_json::Value, preview: bool) -> Result<ToolOutput> {
         let args: ReadRegionArgs = parse_args("read_region", args)?;
         // A hook rewrite must not widen a preview into an unbounded scan.
