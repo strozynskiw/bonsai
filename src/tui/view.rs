@@ -2225,6 +2225,20 @@ mod tests {
     }
 
     #[test]
+    fn session_save_card_keeps_its_heading_and_recovery_command_at_40_columns() {
+        let mut app = AppState::new("codex", "test".into(), "project".into(), None);
+        let error = crate::tui::event::UiError::session_save_failed();
+        let title = error.title.clone();
+        app.transcript
+            .push(crate::tui::app::TranscriptItem::Error { error });
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let screen = buffer_text(terminal.backend().buffer());
+        assert!(screen.contains(&title), "{screen}");
+        assert!(screen.contains("/doctor"), "{screen}");
+    }
+
+    #[test]
     fn header_status_pill_shows_session_toast_when_composer_is_hidden() {
         let backend = TestBackend::new(130, 8);
         let mut terminal = Terminal::new(backend).expect("test backend should initialize");

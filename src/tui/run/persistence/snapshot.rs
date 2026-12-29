@@ -345,9 +345,7 @@ pub(in crate::tui::run) fn apply_persistence_flush_result(
                 error = %err,
                 "failed to persist session snapshot batch"
             );
-            app.set_session_toast(
-                "Session changes could not be saved. Free disk space, then run /doctor.",
-            );
+            app.set_session_toast("Save failed. Run /doctor.");
         }
     }
 }

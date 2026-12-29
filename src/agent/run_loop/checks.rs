@@ -51,9 +51,7 @@ impl Agent {
         #[cfg(not(unix))]
         let result = run.await;
         #[cfg(unix)]
-        if let Err(error) = self.persist_turn_checkpoint().await {
-            sink.status(&format!("Code checkpoint could not be saved: {error:#}"));
-        }
+        self.persist_turn_checkpoint(&sink).await;
         self.finish_verification_run(&result).await;
         if result.is_ok() {
             self.emit_context_updated(&sink);

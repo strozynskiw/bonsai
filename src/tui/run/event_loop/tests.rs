@@ -1042,6 +1042,64 @@ async fn clear_rotation_persists_hard_boundary_and_isolates_episode_ledger() {
 }
 
 #[tokio::test]
+async fn failed_session_save_keeps_database_details_out_of_the_persisted_error() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (storage, session) = storage_with_active_session(dir.path()).await;
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_next BEFORE INSERT ON sessions
+        BEGIN SELECT RAISE(ABORT, 'private rotation marker'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let mut app = app();
+    let mut active = session;
+    let mut signatures = PersistedSnapshotSignatures::default();
+    let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let tasks = TaskController::new(sender);
+    let agent = test_agent(Box::new(CompleteProvider));
+    let command = CommandOutcomeEvent::Applied {
+        generation: None,
+        clear_transcript: true,
+        messages: Vec::new(),
+        provider: None,
+        context_report: None,
+        quit: false,
+        open_modal: None,
+    };
+    rotate_persisted_session_on_clear(
+        &command,
+        &tasks,
+        SessionRotationDeps {
+            storage: &storage,
+            active_session_id: &Arc::new(Mutex::new(Some(session))),
+            project_root: dir.path(),
+            plan_store: &Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
+            agent: &agent,
+        },
+        &mut app,
+        &mut active,
+        &mut signatures,
+    )
+    .await;
+    assert_eq!(active, session);
+    persist_changed_app_snapshots(&storage, session, &app, &mut signatures).await;
+    let saved = storage
+        .load_session_snapshot(session)
+        .await
+        .unwrap()
+        .unwrap();
+    let Some(crate::protocol::TranscriptItem::Error { error }) = saved.transcript.last() else {
+        panic!("expected a saved session error");
+    };
+    assert!(!error.detail.contains("private rotation marker"));
+    assert!(!error.detail.contains("error returned from database"));
+    assert!(error.detail.contains("disk") && error.detail.contains("/doctor"));
+}
+
+#[tokio::test]
 async fn clear_rotation_flushes_dirty_edit_made_since_the_last_periodic_flush() {
     // N2 regression: a dirty transcript edit made after the last periodic
     // flush (signatures still default, so nothing has hit storage yet) must
@@ -2041,7 +2099,7 @@ async fn failed_snapshot_flush_surfaces_actionable_recovery_guidance() {
             .session_toast
             .as_ref()
             .map(|toast| toast.text.as_str()),
-        Some("Session changes could not be saved. Free disk space, then run /doctor.")
+        Some("Save failed. Run /doctor.")
     );
     assert_eq!(signatures, PersistedSnapshotSignatures::default());
 }

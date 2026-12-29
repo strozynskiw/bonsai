@@ -1126,6 +1126,20 @@ pub struct UiError {
 impl UiError {
     pub(crate) const INVALID_REQUEST: &str = "Provider rejected the request";
     pub(crate) const AFTER_TOOLS: &str = "Provider failed after tool use";
+    pub(crate) const SAVE_GUIDANCE: &str =
+        "Edits may still be on disk. Review your files and run /doctor before retrying.";
+
+    /// Terminal errors become durable transcript rows. Keep database
+    /// diagnostics, including nested causes and trigger messages, out of both.
+    pub(crate) fn session_save_failed() -> Self {
+        Self::new("Session progress not saved", Self::SAVE_GUIDANCE)
+    }
+
+    pub(crate) fn session_save_reason() -> String {
+        let message = Self::session_save_failed();
+        format!("{}. {}", message.title, message.detail)
+    }
+
     pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
             title: title.into(),

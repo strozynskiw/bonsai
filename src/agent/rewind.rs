@@ -38,9 +38,11 @@ impl Agent {
             .await
         {
             Ok(id) => self.rewind.active = Some((id, RewindJournal::default())),
-            Err(error) => {
+            Err(_) => {
                 self.rewind.active = None;
-                sink.status(&format!("Turn checkpoint could not be saved: {error:#}"));
+                sink.status(
+                    "Turn checkpoint not saved. This turn is unavailable in /rewind. Run /doctor.",
+                );
             }
         }
     }
@@ -52,13 +54,24 @@ impl Agent {
             .map(|(_, journal)| journal.clone())
     }
 
-    pub(super) async fn persist_turn_checkpoint(&self) -> Result<()> {
-        if let (Some(storage), Some((id, journal))) = (&self.session_storage, &self.rewind.active) {
-            storage
-                .finish_turn_checkpoint(*id, &journal.snapshot()?)
-                .await?;
+    /// Chat and Run checks share the same rewind warning. Sinks can save
+    /// status lines to the transcript, so never forward database diagnostics.
+    pub(super) async fn persist_turn_checkpoint(&self, sink: &SharedSink) {
+        let (Some(storage), Some((id, journal))) = (&self.session_storage, &self.rewind.active)
+        else {
+            return;
+        };
+        let Ok(snapshot) = journal.snapshot() else {
+            sink.status("Code checkpoint not saved. The /rewind journal is unavailable. Review edits on disk.");
+            return;
+        };
+        if storage
+            .finish_turn_checkpoint(*id, &snapshot)
+            .await
+            .is_err()
+        {
+            sink.status("Code checkpoint not saved. Review edits on disk before using /rewind. Run /doctor.");
         }
-        Ok(())
     }
 
     pub(crate) async fn rewind_is_idle(&self) -> bool {

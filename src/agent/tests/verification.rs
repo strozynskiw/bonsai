@@ -4125,6 +4125,86 @@ async fn continue_after_a_finished_check_run_needs_an_action() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn rewind_checkpoint_failures_emit_safe_guidance_for_chat_and_checks() {
+    for (operation, checks) in [("INSERT", false), ("UPDATE", false), ("UPDATE", true)] {
+        let fixture = TestFixture::new();
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let session = db.start_session().await;
+        let mut tx = db.storage.begin_write().await.unwrap();
+        let trigger = if operation == "INSERT" {
+            "CREATE TRIGGER reject_checkpoint BEFORE INSERT ON turn_checkpoints
+             BEGIN SELECT RAISE(ABORT, 'private checkpoint marker'); END"
+        } else {
+            "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON turn_checkpoints
+             BEGIN SELECT RAISE(ABORT, 'private checkpoint marker'); END"
+        };
+        sqlx::query(trigger).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let mut agent = if checks {
+            check_agent(&fixture, vec![command_result(0)])
+        } else {
+            Agent::builder(
+                Box::new(MockProvider::new(vec![Ok(StreamedResponse {
+                    content: "A renderer.".into(),
+                    terminal: crate::provider::StreamTerminal::Completed(
+                        crate::provider::FinishReason::Stop,
+                    ),
+                    ..StreamedResponse::default()
+                })])),
+                empty_registry(),
+                empty_registry(),
+                fixture.read_tracker.clone(),
+                fixture.project_root.clone(),
+            )
+            .build()
+            .unwrap()
+        };
+        agent.enable_session_checkpoints(db.storage.clone());
+        agent.set_execution_lane(crate::agent::ExecutionLane::parent(session.to_string()));
+        let mut input = crate::agent::UserInput::from_text("What is this module?");
+        input.checkpoint_position = Some(0);
+        let sink = Arc::new(CaptureSink::default());
+        let result = if checks {
+            let workflow = check_workflow(&["cargo test"]);
+            input.text = workflow.prompt.clone();
+            agent
+                .run_checks(input, &workflow, CancellationToken::new(), sink.clone())
+                .await
+        } else {
+            agent
+                .run_input(input, CancellationToken::new(), sink.clone())
+                .await
+        }
+        .unwrap();
+
+        // A missing rewind point does not change the result of the work.
+        assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+        let notices = sink.statuses();
+        assert!(
+            !notices
+                .iter()
+                .any(|text| text.contains("private checkpoint marker")
+                    || text.contains("error returned from database"))
+        );
+        assert!(
+            notices.iter().any(|text| text.contains("checkpoint")
+                && text.contains("/rewind")
+                && text.contains("/doctor")),
+            "{notices:?}"
+        );
+        let points = db.storage.turn_checkpoint_summaries(session).await.unwrap();
+        if operation == "INSERT" {
+            assert!(points.is_empty());
+        } else {
+            assert_eq!(points.len(), 1);
+            assert!(!points[0].journal_ready);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_stopped_check_run_leaves_a_valid_conversation() {
     let fixture = TestFixture::new();

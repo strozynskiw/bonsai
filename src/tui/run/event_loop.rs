@@ -2042,8 +2042,8 @@ async fn rotate_persisted_session_on_clear(
                 &app.todo,
             );
         }
-        Err(err) => app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(
-            UiError::new("Persistence failed", format!("{err:#}")),
+        Err(_) => app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(
+            UiError::session_save_failed(),
         )))),
     }
 }

@@ -67,8 +67,16 @@ pub(super) struct AgentRunJob<F> {
     pub(super) run: F,
 }
 
-fn persistence_failed(err: &anyhow::Error) -> UiError {
-    UiError::new("Persistence failed", format!("{err:#}"))
+fn admission_failed(error: &anyhow::Error) -> UiError {
+    // Admission also resolves the user's model. Keep provider recovery hints.
+    if error.is::<sqlx::Error>() {
+        UiError::session_save_failed()
+    } else {
+        UiError::new(
+            "Could not start task",
+            crate::provider::agent_failure_detail(error),
+        )
+    }
 }
 
 impl<F, Fut> AgentRunJob<F>
@@ -163,7 +171,12 @@ impl RunFailure<'_> {
                 } else {
                     TaskTerminalReasonCode::ExecutionFailure
                 };
-                let detail = crate::provider::agent_failure_detail(&err);
+                // This same detail is also written to the task and any active goal.
+                let detail = if err.is::<sqlx::Error>() {
+                    UiError::session_save_reason()
+                } else {
+                    crate::provider::agent_failure_detail(&err)
+                };
                 let mut error = self.fail(code, &detail).await;
                 if err.is::<crate::provider::AfterToolResult>() {
                     error.title = UiError::AFTER_TOOLS.into();

@@ -2,7 +2,7 @@ use super::super::{
     attach_task_episode, block_goal_after_failure, finish_session_timing,
     finish_task_after_persistence_failure,
 };
-use super::{AdmittedRun, FinishedRun, persistence_failed};
+use super::{AdmittedRun, FinishedRun};
 use crate::agent::AgentRunResult;
 use crate::runtime::run_session::RunDeadline;
 use crate::tui::event::UiError;
@@ -48,12 +48,11 @@ impl AdmittedRun {
         deadline.stop();
         let active_ms = match self.finish_accounting().await {
             Ok(active_ms) => active_ms,
-            Err(error) => {
+            Err(_) => {
                 finish_task_after_persistence_failure(
                     self.context.budget.as_ref(),
                     self.task_run_id,
                     self.context.completion.as_ref(),
-                    &error,
                 )
                 .await;
                 block_goal_after_failure(
@@ -62,7 +61,7 @@ impl AdmittedRun {
                     "Session timing or usage could not be persisted.",
                 )
                 .await;
-                return Err(persistence_failed(&error));
+                return Err(UiError::session_save_failed());
             }
         };
         if let Err(error) = attach_task_episode(

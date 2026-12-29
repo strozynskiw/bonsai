@@ -2,7 +2,7 @@ use super::super::{
     apply_completion_report_status, block_goal_after_failure, build_completion_report,
     finish_task_for_outcome,
 };
-use super::{AdmittedRun, FinishedRun, RunFailure, persistence_failed};
+use super::{AdmittedRun, FinishedRun, RunFailure};
 use crate::completion_report::CompletionReport;
 use crate::run_budget::{RunBudgetExhaustion, refresh_session_time_exhaustion};
 use crate::storage::TaskTerminalReasonCode;
@@ -14,7 +14,7 @@ impl AdmittedRun {
         let active_ms = finished.active_ms;
         let mut outcome = self.classify(finished).await?;
         let report = self.build_report(&mut outcome, active_ms).await;
-        if let Err(error) = finish_task_for_outcome(
+        if finish_task_for_outcome(
             self.context.budget.as_ref(),
             self.task_run_id,
             self.context.completion.as_ref(),
@@ -22,6 +22,7 @@ impl AdmittedRun {
             report.as_ref(),
         )
         .await
+        .is_err()
         {
             block_goal_after_failure(
                 self.context.completion.as_ref(),
@@ -29,7 +30,7 @@ impl AdmittedRun {
                 "Task outcome could not be persisted.",
             )
             .await;
-            return Err(persistence_failed(&error));
+            return Err(UiError::session_save_failed());
         }
         let exhaustion = match &outcome {
             AgentRunOutcome::BudgetExhausted(reason) => Some(*reason),
@@ -110,7 +111,9 @@ impl AdmittedRun {
             service
                 .finish_from_report(goal, report, exhaustion)
                 .await
-                .map_err(|error| UiError::new("Goal persistence failed", format!("{error:#}")))?;
+                .map_err(|_| {
+                    UiError::new("Could not save goal progress", UiError::SAVE_GUIDANCE)
+                })?;
         }
         Ok(())
     }

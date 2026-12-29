@@ -1299,11 +1299,10 @@ async fn finish_task_after_persistence_failure(
     runtime: Option<&SessionRuntimeBudget>,
     task_run_id: Option<TaskRunId>,
     completion: Option<&CompletionRunContext>,
-    error: &anyhow::Error,
 ) {
     let reason = TaskTerminalReason::new(
         TaskTerminalReasonCode::ExecutionFailure,
-        &format!("Session persistence failed: {error:#}"),
+        &UiError::session_save_reason(),
     );
     if let Err(err) = finish_task_run(
         runtime,
@@ -2061,7 +2060,17 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(saved.summary.latest_task.unwrap().outcome, Some(expected));
+            let task = saved.summary.latest_task.unwrap();
+            assert_eq!(task.outcome, Some(expected));
+            if let Err(error) = &result {
+                assert!(!format!("{error:?}").contains("usage unavailable"));
+                assert!(!error.detail.contains("error returned from database"));
+                assert!(error.detail.contains("disk") && error.detail.contains("/doctor"));
+                let reason = task.terminal_reason.unwrap();
+                assert_eq!(reason.code, TaskTerminalReasonCode::ExecutionFailure);
+                assert!(!reason.detail.contains("usage unavailable"));
+                assert!(reason.detail.contains("/doctor"));
+            }
             let count = if index == 4 { 5 } else { (index + 1).min(2) };
             assert!(saved.usage_turns.iter().map(|turn| turn.seq).eq(1..=count));
             assert_eq!(saved.usage_turns.len(), count);
@@ -2245,6 +2254,66 @@ mod tests {
                 .map(|task| task.id),
             Some(active.id)
         );
+    }
+
+    #[tokio::test]
+    async fn task_storage_error_keeps_diagnostics_out_of_the_event_and_terminal_reason() {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let session = fixture.start_session().await;
+        let mut tx = fixture.storage.begin_write().await.unwrap();
+        let db_error = sqlx::query("SELECT * FROM private_task_marker")
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+        tx.rollback().await.unwrap();
+        let failure = anyhow::Error::from(db_error).context("private task context");
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut tasks = TaskController::new(sender);
+        tasks.configure_session_runtime_budget(
+            fixture.storage.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(session))),
+            None,
+            Arc::new(SubagentRegistry::new()),
+        );
+        tasks
+            .spawn_agent_task(
+                crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+                None,
+                Vec::new(),
+                TaskRunIntent::Start("Check the renderer".to_string()),
+                None,
+                move |_token, _queue, _goal| async move { Err(failure) },
+            )
+            .unwrap();
+        assert!(matches!(
+            receiver.recv().await,
+            Some(RuntimeEvent::Run(RunEvent::Started))
+        ));
+        let Some(RuntimeEvent::Run(RunEvent::Finished(Err(error)))) = receiver.recv().await else {
+            panic!("a failed storage operation must terminate the run as an error");
+        };
+        let task = fixture
+            .storage
+            .latest_task_run(session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.outcome, Some(TaskOutcome::Failed));
+        let reason = task.terminal_reason.as_ref().unwrap();
+        assert_eq!(reason.code, TaskTerminalReasonCode::ExecutionFailure);
+        for detail in [&error.detail, &reason.detail] {
+            assert!(
+                !detail.contains("private_task_marker") && !detail.contains("private task context")
+            );
+            assert!(detail.contains("disk") && detail.contains("/doctor"));
+        }
+        // Late cleanup must leave the original failure intact.
+        let closed = fixture
+            .storage
+            .finish_task_run(task.id, TaskOutcome::Succeeded, None)
+            .await
+            .unwrap();
+        assert_eq!(closed, task);
     }
 
     #[tokio::test]

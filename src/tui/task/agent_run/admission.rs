@@ -5,9 +5,7 @@ use super::super::{
     apply_run_model, begin_session_timing, begin_task_run, block_goal_after_failure,
     capture_completion_baseline, finish_session_timing,
 };
-use super::{
-    AdmittedRun, PersonaModelDeps, RunContext, RunLease, TaskRunIntent, persistence_failed,
-};
+use super::{AdmittedRun, PersonaModelDeps, RunContext, RunLease, TaskRunIntent, admission_failed};
 use crate::agent::{ActivePersona, RunCancellation};
 use crate::runtime::run_session::RunLimits;
 use crate::storage::TaskRunId;
@@ -36,7 +34,7 @@ impl RunContext {
         };
         let Some(selection) = apply_run_model(deps, persona, retry, session_id)
             .await
-            .map_err(|err| persistence_failed(&err))?
+            .map_err(|err| admission_failed(&err))?
         else {
             return Ok(());
         };
@@ -66,7 +64,7 @@ impl RunContext {
         let completion = self.completion.as_ref();
         let mut lease = begin_session_timing(budget, self.max_run_duration, cancellation)
             .await
-            .map_err(|error| persistence_failed(&error))?;
+            .map_err(|error| admission_failed(&error))?;
         let timing = lease.as_ref().map(RunLease::start);
         let session_id = timing.map(|timing| timing.session_id);
         let goal = match completion {
@@ -85,7 +83,7 @@ impl RunContext {
                 let _ = finish_session_timing(lease.as_mut()).await;
                 block_goal_after_failure(completion, goal.as_ref(), "Could not start the task.")
                     .await;
-                return Err(persistence_failed(&error));
+                return Err(admission_failed(&error));
             }
         };
         *published_task.lock().await = task_run_id;
