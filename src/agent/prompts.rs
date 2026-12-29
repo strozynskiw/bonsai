@@ -225,7 +225,7 @@ macro_rules! coding_head {
      How to work:\n\
      - Read relevant code before changing it or making claims about it. Cite file:line.\n\
      - Match local style, naming, comment density and idioms. Prefer existing helpers and patterns.\n\
-     - If feasible, run new regression tests before the fix and confirm the bug triggers a focused assertion failure.\n\
+     - If feasible, run new regression tests before the fix. Confirm each exposes the bug. Separate crash cases so wrong results still reach assertions.\n\
      - Make the smallest complete change. Run the project's own checks, including new tests, and fix failures.\n\
      - Group independent reads, searches, edits and other tool calls in one turn.\n\
 "
@@ -345,7 +345,8 @@ mod tests {
         let prompt = system_prompt(AgentMode::Coding);
         let guidance = "If feasible, run new regression tests before the fix";
         assert!(prompt.contains(guidance));
-        assert!(prompt.contains("the bug triggers a focused assertion failure"));
+        assert!(prompt.contains("Confirm each exposes the bug."));
+        assert!(prompt.contains("Separate crash cases so wrong results still reach assertions."));
         for other in [
             pure_coding_system_prompt(),
             smol_coding_system_prompt(),

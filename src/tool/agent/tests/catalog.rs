@@ -359,7 +359,8 @@ fn batch_writer_checks_new_regressions_before_the_fix() {
     let prompt = batch.instructions();
     let guidance = "If feasible, run new regression tests before the fix";
     assert!(prompt.contains(guidance));
-    assert!(prompt.contains("the bug triggers a focused assertion failure"));
+    assert!(prompt.contains("Confirm each exposes the bug."));
+    assert!(prompt.contains("Separate crash cases so wrong results still reach assertions."));
     assert!(prompt.contains("run available targeted checks"));
     for other in builtin_agents().iter().filter(|spec| spec.id != batch.id) {
         assert!(!other.instructions().contains(guidance), "{}", other.name);
