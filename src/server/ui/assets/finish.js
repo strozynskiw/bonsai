@@ -5,7 +5,7 @@ import { button as actionButton, el, liveRegion } from './dom.js';
 import { plural } from './view.js';
 
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
-/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, check_summary?: string, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
+/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, check_summary?: string, replay_differs?: boolean, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
 /** @typedef {{commit: string, branch: string, files: number}} Receipt */
 /** @typedef {{number: number, url: string, title: string, state: string, draft: boolean, checks: {passed: number, failed: number, pending: number, cancelled: number, failures: string[]}}} PullRequest */
 /** @typedef {{revision: string, commit: string, branch: string, remote: string, url: string, repository: string, base: string, commits: string[], commit_count: number, pull_request: PullRequest|null, title: string, body: string, blocked: string|null}} Destination */
@@ -212,7 +212,7 @@ export class FinishPanel {
   /** What a re-render depends on. */
   key(id) {
     const { preview, error, receipt, busy, push, loading } = this.#entry(id);
-    return [preview?.revision, preview?.last_commit, preview?.blocked, preview?.check_summary, loading, error, receipt, busy,
+    return [preview?.revision, preview?.last_commit, preview?.blocked, preview?.check_summary, preview?.replay_differs, loading, error, receipt, busy,
       push && [push.to?.revision, push.error, push.busy, push.done], this.actions.pullRequests?.get(id)];
   }
 
@@ -412,7 +412,11 @@ export class FinishPanel {
     const { preview, draft, error, receipt, busy } = entry;
     const section = el('section', 'review-landing review-finish');
     section.append(el('h2', 'label', 'Finish'));
-    if (combined) section.append(combined);
+    if (combined) {
+      section.append(combined);
+      // A combined worktree has its own checks, independent of the parent.
+      if (preview?.replay_differs) section.append(liveRegion('status', 'p', 'land-status warn', 'Commit unverified · Checks cover the worktree only.'));
+    }
     if (receipt) section.append(liveRegion('status', 'p', 'land-status ok md', receiptText(receipt)));
     if (error) section.append(liveRegion('alert', 'p', 'review-error', error));
     this.#pullRequest(id, entry, idle, section);

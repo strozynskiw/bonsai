@@ -96,7 +96,7 @@ pub(crate) struct FinishPreview {
     pub builds_on: Vec<String>,
     /// The replay onto the current tip cannot establish the same files as
     /// the worktree. A new branch starts from this tip too.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replay_differs: bool,
     /// The branch a worktree committed to before, when it is not the one
     /// checked out here.

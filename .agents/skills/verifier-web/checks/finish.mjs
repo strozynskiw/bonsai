@@ -150,6 +150,29 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   assert.equal(next.field('finish:commit').disabled, false);
 }
 
+// Combined checks belong to the worktree. A different commit needs a
+// warning even if the differing file was never touched by the session.
+{
+  const combined = document.createElement('div');
+  combined.textContent = 'Combined result Verified';
+  const base = { ...preview, source: 'worktree', check_summary: 'parent checks' };
+  const previews = [{ ...base, replay_differs: true }, base];
+  const panel = new FinishPanel({ load: async () => previews.shift(), rerender() {} });
+  async function render(key) {
+    panel.sync(9, key);
+    await new Promise(resolve => setTimeout(resolve));
+    const form = panel.render(9, { idle: true, combined });
+    assert.match(form.text(), /Combined result Verified/);
+    assert.doesNotMatch(form.text(), /parent checks/);
+    assert.equal(form.field('finish:commit').disabled, false);
+    return form;
+  }
+  const different = await render('a');
+  const message = different.all().find(n => n.attributes.role === 'status');
+  assert.match(message?.textContent ?? '', /Commit unverified.*worktree/i);
+  assert.doesNotMatch((await render('b')).text(), /Commit unverified/);
+}
+
 // A worktree's form says what stays out, and offers no per-file choice.
 {
   const evidence = 'Commit unverified · Worktree only · 2/2 checks passed';

@@ -132,6 +132,19 @@ async fn finish_distinguishes_the_worktree_from_the_replayed_commit() {
     assert_ne!(same["revision"], changed["revision"]);
     assert_eq!(db.load_verification_runs(id).await.unwrap(), saved);
     assert!(!worktree.join("extra.md").exists());
+
+    // Combined results carry their own checks. Even when the parent has
+    // none, the proposed commit can still differ from the tested tree.
+    assert!(same.get("replay_differs").is_none());
+    db.replace_verification_runs_snapshot(id, &[])
+        .await
+        .unwrap();
+    let (status, combined) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(combined["revision"], changed["revision"]);
+    assert!(combined.get("check_summary").is_none());
+    assert_eq!(combined["replay_differs"], true);
+    assert_eq!(changed["replay_differs"], true);
 }
 
 #[tokio::test]
