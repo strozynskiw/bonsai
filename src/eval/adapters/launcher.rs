@@ -120,7 +120,7 @@ pub(crate) async fn launch(request: &AdapterRequest) -> Result<LaunchResult> {
             request.runner.bonsai_binary.display()
         )
     })?;
-    let mut group_guard = ProcessGroupDropGuard::new(child.id());
+    let mut group_guard = crate::process_group::ProcessGroupGuard::new(child.id());
     let stdout = child
         .stdout
         .take()
@@ -151,7 +151,12 @@ pub(crate) async fn launch(request: &AdapterRequest) -> Result<LaunchResult> {
         Duration::from_secs(request.runner.budgets.timeout_seconds),
     )
     .await?;
-    group_guard.disarm();
+    // A reaped leader can leave descendants holding both pipes after TERM.
+    // On timeout, kill the remaining group before waiting for EOF.
+    if !timed_out {
+        group_guard.disarm();
+    }
+    drop(group_guard);
     let stdout = join_capture(stdout_task, "stdout").await?;
     let stderr = join_capture(stderr_task, "stderr").await?;
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -354,30 +359,9 @@ async fn join_capture(
         .with_context(|| format!("Failed to read benchmark {label}"))
 }
 
-struct ProcessGroupDropGuard {
-    pid: Option<u32>,
-}
-
-impl ProcessGroupDropGuard {
-    const fn new(pid: Option<u32>) -> Self {
-        Self { pid }
-    }
-
-    fn disarm(&mut self) {
-        self.pid = None;
-    }
-}
-
-impl Drop for ProcessGroupDropGuard {
-    fn drop(&mut self) {
-        if let Some(pid) = self.pid {
-            crate::process_group::force_kill_group(pid);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
 
     use super::*;
@@ -522,10 +506,12 @@ printf '%s\n' '{"status":"completed","output":"done","provider":"provider","mode
         let marker = temp.path().join("orphan-marker");
         fs::write(
             &binary,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fixture; exit 0; fi\n(sleep 3; echo leaked > {}) &\nsleep 10\n",
-                marker.display()
-            ),
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo fixture; exit 0; fi
+# The leader exits on TERM, but a surviving child keeps both captures open.
+(trap '' TERM; echo ready >&2; sleep 3; echo leaked > orphan-marker) &
+exec sleep 10
+"#,
         )
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
@@ -534,6 +520,7 @@ printf '%s\n' '{"status":"completed","output":"done","provider":"provider","mode
 
         let result = launch(&request).await.unwrap();
         assert_eq!(result.terminal_state, AdapterTerminalState::TimedOut);
+        assert_eq!(result.stderr.trim(), "ready");
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(
             !marker.exists(),

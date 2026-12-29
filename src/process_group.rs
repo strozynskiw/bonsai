@@ -15,27 +15,23 @@ use tokio::process::{Child, Command};
 #[derive(Debug)]
 pub(crate) struct ProcessGroupGuard {
     pid: Option<u32>,
-    armed: bool,
 }
 
 impl ProcessGroupGuard {
     /// Create an armed guard for the child process group identified by `pid`.
     #[must_use]
     pub(crate) fn new(pid: Option<u32>) -> Self {
-        Self { pid, armed: true }
+        Self { pid }
     }
 
     /// Keep the successfully supervised process group alive when this guard drops.
     pub(crate) fn disarm(&mut self) {
-        self.armed = false;
+        self.pid = None;
     }
 }
 
 impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             force_kill_group(pid);
