@@ -578,6 +578,11 @@ async function check() {
       const { width, height } = field.getBoundingClientRect();
       return width >= 44 && height >= 44;
     })), 'Give both project and app defaults full touch targets');
+    // The Settings row already says Workspace. The standalone picker
+    // needs the noun, but repeating it in the two columns clips on phones.
+    const automatic = '#settings select[data-field$="-isolation"] option[value=auto]';
+    assert.deepEqual(await page.locator(automatic).allTextContents(), ['Automatic', 'Automatic']);
+    assert.equal(await page.locator('.spawn-isolation option[value=auto]').first().textContent(), 'Auto workspace');
     const bounds = await model.boundingBox();
     assert.ok(bounds.y + bounds.height <= (await reset.boundingBox()).y);
     assert.ok(await model.evaluate(node => node.scrollHeight <= node.clientHeight + 1));

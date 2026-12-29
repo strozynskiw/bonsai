@@ -4,7 +4,9 @@ import { ISOLATIONS, MODES, LEVEL_LABELS } from './mission.js';
 
 export const AGENT_FIELDS = [
   ['model', 'Model'], ['mode', 'Agent', MODES], ['autonomy', 'Approvals'],
-  ['isolation', 'Workspace', ISOLATIONS], ['goal', 'Keep working', [[false, 'Off'], [true, 'Until done']]],
+  // The field heading already identifies the workspace in both columns.
+  ['isolation', 'Workspace', ISOLATIONS.map(([id, label, help]) => [id, id === 'auto' ? 'Automatic' : label, help])],
+  ['goal', 'Keep working', [[false, 'Off'], [true, 'Until done']]],
 ];
 
 export function approvalChoices(info) {
