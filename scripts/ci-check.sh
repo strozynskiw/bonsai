@@ -8,7 +8,7 @@ echo "=== clippy ==="
 cargo clippy --locked --all-targets --all-features -- -D warnings
 
 echo "=== test ==="
-cargo test --locked || echo "WARNING: some tests failed (check output above)"
+cargo test --locked
 
 echo "=== release build ==="
 RUSTFLAGS="-D warnings" cargo build --release --locked

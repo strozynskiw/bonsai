@@ -32,6 +32,8 @@ jobs:
         bash scripts/check-migrations-immutable.sh --history "$BASE_SHA" HEAD
     - name: Test migration immutability guard
       run: bash scripts/test_check_migrations_immutable.sh
+    - name: Check that the local CI script stops on failed tests
+      run: sh scripts/test_ci_check.sh
     - name: Test the missing runner retry
       run: bash scripts/test_retry_missing_runners.sh
     - name: Test the model audit offline
