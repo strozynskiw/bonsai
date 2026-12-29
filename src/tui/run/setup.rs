@@ -743,9 +743,11 @@ mod tests {
             completion_evidence: Default::default(),
         };
         let mut app = crate::tui::app::AppState::new("codex", "test".into(), "/tmp".into(), None);
-        for (index, started) in crate::protocol::tests::results()
-            .into_iter()
+        for (index, (started, duplicate_finish)) in crate::protocol::tests::results()
+            .iter()
             .filter(|result| result.status == ToolExecutionStatus::Started)
+            // A repeated finish can hide a result lost to the late launch.
+            .flat_map(|start| [(start, false), (start, true)])
             .enumerate()
         {
             let id = format!("deferred-{index}");
@@ -762,10 +764,12 @@ mod tests {
                 app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(event)));
             }
             let first_finish = app.tool_activity(&id).unwrap().timing.finished_at_ms;
-            headless.tool_result(&id, terminal.clone());
-            tui.tool_result(&id, terminal);
-            while let Ok(event) = receiver.try_recv() {
-                app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(event)));
+            if duplicate_finish {
+                headless.tool_result(&id, terminal.clone());
+                tui.tool_result(&id, terminal);
+                while let Ok(event) = receiver.try_recv() {
+                    app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(event)));
+                }
             }
             let displayed = app.tool_activity(&id).unwrap();
             assert_eq!(displayed.status, crate::tui::app::ToolStatus::Failed);
@@ -779,6 +783,8 @@ mod tests {
             let crate::protocol::TranscriptItem::ToolActivity(recorded) = &entries[0] else {
                 panic!("tool missing")
             };
+            assert_eq!(recorded.status, crate::protocol::ToolStatus::Failed);
+            assert_eq!(recorded.result, displayed.result);
             assert_eq!(
                 serde_json::to_value(&recorded.tool_result).unwrap(),
                 serde_json::to_value(&displayed.tool_result).unwrap()

@@ -182,6 +182,18 @@ impl TranscriptRecorder {
     ) -> ToolCallTiming {
         let mut timing = ToolCallTiming::default();
         self.with_state(|state| {
+            // A detached worker can finish before its launch is delivered.
+            // As in the TUI, only recover identifiers from the late callback.
+            if result.status == crate::output::ToolExecutionStatus::Started
+                && let Some(activity) = state.tool_mut(id)
+                && activity.status != ToolStatus::Running
+            {
+                if let Some(terminal) = &mut activity.tool_result {
+                    terminal.inherit_identifiers(Some(&result));
+                }
+                timing = activity.timing;
+                return;
+            }
             // These calls have returned successfully; their detached work or
             // registered wait has its own lifecycle. Commit the launch here so
             // later conversation cannot overtake it when the recorder drains.
@@ -208,20 +220,10 @@ impl TranscriptRecorder {
                     crate::util::time::now_ms(),
                 );
             }
-            let activity = state.tool_mut(id);
-            if let Some(activity) = activity {
+            if let Some(activity) = state.tool_mut(id) {
                 timing = activity.timing;
-                if result.status == crate::output::ToolExecutionStatus::Started
-                    && activity.status != ToolStatus::Running
-                    && !launched
-                {
-                    if let Some(terminal) = &mut activity.tool_result {
-                        terminal.inherit_identifiers(Some(&result));
-                    }
-                } else {
-                    result.inherit_identifiers(activity.tool_result.as_deref());
-                    activity.tool_result = Some(Box::new(result));
-                }
+                result.inherit_identifiers(activity.tool_result.as_deref());
+                activity.tool_result = Some(Box::new(result));
             }
         });
         timing
