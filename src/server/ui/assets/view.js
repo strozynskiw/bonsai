@@ -1805,7 +1805,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
 // only proves that command passed, not that the whole project is verified.
 export function combinedNotice(checks) {
   const { label, detail, tone } = verificationSummary(checks);
-  return { text: (tone === 'verified' ? detail : label) + '. Changes not applied.', combined: true };
+  return { text: (tone === 'verified' ? 'Combined · ' + detail : label) + '. Changes not applied.', combined: true };
 }
 
 /**

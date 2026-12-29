@@ -1252,17 +1252,25 @@ async fn run_tasks(
     let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
     // Task success does not imply the combined checkout passed.
     let batch_warning = combined.as_ref().and_then(|result| result.warning);
+    let task_checks = if results != Results::Separate && batch_warning.is_none() {
+        task_check_notes(&outcomes, &work)
+    } else {
+        Vec::new()
+    };
     let mut text = match batch_warning {
         Some(warning) => warning.summary().to_owned(),
         // All workers can finish even when only a subset fits together.
         None if status.is_success() && combined.as_ref().is_some_and(|result| !result.complete) => {
             "Only some changes were combined.".to_owned()
         }
+        None if status.is_success() && !task_checks.is_empty() => {
+            format!("{} finished.", counted(labels.len(), "task"))
+        }
         None => heading,
     };
     if results != Results::Separate {
-        if batch_warning.is_none() {
-            note_task_checks(&mut text, &outcomes, &work);
+        if !task_checks.is_empty() {
+            let _ = write!(text, " Task checks · {}.", task_checks.join(", "));
         }
         text.push_str(&not_done(&labels, &outcomes));
     }
@@ -1513,7 +1521,7 @@ fn report(
 
 /// A task can finish even if a check in its own worktree failed. ChildChecks
 /// has already resolved retries by command and directory on the final files.
-fn note_task_checks(text: &mut String, outcomes: &[Option<Outcome>], work: &[Option<TaskWork>]) {
+fn task_check_notes(outcomes: &[Option<Outcome>], work: &[Option<TaskWork>]) -> Vec<String> {
     let (mut failed, mut blocked, mut stale, mut unconfirmed) = (0, 0, 0, 0);
     for (outcome, work) in outcomes.iter().zip(work) {
         let (Some(Outcome::Succeeded(_)), Some(work)) = (outcome, work) else {
@@ -1529,7 +1537,7 @@ fn note_task_checks(text: &mut String, outcomes: &[Option<Outcome>], work: &[Opt
             }
         }
     }
-    let notes: Vec<_> = [
+    [
         (failed, "failed"),
         (blocked, "blocked"),
         (stale, "out of date"),
@@ -1538,10 +1546,7 @@ fn note_task_checks(text: &mut String, outcomes: &[Option<Outcome>], work: &[Opt
     .into_iter()
     .filter(|(count, _)| *count != 0)
     .map(|(count, state)| format!("{count} {state}"))
-    .collect();
-    if !notes.is_empty() {
-        let _ = write!(text, " Task checks · {}.", notes.join(", "));
-    }
+    .collect()
 }
 
 /// Which tasks did not succeed and why, for the summary the user reads.

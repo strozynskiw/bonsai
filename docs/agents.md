@@ -309,9 +309,11 @@ edit in its own checkout.
   separate for review. Configure check-only mode for formatters and
   put generated output in an ignored directory.
 - **Task checks** run inside each worker’s checkout. A worker can finish
-  while a test still needs code from a sibling. If the combined check
-  passes, the reply still flags task checks that failed, were blocked or
-  went out of date. An **unconfirmed** check ran but gave no clear result.
+  while a test still needs code from a sibling. In that case the reply
+  can say “2 tasks finished. Task checks · 1 failed.” A passing **Combined**
+  count covers checks run on the assembled files. Task checks that failed,
+  were blocked or went out of date remain visible. An **unconfirmed**
+  check ran but gave no clear result.
   For example, two test runs can share one summary. Bonsai counts these
   checks without replaying them. Expand the agent tool to find the task
   and run its checks separately. “No combined checks recorded” leaves

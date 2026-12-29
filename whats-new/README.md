@@ -438,8 +438,10 @@ that usually change along. There is nothing to turn on.
 
 On the current development build, look for **Task checks** in the
 reply. For example, a Python test can fail while a second worker edits
-the JavaScript it calls. Even if the combined check passes, expand the
-agent tool to review the earlier failure. Run
+the JavaScript it calls. “2 tasks finished” means both workers returned
+their work. In the browser or desktop app, **Combined** shows how many
+checks passed on the assembled files. Expand the agent tool to review
+the earlier failure. Run
 `scripts/quick-test.sh batch_summary_` to test both a passing combined
 check and a run without one.
 

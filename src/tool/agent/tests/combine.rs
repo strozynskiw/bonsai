@@ -498,7 +498,8 @@ async fn batch_summary_distinguishes_task_checks_from_passing_combined_checks() 
         report.text
     );
     let summary = crate::tool::batch_summary(&report.text);
-    assert!(summary.starts_with("2 of 2 tasks succeeded."), "{summary}");
+    assert!(summary.starts_with("2 tasks finished."), "{summary}");
+    assert!(!summary.contains("tasks succeeded"), "{summary}");
     assert!(summary.contains("`cat cli.txt js.txt` passed"), "{summary}");
     assert!(!summary.contains(WORKER), "{summary}");
     assert_eq!(
@@ -549,7 +550,7 @@ async fn batch_summary_counts_unconfirmed_worker_checks_without_replaying_them()
     let summary = crate::tool::batch_summary(&report.text);
     assert_eq!(report.status, ToolExecutionStatus::Succeeded, "{summary}");
     assert!(
-        summary.contains("Task checks · 1 unconfirmed."),
+        summary.starts_with("2 tasks finished. Task checks · 1 unconfirmed."),
         "{summary}"
     );
     assert!(summary.contains("`cat cli.txt js.txt` passed"), "{summary}");
@@ -580,7 +581,7 @@ async fn batch_summary_reports_task_checks_without_a_combined_run() {
     assert!(project.settled(0).await.is_empty());
     assert_eq!(
         crate::tool::batch_summary(&report.text),
-        "2 of 2 tasks succeeded. Task checks · 1 failed."
+        "2 tasks finished. Task checks · 1 failed."
     );
 }
 

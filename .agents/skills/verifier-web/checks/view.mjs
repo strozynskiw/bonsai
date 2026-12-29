@@ -85,7 +85,7 @@ assert.equal(formatCost(410000), '$0.41');
   const { waitNotice, combinedNotice } = await import(`${dir}/view.js`);
   // The end of a long reply can hide its first line on a short screen.
   const check = { status: 'passed', freshness: 'fresh', passed: 1, total: 1 };
-  assert.deepEqual(combinedNotice(check), { text: '1 of 1 passed. Changes not applied.', combined: true });
+  assert.deepEqual(combinedNotice(check), { text: 'Combined · 1 of 1 passed. Changes not applied.', combined: true });
   assert.equal(combinedNotice({...check, status:'failed', passed:0}).text, 'Verification failed. Changes not applied.');
   assert.equal(combinedNotice({...check, freshness:'stale'}).text, 'Verification stale. Changes not applied.');
   assert.equal(combinedNotice(null).text, 'No checks recorded. Changes not applied.');
