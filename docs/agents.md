@@ -287,6 +287,11 @@ edit in its own checkout.
   If those checks fail, the reply leads with the failure even when every
   task succeeded. Expand the agent tool for file totals, the baseline and
   the recovery command. Review the diff before applying the changes.
+- **Check results need evidence.** For example, the last command in
+  `go test ./a; go test ./b` can succeed after the first one fails.
+  Bonsai leaves that inferred sequence unverified. Run the tests
+  separately or use `&&`. When a combined run repeats an inferred
+  worker check, it needs fresh results on the combined files.
 - **If you deny a combined check**, Bonsai leaves the result that needed
   the check separate for review. It does not send the worker back for a
   repair or ask again for that command in the same directory during the

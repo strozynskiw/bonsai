@@ -940,6 +940,56 @@ async fn package_batch_keeps_unrelated_plan_details_out_of_follow_up_context() {
     assert!(project.settled(0).await.is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn batch_check_replay_needs_its_own_summary_when_the_shell_masks_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const COMMAND: &str = "./python3 -m unittest; true";
+    for (diagnostic, expected) in [
+        (
+            "Ran 1 test in 0.001s\\nFAILED (errors=1)",
+            FinalResult::Failed,
+        ),
+        ("runner stopped", FinalResult::Blocked),
+    ] {
+        let project = Project::new("").await;
+        // A synthetic runner, independent of the installed Python version.
+        let runner = project.root.join("python3");
+        let script = format!(
+            "#!/bin/sh\n\
+             if test -f later; then printf '{diagnostic}\\n'; exit 1; fi\n\
+             printf 'Ran 1 test in 0.001s\\nOK\\n'\n"
+        );
+        std::fs::write(&runner, script).unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+        project.git(&["add", "--chmod=+x", "python3"]);
+        let report = project
+            .combine(vec![
+                task("base", "writer", &[], vec![write("base", "base\n")]),
+                task("inspect", "writer", &["base"], vec![bash(COMMAND)]),
+                task("later", "writer", &[], vec![write("later", "later\n")]),
+            ])
+            .await;
+        assert_eq!(
+            report.status,
+            ToolExecutionStatus::Failed,
+            "{}",
+            report.text
+        );
+        let [combined] = project.settled(1).await.try_into().unwrap();
+        assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+        assert!(
+            combined
+                .checks
+                .iter()
+                .any(|check| check.command == COMMAND && check.result == expected),
+            "{:?}",
+            combined.checks
+        );
+    }
+}
+
 #[tokio::test]
 async fn batch_checks_from_a_clean_worker_still_cover_the_combined_files() {
     const COMMAND: &str = "test ! -e blocked";

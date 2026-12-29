@@ -344,13 +344,18 @@ pub(super) fn configured_check_before_diff<'a>(
     {
         return None;
     }
-    let configured = || config.test.iter().chain(&config.build).flatten();
-    if !configured().any(|entry| entry == check) {
+    if !config.contains_command(check) {
         return None;
     }
     // A configured compound command is a separate check in its own right.
     let full = normalize_verification_command(command);
-    if configured().any(|entry| normalize_verification_command(entry) == full) {
+    if config
+        .test
+        .iter()
+        .chain(&config.build)
+        .flatten()
+        .any(|entry| normalize_verification_command(entry) == full)
+    {
         return None;
     }
     // Inspect the actual program before any wrapper or assignment stripping.
@@ -998,7 +1003,27 @@ pub(super) fn checkout_changes_make_test(
             .any(|key| sandbox.sets_checkout_variable(key))
 }
 
-pub(super) fn observed_check_output(
+/// A summary can establish the primary check without establishing an
+/// earlier one. Never replay or report the entire inferred sequence as a
+/// pass in that case. An exact configured command defines its own check.
+pub(super) fn masked_prior_check(
+    command: &str,
+    config: &crate::config::VerificationConfig,
+) -> bool {
+    if !command.contains(';') || config.contains_command(command) {
+        return false;
+    }
+    verification_segments(command).is_some_and(|shell| {
+        let primary = shell.primary_check();
+        shell.segments.iter().enumerate().any(|(index, segment)| {
+            Some(index) != primary
+                && verification_check_format(&segment.arguments).is_some()
+                && !shell.decides_the_status(index)
+        })
+    })
+}
+
+pub(crate) fn observed_check_output(
     command: &str,
     stdout: &str,
     stderr: &str,

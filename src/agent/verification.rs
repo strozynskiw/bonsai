@@ -11,14 +11,15 @@ use crate::verification::{
     VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
     normalize_verification_command,
 };
+#[cfg(test)]
+use checks::direct_shell_check;
+pub(crate) use checks::observed_check_output;
 use checks::{
     CheckAfterEdits, DefaultMembers, coordinated_requested_checks, is_pass_of, is_run_of,
     observed_run_status, observed_verification_kind, requested_cargo_checks,
     requested_shell_checks, shared_verification_job_key, verification_check_outcome,
 };
 pub(super) use checks::{command_has_cargo_check, command_has_shell_check};
-#[cfg(test)]
-use checks::{direct_shell_check, observed_check_output};
 
 const MAX_VERIFICATION_REPAIR_ATTEMPTS: u32 = 2;
 
@@ -1382,7 +1383,8 @@ impl Agent {
         let checked = rewritten_command.as_deref().unwrap_or(command);
         let mut outcome = verification_check_outcome(checked, result, status);
         if outcome.0 == VerificationCheckStatus::Passed
-            && checks::checkout_changes_make_test(checked, &self.sandbox)
+            && (checks::checkout_changes_make_test(checked, &self.sandbox)
+                || checks::masked_prior_check(checked, self.verification_config()))
         {
             outcome.0 = VerificationCheckStatus::Pending;
         }

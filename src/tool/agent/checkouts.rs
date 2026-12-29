@@ -427,7 +427,7 @@ impl Shell {
             command.push_str(package);
         }
         let result = match self.run(&command, Path::new("")).await {
-            Ok(()) => FinalResult::Passed,
+            Ok(_) => FinalResult::Passed,
             Err(ShellError::Blocked(_)) => FinalResult::Blocked,
             Err(ShellError::Failed(error)) => {
                 if error.contains("failed to load manifest")
@@ -441,9 +441,38 @@ impl Shell {
         (vec![CheckoutCheck { command, result }], note)
     }
 
+    /// Repeating a worker's inferred check needs fresh evidence. A shell
+    /// sequence can exit zero even when its test runner reported a failure.
+    pub(super) async fn replay(
+        &self,
+        check: &PassedCheck,
+        config: &VerificationConfig,
+    ) -> Result<(), ShellError> {
+        use crate::verification::VerificationCheckStatus;
+
+        let output = self.run(&check.command, &check.folder).await?;
+        if check.folder.as_os_str().is_empty() && config.contains_command(&check.command) {
+            return Ok(());
+        }
+        let ToolOutput::Command { stdout, stderr, .. } = &output else {
+            return Err(ShellError::Blocked("No command result.".into()));
+        };
+        let rewritten = self.tool.verification_command_rewrite(&check.command);
+        let command = rewritten.as_deref().unwrap_or(&check.command);
+        match crate::agent::observed_check_output(command, stdout, stderr) {
+            VerificationCheckStatus::Passed => Ok(()),
+            VerificationCheckStatus::Pending => Err(ShellError::Blocked(
+                "The check did not confirm a result.".into(),
+            )),
+            VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut => Err(
+                ShellError::Failed(tail(&crate::redact::redact(output.rendered_summary()))),
+            ),
+        }
+    }
+
     /// Run one command in `folder`. Distinguish an unsuccessful command
     /// from a missing result, including a refused permission.
-    pub(super) async fn run(&self, command: &str, folder: &Path) -> Result<(), ShellError> {
+    pub(super) async fn run(&self, command: &str, folder: &Path) -> Result<ToolOutput, ShellError> {
         let folder = match folder.to_string_lossy() {
             folder if folder.is_empty() => ".".into(),
             folder => folder,
@@ -459,11 +488,13 @@ impl Shell {
             .await;
         let redacted = |text: String| crate::redact::redact(&text).into_owned();
         match output {
-            Ok(ToolOutput::Command {
-                exit_code: Some(0),
-                timed_out: false,
-                ..
-            }) => Ok(()),
+            Ok(
+                output @ ToolOutput::Command {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    ..
+                },
+            ) => Ok(output),
             Ok(output @ ToolOutput::Command { .. }) => Err(ShellError::Failed(redacted(tail(
                 output.rendered_summary(),
             )))),

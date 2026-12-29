@@ -569,7 +569,7 @@ impl<'a> Combiner<'a> {
                 continue;
             }
             let label = || super::checkouts::check_label(&check.command, Some(&check.folder));
-            let result = shell.run(&check.command, &check.folder).await;
+            let result = shell.replay(check, self.grounds.host.verification()).await;
             ensure!(!self.stop.is_cancelled(), "stopped");
             match result {
                 Ok(()) => known.0.insert(check.clone()),
@@ -637,7 +637,12 @@ impl<'a> Combiner<'a> {
                 FinalResult::Blocked
             } else {
                 self.say(&format!("Checking the combined result: {shown}"));
-                match shell.run(&check.command, &check.folder).await {
+                let result = if targets.contains(&check) {
+                    shell.replay(&check, self.grounds.host.verification()).await
+                } else {
+                    shell.run(&check.command, &check.folder).await.map(drop)
+                };
+                match result {
                     Ok(()) => FinalResult::Passed,
                     Err(ShellError::Blocked(_)) => {
                         self.blocked.insert(check);

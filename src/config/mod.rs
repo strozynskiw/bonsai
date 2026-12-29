@@ -132,6 +132,17 @@ pub(crate) struct VerificationConfig {
     pub after_edit: crate::verification::VerifyAfterEdit,
 }
 
+impl VerificationConfig {
+    /// An exact project command defines its own check, even for a shell sequence.
+    pub(crate) fn contains_command(&self, command: &str) -> bool {
+        self.test
+            .iter()
+            .chain(&self.build)
+            .flatten()
+            .any(|entry| entry == command)
+    }
+}
+
 /// The merged, validated runtime view of config.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Config {

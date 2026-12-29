@@ -63,6 +63,53 @@ fn renderer_agent(fixture: &TestFixture, check: &str) -> Agent {
 }
 
 #[tokio::test]
+async fn a_masked_earlier_check_cannot_pass_or_be_replayed_as_a_whole_sequence() {
+    use crate::output::ToolExecutionStatus::Succeeded;
+    use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    let sequence = "go test ./a; go test ./b";
+    let python = "python3 -B -m unittest tests.alpha; python3 -B -m unittest tests.beta";
+    let ok = "Ran 2 tests in 0.001s\nOK\n";
+    let failure = "Ran 1 test in 0.002s\nFAILED (errors=1)\n";
+    for (command, configured, stdout, expected) in [
+        (sequence, None, "FAIL a\nok b\n", Pending),
+        (sequence, Some("go test ./b"), "ok b\n", Pending),
+        (sequence, Some(sequence), "ok b\n", Passed),
+        ("go test ./a && go test ./b", None, "ok a\nok b\n", Passed),
+        ("go test -run 'First;Second' ./a", None, "ok a\n", Passed),
+        ("echo setup; go test ./b", None, "ok b\n", Passed),
+        ("go test ./a; python3 -m unittest", None, ok, Pending),
+        (python, None, ok, Pending),
+        (python, None, &format!("{ok}{ok}"), Pending),
+        (python, None, &format!("{failure}{ok}"), Failed),
+    ] {
+        let fixture = TestFixture::new();
+        let mut agent = match configured {
+            Some(check) => renderer_agent(&fixture, check),
+            None => verification_agent(&fixture),
+        };
+        let args = serde_json::json!({"command": command});
+        let call = test_tool_call("sequence", "bash", &args.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        let mut output = command_result(0);
+        if let ToolOutput::Command { stdout: text, .. } = &mut output {
+            *text = stdout.to_string();
+        }
+        agent
+            .record_verification_tool_result(&call, &output, Succeeded)
+            .await;
+        agent.revalidate_verification_for_delivery(0).await;
+        let runs = agent.verification_runs();
+        assert_eq!(runs[0].checks[0].status, expected, "{command}");
+        // The worker and Finish both reduce their evidence through final_results_by.
+        let results = crate::verification::final_results(runs);
+        assert_eq!(results.is_empty(), expected == Pending, "{command}");
+    }
+}
+
+#[tokio::test]
 async fn the_latest_chain_failure_must_not_hide_behind_an_older_unrelated_pass() {
     use crate::agent::completion::{CompletionCheckEvidence, TaskCompletionContract};
     use crate::output::ToolExecutionStatus::{Failed, Succeeded};

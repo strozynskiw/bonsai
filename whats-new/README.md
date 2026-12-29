@@ -65,6 +65,17 @@ two files from your project. Check that the transcript shows a separate
 read for each. Repeat with a missing path and a real one. Only the real
 file should supply content. Each path keeps its own permission checks.
 
+## Check each part of a shell sequence (unreleased)
+
+In a disposable Go project with a failing package `a` and a passing
+package `b`, ask Bonsai to run `go test ./a; go test ./b`. The final
+exit code alone cannot prove both passed. Check `/finish`, then run
+`go test ./a && go test ./b` to see the failure directly. For checks
+you define in your project settings, use one entry per command.
+
+`scripts/quick-test.sh batch_check_replay_needs_its_own_summary`
+tests a Python runner whose failure was hidden on the combined files.
+
 ## Count passing project checks before committing (unreleased)
 
 In a disposable project with two passing scripts, put this in
