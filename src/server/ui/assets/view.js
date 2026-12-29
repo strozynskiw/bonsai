@@ -251,10 +251,22 @@ export function renderTranscript(container, session, cache, inspect, images, req
     return entry.node;
   }
   let previous = null;
+  const background = new Map();
   const newestTurn = rows.findLastIndex((item) => item.kind === 'user');
   for (const [index, item] of rows.entries()) {
     const updateList = item.kind === 'reads' && cache.get(item.key)?.version !== item.version;
     previous = place(item, container, previous, index >= newestTurn);
+    // Wait receipts have no inspection ID. Only fold one behind an
+    // unambiguous terminal task card already visible in this turn.
+    if (['completion', 'user', 'retried'].includes(item.kind)) background.clear();
+    const seen = item.inspection;
+    if (seen?.kind === 'background_task' && seen.task_id) addUnique(background, seen.task_id, seen);
+    if (item.name === 'tasks' && item.content?.type === 'wait') {
+      const { action, task_id } = toolArgs(item);
+      const task = background.get(task_id);
+      previous.hidden = item.status === 'succeeded' && action === 'wait' && !!task?.id &&
+        ['succeeded','failed','timed_out','stopped','cancelled'].includes(task.state);
+    }
     if (updateList) {
       const list = previous.querySelector('.reads-list');
       let child = null;
@@ -1221,9 +1233,11 @@ export function renderCompletion(result, verification, review = false) {
   // Fold only the standard warning into the turn heading. Preserve the
   // original report for Review and keep any other diagnostics verbatim.
   const interrupted = !review && status === 'interrupted';
+  const failed = status === 'failed' && report.verification?.status === 'failed';
   const files = changed_files?.length;
   const caveats = review ? report.caveats : report.caveats?.filter(text =>
     !(interrupted && text === 'Run was interrupted; partial work may remain.') &&
+    !(failed && text === `Latest ${report.verification.kind} verification is failed.`) &&
     !(files && verification.label === 'No checks recorded' && text === 'No verification run observed after file changes.'));
   const node = el('div', review ? 'report' : 'item completion');
   // Keep the turn boundary and any reply actions attached to a review.
@@ -1235,8 +1249,8 @@ export function renderCompletion(result, verification, review = false) {
   // The agent finished; it is the project's own check that did not pass.
   const heading = interrupted ? 'Interrupted. Partial work may remain.'
     : complete ? 'Run complete'
-    : status === 'failed' && report.verification?.status === 'failed' ? 'Checks failed' : `Run ${status}`;
-  node.append(el('h3', !review && files && complete ? 'visually-hidden' : '', heading));
+    : failed ? 'Checks failed' : `Run ${status}`;
+  node.append(el('h3', !review && (files && complete || failed) ? 'visually-hidden' : '', heading));
   const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {
     const paths = el('details', 'reply-checks');

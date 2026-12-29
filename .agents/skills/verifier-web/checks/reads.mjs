@@ -269,3 +269,43 @@ applyEvent(session, {kind:'attempt_discarded'});
 assert.equal(paint(), 2, 'discard both streams and count the retry once');
 assert.equal(rows.children.at(-1).textContent, 'Retried');
 assert.equal(rows.children.includes(thought), false);
+
+// Process-local task IDs can repeat. Fold a wait only when this turn
+// already shows the corresponding background task's terminal outcome.
+{
+  const owner = {id:'call', name:'bash', status:'succeeded', arguments:'{"command":"make"}',
+    tool_result:{content:{type:'background_task',task_id:'bg-1'},
+      inspection:{id:'invocation',kind:'background_task',task_id:'bg-1',state:'failed'}}};
+  const wait = {id:'wait', name:'tasks', status:'succeeded', arguments:'{"action":"wait","task_id":"bg-1"}',
+    tool_result:{content:{type:'wait',message:'Waiting for bg-1 after version 1.'}}};
+  const task = data => ({type:'tool_activity', data});
+  const capture = changes => task({...owner, tool_result:{...owner.tool_result,
+    inspection:{...owner.tool_result.inspection, ...changes}}});
+  const replay = (...transcript) => applySnapshot(emptySession(1), {session_id:1, transcript});
+  const entries = new Map(), container = new Element('div');
+  const folded = state => {
+    const before = structuredClone(state.items);
+    renderTranscript(container, state, entries);
+    assert.deepEqual(state.items, before);
+    return !!entries.get(state.items.at(-1).key).node.hidden;
+  };
+  const live = replay(capture({state:'running'}), task(wait));
+  assert.equal(folded(live), false);
+  applyEvent(live, {kind:'inspection',inspection:{...owner.tool_result.inspection,id:'unknown'}});
+  assert.equal(folded(live), false);
+  applyEvent(live, {kind:'inspection',inspection:owner.tool_result.inspection});
+  assert.equal(folded(live), true);
+  for (const state of ['succeeded','failed','timed_out','stopped','cancelled']) {
+    assert.equal(folded(replay(capture({state}), task(wait))), true);
+  }
+  for (const change of [{state:'pending'}, {state:'unknown'}, {id:null}, {kind:'subagent'}, {task_id:'bg-2'}]) {
+    assert.equal(folded(replay(capture(change), task(wait))), false);
+  }
+  for (const other of [{name:'peers'}, {status:'failed'}, {arguments:'{'}, {arguments:'{"action":"tail","task_id":"bg-1"}'}]) {
+    assert.equal(folded(replay(task(owner), task({...wait,...other}))), false);
+  }
+  for (const boundary of [capture({id:'reused'}), {type:'user_message',data:{text:'next'}},
+    {type:'completion_report',data:{status:'completed'}}]) {
+    assert.equal(folded(replay(task(owner), boundary, task(wait))), false);
+  }
+}

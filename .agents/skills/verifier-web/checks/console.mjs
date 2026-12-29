@@ -389,6 +389,17 @@ for (const extra of [
   assert.ok(labels(card.all('span')).includes('No checks recorded'));
   assert.deepEqual(labels(card.all('button')), ['1 file changed', 'Review changes']);
   assert.deepEqual(labels(panel(true).all('li')), [other, unchecked]);
+  for (const kind of ['test', 'build']) {
+    const stock = `Latest ${kind} verification is failed.`;
+    const caveats = [stock, other, stock + ' Check the log.'];
+    const failed = {status:'failed', verification:{kind, status:'failed'}, caveats};
+    const chat = panel(false, failed);
+    assert.deepEqual(labels(chat.all('li')), caveats.slice(1));
+    assert.ok(labels(chat.all('span')).includes('Verification failed'));
+    assert.equal(chat.all('h3')[0].className, 'visually-hidden');
+    assert.deepEqual(labels(panel(true, failed).all('li')), caveats);
+    assert.deepEqual(labels(panel(false, {...failed, verification:{kind, status:'pending'}}).all('li')), caveats);
+  }
   const timedOut = {status:'timed_out'};
   const detail = panel(true, {...report, review:timedOut});
   assert.ok(labels(detail.all('div')).includes('Self-review · timed out'));
