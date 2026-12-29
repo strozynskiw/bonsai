@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::UsageTotals;
+use crate::agent::{CompletionGap, UsageTotals};
 use crate::diff::{DiffStatus, FileDiff};
 use crate::output::ToolExecutionStatus;
 use crate::run_budget::RunBudgetExhaustion;
@@ -267,6 +267,28 @@ fn completion_verification_evidence(
 }
 
 impl CompletionReport {
+    // The guard can stop at an earlier required check while the report
+    // stores the latest run. Older reports have no ID linking the two.
+    fn clarify_verification_blocker(caveats: &mut [String]) {
+        for text in caveats {
+            if text == CompletionGap::NOT_RUN_MESSAGE {
+                *text = "A required check is blocked. Review the results before retrying.".into();
+            }
+        }
+    }
+
+    /// Keep the recorded guard and checks intact when reading older reports.
+    pub(crate) fn from_saved_json(json: &str) -> serde_json::Result<Self> {
+        let mut report: Self = serde_json::from_str(json)?;
+        if report.status == CompletionStatus::Blocked
+            && report.final_files_unconfirmed()
+            && report.caveats.iter().any(|text| text == FILES_UNCONFIRMED)
+        {
+            Self::clarify_verification_blocker(&mut report.caveats);
+        }
+        Ok(report)
+    }
+
     /// Build a report from canonical evidence captured by the current session.
     pub(crate) fn from_evidence(
         status: CompletionStatus,
@@ -361,7 +383,13 @@ impl CompletionReport {
                 caveats.push("No verification run observed after file changes.".to_string());
             }
             Some(run) if run.final_files_unconfirmed() => {
-                caveats.push(FILES_UNCONFIRMED.to_string())
+                Self::clarify_verification_blocker(caveats);
+                if !caveats
+                    .iter()
+                    .any(|text| text == CompletionGap::UNCONFIRMED_MESSAGE)
+                {
+                    caveats.push(FILES_UNCONFIRMED.to_string());
+                }
             }
             Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
                 "Latest {} verification is {}.",
