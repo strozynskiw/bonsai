@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::{CheckOutcome, code_span, command_label, short_commit};
+use super::{CheckOutcome, code_span, command_label, scoped_label, short_commit};
 use crate::session_export::{ExportFormat, redact_value, sanitize};
 use crate::verification::{FinalResult, one_line};
 
@@ -47,6 +47,9 @@ pub(crate) struct ChangedFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ReportedCheck {
     pub command: String,
+    /// Relative to the project. Omitted for the normal project check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
     /// What it said when the agent finished, if it ran.
     pub when_finished: Option<FinalResult>,
     /// What it said on a clean copy, if it ran there.
@@ -132,11 +135,15 @@ impl Report {
         rows.extend(self.checks.iter().map(|check| {
             [
                 // A pipe would end the cell, even inside a code span.
-                code_span(&shortened(&command_label(&check.command))).replace('|', "\\|"),
+                code_span(&shortened(&scoped_label(
+                    &check.command,
+                    check.directory.as_deref(),
+                )))
+                .replace('|', "\\|"),
                 match check.when_finished {
                     Some(FinalResult::Passed) => "passed",
                     Some(FinalResult::Failed) => "failed",
-                    Some(FinalResult::Blocked) => "blocked",
+                    Some(FinalResult::Blocked) => "final files unverified",
                     Some(FinalResult::FilesChanged) => "out of date: files changed later",
                     None => "did not run",
                 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{FinishError, revision_of};
 use crate::forge::checks::{CheckResult, CheckView};
-use crate::recheck::{Recheck, code_span, command_label, short_commit};
+use crate::recheck::{Recheck, code_span, command_label, scoped_label, short_commit};
 use crate::storage::{SessionId, Storage};
 use crate::util::gh::Gh;
 use crate::util::git::{
@@ -136,10 +136,16 @@ impl PublishPreview {
 fn checks_text(runs: &[VerificationRunRecord]) -> String {
     let results = final_results(runs)
         .into_iter()
-        .filter_map(|(command, result)| match result {
-            FinalResult::Passed => Some((command, "passed")),
-            FinalResult::Failed => Some((command, "failed")),
-            FinalResult::Blocked | FinalResult::FilesChanged => None,
+        .filter_map(|(check, result)| {
+            let outcome = match result {
+                FinalResult::Passed => "passed",
+                FinalResult::Failed => "failed",
+                FinalResult::Blocked | FinalResult::FilesChanged => return None,
+            };
+            Some((
+                scoped_label(&check.command, check.directory.as_deref()),
+                outcome,
+            ))
         });
     check_list("Checks when bonsai finished:", results)
 }
@@ -153,14 +159,13 @@ fn recheck_text(recheck: Option<Recheck>, commit: &str) -> String {
     let results = recheck
         .checks
         .into_iter()
-        .map(|check| (check.command, check.result.label()));
+        .map(|check| (command_label(&check.command), check.result.label()));
     check_list(&heading, results)
 }
 
 fn check_list(heading: &str, results: impl Iterator<Item = (String, &'static str)>) -> String {
     let lines: Vec<String> = results
-        .map(|(command, result)| {
-            let shown = command_label(&command);
+        .map(|(shown, result)| {
             let shown = match shown.char_indices().nth(MAX_CHECK_CHARS) {
                 Some((end, _)) => format!("{}…", &shown[..end]),
                 None => shown,

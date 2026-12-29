@@ -269,6 +269,107 @@ test = ["sh  test.sh", "sh test.sh", "echo x\\ "]
 }
 
 #[tokio::test]
+async fn a_child_directory_pass_cannot_replace_the_root_check_on_recheck() {
+    use crate::verification::{FinalResult, test_utils::observed_check};
+
+    let fixture = Fixture::new().await;
+    fixture.write("child/test.sh", "exit 0\n");
+    fixture.deliver().await;
+    // The root script rejects this ignored file. The clean copy will pass.
+    fixture.write("local.txt", "");
+    let root = fixture.root();
+    let command = "sh test.sh";
+    let runs = [
+        observed_check(root, root, command, "failed").await,
+        observed_check(root, &root.join("child"), command, "passed").await,
+    ];
+    fixture
+        .storage
+        .storage
+        .replace_verification_runs_snapshot(fixture.id, &runs)
+        .await
+        .unwrap();
+
+    let live = fixture.rerun(&[command]).await;
+    let saved = fixture.delivery().await.report().await.unwrap();
+    for report in [live, saved] {
+        let clean: Vec<_> = report
+            .checks
+            .iter()
+            .filter(|check| check.clean_copy.is_some())
+            .collect();
+        assert_eq!(clean.len(), 1, "{report:?}");
+        assert_eq!(clean[0].command, command);
+        assert_eq!(clean[0].when_finished, Some(FinalResult::Failed));
+        assert_eq!(
+            clean[0].clean_copy.as_ref().unwrap().outcome,
+            CheckOutcome::Passed
+        );
+        let text = report.render(ExportFormat::Markdown);
+        assert!(
+            text.lines().any(|line| {
+                line.contains("child")
+                    && line.contains(command)
+                    && one_line(line).ends_with("| passed | did not run |")
+            }),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_original_check_needs_a_known_change_to_report_files_changed() {
+    use crate::verification::{
+        VerificationBinding, VerificationRunStatus, VerificationTerminalReason,
+    };
+
+    let fixture = Fixture::new().await;
+    let mut unconfirmed = run("sh test.sh", "passed", "final", "final");
+    let reason = VerificationTerminalReason::EnvironmentBlocked;
+    let blocked = VerificationBinding::Blocked { reason };
+    unconfirmed.status = VerificationRunStatus::Blocked;
+    unconfirmed.terminal_reason_kind = Some(reason);
+    unconfirmed.checks[0].binding = Some(blocked.clone());
+    unconfirmed.checks[0].delivered_binding = Some(blocked.clone());
+    unconfirmed.delivered_workspace_binding = Some(blocked);
+    assert!(unconfirmed.final_files_unconfirmed());
+
+    let runs = [run("sh build.sh", "passed", "old", "new"), unconfirmed];
+    fixture
+        .storage
+        .storage
+        .replace_verification_runs_snapshot(fixture.id, &runs)
+        .await
+        .unwrap();
+    let live = fixture.rerun(&["sh test.sh"]).await;
+    let saved = fixture.delivery().await.report().await.unwrap();
+    for report in [live, saved] {
+        let json: serde_json::Value =
+            serde_json::from_str(&report.render(ExportFormat::Json)).unwrap();
+        let row = |command| {
+            json["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["command"].as_str() == Some(command))
+                .unwrap()
+        };
+        assert_eq!(row("sh build.sh")["when_finished"], "files_changed");
+        assert_eq!(row("sh test.sh")["when_finished"], "blocked");
+        assert_eq!(row("sh test.sh")["clean_copy"]["outcome"], "passed");
+        let text = report.render(ExportFormat::Markdown);
+        let line = text
+            .lines()
+            .find(|line| line.contains("sh test.sh"))
+            .unwrap();
+        assert!(
+            line.contains("unverified") && !line.contains("files changed"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn both_results_stand_side_by_side() {
     let fixture = Fixture::new().await;
     // The build passed, and then the files changed. One command is not a

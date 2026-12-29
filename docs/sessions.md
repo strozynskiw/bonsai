@@ -245,6 +245,13 @@ restore the missing setup and run `bonsai recheck --all` again. The
 original result stays in its own column. Rerun older checks if you
 suspect a skip. Saved results from older versions lack that detail.
 
+In unreleased builds, the report lists the same command in different
+directories separately. For example, a pass in `child/` cannot replace
+a failure at the project root. Only the root row gets the clean-copy
+result. JSON adds a relative `directory` to subdirectory rows. If Bonsai
+cannot confirm the original inputs, the report says **final files
+unverified** (`blocked` in JSON). A known file change is **out of date**.
+
 The command ends with exit code 1 if a chosen check didn't pass. Results stay
 with the session. The first `/pr` for that commit adds them to the description.
 

@@ -893,6 +893,33 @@ async fn the_description_names_the_issue_and_the_checks_of_the_session() {
     );
 }
 
+#[tokio::test]
+async fn a_child_directory_pass_cannot_replace_the_root_check_in_a_draft() {
+    use crate::verification::test_utils::observed_check;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let command = "python3 -B -m unittest";
+    let runs = [
+        observed_check(root, root, "python3  -B -m unittest", "passed").await,
+        observed_check(root, root, command, "failed").await,
+        observed_check(root, &child, command, "passed").await,
+    ];
+    let text = checks_text(&runs);
+    // The first spelling aliases the second. The other directory is independent.
+    assert!(text.contains("`python3 -B -m unittest`: failed"), "{text}");
+    assert_eq!(text.matches("unittest").count(), 2, "{text}");
+    assert!(
+        text.lines().any(|line| {
+            line.contains(command) && line.contains("child") && line.contains("passed")
+        }),
+        "{text}"
+    );
+    assert!(!text.contains(root.to_str().unwrap()), "{text}");
+}
+
 #[test]
 fn check_descriptions_preserve_shell_spacing_and_escape_line_breaks() {
     let commands = [

@@ -362,7 +362,7 @@ pub(crate) struct VerificationRunRecord {
 pub(crate) enum FinalResult {
     Passed,
     Failed,
-    /// No command result was available, for example after a refusal.
+    /// No result could be confirmed, for example after a refusal or a missing input snapshot.
     Blocked,
     /// It ran, but files changed afterwards.
     FilesChanged,
@@ -380,9 +380,43 @@ impl FinalResult {
     }
 }
 
-/// Each check command once, with what it says about the final files.
-pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(String, FinalResult)> {
-    final_results_by(runs, |check| command_key(&check.command))
+/// Identify a check separately from its display label. Only project checks
+/// can be matched to clean-copy results, which run from the project root.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SessionCheck {
+    pub(crate) command: String,
+    pub(crate) directory: Option<String>,
+}
+
+/// Each command once per directory, with what it says about the final files.
+pub(crate) fn final_results(runs: &[VerificationRunRecord]) -> Vec<(SessionCheck, FinalResult)> {
+    final_results_by(runs, |check| {
+        let directory = [&check.binding, &check.delivered_binding]
+            .into_iter()
+            .find_map(|binding| match binding {
+                Some(VerificationBinding::Bound { identity, .. }) => Some(identity),
+                _ => None,
+            })
+            .and_then(|identity| {
+                let cwd = Path::new(&identity.command_cwd);
+                let root = Path::new(&identity.project_root);
+                if cwd == root {
+                    return None;
+                }
+                // Never include an absolute working directory in a shareable report.
+                Some(
+                    cwd.strip_prefix(root)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .unwrap_or("outside project")
+                        .to_string(),
+                )
+            });
+        SessionCheck {
+            command: command_key(&check.command),
+            directory,
+        }
+    })
 }
 
 /// Compare spacing between plain shell words only. Quoting, escapes, line
@@ -411,20 +445,33 @@ pub(crate) fn final_results_by<'a, K: PartialEq>(
         .and_then(VerificationCheckRecord::delivered_identity);
     let mut results: Vec<(K, FinalResult)> = Vec::new();
     for check in runs.iter().flat_map(|run| &run.checks).rev() {
-        let seen = check
-            .delivered_identity()
-            .zip(final_files)
-            .is_some_and(|(seen, files)| seen.same_files(files));
-        let result = match check.status {
-            VerificationCheckStatus::Pending => continue,
-            VerificationCheckStatus::Passed if seen => FinalResult::Passed,
-            status if seen && status.is_failure() => FinalResult::Failed,
-            _ => FinalResult::FilesChanged,
+        if check.status == VerificationCheckStatus::Pending {
+            continue;
+        }
+        let result = match (&check.binding, &check.delivered_binding) {
+            (
+                Some(VerificationBinding::Bound { identity: seen, .. }),
+                Some(VerificationBinding::Bound { identity: end, .. }),
+            ) if !seen.same_files(end)
+                || final_files.is_some_and(|files| !seen.same_files(files)) =>
+            {
+                FinalResult::FilesChanged
+            }
+            _ if final_files.is_none() || check.delivered_identity().is_none() => {
+                FinalResult::Blocked
+            }
+            _ if check.status.is_failure() => FinalResult::Failed,
+            _ => FinalResult::Passed,
         };
         let command = key(check);
         match results.iter_mut().find(|(known, _)| *known == command) {
             // An older run that saw the final files says more.
-            Some((_, known)) if *known == FinalResult::FilesChanged => *known = result,
+            Some((_, known))
+                if *known == FinalResult::FilesChanged
+                    && matches!(result, FinalResult::Passed | FinalResult::Failed) =>
+            {
+                *known = result
+            }
             Some(_) => {}
             None => results.push((command, result)),
         }

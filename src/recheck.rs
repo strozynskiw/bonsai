@@ -105,6 +105,14 @@ pub(crate) fn short_commit(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
 }
 
+/// Keep the relative directory visible even when a long command is shortened.
+pub(crate) fn scoped_label(command: &str, directory: Option<&str>) -> String {
+    match directory {
+        Some(dir) => format!("(in {}) {}", command_label(dir), command_label(command)),
+        None => command_label(command),
+    }
+}
+
 /// Redact before shortening or escaping. Keep literal backslashes distinct
 /// from the line breaks and tabs they represent in human-readable output.
 pub(crate) fn command_label(command: &str) -> String {
@@ -449,8 +457,11 @@ impl Delivery {
                 if !seen.insert(key.clone()) {
                     return None;
                 }
-                let known = results.iter().position(|(command, _)| *command == key);
+                let known = results
+                    .iter()
+                    .position(|(entry, _)| entry.directory.is_none() && entry.command == key);
                 Some(ReportedCheck {
+                    directory: None,
                     when_finished: known.map(|index| results.remove(index).1),
                     clean_copy: clean(&key),
                     command: check.command.clone(),
@@ -458,10 +469,15 @@ impl Delivery {
             })
             .collect();
         let foreign = results.len();
-        checks.extend(results.into_iter().map(|(command, result)| ReportedCheck {
+        checks.extend(results.into_iter().map(|(entry, result)| ReportedCheck {
             when_finished: Some(result),
-            clean_copy: clean(&command),
-            command,
+            clean_copy: if entry.directory.is_none() {
+                clean(&entry.command)
+            } else {
+                None
+            },
+            command: entry.command,
+            directory: entry.directory,
         }));
 
         let mut open_points = Vec::new();
@@ -636,7 +652,7 @@ impl Delivery {
             let check = report
                 .checks
                 .iter_mut()
-                .find(|check| command_key(&check.command) == key)
+                .find(|check| check.directory.is_none() && command_key(&check.command) == key)
                 .context("The chosen check is missing from the report")?;
             eprintln!("Running {}…", command_label(command));
             let started = std::time::Instant::now();
