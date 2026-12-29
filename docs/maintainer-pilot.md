@@ -2,8 +2,9 @@
 
 Use this protocol for [#275](https://github.com/strozynskiw/bonsai/issues/275).
 The preparation in [#258](https://github.com/strozynskiw/bonsai/issues/258)
-includes one synthetic rehearsal below. No external participant has been
-counted. Run the later issue-to-PR study separately.
+includes a synthetic rehearsal below. No external participant has been
+counted. Use the [separate review round](#issue-to-pr-review-round)
+when the issue-to-PR workflow is ready.
 
 ## Before the session
 
@@ -22,18 +23,19 @@ Read this consent request before observing anything.
 > will not record your screen, prompts, repository, code or credentials.
 > Your tools may send project data to the providers you choose. Use only
 > approved data and pause sharing for sign-in. We will delete individual
-> notes within 30 days after the follow-up. You can request deletion
-> before aggregation using your participant code. May we observe and
-> take notes? May we include your results in a public aggregate? May we
-> contact you once in 14 days?
+> notes within 30 days after the scheduled day 14 follow-up. You can
+> request deletion before aggregation using your participant code.
+> May we observe and take notes? May we include your results in a
+> public aggregate? May we contact you once in 14 days?
 
 Record each answer separately. Without observation consent, stop.
-Use codes P1 through P5 in an access-restricted study folder. Store any
-follow-up contact separately, delete it after follow-up and remove notes
-on withdrawal. Do not capture raw output, private paths, names, quotations
-or screenshots. Report only consented aggregates, suppress identifying
-combinations and show missing or withheld counts. Do not infer success
-from missing data. Pause on accidental disclosure, stop recording notes
+Use codes P1 through P5 in a private folder outside any checkout. Keep
+contact details separately only for agreed follow-up and delete them on
+day 14, even without a response. Remove notes on withdrawal. Do not
+capture raw output, private paths, names, quotations or screenshots.
+Report only consented aggregates, suppress identifying combinations
+and show missing or withheld counts. Do not infer success from
+missing data. Pause on accidental disclosure, stop recording notes
 and remove the exposed detail before resuming with permission.
 
 ### Pair the tasks
@@ -99,7 +101,7 @@ Spend cap ___   Tool order ___   Random assignment ___   Pair rationale ___
                                             Bonsai       Existing harness
 Version / installation method               ___          ___
 Bug label / starting snapshot / dirty state ___          ___
-Expected behavior / independent check label ___          ___
+Behavior label / independent check code     ___          ___
 Baseline failed as expected                 ___          ___
 Installation to ready / authorization       ___          ___
 Task to first edit / task to verified diff  ___          ___
@@ -115,21 +117,27 @@ Failure, blocker, timeout or safety stop    ___          ___
 
 ## Day 14 and decision
 
-At the end of day 0 invite a second real task without requiring any tool
-choice. On day 14 ask those who consented, “Was another real task available
-within 14 days? Which tool did you actually use for it, and why? Did you
-start work on that task in Bonsai? What got in the way?” Count a return
-only for actual use on another real task within the window. A launch,
-the practice recovery and continued work on the first bug do not count.
+At the end of day 0 invite the maintainer to choose any tool for their
+next real task. On day 14 ask those who consented, “Was another real task
+available within 14 days? Which tool did you actually use for it and
+why? Did you start work on that task in Bonsai? What got in the way?”
+Count a return only for actual use on another real task within the
+window. Exclude launches, the practice recovery and further work on
+either assigned bug.
 
 ```text
-Code ___   Response received ___   Opportunity yes/no/unknown ___
+Code ___   Contact declined / no response / answered ___
+Opportunity yes/no/unknown ___
 Day of second task ___   Tool chosen ___   Bonsai used within 14 days ___
 Reason category ___   Blocker ___   Missing/withheld ___
 ```
 
 Publish using this blank aggregate template. Keep the denominator fixed
-and distinguish missing responses from explicit choices.
+and count each participant once for follow-up. Use “withheld” for anyone
+who declined aggregate reporting. For the others, distinguish a declined
+contact request from a missed reply. If they used Bonsai and another
+tool, count a return. Record “no tool” only when a task was available.
+Keep unreported outcomes separate from lack of opportunity.
 
 ```text
 Round ___   Consented observations __/5   Withheld or missing __/5
@@ -137,8 +145,9 @@ Unaided verified __/5   Assisted __/5   Unfinished __/5
 Median first-use minutes ___ (n=__)   Median task-only minutes ___ (n=__)
 Paired active review minutes, median within-pair difference ___ (pairs=__)
 First confusion ___   Recovery failures ___   Editor observations ___
-Returned __/5   Other tool only __/5   No opportunity __/5
-Missing/withheld follow-up __/5   Reasons ___   Blockers ___
+Returned __/5   Other tool only __/5   No tool __/5   No opportunity __/5
+No response __/5   Contact declined __/5   Unknown or withheld __/5
+Reasons ___   Blockers ___
 Decision ___   Limits ___   Next action and owner ___
 ```
 
@@ -149,24 +158,63 @@ maintainers prefer their existing tool, revisit direction and report what it
 means for #29 and #49. If missing responses or lack of opportunity prevent a
 decision, report insufficient evidence. Keep synthetic runs out of every count.
 
+## Issue-to-PR review round
+
+After reporting the first round, repeat the pilot with the
+[issue workflow](sessions.md#work-on-an-issue) from
+[#30](https://github.com/strozynskiw/bonsai/issues/30). Use fresh
+consent and a separate report. The author reviews the destination,
+branch, commit, draft and reported checks before approving publication.
+Study consent alone never authorizes a push or pull request. Record a
+local rehearsal separately from an actual delivery.
+
+Ask a second maintainer for observation and aggregate consent before
+review. Let them assess the delivered revision from its diff and stated
+checks without coaching. Have them independently rerun the agreed check
+on that exact revision. If it changes, check again and tie the verdict
+to the final revision. Keep links, hashes, source and logs with the
+maintainers. Use a neutral revision label on the sheet.
+
+```text
+Round ___   Task code ___   Delivery authorized ___   Delivered ___
+Reviewer observation consent ___   Aggregate consent ___
+Revision label ___   Diff available ___   Checks and omissions clear ___
+Same revision confirmed ___   Independent recheck pass/fail/unavailable ___
+Could assess the change yes/no/unknown ___   Blocker category ___
+```
+
+Report how many delivered changes a second maintainer could assess,
+how many passed an independent recheck and how many reviews were missing
+or withheld. A clear failing check can still support a review decision.
+Keep these counts separate from first use and return.
+
 ## Synthetic rehearsal only
 
 From a repository checkout on a supported host with Git, stable Rust,
 Python 3, curl, tar and Ed25519-capable OpenSSL, run the following in a
-fresh shell. The installer uses the public release. The test uses a
+fresh shell. Keep your Rust toolchain location and give pilot commands
+an empty home. The installer uses the public release. The test uses a
 loopback scripted provider with synthetic credentials and temporary homes.
 No personal provider account is required.
 
 ```sh
 set -eu
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 pilot=$(mktemp -d)
-HOME="$pilot" BONSAI_INSTALL_DIR="$pilot/bin" BONSAI_VERSION=v0.8.2 \
+export HOME="$pilot" XDG_RUNTIME_DIR="$pilot/run"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+export BONSAI_HOME="$pilot/state" BONSAI_DOTENV=0 BONSAI_DISABLE_KEYRING=1
+export XDG_CONFIG_HOME="$pilot/config" XDG_DATA_HOME="$pilot/data"
+export XDG_CACHE_HOME="$pilot/cache" XDG_STATE_HOME="$pilot/xdg-state"
+BONSAI_INSTALL_DIR="$pilot/bin" BONSAI_VERSION=v0.11.0 \
   BONSAI_NO_MODIFY_PATH=1 sh ./install.sh
-HOME="$pilot" "$pilot/bin/bonsai" --version
-HOME="$pilot" "$pilot/bin/bonsai" --help >"$pilot/help.txt"
-HOME="$pilot" "$pilot/bin/bonsai" completions bash >"$pilot/bonsai.bash"
+"$pilot/bin/bonsai" --version
+"$pilot/bin/bonsai" --help >"$pilot/help.txt"
+"$pilot/bin/bonsai" completions bash >"$pilot/bonsai.bash"
 bash -n "$pilot/bonsai.bash"
-BONSAI_SURFACE_BINARY="$pilot/bin/bonsai" cargo test --locked --test surface_smoke \
+export BONSAI_SURFACE_BINARY="$pilot/bin/bonsai"
+cargo test --locked --test surface_smoke \
   interrupted_fix_resumes_verifies_and_rewinds -- --exact --nocapture
 ```
 
