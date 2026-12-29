@@ -372,6 +372,13 @@ a session to keep it. Project files and saved plans are never touched.
   a server restart shows a separate warning. Inspect your working tree
   before sending a new request. An edit may already be on disk. Bonsai
   does not repeat the failed attempt or retry the previous answer.
+- If a session save fails while you work, review the files on disk.
+  An edit can succeed before the database write fails. Run `/doctor`
+  and check disk space before retrying. A missing turn checkpoint means
+  that turn is unavailable in `/rewind`. A missing code checkpoint means
+  you need to inspect the edits yourself before rewinding.
+- A failed `/save` leaves the plan on the canvas. Check `/plans` for the
+  latest version before trying again.
 - A resumed session **pins** its stored provider, model, and reasoning
   (headless ignores `BONSAI_PROVIDER` on resume; `--model` can still
   override for that run), and restores its conversation cache key so the

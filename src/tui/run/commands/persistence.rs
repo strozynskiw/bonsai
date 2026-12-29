@@ -46,7 +46,11 @@ pub(in crate::tui::run) async fn apply_persistence_command(
     state: &mut PersistenceCommandState<'_>,
 ) -> Result<()> {
     match command {
-        PersistenceCommand::SavePlan => save_current_plan(app, deps, state).await?,
+        // A narrow plan canvas can hide the error in chat. Replace any
+        // earlier success notice immediately, including on validation errors.
+        PersistenceCommand::SavePlan => save_current_plan(app, deps, state)
+            .await
+            .inspect_err(|_| app.set_session_toast("Plan save unconfirmed. See chat."))?,
         PersistenceCommand::DiscardPlan => discard_current_plan(app, deps).await?,
         PersistenceCommand::NewPlan => new_plan(app, &deps.plan_store).await,
         PersistenceCommand::ExportPlan(path) => {

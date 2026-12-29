@@ -133,6 +133,17 @@ async fn save_plan_to_library(
     storage
         .save_plan_to_library(current_session_id, saved_plan_id, plan, branch)
         .await
+        .map_err(|error| {
+            // Callers display the entire error chain. Keep validation guidance
+            // while excluding database details from the saved transcript.
+            if error.is::<sqlx::Error>() {
+                anyhow::anyhow!(
+                    "Plan save unconfirmed. Your edits remain on the canvas. Check /plans and run /doctor."
+                )
+            } else {
+                error
+            }
+        })
 }
 
 fn validate_plan_for_save(plan: &crate::plan::PlanDoc) -> Result<()> {

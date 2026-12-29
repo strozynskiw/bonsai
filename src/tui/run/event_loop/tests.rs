@@ -1527,6 +1527,43 @@ async fn security_review_save_failure_preserves_canvas_and_skips_spawn() {
 }
 
 #[tokio::test]
+async fn plan_save_sql_failure_keeps_private_diagnostics_off_the_canvas() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (storage, session) = storage_with_active_session(dir.path()).await;
+    let saved = storage
+        .save_plan_to_library(session, None, &sample_plan("Earlier plan"), None)
+        .await
+        .unwrap();
+    let mut tx = storage.begin_write().await.unwrap();
+    for trigger in [
+        "CREATE TRIGGER reject_insert BEFORE INSERT ON saved_plans
+         BEGIN SELECT RAISE(ABORT, 'private plan marker'); END",
+        "CREATE TRIGGER reject_update BEFORE UPDATE ON saved_plans
+         BEGIN SELECT RAISE(ABORT, 'private plan marker'); END",
+    ] {
+        sqlx::query(trigger).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let plan = sample_plan("Keep pending edits");
+    let store: SharedPlanStore = Arc::new(Mutex::new(plan.clone()));
+    for id in [None, Some(saved.id)] {
+        let mut app = app();
+        app.session.saved_plan_id = id;
+        let error = protect_canvas_before_new_plan(&mut app, &storage, session, &store)
+            .await
+            .unwrap_err();
+        // Command output and review setup render the entire error chain.
+        let message = format!("{error:#}");
+        assert!(!message.contains("private plan marker"));
+        assert!(message.contains("/doctor") && message.contains("/plans"));
+        assert_eq!(app.session.saved_plan_id, id);
+        assert_eq!(app.plan, plan);
+        assert_eq!(*store.lock().await, plan);
+    }
+}
+
+#[tokio::test]
 async fn start_new_plan_save_failure_keeps_coding_and_skips_continuation() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let (storage, session_id) = storage_with_active_session(temp_dir.path()).await;
@@ -7545,6 +7582,7 @@ async fn save_command_rejects_untitled_or_empty_plans() {
         signatures: &mut signatures,
     };
     let mut app = app();
+    app.set_session_toast("Saved plan #1: Earlier draft.");
 
     let err = apply_persistence_command(
         PersistenceCommand::SavePlan,
@@ -7567,6 +7605,13 @@ async fn save_command_rejects_untitled_or_empty_plans() {
     .unwrap_err();
 
     assert!(err.to_string().contains("untitled plan"));
+    assert_eq!(
+        app.notices
+            .session_toast
+            .as_ref()
+            .map(|toast| toast.text.as_str()),
+        Some("Plan save unconfirmed. See chat.")
+    );
 }
 
 #[tokio::test]

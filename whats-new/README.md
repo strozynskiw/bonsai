@@ -24,6 +24,17 @@ To test this safely, run `scripts/quick-test.sh unsaved_result_notice`.
 The tests simulate failures in isolated sessions, check the warning and
 confirm that a later success clears it.
 
+### Recover an unsaved plan
+
+If `/save` reports “Plan save unconfirmed”, keep the canvas open.
+For example, after revising a plan called “Parser tests”, check
+`/plans` for the latest version before saving again. Run `/doctor`
+if the problem persists. On a narrow terminal, switch to chat for the
+full message.
+
+Run `scripts/quick-test.sh plan_save_sql_failure` to simulate a failed
+write. Check that the draft survives and database details stay private.
+
 ## Compare files in one turn (unreleased)
 
 With Codex Responses Lite and the default coding agent, ask “Use
