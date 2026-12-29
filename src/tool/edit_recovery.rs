@@ -216,6 +216,23 @@ pub(crate) fn line_trimmed_reindented_apply(
 
     let (span_start, _) = ranges[start_line];
     let (_, span_end) = ranges[start_line + win - 1];
+    // Read renders CRLF as LF. If that is the only difference at this
+    // unique block, replace the exact span, including any final newline.
+    if !old_string.contains('\r') && content[span_start..span_end].contains("\r\n") {
+        let end = if old_string.ends_with('\n') && content[span_end..].starts_with("\r\n") {
+            span_end + 2
+        } else {
+            span_end
+        };
+        if content[span_start..end] == old_string.replace('\n', "\r\n") {
+            let replacement = new_string.replace("\r\n", "\n").replace('\n', "\r\n");
+            return Some(format!(
+                "{}{replacement}{}",
+                &content[..span_start],
+                &content[end..]
+            ));
+        }
+    }
     // Re-anchor indentation: shift `new_string` from the model's base indent to
     // the file block's base indent, so a replacement typed at the wrong depth
     // still lands correctly.
@@ -563,6 +580,34 @@ mod tests {
         assert_eq!(
             out, "fn main() {\n        let x = 10;\n        let y = 20;\n}\n",
             "replacement must land at the file's 8-space indent, surrounding bytes intact",
+        );
+    }
+
+    #[test]
+    fn reindented_apply_preserves_crlf_for_blocks_copied_from_read() {
+        let apply = line_trimmed_reindented_apply;
+        let content = "head\r\nα\r\nb\r\ntail\r\n";
+        // Read renders lines with LF. A copied final newline belongs to the match.
+        for (old, new) in [
+            ("α\nb", "α\nc"),
+            ("α\nb\n", "α\nc\n"),
+            ("α\nb\n", "α\r\nc\r\n"),
+        ] {
+            assert_eq!(
+                apply(content, old, new).as_deref(),
+                Some("head\r\nα\r\nc\r\ntail\r\n")
+            );
+        }
+        assert_eq!(
+            apply(content, "α\nb\n", "").as_deref(),
+            Some("head\r\ntail\r\n")
+        );
+        assert_eq!(apply("α\r\nb", "α\nb", "α\nc").as_deref(), Some("α\r\nc"));
+        assert!(apply("α\r\nb\r\n  α\r\n  b\r\n", "α\nb", "new").is_none());
+        // Ignored padding must never eat indentation from the following line.
+        assert_eq!(
+            apply("α\r\nb\r\n  tail\r\n", "α\nb\n ", "new").as_deref(),
+            Some("new\r\n  tail\r\n")
         );
     }
 
