@@ -172,17 +172,20 @@ export function filterCommands(commands, query, grouped = false) {
   const first = words[0];
   const exact = words.join(' ');
   const startsWord = new RegExp(`(^|[\\s:#/._-])${escape(first)}`);
-  const scored = [];
-  commands.forEach((command, index) => {
-    if (number && command.id !== 'session-' + number.slice(1) && String(command.sessionId) !== number.slice(1)) return;
+  // Stable buckets preserve catalog order for ties. Grouped model
+  // results should retain provider order across all matches.
+  const ranked = [[], [], [], []];
+  for (const command of commands) {
+    if (number && command.id !== 'session-' + number.slice(1) && String(command.sessionId) !== number.slice(1)) continue;
     const label = command.label.toLowerCase();
-    const haystack = `${label} ${command.group.toLowerCase()} ${(command.keywords ?? '').toLowerCase()}`;
-    if (!words.every((word) => word === number || haystack.includes(word))) return;
-    const rank = label === exact || command.group.toLowerCase() + ' ' + label === exact ? -1 : label.startsWith(first) ? 0 : startsWord.test(label) ? 1 : 2;
-    scored.push({ command, rank, index });
-  });
-  if (!grouped) scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
-  return scored.map((entry) => entry.command);
+    const group = command.group.toLowerCase();
+    const haystack = `${label} ${group} ${(command.keywords ?? '').toLowerCase()}`;
+    if (!words.every(word => word === number || haystack.includes(word))) continue;
+    const rank = grouped || label === exact || group + ' ' + label === exact ? 0
+      : label.startsWith(first) ? 1 : startsWord.test(label) ? 2 : 3;
+    ranked[rank].push(command);
+  }
+  return ranked.flat();
 }
 
 function escape(text) {
@@ -460,7 +463,7 @@ export function strayCommand(text, commands) {
   if (!word) return null;
   const again = 'Press Send again to send it as text.';
   if (!commands) return `Commands work once a chat is open. ${again}`;
-  const names = shortcuts.map(([name]) => name).filter(name => slashCommands('/' + name, commands, () => {}).some(row => row.id === name));
+  const names = slashCommands('/', commands, () => {}).map(row => row.id);
   if (names.includes(word)) return `Choose /${word} from the list to run it. ${again}`;
   const [near] = names.map(name => [typoDistance(word, name), name])
     .filter(([distance]) => distance <= (word.length > 4 ? 2 : 1)).sort((a, b) => a[0] - b[0] || Math.abs(a[1].length - word.length) - Math.abs(b[1].length - word.length));

@@ -75,6 +75,12 @@ assert.deepEqual(ids(filterCommands(idle, 'diff')), ['review']);
 assert.deepEqual(ids(filterCommands(idle, 'zzz')), []);
 assert.equal(filterCommands(idle, '').length, idle.length);
 assert.deepEqual(ids(filterCommands(running, 'st')).slice(0, 1), ['stop']);
+// Preserve discovery order within each match class. The model picker
+// keeps provider groups intact even when another match is more specific.
+const labels = ['Retest', 'Run test', 'Test all', 'Test', 'Test one', 'Unit test', 'Latest'];
+const catalog = labels.map((label, id) => ({ id: String(id), group: 'Check', label }));
+assert.deepEqual(ids(filterCommands(catalog, 'test')), ['3', '2', '4', '1', '5', '0', '6']);
+assert.deepEqual(ids(filterCommands(catalog, 'test', true)), ids(catalog));
 // Regex metacharacters in the query are literal.
 assert.deepEqual(ids(filterCommands(idle, '(')), []);
 {
