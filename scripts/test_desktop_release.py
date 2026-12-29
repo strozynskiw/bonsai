@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,18 @@ def write_bundles(dist: Path, skip: str | None = None) -> None:
 
 
 class DesktopManifestTests(unittest.TestCase):
+    def test_site_displays_and_copies_the_pinned_cli_package(self) -> None:
+        root = HERE.parent
+        package = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+        # Cargo searches the whole Git repository, including the desktop binary.
+        command = (
+            "cargo install --git https://github.com/strozynskiw/bonsai.git "
+            f"--tag v{package['version']} --locked bonsai"
+        )
+        site = (root / "site/index.html").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"<code>(cargo install [^<]+)</code>", site), [command])
+        self.assertEqual(re.findall(r'data-copy="(cargo install [^"]+)"', site), [command])
+
     def test_download_links_cover_the_native_installer_matrix(self) -> None:
         site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
         suffixes = re.findall(r'data-suffix="([^"]+)"', site)
